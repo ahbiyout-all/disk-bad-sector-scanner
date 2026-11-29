@@ -120,7 +120,6 @@ import {
 } from './utils/browserImageMount';
 import { triggerBlobDownload } from './utils/realRecoveryEngine';
 import {
-  Github,
   BookOpen,
   Building2,
   Sparkles,
@@ -3327,15 +3326,6 @@ export default function App() {
           </span>
 
           <div className="flex flex-wrap items-center justify-center gap-3 text-[11px]">
-            <a
-              href={PROJECT_INFO.developer.githubProfileUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 font-mono transition-colors"
-            >
-              <Github className="w-3.5 h-3.5" />
-              <span>{PROJECT_INFO.developer.githubUsername}</span>
-            </a>
             <a
               href={PROJECT_INFO.developer.blogUrl}
               target="_blank"
