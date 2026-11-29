@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   X,
   Wrench,
@@ -7,7 +7,9 @@ import {
   AlertCircle,
   Binary,
   Sparkles,
-  RefreshCw
+  RefreshCw,
+  Eye,
+  Square
 } from 'lucide-react';
 import {
   DS_ExecuteBitCarvingRecovery,
@@ -17,8 +19,13 @@ import {
   RecoveryCarveInspectionReport,
   runRecoveryCarveInspection
 } from '../utils/recoveryDllBridge';
-import { isNativeHardwareRuntime, queryTauriRawSectorBytes } from '../utils/nativeDriveEngine';
+import {
+  isNativeHardwareRuntime,
+  queryTauriRawSectorBytes
+} from '../utils/nativeDriveEngine';
 import { isBrowserMountedDrive } from '../utils/browserImageMount';
+import { detectTrimmedPayloadEnd } from '../utils/realRecoveryEngine';
+import { computeCrc32Ieee } from '../utils/storedZip';
 import { DiskDrive } from '../types';
 
 interface BitCarvingRecoveryModalProps {
@@ -28,6 +35,26 @@ interface BitCarvingRecoveryModalProps {
   drive?: DiskDrive;
   driveModel?: string;
   isInline?: boolean;
+}
+
+const IMAGE_PREVIEW_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp']);
+
+function getMimeForExt(ext: string): string {
+  switch (ext.toLowerCase()) {
+    case 'png':
+      return 'image/png';
+    case 'jpg':
+    case 'jpeg':
+      return 'image/jpeg';
+    case 'gif':
+      return 'image/gif';
+    case 'webp':
+      return 'image/webp';
+    case 'bmp':
+      return 'image/bmp';
+    default:
+      return 'application/octet-stream';
+  }
 }
 
 export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = ({
@@ -42,6 +69,7 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
   const [clusterSpan, setClusterSpan] = useState<number>(8);
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [isSweeping, setIsSweeping] = useState<boolean>(false);
+  const [sweepProgress, setSweepProgress] = useState<{ scanned: number; total: number } | null>(null);
   const [sweepHits, setSweepHits] = useState<
     Array<{
       lba: number;
@@ -53,6 +81,8 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
   >([]);
   const [result, setResult] = useState<DSCarvedSectorResult | null>(null);
   const [carveReport, setCarveReport] = useState<RecoveryCarveInspectionReport | null>(null);
+  const [carvedPayloadBytes, setCarvedPayloadBytes] = useState<Uint8Array | null>(null);
+  const [previewMode, setPreviewMode] = useState<'auto' | 'hex'>('auto');
 
   const isMountedRef = useRef<boolean>(true);
   const isOpenRef = useRef<boolean>(isOpen);
@@ -60,25 +90,77 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
   const activeDriveIdRef = useRef<string | undefined>(drive?.id);
   activeDriveIdRef.current = drive?.id;
   const carveReqIdRef = useRef<number>(0);
+  const sweepAbortRef = useRef<boolean>(false);
 
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
       carveReqIdRef.current += 1;
+      sweepAbortRef.current = true;
     };
   }, []);
 
   useEffect(() => {
     carveReqIdRef.current += 1;
+    sweepAbortRef.current = true;
     setIsProcessing(false);
+    setIsSweeping(false);
+    setSweepProgress(null);
     if (isOpen) {
       setTargetLba(initialLba);
       setResult(null);
       setCarveReport(null);
+      setCarvedPayloadBytes(null);
       setSweepHits([]);
+      setPreviewMode('auto');
     }
   }, [isOpen, initialLba, drive?.id]);
+
+  const resolvedExt = (
+    carveReport?.fileExtension ||
+    (result?.signatureType === 1
+      ? 'jpg'
+      : result?.signatureType === 2
+      ? 'png'
+      : result?.signatureType === 3
+      ? 'pdf'
+      : result?.signatureType === 4
+      ? 'zip'
+      : result?.signatureType === 5
+      ? 'mp4'
+      : 'bin')
+  ).toLowerCase();
+
+  const carvedPreviewUrl = useMemo(() => {
+    if (!carvedPayloadBytes || carvedPayloadBytes.length === 0) return null;
+    if (!IMAGE_PREVIEW_EXTS.has(resolvedExt)) return null;
+    const copy = new Uint8Array(carvedPayloadBytes.byteLength);
+    copy.set(carvedPayloadBytes);
+    return URL.createObjectURL(new Blob([copy], { type: getMimeForExt(resolvedExt) }));
+  }, [carvedPayloadBytes, resolvedExt]);
+
+  useEffect(() => {
+    return () => {
+      if (carvedPreviewUrl) {
+        URL.revokeObjectURL(carvedPreviewUrl);
+      }
+    };
+  }, [carvedPreviewUrl]);
+
+  const carvedTextPreview = useMemo(() => {
+    if (!carvedPayloadBytes || carvedPayloadBytes.length === 0) return null;
+    if (resolvedExt !== 'txt' && resolvedExt !== 'log' && resolvedExt !== 'json' && resolvedExt !== 'csv') {
+      return null;
+    }
+    try {
+      return new TextDecoder('utf-8', { fatal: false }).decode(
+        carvedPayloadBytes.subarray(0, Math.min(carvedPayloadBytes.length, 16384))
+      );
+    } catch {
+      return null;
+    }
+  }, [carvedPayloadBytes, resolvedExt]);
 
   const secSize = drive?.hardwareSpecs?.logicalSectorSize || 512;
   const effectiveDriveModel = drive?.model || drive?.name || driveModel || '물리 디스크 미선택';
@@ -92,6 +174,8 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
     setIsProcessing(true);
     setResult(null);
     setCarveReport(null);
+    setCarvedPayloadBytes(null);
+    setPreviewMode('auto');
 
     try {
       const carved = await DS_ExecuteBitCarvingRecovery(lbaToInspect, clusterSpan, drive);
@@ -112,7 +196,10 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
           ((drive.id.startsWith('drive-tauri-physical-') && isNativeHardwareRuntime()) ||
             isBrowserMountedDrive(drive))
         ) {
-          const spanSectors = Math.max(1, Math.min(64, Math.ceil(carved.carvedSizeBytes / secSize)));
+          const totalSectors = Math.max(1, drive.totalSectors || 4096);
+          const remainingSectors = Math.max(1, totalSectors - lbaToInspect);
+          // Read up to 4096 sectors (2 MB) so EOF markers inside larger files are captured cleanly
+          const spanSectors = Math.min(4096, Math.max(clusterSpan, Math.min(remainingSectors, 4096)));
           const rawRes = await queryTauriRawSectorBytes(drive, lbaToInspect, spanSectors);
           if (rawRes.supported && rawRes.bytes.length > 0) {
             rawBytes = rawRes.bytes;
@@ -123,15 +210,38 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
           rawBytes = new Uint8Array(hexTokens.map(h => parseInt(h, 16) || 0));
         }
         if (rawBytes && rawBytes.length > 0) {
-          const inspected = await runRecoveryCarveInspection(rawBytes);
+          const headerSlice = rawBytes.subarray(0, Math.min(rawBytes.length, 256 * 1024));
+          const inspected = await runRecoveryCarveInspection(headerSlice);
           if (
-            isMountedRef.current &&
-            isOpenRef.current &&
-            activeDriveIdRef.current === reqDriveId &&
-            carveReqIdRef.current === reqId
+            !isMountedRef.current ||
+            !isOpenRef.current ||
+            activeDriveIdRef.current !== reqDriveId ||
+            carveReqIdRef.current !== reqId
           ) {
-            setCarveReport(inspected);
+            return;
           }
+
+          let finalBytes = rawBytes;
+          if (inspected) {
+            const trimmed = detectTrimmedPayloadEnd(
+              rawBytes,
+              inspected.signatureName,
+              inspected.fileExtension
+            );
+            if (trimmed.footerVerified && trimmed.trimmedLen > 0 && trimmed.trimmedLen <= rawBytes.length) {
+              finalBytes = rawBytes.slice(0, trimmed.trimmedLen);
+              inspected.footerDetected = true;
+              inspected.isTruncated = false;
+              inspected.estimatedPayloadBytes = finalBytes.length;
+              inspected.crc32 = computeCrc32Ieee(finalBytes);
+            } else {
+              const fallbackLen = Math.min(rawBytes.length, Math.max(carved.carvedSizeBytes, clusterSpan * secSize));
+              finalBytes = rawBytes.slice(0, fallbackLen);
+              inspected.crc32 = computeCrc32Ieee(finalBytes);
+            }
+          }
+          setCarveReport(inspected);
+          setCarvedPayloadBytes(finalBytes);
         }
       }
     } finally {
@@ -149,37 +259,52 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
     await inspectSingleLba(targetLba);
   };
 
+  const handleStopSweep = () => {
+    sweepAbortRef.current = true;
+  };
+
   const handleSweepVolumeSignatures = async () => {
     if (!drive || isProcessing || isSweeping) return;
     const reqId = ++carveReqIdRef.current;
     const reqDriveId = drive.id;
+    sweepAbortRef.current = false;
     setIsSweeping(true);
     setSweepHits([]);
-    try {
-      const total = Math.max(1, drive.totalSectors || 4096);
-      const maxScanSectors = Math.min(total, 4096);
-      const step = Math.max(1, Math.min(clusterSpan, 8));
-      const found: Array<{
-        lba: number;
-        signatureName: string;
-        fileExtension: string;
-        confidenceScore: number;
-        estimatedPayloadBytes: number;
-      }> = [];
+    const total = Math.max(1, drive.totalSectors || 4096);
+    const maxScanSectors = Math.min(total, 65536);
+    setSweepProgress({ scanned: 0, total: maxScanSectors });
 
+    const found: Array<{
+      lba: number;
+      signatureName: string;
+      fileExtension: string;
+      confidenceScore: number;
+      estimatedPayloadBytes: number;
+    }> = [];
+
+    try {
       for (let start = 0; start < maxScanSectors; start += 256) {
-        if (!isMountedRef.current || !isOpenRef.current || activeDriveIdRef.current !== reqDriveId || carveReqIdRef.current !== reqId) {
-          return;
+        if (
+          sweepAbortRef.current ||
+          !isMountedRef.current ||
+          !isOpenRef.current ||
+          activeDriveIdRef.current !== reqDriveId ||
+          carveReqIdRef.current !== reqId
+        ) {
+          break;
         }
         const take = Math.min(256, maxScanSectors - start);
         const batch = await queryTauriRawSectorBytes(drive, start, take);
-        if (!batch.supported || batch.bytes.length < secSize) continue;
+        if (!batch.supported || batch.bytes.length < secSize) {
+          setSweepProgress({ scanned: Math.min(maxScanSectors, start + take), total: maxScanSectors });
+          continue;
+        }
 
-        for (let s = 0; s < take; s += step) {
+        for (let s = 0; s < take; s += 1) {
+          if (sweepAbortRef.current) break;
           const off = s * secSize;
           if (off + 32 > batch.bytes.length) break;
           const slice = batch.bytes.subarray(off, Math.min(batch.bytes.length, off + secSize * 4));
-          // Quick zero skip
           let nonZero = false;
           for (let k = 0; k < Math.min(32, slice.length); k++) {
             if (slice[k] !== 0) {
@@ -190,7 +315,13 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
           if (!nonZero) continue;
 
           const report = await runRecoveryCarveInspection(slice);
-          if (report.signatureType > 0 && !report.isZeroFilled && report.confidenceScore >= 50 && report.fileExtension !== 'bin') {
+          if (
+            report &&
+            report.signatureType > 0 &&
+            !report.isZeroFilled &&
+            report.confidenceScore >= 50 &&
+            report.fileExtension !== 'bin'
+          ) {
             found.push({
               lba: start + s,
               signatureName: report.signatureName,
@@ -200,9 +331,21 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
             });
           }
         }
+
+        if (
+          isMountedRef.current &&
+          isOpenRef.current &&
+          activeDriveIdRef.current === reqDriveId &&
+          carveReqIdRef.current === reqId
+        ) {
+          setSweepHits([...found]);
+          setSweepProgress({ scanned: Math.min(maxScanSectors, start + take), total: maxScanSectors });
+        }
+        await new Promise(r => setTimeout(r, 0));
       }
 
       if (
+        !sweepAbortRef.current &&
         isMountedRef.current &&
         isOpenRef.current &&
         activeDriveIdRef.current === reqDriveId &&
@@ -216,6 +359,7 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
     } finally {
       if (isMountedRef.current && activeDriveIdRef.current === reqDriveId && carveReqIdRef.current === reqId) {
         setIsSweeping(false);
+        setSweepProgress(null);
       }
     }
   };
@@ -223,13 +367,9 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
   const handleExportCarvedData = async () => {
     if (!result || !result.isSalvaged) return;
 
-    let blobPayload: Uint8Array | null = null;
-    if (
-      drive &&
-      ((drive.id.startsWith('drive-tauri-physical-') && isNativeHardwareRuntime()) ||
-        isBrowserMountedDrive(drive))
-    ) {
-      const spanSectors = Math.max(1, Math.min(512, Math.ceil(result.carvedSizeBytes / secSize)));
+    let blobPayload: Uint8Array | null = carvedPayloadBytes;
+    if (!blobPayload && drive && ((drive.id.startsWith('drive-tauri-physical-') && isNativeHardwareRuntime()) || isBrowserMountedDrive(drive))) {
+      const spanSectors = Math.max(1, Math.min(4096, Math.ceil(result.carvedSizeBytes / secSize)));
       const rawRes = await queryTauriRawSectorBytes(drive, targetLba, spanSectors);
       if (rawRes.supported && rawRes.bytes.length > 0) {
         blobPayload = rawRes.bytes;
@@ -237,7 +377,6 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
     }
 
     if (!blobPayload) {
-      // Parse validated hex dump tokens into raw bytes
       const hexTokens = result.hexPreview.trim().split(/\s+/).filter(Boolean);
       blobPayload = new Uint8Array(hexTokens.map(h => parseInt(h, 16) || 0));
     }
@@ -248,25 +387,14 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    const ext =
-      carveReport?.fileExtension ||
-      (result.signatureType === 1
-        ? 'jpg'
-        : result.signatureType === 2
-        ? 'png'
-        : result.signatureType === 3
-        ? 'pdf'
-        : result.signatureType === 4
-        ? 'zip'
-        : result.signatureType === 5
-        ? 'mp4'
-        : 'bin');
-    a.download = `DiskSentinel-Carved-LBA${targetLba}.${ext}`;
+    a.download = `DiskSentinel-Carved-LBA${targetLba}.${resolvedExt}`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
   };
+
+  const displayBytesCount = carvedPayloadBytes?.length ?? result?.carvedSizeBytes ?? 0;
 
   return (
     <div
@@ -301,8 +429,8 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
                 {isBrowserMountedDrive(drive)
-                  ? '마운트된 브라우저 디스크 이미지(OPFS / .img)의 지정된 LBA 섹터에서 매직 바이트 시그니처를 직접 판독하여 복구합니다'
-                  : 'Tauri 데스크톱 네이티브 IPC를 통해 물리 디스크 Raw LBA 섹터에서 매직 바이트 시그니처를 직접 판독하여 복구합니다'}
+                  ? '마운트된 브라우저 디스크 이미지(OPFS / .img)의 지정된 LBA 섹터에서 매직 바이트 시그니처와 EOF 경계를 판독해 복구합니다'
+                  : 'Tauri 데스크톱 네이티브 IPC를 통해 물리 디스크 Raw LBA 섹터에서 매직 바이트 시그니처와 EOF 경계를 판독해 복구합니다'}
               </p>
             </div>
           </div>
@@ -345,19 +473,19 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
                   type="number"
                   value={targetLba}
                   onChange={(e) => setTargetLba(Math.max(0, Number(e.target.value) || 0))}
-                  disabled={isProcessing}
+                  disabled={isProcessing || isSweeping}
                   className="w-full text-xs font-mono p-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
                 />
               </div>
 
               <div>
                 <label className="text-[11px] text-slate-600 dark:text-slate-400 block mb-1">
-                  클러스터 탐색 스팬 (섹터 수)
+                  최소 탐색 클러스터 스팬 (EOF 자동 확장 최대 2MB)
                 </label>
                 <select
                   value={clusterSpan}
                   onChange={(e) => setClusterSpan(Number(e.target.value))}
-                  disabled={isProcessing}
+                  disabled={isProcessing || isSweeping}
                   className="w-full text-xs p-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100"
                 >
                   <option value={4}>4개 섹터 (2 KB 단일 블록)</option>
@@ -387,17 +515,47 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
                     </>
                   )}
                 </button>
-                <button
-                  type="button"
-                  onClick={handleSweepVolumeSignatures}
-                  disabled={!drive || isProcessing || isSweeping}
-                  className="py-2 px-3 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white flex items-center justify-center gap-1 shadow-sm transition-colors cursor-pointer whitespace-nowrap"
-                >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isSweeping ? 'animate-spin' : ''}`} />
-                  <span>{isSweeping ? '탐색 중...' : '전체 탐색'}</span>
-                </button>
+                {isSweeping ? (
+                  <button
+                    type="button"
+                    onClick={handleStopSweep}
+                    className="py-2 px-3 text-xs font-bold rounded-lg bg-red-600 hover:bg-red-500 text-white flex items-center justify-center gap-1 shadow-sm transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <Square className="w-3.5 h-3.5 fill-current" />
+                    <span>중지</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleSweepVolumeSignatures}
+                    disabled={!drive || isProcessing}
+                    className="py-2 px-3 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white flex items-center justify-center gap-1 shadow-sm transition-colors cursor-pointer whitespace-nowrap"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    <span>전체 탐색</span>
+                  </button>
+                )}
               </div>
             </div>
+
+            {sweepProgress && (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[10px] font-mono text-emerald-700 dark:text-emerald-300">
+                  <span>섹터 단위 시그니처 전체 스캔 진행 중...</span>
+                  <span>
+                    {sweepProgress.scanned.toLocaleString()} / {sweepProgress.total.toLocaleString()} LBA (발견 {sweepHits.length}건)
+                  </span>
+                </div>
+                <div className="w-full h-1.5 rounded bg-slate-200 dark:bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full bg-emerald-500 transition-all duration-150"
+                    style={{
+                      width: `${Math.min(100, Math.round((sweepProgress.scanned / Math.max(1, sweepProgress.total)) * 100))}%`
+                    }}
+                  />
+                </div>
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] text-slate-500 dark:text-slate-400 font-mono">
               <span>
@@ -429,7 +587,7 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
                 <div className="text-[11px] font-bold text-emerald-700 dark:text-emerald-300">
                   볼륨 시그니처 탐색 결과 ({sweepHits.length}개 파일 헤더 발견 — 클릭하여 복구/미리보기):
                 </div>
-                <div className="flex flex-wrap gap-1.5">
+                <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
                   {sweepHits.map(hit => (
                     <button
                       key={hit.lba}
@@ -459,11 +617,13 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
                       <div className="flex items-center gap-2">
                         <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
                         <span className="font-bold text-sm">
-                          {result.signatureName} 식별 및 수복 완료
+                          {carveReport?.signatureName || result.signatureName} 식별 및 EOF 수복 완료
                         </span>
                       </div>
                       <div className="text-xs text-slate-600 dark:text-slate-300 flex items-center gap-3 flex-wrap">
-                        <span>판독 클러스터 크기: <b className="font-mono">{(result.carvedSizeBytes / 1024).toFixed(2)} KB</b></span>
+                        <span>
+                          수복 페이로드 크기: <b className="font-mono">{(displayBytesCount / 1024).toFixed(2)} KB</b> ({displayBytesCount.toLocaleString()} B)
+                        </span>
                         <span>ECC 교정 비트: <b className="font-mono text-blue-600 dark:text-blue-400">{result.eccRecoveredBits}비트</b></span>
                       </div>
                     </div>
@@ -473,7 +633,7 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
                       className="px-3 py-1.5 text-xs font-bold rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white flex items-center gap-1.5 shrink-0 shadow-sm transition-colors cursor-pointer whitespace-nowrap"
                     >
                       <Download className="w-3.5 h-3.5" />
-                      복구 바이너리 저장 (.{carveReport?.fileExtension || 'bin'})
+                      복구 파일 저장 (.{resolvedExt})
                     </button>
                   </div>
 
@@ -530,25 +690,70 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
                     </div>
                   )}
 
-                  {result.hexPreview && (
-                    <div className="p-3 rounded-lg border bg-slate-900 border-slate-800 text-slate-100 font-mono text-[11px] space-y-1.5 overflow-hidden">
-                      <div className="text-[10px] text-slate-400 uppercase tracking-wider flex items-center justify-between border-b border-slate-800 pb-1">
-                        <span>Raw Sector Binary Hex Dump (LBA {result.sourceLba})</span>
-                        <span className="text-emerald-400">Real Bytes Read</span>
+                  {/* Live Carved Payload Preview + Raw Hex Dump */}
+                  {(carvedPreviewUrl || carvedTextPreview || result.hexPreview) && (
+                    <div className="rounded-lg border border-slate-800 bg-slate-900 text-slate-100 overflow-hidden">
+                      <div className="px-3 py-2 border-b border-slate-800 flex items-center justify-between gap-2 text-[10px] font-mono">
+                        <div className="flex items-center gap-1.5 text-slate-300">
+                          <Eye className="w-3.5 h-3.5 text-blue-400" />
+                          <span>
+                            {carvedPreviewUrl || carvedTextPreview
+                              ? `카빙 복원 미리보기 (${resolvedExt.toUpperCase()} · ${displayBytesCount.toLocaleString()} B)`
+                              : `Raw Sector Binary Hex Dump (LBA ${result.sourceLba})`}
+                          </span>
+                        </div>
+                        {(carvedPreviewUrl || carvedTextPreview) && result.hexPreview && (
+                          <div className="inline-flex rounded border border-slate-700 overflow-hidden">
+                            <button
+                              type="button"
+                              onClick={() => setPreviewMode('auto')}
+                              className={`px-2 py-0.5 cursor-pointer ${
+                                previewMode === 'auto' ? 'bg-blue-600 text-white font-bold' : 'text-slate-400 hover:text-white'
+                              }`}
+                            >
+                              미디어 미리보기
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setPreviewMode('hex')}
+                              className={`px-2 py-0.5 cursor-pointer ${
+                                previewMode === 'hex' ? 'bg-blue-600 text-white font-bold' : 'text-slate-400 hover:text-white'
+                              }`}
+                            >
+                              Hex 덤프
+                            </button>
+                          </div>
+                        )}
                       </div>
 
-                      <div className="overflow-x-auto py-1">
-                        <pre className="text-emerald-400 font-mono text-[11px] leading-relaxed">
-                          {result.hexPreview}
+                      {previewMode === 'auto' && carvedPreviewUrl ? (
+                        <div className="p-3 flex flex-col items-center justify-center bg-slate-950/80">
+                          <img
+                            src={carvedPreviewUrl}
+                            alt={`Carved LBA ${targetLba}`}
+                            className="max-h-56 w-auto rounded border border-slate-800 object-contain"
+                          />
+                        </div>
+                      ) : previewMode === 'auto' && carvedTextPreview ? (
+                        <pre className="p-3 text-[11px] leading-relaxed text-slate-200 max-h-48 overflow-auto whitespace-pre-wrap font-mono">
+                          {carvedTextPreview}
                         </pre>
-                      </div>
+                      ) : (
+                        <div className="p-3 font-mono text-[11px] space-y-1.5">
+                          <div className="overflow-x-auto py-1">
+                            <pre className="text-emerald-400 font-mono text-[11px] leading-relaxed">
+                              {result.hexPreview}
+                            </pre>
+                          </div>
 
-                      <div className="border-t border-slate-800 pt-1 text-[10px] text-slate-400 flex items-center justify-between">
-                        <span>ASCII 디코딩 미리보기:</span>
-                        <span className="text-slate-200 font-mono truncate max-w-[400px]">
-                          {result.rawAsciiPreview}
-                        </span>
-                      </div>
+                          <div className="border-t border-slate-800 pt-1 text-[10px] text-slate-400 flex items-center justify-between">
+                            <span>ASCII 디코딩 미리보기:</span>
+                            <span className="text-slate-200 font-mono truncate max-w-[400px]">
+                              {result.rawAsciiPreview}
+                            </span>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </>
@@ -572,7 +777,7 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
               비트 카빙(Bit Carving) 동작 기준 안내
             </div>
             <p>
-              1. <strong>Raw LBA 직독</strong>: 마운트된 브라우저 디스크 이미지(OPFS/.img) 또는 Tauri 데스크톱 물리 디스크(<code className="font-mono">\\.\PhysicalDriveN</code>)의 지정된 LBA 오프셋 바이트를 직접 판독하여 JPEG, PNG, PDF, ZIP, MP4, NTFS 부트 시그니처를 식별합니다.
+              1. <strong>Raw LBA 직독 및 EOF 트림</strong>: 마운트된 브라우저 디스크 이미지(OPFS/.img) 또는 Tauri 데스크톱 물리 디스크(<code className="font-mono">\\.\PhysicalDriveN</code>)의 지정된 LBA 오프셋에서 최대 2MB 윈도우를 판독하여 파일 시그니처와 EOF 경계를 정확히 절단·복원합니다.
             </p>
             <p>
               2. <strong>무가공 원칙</strong>: 실물 디스크 핸들이나 마운트된 이미지가 없는 상태에서는 가짜 섹터 Hex 데이터를 생성하지 않고 마운트/연결 필요 상태를 명확히 보고합니다.

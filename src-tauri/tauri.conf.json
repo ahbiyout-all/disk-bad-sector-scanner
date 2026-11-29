@@ -44,6 +44,7 @@
       "../bin/native/DiskSentinelForensics.dll": "DiskSentinelForensics.dll",
       "../bin/native/DiskSentinelPredictive.dll": "DiskSentinelPredictive.dll",
       "../bin/native/DiskSentinelRecovery.dll": "DiskSentinelRecovery.dll",
+      "../bin/native/DiskSentinelDeepRecover.dll": "DiskSentinelDeepRecover.dll",
       "../bin/native/DiskSentinelIntegrity.dll": "DiskSentinelIntegrity.dll"
     }
   }

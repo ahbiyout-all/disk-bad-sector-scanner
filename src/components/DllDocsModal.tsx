@@ -142,7 +142,24 @@ DSI_API bool DSI_CALL DSI_Sha256Final(DSISha256Context* ctx, uint8_t outDigest[3
 DSI_API bool DSI_CALL DSI_ComputeIntegrityDigest(const uint8_t* pData, uint32_t dataLen, DSIIntegrityDigestReport* outReport);
 DSI_API bool DSI_CALL DSI_EvaluateExtentIntegrity(const DSIExtentInterval* extents, uint32_t extentCount, const uint64_t* badLbas, uint32_t badCount, const uint64_t* slowLbas, uint32_t slowCount, bool inputsSorted, bool hashMismatch, bool isUnreadable, bool isMissing, bool hasSha256, uint64_t* outBadHits, uint32_t maxBadHits, uint64_t* outSlowHits, uint32_t maxSlowHits, DSIExtentIntegrityReport* outReport);
 DSI_API bool DSI_CALL DSI_ComputeScanSmartDiff(const DSIScanDiffInput* pInput, const DSISmartAttrSnapshot* pAttrs, uint32_t attrCount, DSISmartAttrDiffRow* outAttrRows, uint32_t maxAttrRows, DSIScanDiffSummary* outSummary);
-DSI_API bool DSI_CALL DSI_EvaluateWatchdogMatrix(const DSIWatchdogDriveState* pDrives, uint32_t driveCount, const DSIWatchdogRuleInput* pRules, uint32_t ruleCount, int64_t nowMs, DSIWatchdogTriggerOut* outTriggers, uint32_t maxTriggers, uint32_t* outQuickScanDriveIndices, uint32_t maxQuickScanTargets, DSIWatchdogMatrixReport* outReport);`;
+DSI_API bool DSI_CALL DSI_EvaluateWatchdogMatrix(const DSIWatchdogDriveState* pDrives, uint32_t driveCount, const DSIWatchdogRuleInput* pRules, uint32_t ruleCount, int64_t nowMs, DSIWatchdogTriggerOut* outTriggers, uint32_t maxTriggers, uint32_t* outQuickScanDriveIndices, uint32_t maxQuickScanTargets, DSIWatchdogMatrixReport* outReport);
+
+// ---------------------------------------------------------------------------
+// DiskSentinelDeepRecover.h - Dedicated End-to-End Deep Data Recovery DLL (DiskSentinelDeepRecover.dll)
+// ---------------------------------------------------------------------------
+DSDR_API bool DSDR_CALL DSDR_GetEngineInfo(DSDREngineInfo* outInfo);
+DSDR_API bool DSDR_CALL DSDR_OpenMediaSession(const char* utf8TargetPath, uint32_t sectorSizeHint, uint8_t writable, DSDRSessionHandle* outHandle);
+DSDR_API bool DSDR_CALL DSDR_GetMediaGeometry(DSDRSessionHandle handle, DSDRMediaGeometry* outGeom);
+DSDR_API void DSDR_CALL DSDR_CloseMediaSession(DSDRSessionHandle handle);
+DSDR_API bool DSDR_CALL DSDR_AbortSession(DSDRSessionHandle handle);
+DSDR_API bool DSDR_CALL DSDR_GetSessionProgress(DSDRSessionHandle handle, DSDRSessionProgress* outProgress);
+DSDR_API bool DSDR_CALL DSDR_ScanPartitionsAndVbr(DSDRSessionHandle handle, DSDRPartitionEntry* outParts, uint32_t maxParts, uint32_t* outCount);
+DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(DSDRSessionHandle handle, uint32_t depthMode, DSDRArtifactDescriptor* outArtifacts, uint32_t maxArtifacts, uint32_t* outCount, uint64_t* outEntriesScanned);
+DSDR_API bool DSDR_CALL DSDR_ScanSignatureCarving(DSDRSessionHandle handle, uint64_t maxScanBytes, DSDRArtifactDescriptor* outArtifacts, uint32_t maxArtifacts, uint32_t* outCount, uint64_t* outBytesScanned);
+DSDR_API bool DSDR_CALL DSDR_ExtractArtifactToBuffer(DSDRSessionHandle handle, const DSDRArtifactDescriptor* artifact, uint8_t* outBuffer, uint32_t maxBufferBytes, uint32_t* outBytesWritten);
+DSDR_API bool DSDR_CALL DSDR_ExtractArtifactToFile(DSDRSessionHandle handle, const DSDRArtifactDescriptor* artifact, const char* destFilePathUtf8, uint64_t* outBytesWritten);
+DSDR_API bool DSDR_CALL DSDR_BuildMbrRecoverySector(const DSDRPartitionEntry* parts, uint32_t partCount, const uint8_t* existingLba0OrNull, uint8_t* outSector512);
+DSDR_API bool DSDR_CALL DSDR_WriteImageSectorAndVerify(DSDRSessionHandle handle, uint64_t startLba, const uint8_t* dataBytes, uint32_t byteLength, uint32_t* outVerifiedCrc32);`;
 
   return (
     <div className={isInline ? 'w-full font-sans' : 'fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/80 backdrop-blur-xs overflow-y-auto animate-in fade-in duration-150'}>
@@ -160,14 +177,14 @@ DSI_API bool DSI_CALL DSI_EvaluateWatchdogMatrix(const DSIWatchdogDriveState* pD
             <div>
               <div className="flex items-center gap-2 flex-wrap">
                 <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                  DiskSentinel Penta-DLL 순수 창작 네이티브 엔진 기술 명세서
+                  DiskSentinel Hexa-DLL 순수 창작 네이티브 엔진 기술 명세서
                 </h2>
                 <span className="text-[11px] font-mono text-emerald-700 dark:text-emerald-400 font-semibold whitespace-nowrap">
-                  · Core + Forensics + Predictive + Recovery + Integrity
+                  · Core + Forensics + Predictive + Recovery + Integrity + DeepRecover
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Direct DMA/mmap · Welford/GPT 포렌식 · Weibull/RMSSD 예지 · 16종 카빙/MFT · SHA-256 Bit-Rot/Diff/Watchdog
+                Direct DMA/mmap · Welford/GPT 포렌식 · Weibull/RMSSD 예지 · 16종 카빙/MFT · SHA-256 Bit-Rot · 실전 엔드투엔드 DeepRecover
               </p>
             </div>
           </div>
@@ -229,7 +246,7 @@ DSI_API bool DSI_CALL DSI_EvaluateWatchdogMatrix(const DSIWatchdogDriveState* pD
             }`}
           >
             <Code2 className="w-3.5 h-3.5" />
-            C/C++ API 명세 (51종)
+            C/C++ API 명세 (64종)
           </button>
 
           <button
@@ -285,10 +302,15 @@ DSI_API bool DSI_CALL DSI_EvaluateWatchdogMatrix(const DSIWatchdogDriveState* pD
                 <div>│  └─ NTFS $MFT USA Fixup + UTF-16LE Name + $DATA Non-Resident Runlist Decoder        │</div>
                 <div>│  └─ NIST SP 800-88 Xoshiro256** Wipe Gen/Verify &amp; ddrescue Interval Planner          │</div>
                 <div>│                                                                                      │</div>
-                <div>│  <span className="text-amber-400">[DiskSentinelIntegrity.dll] Bit-Rot, Correlation, Diff &amp; Watchdog DLL (신규)</span>        │</div>
+                <div>│  <span className="text-amber-400">[DiskSentinelIntegrity.dll] Bit-Rot, Correlation, Diff &amp; Watchdog DLL</span>               │</div>
                 <div>│  └─ Streaming FIPS 180-4 SHA-256 + FNV-1a64 + Slicing-by-8 IEEE 802.3 CRC32          │</div>
                 <div>│  └─ O((E+B)log B) Physical Extent-vs-Bad/Slow LBA Risk &amp; Survivability Scorer        │</div>
                 <div>│  └─ Scan A↔B Daily Degradation Velocity &amp; Fleet Watchdog SLA Matrix Evaluator        │</div>
+                <div>│                                                                                      │</div>
+                <div>│  <span className="text-violet-400">[DiskSentinelDeepRecover.dll] End-to-End Streaming Recovery &amp; Patch DLL (신규)</span>       │</div>
+                <div>│  └─ 64-bit Win32/POSIX Raw Media Session + NTFS $MFT + FAT32 Chain + exFAT Recovery  │</div>
+                <div>│  └─ Full-Media 1MB Streaming Signature Carver + 256KB Direct-to-Disk File Extractor  │</div>
+                <div>│  └─ MBR/VBR Partition Reconstruction Builder &amp; CRC32 Verified Image Sector Patcher   │</div>
                 <div className="text-emerald-400 font-bold mt-2">└──────────────────────────────────────────────────────────────────────────────────────┘</div>
               </div>
             </div>
@@ -541,7 +563,7 @@ DSI_API bool DSI_CALL DSI_EvaluateWatchdogMatrix(const DSIWatchdogDriveState* pD
             <div className="space-y-3">
               <div className="flex items-center justify-between">
                 <span className="font-mono text-[11px] font-bold text-blue-500">
-                  Core.h + Forensics.h + Predictive.h + Recovery.h + Integrity.h (Standard C ABI Export)
+                  Core.h + Forensics.h + Predictive.h + Recovery.h + Integrity.h + DeepRecover.h (Standard C ABI Export)
                 </span>
                 <button
                   onClick={() => copyToClipboard(headerCodeSample, 'header-code')}
@@ -569,15 +591,17 @@ DSI_API bool DSI_CALL DSI_EvaluateWatchdogMatrix(const DSIWatchdogDriveState* pD
               </p>
 
               <div className="bg-slate-900 text-slate-200 p-3 rounded-lg font-mono text-[10px] space-y-1 border border-slate-800 overflow-x-auto">
-                <div className="text-slate-400">// Python ctypes 호출 예시 (Core + Forensics + Predictive + Recovery + Integrity):</div>
+                <div className="text-slate-400">// Python ctypes 호출 예시 (Hexa-DLL Suite):</div>
                 <div>from ctypes import cdll, c_uint32, byref</div>
                 <div>core_dll = cdll.LoadLibrary('./DiskSentinelNativeCore.dll')</div>
                 <div>forensics_dll = cdll.LoadLibrary('./DiskSentinelForensics.dll')</div>
                 <div>predictive_dll = cdll.LoadLibrary('./DiskSentinelPredictive.dll')</div>
                 <div>recovery_dll = cdll.LoadLibrary('./DiskSentinelRecovery.dll')</div>
                 <div>integrity_dll = cdll.LoadLibrary('./DiskSentinelIntegrity.dll')</div>
+                <div>deep_recover_dll = cdll.LoadLibrary('./DiskSentinelDeepRecover.dll')</div>
                 <div>sector_size = c_uint32(0)</div>
                 <div>h_drive = core_dll.DS_OpenDriveDirect(0, byref(sector_size))</div>
+                <div># deep_recover_dll.DSDR_OpenMediaSession(b'\\\\.\\PhysicalDrive1', 512, 0, byref(sess))</div>
                 <div># predictive_dll.DSP_ComputeWeibullRul(byref(weibull_in), byref(weibull_out))</div>
                 <div># forensics_dll.DSF_ComputeSectorEntropyAndPattern(buf, 512, byref(entropy_res))</div>
                 <div># recovery_dll.DSR_InspectRecoveryCarveBuffer(buf, 512, byref(carve_res))</div>

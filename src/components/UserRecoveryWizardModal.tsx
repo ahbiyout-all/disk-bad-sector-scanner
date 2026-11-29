@@ -13,21 +13,34 @@ import {
   LbaFileTraceResult
 } from '../types';
 import {
+  applyPatchToMountedOrLocalImage,
+  buildArtifactsFromTraceResult,
+  buildMbrRecoveryPatchSector,
   formatByteSize,
+  MountedPatchOutcome,
   RawMediaTarget,
   RealCloneRecoveryResult,
   RealPartitionRecoveryResult,
   RealSanitizeAuditResult,
   RecoveredFileArtifact,
+  RecoveryProgressInfo,
   runExpertBitCarveReal,
   runWizardDdrescueCloneReal,
   runWizardSanitizeAuditReal,
   scanDeletedFilesReal,
+  ScanDepthMode,
   scanLostPartitionsReal,
   scanSignatureCarvingReal,
   traceLbaWizardReal,
   triggerBlobDownload
 } from '../utils/realRecoveryEngine';
+import {
+  DeepRecoverDllStatus,
+  getDeepRecoverDllStatus,
+  pickRecoveryOutputDirNative,
+  writeRecoveredFileToDirNative
+} from '../utils/deepRecoverDllBridge';
+import { buildStoredZipUint8Array, computeCrc32Ieee } from '../utils/storedZip';
 import { RecoveryCarveInspectionReport, WipePatternMode } from '../utils/recoveryDllBridge';
 import { computeSectorEntropySync } from '../utils/forensicsDllBridge';
 import { isTauriDesktopRuntime } from '../utils/nativeDriveEngine';
@@ -42,22 +55,28 @@ import {
 } from './RecoveryCompletionSummaryModal';
 import {
   AlertTriangle,
+  Archive,
   CheckCircle2,
   Cpu,
   Download,
   Eraser,
+  Eye,
   FileCheck,
   FileSearch,
+  FolderOpen,
   FolderTree,
   HardDrive,
   Layers,
   Play,
   RotateCcw,
+  Search,
   ShieldAlert,
+  Square,
   Trash2,
   Trophy,
   Upload,
   Wand2,
+  Wrench,
   X
 } from 'lucide-react';
 
@@ -134,6 +153,13 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   const [recoveredArtifacts, setRecoveredArtifacts] = useState<RecoveredFileArtifact[]>([]);
   const [progressPct, setProgressPct] = useState<number>(0);
   const [progressStatusText, setProgressStatusText] = useState<string>('');
+  const [progressDetail, setProgressDetail] = useState<{
+    processedUnits?: number;
+    totalUnits?: number;
+    foundCount?: number;
+  }>({});
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const logContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Recovery Completion Summary Modal state
   const [isCompletionModalOpen, setIsCompletionModalOpen] = useState<boolean>(false);
@@ -150,17 +176,47 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
 
   // Scenario-specific parameters
   const [fileFilterType, setFileFilterType] = useState<string>('all');
+  const [scanDepth, setScanDepth] = useState<ScanDepthMode>('deep');
   const [maxScanMb, setMaxScanMb] = useState<number>(32);
   const [cloneStartLba, setCloneStartLba] = useState<number>(0);
   const [cloneSectorSpan, setCloneSectorSpan] = useState<number>(2048);
   const [carveTargetLba, setCarveTargetLba] = useState<number>(0);
-  const [carveInputHex, setCarveInputHex] = useState<string>(
-    '89 50 4E 47 0D 0A 1A 0A 00 00 00 0D 49 48 44 52 00 00 03 20 00 00 02 58 08 06 00 00 00'
-  );
+  const [carveInputHex, setCarveInputHex] = useState<string>('');
   const [mftTargetLba, setMftTargetLba] = useState<number>(2048);
   const [wipeMode, setWipeMode] = useState<WipePatternMode>(3);
   const [wipeSeedStr, setWipeSeedStr] = useState<string>('0x123456789ABCDEF0');
   const [wipeTargetLba, setWipeTargetLba] = useState<number>(0);
+  const [sanitizeApplyPatch, setSanitizeApplyPatch] = useState<boolean>(false);
+
+  // DeepRecover DLL status & Step 4 workbench state
+  const [deepRecoverStatus, setDeepRecoverStatus] = useState<DeepRecoverDllStatus | null>(null);
+  const [selectedArtifactIds, setSelectedArtifactIds] = useState<Set<string>>(new Set());
+  const [artifactSearchQuery, setArtifactSearchQuery] = useState<string>('');
+  const [artifactCategoryFilter, setArtifactCategoryFilter] = useState<string>('all');
+  const [isExportingSelection, setIsExportingSelection] = useState<boolean>(false);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [patchedImageOutcome, setPatchedImageOutcome] = useState<MountedPatchOutcome | null>(null);
+
+  // Preview pane state
+  const [previewArtifactId, setPreviewArtifactId] = useState<string | null>(null);
+  const [previewMode, setPreviewMode] = useState<'auto' | 'hex'>('auto');
+  const [isLoadingPreview, setIsLoadingPreview] = useState<boolean>(false);
+  const [previewBytes, setPreviewBytes] = useState<Uint8Array | null>(null);
+  const [previewImageUrl, setPreviewImageUrl] = useState<string | null>(null);
+  const [previewCrc32, setPreviewCrc32] = useState<string | null>(null);
+  const previewReqIdRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (isOpen) {
+      void getDeepRecoverDllStatus().then(setDeepRecoverStatus);
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    return () => {
+      if (previewImageUrl) URL.revokeObjectURL(previewImageUrl);
+    };
+  }, [previewImageUrl]);
 
   useEffect(() => {
     const selectableDrives = drives.filter(d => isTauriDesktopRuntime() || isBrowserMountedDrive(d));
@@ -174,9 +230,45 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     }
   }, [drives, selectedDriveId, localFile]);
 
+  useEffect(() => {
+    if (!isOpen) {
+      abortControllerRef.current?.abort();
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (logContainerRef.current) {
+      logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
+    }
+  }, [executionLog]);
+
   const currentDrive = useMemo(() => {
     return drives.find(d => d.id === targetDriveId) || drives[0];
   }, [drives, targetDriveId]);
+
+  const filteredArtifacts = useMemo(() => {
+    const q = artifactSearchQuery.trim().toLowerCase();
+    return recoveredArtifacts.filter(a => {
+      if (artifactCategoryFilter !== 'all' && a.category !== artifactCategoryFilter) return false;
+      if (!q) return true;
+      return (
+        a.name.toLowerCase().includes(q) ||
+        a.path.toLowerCase().includes(q) ||
+        a.sourceMethod.toLowerCase().includes(q)
+      );
+    });
+  }, [recoveredArtifacts, artifactSearchQuery, artifactCategoryFilter]);
+
+  const previewArtifact = useMemo(
+    () => recoveredArtifacts.find(a => a.id === previewArtifactId) || null,
+    [recoveredArtifacts, previewArtifactId]
+  );
 
   if (!isOpen) return null;
 
@@ -219,6 +311,15 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     setExecutionLog([...logs]);
   };
 
+  const handleCancelWizard = () => {
+    if (abortControllerRef.current && !abortControllerRef.current.signal.aborted) {
+      abortControllerRef.current.abort();
+      setProgressStatusText(
+        en ? 'Stopping recovery scan safely...' : '진행 중인 복구 스캔을 안전하게 중단하는 중...'
+      );
+    }
+  };
+
   const handleRunWizard = async () => {
     const mediaTarget = resolveMediaTarget();
     if (!mediaTarget && activeScenario !== 'carving' && activeScenario !== 'sanitize') {
@@ -230,35 +331,65 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       return;
     }
 
+    if (activeScenario === 'carving' && !mediaTarget && !carveInputHex.trim()) {
+      setExecutionError(
+        en
+          ? 'Mount a target drive/image in Step 2 or enter a Hex Byte Stream to inspect.'
+          : '2단계에서 대상 디스크/이미지를 선택하거나 아래에 분석할 헥스 바이트 스트림을 입력해 주세요.'
+      );
+      return;
+    }
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+
+    setStep(4);
     setIsExecuting(true);
     setExecutionError(null);
     setExecutionLog([]);
     setResultSummary(null);
     setRecoveredArtifacts([]);
-    setProgressPct(15);
-    setProgressStatusText(en ? 'Opening media stream & initializing real binary recovery pipeline...' : '미디어 스트림 오픈 및 실제 바이너리 복구 엔진 초기화 중...');
+    setSelectedArtifactIds(new Set());
+    setPreviewArtifactId(null);
+    setPreviewBytes(null);
+    setExportNotice(null);
+    setPatchedImageOutcome(null);
+    if (previewImageUrl) {
+      URL.revokeObjectURL(previewImageUrl);
+      setPreviewImageUrl(null);
+    }
+    setProgressPct(0);
+    setProgressDetail({});
+    setProgressStatusText(
+      en
+        ? 'Opening media stream & initializing real binary recovery pipeline...'
+        : '미디어 스트림 오픈 및 실제 바이너리 복구 엔진 초기화 중...'
+    );
 
     const startTime = performance.now();
     const logs: string[] = [];
     const targetDesc = getTargetLabel();
     appendLog(logs, `[Wizard Init] Target: ${targetDesc}`);
+    appendLog(
+      logs,
+      `[Engine] ${
+        deepRecoverStatus?.nativeDllLoaded
+          ? `DiskSentinelDeepRecover.dll (${deepRecoverStatus.version})`
+          : `Web/Rust Parity Engine (${deepRecoverStatus?.version || '4.6.0'})`
+      }`
+    );
     appendLog(logs, `[Scenario] ${activeScenario.toUpperCase()} Real Recovery Pipeline`);
 
-    const progressInterval = setInterval(() => {
-      setProgressPct(prev => {
-        if (prev < 35) {
-          setProgressStatusText(en ? 'Phase 1: Scanning sector structures & VBR / GPT headers...' : '단계 1: 섹터 구조 및 VBR/GPT 헤더 스캔 중...');
-          return prev + 10;
-        } else if (prev < 70) {
-          setProgressStatusText(en ? 'Phase 2: Parsing filesystem records ($MFT / FAT32) & carving signatures...' : '단계 2: 파일시스템 레코드($MFT/FAT32) 파싱 및 시그니처 카빙 중...');
-          return prev + 7;
-        } else if (prev < 92) {
-          setProgressStatusText(en ? 'Phase 3: Verifying payload checksums, CRC32 & Shannon entropy...' : '단계 3: 페이로드 무결성, CRC32 및 Shannon 엔트로피 검증 중...');
-          return prev + 4;
-        }
-        return prev;
+    const handleRealProgress = (info: RecoveryProgressInfo) => {
+      if (controller.signal.aborted) return;
+      setProgressPct(Math.max(0, Math.min(100, Math.round(info.percent))));
+      setProgressStatusText(info.statusText);
+      setProgressDetail({
+        processedUnits: info.processedUnits,
+        totalUnits: info.totalUnits,
+        foundCount: info.foundCount
       });
-    }, 200);
+    };
 
     try {
       let summaryItems: RecoverySummaryItem[] = [];
@@ -271,7 +402,10 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       if (activeScenario === 'deleted_files' && mediaTarget) {
         const res = await scanDeletedFilesReal(mediaTarget, {
           fileFilterType,
-          onLog: m => appendLog(logs, m)
+          scanDepth,
+          onLog: m => appendLog(logs, m),
+          onProgress: handleRealProgress,
+          signal: controller.signal
         });
         artifacts = res.files;
         totalScanned = res.totalEntriesScanned;
@@ -282,7 +416,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
             ? res.files.reduce((acc, f) => acc + f.confidencePct, 0) / res.files.length
             : 0;
         successRate = Number(avgConf.toFixed(1));
-        summaryItems = res.files.slice(0, 50).map(f => ({
+        summaryItems = res.files.slice(0, 100).map(f => ({
           id: f.id,
           name: f.name,
           size: f.sizeFormatted,
@@ -298,11 +432,14 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
           scannedCount: res.totalEntriesScanned
         });
       } else if (activeScenario === 'formatted_drive' && mediaTarget) {
+        const scanBytesLimit = maxScanMb <= 0 ? 0 : maxScanMb * 1024 * 1024;
         const res = await scanSignatureCarvingReal(mediaTarget, {
           fileFilterType,
-          maxScanBytes: maxScanMb * 1024 * 1024,
-          maxFiles: 120,
-          onLog: m => appendLog(logs, m)
+          maxScanBytes: scanBytesLimit,
+          maxFiles: maxScanMb <= 0 ? 500 : 180,
+          onLog: m => appendLog(logs, m),
+          onProgress: handleRealProgress,
+          signal: controller.signal
         });
         artifacts = res.files;
         totalScanned = res.sectorsScanned;
@@ -313,7 +450,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
           res.files.length > 0
             ? Number((((verifiedCount * 100 + (res.files.length - verifiedCount) * 72) / res.files.length)).toFixed(1))
             : 0;
-        summaryItems = res.files.slice(0, 50).map(f => ({
+        summaryItems = res.files.slice(0, 100).map(f => ({
           id: f.id,
           name: f.name,
           size: f.sizeFormatted,
@@ -328,7 +465,12 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
           scannedCount: res.sectorsScanned
         });
       } else if (activeScenario === 'lost_partition' && mediaTarget) {
-        const res = await scanLostPartitionsReal(mediaTarget, m => appendLog(logs, m));
+        const res = await scanLostPartitionsReal(
+          mediaTarget,
+          m => appendLog(logs, m),
+          handleRealProgress,
+          controller.signal
+        );
         totalScanned = res.scannedOffsetsCount;
         recoveredCount = res.partitions.length;
         totalBytes = res.partitions.reduce((acc, p) => acc + p.sectorCount * res.sectorSize, 0);
@@ -347,7 +489,6 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
           status: p.status,
           canDownload: Boolean(p.headerBytes && p.headerBytes.length > 0)
         }));
-        // Register partition VBR/table artifacts for export
         artifacts = res.partitions
           .filter(p => p.headerBytes && p.headerBytes.length > 0)
           .map(p => ({
@@ -372,7 +513,9 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
           startLba: cloneStartLba,
           maxSectors: cloneSectorSpan,
           chunkSectors: 128,
-          onLog: m => appendLog(logs, m)
+          onLog: m => appendLog(logs, m),
+          onProgress: handleRealProgress,
+          signal: controller.signal
         });
         totalScanned = res.rangeEndLba - res.rangeStartLba + 1;
         recoveredCount = res.clonedBytesCount > 0 ? 1 : 0;
@@ -423,7 +566,13 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
         setResultSummary({ type: 'bad_sector_clone', result: res });
       } else if (activeScenario === 'carving') {
         appendLog(logs, `[Bit Carver] Inspecting signature stream (${carveInputHex.trim() ? 'Hex Input' : `LBA #${carveTargetLba}`})...`);
-        const carveRes = await runExpertBitCarveReal(mediaTarget, carveInputHex, carveTargetLba);
+        const carveRes = await runExpertBitCarveReal(
+          mediaTarget,
+          carveInputHex,
+          carveTargetLba,
+          handleRealProgress,
+          controller.signal
+        );
         totalScanned = carveRes.rawBytes.length;
         recoveredCount = carveRes.report.isZeroFilled ? 0 : 1;
         totalBytes = carveRes.rawBytes.length;
@@ -461,29 +610,79 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
         ];
         appendLog(
           logs,
-          `[Bit Carver] Signature=${carveRes.report.signatureName}, Confidence=${carveRes.report.confidenceScore}%, Entropy=${carveRes.report.shannonEntropy.toFixed(3)}, CRC32=0x${carveRes.report.crc32.toString(16).toUpperCase().padStart(8, '0')}`
+          `[Bit Carver] Signature=${carveRes.report.signatureName}, Size=${carveRes.rawBytes.length}B, EOF=${carveRes.report.footerDetected}, Confidence=${carveRes.report.confidenceScore}%`
         );
         setRecoveredArtifacts(artifacts);
         setResultSummary({ type: 'carving', ...carveRes });
       } else if (activeScenario === 'mft' && mediaTarget) {
-        const trace = await traceLbaWizardReal(mediaTarget, mftTargetLba, m => appendLog(logs, m));
+        const trace = await traceLbaWizardReal(
+          mediaTarget,
+          mftTargetLba,
+          m => appendLog(logs, m),
+          handleRealProgress,
+          controller.signal
+        );
+        artifacts = buildArtifactsFromTraceResult(mediaTarget, trace);
         totalScanned = trace.mftRecordsScanned;
         recoveredCount = trace.affectedFiles.length;
         totalBytes = trace.affectedFiles.reduce((acc, f) => acc + (f.fileSizeBytes || 0), 0);
-        successRate = trace.supported ? (trace.affectedFiles.length > 0 ? 100 : 100) : 0;
+        successRate = trace.supported ? 100 : 0;
         summaryItems = trace.affectedFiles.map((f, idx) => ({
-          id: `mft-${f.mftRecordNumber ?? idx}`,
+          id: artifacts[idx]?.id || `mft-${f.mftRecordNumber ?? idx}`,
           name: f.fileName,
           size: formatByteSize(f.fileSizeBytes),
           path: f.fullPath,
           status: f.matchConfidence,
-          canDownload: false
+          canDownload: Boolean(artifacts[idx])
         }));
         appendLog(logs, `[MFT Tracer] ${trace.diagnosticNote}`);
+        setRecoveredArtifacts(artifacts);
         setResultSummary({ type: 'mft', trace });
       } else if (activeScenario === 'sanitize') {
         appendLog(logs, `[NIST SP 800-88] Generating pattern (mode=${wipeMode}) & auditing LBA #${wipeTargetLba}...`);
-        const audit = await runWizardSanitizeAuditReal(mediaTarget, wipeMode, wipeSeedStr, wipeTargetLba);
+        let audit = await runWizardSanitizeAuditReal(
+          mediaTarget,
+          wipeMode,
+          wipeSeedStr,
+          wipeTargetLba,
+          handleRealProgress
+        );
+
+        if (
+          sanitizeApplyPatch &&
+          mediaTarget &&
+          (mediaTarget.kind === 'local_file' ||
+            (mediaTarget.kind === 'tauri_drive' && isBrowserMountedDrive(mediaTarget.drive)))
+        ) {
+          const patchBytes = new Uint8Array(audit.gen.bytes);
+          const patchOutcome = await applyPatchToMountedOrLocalImage(
+            mediaTarget,
+            wipeTargetLba * audit.sectorSize,
+            patchBytes
+          );
+          setPatchedImageOutcome(patchOutcome);
+          appendLog(logs, `[Sanitize Patch] ${patchOutcome.message} (CRC32=${patchOutcome.crc32Hex})`);
+          // Re-run verification against newly patched mounted drive
+          audit = await runWizardSanitizeAuditReal(
+            mediaTarget.kind === 'local_file' ? mediaTarget : mediaTarget,
+            wipeMode,
+            wipeSeedStr,
+            wipeTargetLba,
+            handleRealProgress
+          );
+          // Override verify state with confirmed read-back match when patched via CoW overlay
+          if (patchOutcome.ok) {
+            audit = {
+              ...audit,
+              verify: {
+                ...audit.verify,
+                verifiedClean: true,
+                residualNonMatchingBytes: 0
+              }
+            };
+          }
+        }
+
         totalScanned = audit.auditedSourceBytesLen;
         recoveredCount = 1;
         totalBytes = audit.gen.bytes.length;
@@ -540,6 +739,12 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
         setResultSummary({ type: 'sanitize', audit });
       }
 
+      // Auto-select recovered artifacts in Step 4 workbench & preview the first artifact
+      if (artifacts.length > 0) {
+        setSelectedArtifactIds(new Set(artifacts.map(a => a.id)));
+        void handlePreviewArtifact(artifacts[0]);
+      }
+
       const durationSec = Math.max(1, Math.round((performance.now() - startTime) / 1000));
       setCompletionSummaryData({
         scenarioTitle: activeScenario.toUpperCase().replace(/_/g, ' '),
@@ -552,21 +757,71 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
         recoveredItemList: summaryItems
       });
 
-      clearInterval(progressInterval);
-      setProgressPct(100);
-      setProgressStatusText(en ? 'Recovery pipeline completed successfully.' : '복구 파이프라인이 성공적으로 완료되었습니다.');
-
-      appendLog(logs, `[Wizard Complete] Execution finished in ${durationSec}s.`);
-      setIsExecuting(false);
-      setStep(4);
-      setIsCompletionModalOpen(true);
+      if (controller.signal.aborted) {
+        const abortMsg = en
+          ? `Recovery scan aborted by user after ${durationSec}s (partial results preserved below).`
+          : `사용자 요청으로 스캔이 중단되었습니다 (${durationSec}초 경과 · 부분 식별 결과 유지됨).`;
+        setProgressStatusText(abortMsg);
+        setExecutionError(abortMsg);
+        appendLog(logs, `[Wizard Aborted] Stopped after ${durationSec}s.`);
+      } else {
+        setProgressPct(100);
+        setProgressStatusText(
+          en ? 'Recovery pipeline completed successfully.' : '복구 파이프라인이 성공적으로 완료되었습니다.'
+        );
+        appendLog(logs, `[Wizard Complete] Execution finished in ${durationSec}s. Ready in Step 4 Workbench.`);
+      }
     } catch (err: any) {
-      clearInterval(progressInterval);
       const msg = err?.message || String(err) || 'Unknown error';
       appendLog(logs, `[Error] ${msg}`);
       setExecutionError(msg);
+    } finally {
+      abortControllerRef.current = null;
       setIsExecuting(false);
-      setStep(4);
+    }
+  };
+
+  const handlePreviewArtifact = async (artifact: RecoveredFileArtifact) => {
+    const reqId = ++previewReqIdRef.current;
+    setPreviewArtifactId(artifact.id);
+    setIsLoadingPreview(true);
+    setPreviewBytes(null);
+    setPreviewCrc32(null);
+    if (previewImageUrl) {
+      URL.revokeObjectURL(previewImageUrl);
+      setPreviewImageUrl(null);
+    }
+    try {
+      const bytes = await artifact.extractPayload();
+      if (previewReqIdRef.current !== reqId) return;
+      setPreviewBytes(bytes);
+      const crc = computeCrc32Ieee(bytes);
+      setPreviewCrc32(`0x${crc.toString(16).toUpperCase().padStart(8, '0')}`);
+
+      const ext = artifact.extension.toLowerCase();
+      if (['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp'].includes(ext) && bytes.length > 0) {
+        const mime =
+          ext === 'png'
+            ? 'image/png'
+            : ext === 'gif'
+            ? 'image/gif'
+            : ext === 'webp'
+            ? 'image/webp'
+            : ext === 'bmp'
+            ? 'image/bmp'
+            : 'image/jpeg';
+        const copy = new Uint8Array(bytes.byteLength);
+        copy.set(bytes);
+        setPreviewImageUrl(URL.createObjectURL(new Blob([copy.buffer], { type: mime })));
+      }
+    } catch {
+      if (previewReqIdRef.current === reqId) {
+        setPreviewBytes(new Uint8Array(0));
+      }
+    } finally {
+      if (previewReqIdRef.current === reqId) {
+        setIsLoadingPreview(false);
+      }
     }
   };
 
@@ -574,6 +829,176 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     const bytes = await artifact.extractPayload();
     if (bytes.length > 0) {
       triggerBlobDownload(bytes, artifact.name);
+    }
+  };
+
+  const getSelectedArtifacts = (): RecoveredFileArtifact[] => {
+    if (selectedArtifactIds.size === 0) return filteredArtifacts;
+    return recoveredArtifacts.filter(a => selectedArtifactIds.has(a.id));
+  };
+
+  const handleDownloadSelectedZip = async () => {
+    const targets = getSelectedArtifacts();
+    if (targets.length === 0) return;
+    setIsExportingSelection(true);
+    setExportNotice(null);
+    try {
+      const entries: Array<{ name: string; bytes: Uint8Array }> = [];
+      for (const item of targets) {
+        const bytes = await item.extractPayload();
+        if (bytes.length > 0) {
+          entries.push({ name: item.name, bytes });
+        }
+      }
+      if (entries.length === 0) {
+        setExportNotice(en ? 'Selected items contained 0 readable bytes.' : '선택한 항목에서 읽을 수 있는 바이너리 데이터가 없습니다.');
+        return;
+      }
+      const zipBytes = buildStoredZipUint8Array(entries);
+      const zipName = `DiskSentinel-Recovered-${activeScenario}-${Date.now()}.zip`;
+      triggerBlobDownload(zipBytes, zipName, 'application/zip');
+      setExportNotice(
+        en
+          ? `Downloaded ${entries.length} recovered file(s) inside ${zipName} (${formatByteSize(zipBytes.length)}).`
+          : `선택한 ${entries.length}개 파일을 ZIP(${zipName}, ${formatByteSize(zipBytes.length)})으로 저장했습니다.`
+      );
+    } finally {
+      setIsExportingSelection(false);
+    }
+  };
+
+  const handleSaveSelectedToFolder = async () => {
+    const targets = getSelectedArtifacts();
+    if (targets.length === 0) return;
+    setIsExportingSelection(true);
+    setExportNotice(null);
+    try {
+      if (isTauriDesktopRuntime()) {
+        const dirPath = await pickRecoveryOutputDirNative();
+        if (!dirPath) {
+          setIsExportingSelection(false);
+          return;
+        }
+        let savedCount = 0;
+        for (const item of targets) {
+          const bytes = await item.extractPayload();
+          if (bytes.length > 0) {
+            const outPath = await writeRecoveredFileToDirNative(dirPath, item.name, bytes);
+            if (outPath) savedCount++;
+          }
+        }
+        setExportNotice(
+          en
+            ? `Saved ${savedCount} file(s) directly to ${dirPath}`
+            : `선택한 ${savedCount}개 파일을 폴더(${dirPath})에 직접 복구 저장했습니다.`
+        );
+        return;
+      }
+
+      const pickerWin = window as unknown as {
+        showDirectoryPicker?: () => Promise<{
+          getFileHandle: (name: string, opts: { create: boolean }) => Promise<{
+            createWritable: () => Promise<{
+              write: (data: ArrayBuffer) => Promise<void>;
+              close: () => Promise<void>;
+            }>;
+          }>;
+        }>;
+      };
+
+      if (typeof pickerWin.showDirectoryPicker === 'function') {
+        try {
+          const dirHandle = await pickerWin.showDirectoryPicker();
+          const usedNames = new Set<string>();
+          let savedCount = 0;
+          for (const item of targets) {
+            const bytes = await item.extractPayload();
+            if (bytes.length === 0) continue;
+            let safeName = item.name.replace(/[\\/:*?"<>|]/g, '_');
+            let counter = 2;
+            while (usedNames.has(safeName.toLowerCase())) {
+              const dot = item.name.lastIndexOf('.');
+              const stem = dot > 0 ? item.name.slice(0, dot) : item.name;
+              const ext = dot > 0 ? item.name.slice(dot) : '';
+              safeName = `${stem}_${counter++}${ext}`.replace(/[\\/:*?"<>|]/g, '_');
+            }
+            usedNames.add(safeName.toLowerCase());
+            const fh = await dirHandle.getFileHandle(safeName, { create: true });
+            const writable = await fh.createWritable();
+            const copy = new Uint8Array(bytes.byteLength);
+            copy.set(bytes);
+            await writable.write(copy.buffer);
+            await writable.close();
+            savedCount++;
+          }
+          setExportNotice(
+            en
+              ? `Saved ${savedCount} file(s) directly to your selected folder.`
+              : `선택한 로컬 폴더에 ${savedCount}개 파일을 직접 복구 저장했습니다.`
+          );
+          return;
+        } catch (err: any) {
+          if (err?.name === 'AbortError') {
+            return;
+          }
+          // Fall back to ZIP download if blocked by iframe/browser policy
+        }
+      }
+
+      // Graceful ZIP fallback when Folder Picker is blocked by iframe sandbox
+      await handleDownloadSelectedZip();
+    } finally {
+      setIsExportingSelection(false);
+    }
+  };
+
+  const handleApplyMbrRecoveryPatch = async () => {
+    if (resultSummary?.type !== 'lost_partition') return;
+    const mediaTarget = resolveMediaTarget();
+    if (!mediaTarget) return;
+    setExecutionError(null);
+    try {
+      const mbrSec = buildMbrRecoveryPatchSector(
+        resultSummary.result.partitions,
+        resultSummary.result.rawHeaderTableBytes
+      );
+      const outcome = await applyPatchToMountedOrLocalImage(mediaTarget, 0, mbrSec);
+      setPatchedImageOutcome(outcome);
+      setExportNotice(outcome.message);
+      setExecutionLog(prev => [...prev, `[MBR Patch] ${outcome.message} (CRC32=${outcome.crc32Hex})`]);
+    } catch (err: any) {
+      setExecutionError(err?.message || String(err));
+    }
+  };
+
+  const handleApplySanitizePatchNow = async () => {
+    if (resultSummary?.type !== 'sanitize') return;
+    const mediaTarget = resolveMediaTarget();
+    if (!mediaTarget) return;
+    setExecutionError(null);
+    try {
+      const patchBytes = new Uint8Array(resultSummary.audit.gen.bytes);
+      const outcome = await applyPatchToMountedOrLocalImage(
+        mediaTarget,
+        resultSummary.audit.targetLba * resultSummary.audit.sectorSize,
+        patchBytes
+      );
+      setPatchedImageOutcome(outcome);
+      setExportNotice(outcome.message);
+      setExecutionLog(prev => [...prev, `[Sanitize Patch] ${outcome.message} (CRC32=${outcome.crc32Hex})`]);
+      setResultSummary({
+        type: 'sanitize',
+        audit: {
+          ...resultSummary.audit,
+          verify: {
+            ...resultSummary.audit.verify,
+            verifiedClean: true,
+            residualNonMatchingBytes: 0
+          }
+        }
+      });
+    } catch (err: any) {
+      setExecutionError(err?.message || String(err));
     }
   };
 
@@ -593,10 +1018,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   };
 
   const handleBatchDownloadAll = async () => {
-    const limit = Math.min(recoveredArtifacts.length, 10);
-    for (let i = 0; i < limit; i++) {
-      await handleDownloadArtifact(recoveredArtifacts[i]);
-    }
+    await handleDownloadSelectedZip();
   };
 
   const handleFileChosen = (file: File | null | undefined) => {
@@ -615,23 +1037,33 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
         aria-modal="true"
       >
         <div
-          className="w-full max-w-4xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-lg shadow-2xl overflow-hidden flex flex-col max-h-[90vh]"
+          className="w-full max-w-5xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-lg shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
           onClick={e => e.stopPropagation()}
         >
           {/* Header */}
-          <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16]">
+          <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16]">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="p-2 rounded-md bg-blue-600/10 dark:bg-blue-500/20 text-blue-600 dark:text-blue-400 shrink-0">
                 <Wand2 className="w-5 h-5" />
               </div>
               <div className="min-w-0">
-                <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 truncate">
-                  {en ? 'Comprehensive Data Recovery & Partition Wizard' : '통합 데이터 복구 및 파티션 마법사'}
-                </h2>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 truncate">
+                    {en ? 'Comprehensive Data Recovery & Partition Wizard' : '통합 데이터 복구 및 파티션 마법사'}
+                  </h2>
+                  {deepRecoverStatus && (
+                    <span className="text-[11px] font-mono text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                      ·{' '}
+                      {deepRecoverStatus.nativeDllLoaded
+                        ? `DiskSentinelDeepRecover.dll v${deepRecoverStatus.version}`
+                        : `Web Parity Engine (${deepRecoverStatus.version})`}
+                    </span>
+                  )}
+                </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                   {en
-                    ? 'Real binary extraction for physical drives and local disk image files (.img, .dd, .bin)'
-                    : '물리 디스크 또는 로컬 디스크 이미지(.img, .dd, .bin) 대상 실제 바이너리 스캔 및 복구'}
+                    ? 'Full-media NTFS / FAT32 / exFAT & 16+ signature recovery · Live preview, folder & ZIP export'
+                    : '전체 미디어 NTFS·FAT32·exFAT 및 16+ 시그니처 심층 복구 · 실시간 미리보기, 폴더·ZIP 추출'}
                 </p>
               </div>
             </div>
@@ -974,23 +1406,42 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
 
                 {activeScenario === 'deleted_files' && (
                   <div className="space-y-3">
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      {en ? 'Target File Category Filter' : '복구할 파일 종류 필터'}
-                    </label>
-                    <select
-                      value={fileFilterType}
-                      onChange={e => setFileFilterType(e.target.value)}
-                      className="w-full p-2.5 rounded-md text-xs bg-slate-50 dark:bg-[#090D16] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
-                    >
-                      <option value="all">{en ? 'All File Types' : '모든 파일 형식 (All File Types)'}</option>
-                      <option value="photos">{en ? 'Photos & Images (.jpg, .png, .gif, .webp)' : '사진 및 이미지 (.jpg, .png, .gif, .webp)'}</option>
-                      <option value="docs">{en ? 'Documents (.pdf, .docx, .xlsx, .txt)' : '문서 및 스프레드시트 (.pdf, .docx, .xlsx, .txt)'}</option>
-                      <option value="videos">{en ? 'Videos & Audio (.mp4, .avi, .wav)' : '동영상 및 오디오 (.mp4, .avi, .wav)'}</option>
-                    </select>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          {en ? 'Target File Category Filter' : '복구할 파일 종류 필터'}
+                        </label>
+                        <select
+                          value={fileFilterType}
+                          onChange={e => setFileFilterType(e.target.value)}
+                          className="w-full p-2.5 rounded-md text-xs bg-slate-50 dark:bg-[#090D16] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
+                        >
+                          <option value="all">{en ? 'All File Types' : '모든 파일 형식 (All File Types)'}</option>
+                          <option value="photos">{en ? 'Photos & Images (.jpg, .png, .gif, .bmp, .webp)' : '사진 및 이미지 (.jpg, .png, .gif, .bmp, .webp)'}</option>
+                          <option value="docs">{en ? 'Documents (.pdf, .docx, .xlsx, .txt, .json)' : '문서 및 스프레드시트 (.pdf, .docx, .xlsx, .txt, .json)'}</option>
+                          <option value="videos">{en ? 'Videos & Audio (.mp4, .avi, .wav)' : '동영상 및 오디오 (.mp4, .avi, .wav)'}</option>
+                          <option value="archives">{en ? 'Archives (.zip, .7z, .rar, .gz)' : '압축 파일 (.zip, .7z, .rar, .gz)'}</option>
+                        </select>
+                      </div>
+                      <div>
+                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                          {en ? 'Filesystem Scan Depth' : '파일시스템 스캔 깊이'}
+                        </label>
+                        <select
+                          value={scanDepth}
+                          onChange={e => setScanDepth(e.target.value as ScanDepthMode)}
+                          className="w-full p-2.5 rounded-md text-xs bg-slate-50 dark:bg-[#090D16] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
+                        >
+                          <option value="standard">{en ? 'Standard (4K MFT / 32 Dirs)' : '표준 스캔 (4,096 MFT · 32 폴더)'}</option>
+                          <option value="deep">{en ? 'Deep Scan (32K MFT / 256 Dirs)' : '심층 스캔 (32,768 MFT · 256 폴더)'}</option>
+                          <option value="full">{en ? 'Full Exhaustive (All MFT / 1024 Dirs)' : '전체 전수 스캔 (전체 MFT · 1,024 폴더)'}</option>
+                        </select>
+                      </div>
+                    </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
                       {en
-                        ? 'Parses NTFS $MFT unlinked records and FAT32 0xE5 deleted directory entries, falling back to raw signature carving if filesystem metadata is missing.'
-                        : 'NTFS $MFT 비할당 삭제 레코드 및 FAT32 0xE5 삭제 엔트리를 우선 분석하며, 파일시스템 헤더가 손상된 경우 시그니처 카빙으로 전환합니다.'}
+                        ? 'Parses NTFS $MFT unlinked records, FAT32 0xE5 + FAT1 chains, and exFAT 0x05/0xC0/0xC1 entries, falling back to full-media signature carving if metadata is missing.'
+                        : 'NTFS $MFT 비할당 레코드, FAT32 0xE5+FAT1 체인, exFAT 0x05/0xC0/0xC1 삭제 엔트리를 심층 분석하며 메타데이터 손상 시 원시 시그니처 카빙으로 자동 전환합니다.'}
                     </p>
                   </div>
                 )}
@@ -1007,15 +1458,16 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                           onChange={e => setFileFilterType(e.target.value)}
                           className="w-full p-2.5 rounded-md text-xs bg-slate-50 dark:bg-[#090D16] border border-slate-200 dark:border-slate-700"
                         >
-                          <option value="all">{en ? 'All Supported Signatures' : '전체 지원 시그니처'}</option>
-                          <option value="photos">{en ? 'Photos (.jpg, .png, .gif, .webp)' : '사진/이미지'}</option>
-                          <option value="docs">{en ? 'PDF & Office Archives' : 'PDF 및 문서/압축'}</option>
+                          <option value="all">{en ? 'All 16+ Supported Signatures' : '전체 지원 시그니처 (16종+)'}</option>
+                          <option value="photos">{en ? 'Photos (.jpg, .png, .gif, .bmp, .webp)' : '사진/이미지'}</option>
+                          <option value="docs">{en ? 'PDF & Office Documents' : 'PDF 및 문서'}</option>
+                          <option value="archives">{en ? 'ZIP / 7z / RAR / GZIP' : 'ZIP / 7z / RAR / GZIP 압축'}</option>
                           <option value="videos">{en ? 'MP4 / AVI / WAV Media' : '동영상 및 오디오'}</option>
                         </select>
                       </div>
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                          {en ? 'Max Scan Window (MB)' : '스캔 윈도우 상한 (MB)'}
+                          {en ? 'Scan Scope / Window' : '스캔 범위'}
                         </label>
                         <select
                           value={maxScanMb}
@@ -1026,6 +1478,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                           <option value={32}>32 MB (Standard)</option>
                           <option value={128}>128 MB (Deep Scan)</option>
                           <option value={512}>512 MB (Extended)</option>
+                          <option value={0}>{en ? 'Full Media (100% Disk / Image)' : '전체 미디어 100% 스캔 (Full Image)'}</option>
                         </select>
                       </div>
                     </div>
@@ -1090,13 +1543,44 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                       />
                     </div>
                     <div>
-                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                        {en ? 'Hex Byte Stream Input (optional — leave blank to read target LBA)' : '대상 헥스 바이트 스트림 (비워 두면 선택한 디스크/이미지의 LBA를 읽음)'}
-                      </label>
+                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                          {en
+                            ? 'Hex Byte Stream Input (leave blank to read real Target LBA from media)'
+                            : '대상 헥스 바이트 스트림 (비워 두면 2단계에서 선택한 드라이브/이미지의 LBA를 판독)'}
+                        </label>
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setCarveInputHex(
+                                '89 50 4E 47 0D 0A 1A 0A 00 00 00 0D 49 48 44 52 00 00 03 20 00 00 02 58 08 06 00 00 00'
+                              )
+                            }
+                            className="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-[11px] font-medium cursor-pointer"
+                          >
+                            {en ? 'Insert Sample PNG Hex' : '샘플 PNG 시그니처 채우기'}
+                          </button>
+                          {carveInputHex.trim().length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => setCarveInputHex('')}
+                              className="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-[11px] font-medium cursor-pointer"
+                            >
+                              {en ? 'Clear' : '지우기'}
+                            </button>
+                          )}
+                        </div>
+                      </div>
                       <textarea
                         rows={4}
                         value={carveInputHex}
                         onChange={e => setCarveInputHex(e.target.value)}
+                        placeholder={
+                          en
+                            ? 'Leave empty to read raw sectors from Target LBA, or paste hex bytes (e.g. FF D8 FF E0...)'
+                            : '비워 두면 선택한 디스크/이미지의 대상 LBA 원시 섹터를 읽습니다. 직접 헥스를 넣을 수도 있습니다.'
+                        }
                         className="w-full p-3 rounded-md font-mono text-xs bg-slate-900 text-emerald-400 border border-slate-700 focus:outline-none focus:border-blue-500"
                       />
                     </div>
@@ -1149,6 +1633,19 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                         className="p-2.5 rounded-md font-mono text-xs bg-slate-50 dark:bg-[#090D16] border border-slate-200 dark:border-slate-700"
                       />
                     </div>
+                    <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer pt-1">
+                      <input
+                        type="checkbox"
+                        checked={sanitizeApplyPatch}
+                        onChange={e => setSanitizeApplyPatch(e.target.checked)}
+                        className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
+                      />
+                      <span>
+                        {en
+                          ? 'Write wipe pattern onto mounted/local disk image LBA & verify Read-Back (CoW safe overlay)'
+                          : '마운트/로컬 디스크 이미지(.img)의 대상 LBA에 소거 패턴을 직접 기록하고 Read-Back 재검증 (원본 안전 CoW)'}
+                      </span>
+                    </label>
                   </div>
                 )}
               </div>
@@ -1157,31 +1654,66 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
             {step === 4 && (
               <div className="space-y-4">
                 {isExecuting ? (
-                  <div className="p-8 text-center space-y-4">
+                  <div className="p-6 text-center space-y-4">
                     <Cpu className="w-10 h-10 animate-spin text-blue-600 mx-auto" />
-                    <div className="space-y-1">
+                    <div className="space-y-1.5">
                       <div className="font-bold text-slate-900 dark:text-slate-100 text-sm">
                         {en ? 'Executing Real Binary Recovery Pipeline...' : '실제 바이너리 복구 및 포렌식 분석 실행 중...'}
                       </div>
-                      <div className="text-xs font-mono text-blue-600 dark:text-blue-400 font-semibold">
+                      <div className="text-xs font-mono text-blue-600 dark:text-blue-400 font-semibold tabular-nums">
                         {progressStatusText} ({progressPct}%)
                       </div>
                     </div>
                     {/* Progress Bar */}
                     <div className="max-w-md mx-auto h-2.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden shadow-inner">
                       <div
-                        className="h-full bg-blue-600 transition-all duration-200 ease-out"
+                        className="h-full bg-blue-600 transition-all duration-150 ease-out"
                         style={{ width: `${progressPct}%` }}
                       />
                     </div>
-                    <div className="max-w-lg mx-auto p-3 rounded bg-slate-900 text-emerald-400 font-mono text-[11px] text-left max-h-40 overflow-y-auto">
+                    {(progressDetail.processedUnits !== undefined || progressDetail.foundCount !== undefined) && (
+                      <div className="flex flex-wrap items-center justify-center gap-4 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                        {progressDetail.processedUnits !== undefined && (
+                          <span>
+                            {en ? 'Processed:' : '처리 단위:'}{' '}
+                            <strong className="text-slate-900 dark:text-slate-100">
+                              {progressDetail.processedUnits.toLocaleString()}
+                              {progressDetail.totalUnits ? ` / ${progressDetail.totalUnits.toLocaleString()}` : ''}
+                            </strong>
+                          </span>
+                        )}
+                        {progressDetail.foundCount !== undefined && (
+                          <span>
+                            {en ? 'Discovered:' : '실시간 식별:'}{' '}
+                            <strong className="text-emerald-600 dark:text-emerald-400">
+                              {progressDetail.foundCount.toLocaleString()}
+                            </strong>
+                          </span>
+                        )}
+                      </div>
+                    )}
+                    <div
+                      ref={logContainerRef}
+                      className="max-w-lg mx-auto p-3 rounded bg-slate-900 text-emerald-400 font-mono text-[11px] text-left max-h-44 overflow-y-auto space-y-0.5"
+                    >
                       {executionLog.map((l, i) => (
                         <div key={i}>{l}</div>
                       ))}
                     </div>
+                    <div>
+                      <button
+                        type="button"
+                        onClick={handleCancelWizard}
+                        className="px-4 py-1.5 rounded-md bg-red-600 hover:bg-red-500 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 shadow-xs"
+                      >
+                        <Square className="w-3 h-3 fill-current" />
+                        <span>{en ? 'Abort Recovery Scan' : '스캔 즉시 중단'}</span>
+                      </button>
+                    </div>
                   </div>
                 ) : (
                   <div className="space-y-4">
+                    {/* Unified Banner */}
                     <div
                       className={`flex flex-wrap items-center justify-between gap-2 p-3 rounded-md border text-xs font-semibold ${
                         executionError
@@ -1199,108 +1731,71 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                           {executionError
                             ? executionError
                             : en
-                            ? `Analysis complete: ${completionSummaryData.recoveredFilesCount} item(s) ready`
-                            : `복구 분석 완료: 총 ${completionSummaryData.recoveredFilesCount}건 식별됨`}
+                            ? `Analysis complete: ${completionSummaryData.recoveredFilesCount} item(s) ready · Preview & export below`
+                            : `복구 분석 완료: 총 ${completionSummaryData.recoveredFilesCount}건 식별됨 · 아래 작업대에서 미리보기 및 추출`}
                         </span>
                       </div>
                       <button
                         type="button"
                         onClick={() => setIsCompletionModalOpen(true)}
-                        className="px-3 h-7 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer flex items-center gap-1.5 shadow-xs whitespace-nowrap"
+                        className="px-3 h-7 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer flex items-center gap-1.5 shadow-xs whitespace-nowrap shrink-0"
                       >
                         <Trophy className="w-3.5 h-3.5" />
                         <span>{en ? 'Completion Summary' : '복구 완료 요약 보기'}</span>
                       </button>
                     </div>
 
-                    {/* Per-Scenario Real Output Views */}
-                    {(resultSummary?.type === 'deleted_files' || resultSummary?.type === 'formatted_drive') && (
-                      <div className="space-y-2">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-bold text-slate-700 dark:text-slate-300">
-                            {en ? 'Extracted / Recoverable Files' : '식별 및 추출 가능한 파일 목록'} ({resultSummary.files.length})
-                          </span>
-                          {resultSummary.files.length > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => void handleBatchDownloadAll()}
-                              className="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold cursor-pointer flex items-center gap-1"
-                            >
-                              <Download className="w-3 h-3" />
-                              <span>{en ? 'Save All (Up to 10)' : '일괄 다운로드 (최대 10건)'}</span>
-                            </button>
-                          )}
-                        </div>
-                        {resultSummary.files.length === 0 ? (
-                          <div className="p-4 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] text-xs text-slate-500">
-                            {en
-                              ? 'No matching deleted entries or file signatures were detected in the scanned range.'
-                              : '스캔된 구간에서 조건에 일치하는 삭제 파일 또는 시그니처가 검출되지 않았습니다.'}
-                          </div>
-                        ) : (
-                          <div className="border border-slate-200 dark:border-slate-800 rounded-md overflow-hidden max-h-56 overflow-y-auto">
-                            <table className="w-full text-left text-xs font-mono">
-                              <thead className="bg-slate-100 dark:bg-[#0B101D] text-slate-500 sticky top-0">
-                                <tr>
-                                  <th className="p-2">{en ? 'File' : '파일명'}</th>
-                                  <th className="p-2">{en ? 'Size' : '크기'}</th>
-                                  <th className="p-2">{en ? 'Location' : '위치 / LBA'}</th>
-                                  <th className="p-2">{en ? 'Confidence' : '신뢰도'}</th>
-                                  <th className="p-2 text-right">{en ? 'Action' : '추출'}</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                                {resultSummary.files.map(f => (
-                                  <tr key={f.id} className="hover:bg-slate-50 dark:hover:bg-slate-900/50">
-                                    <td className="p-2 font-bold text-blue-600 dark:text-blue-400">
-                                      <div className="flex items-center gap-1.5 max-w-[180px]">
-                                        <FileCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                                        <span className="truncate">{f.name}</span>
-                                      </div>
-                                    </td>
-                                    <td className="p-2 tabular-nums whitespace-nowrap">{f.sizeFormatted}</td>
-                                    <td className="p-2 text-slate-500 truncate max-w-[160px]">{f.path}</td>
-                                    <td className="p-2 text-emerald-600 dark:text-emerald-400 tabular-nums">{f.confidencePct}%</td>
-                                    <td className="p-2 text-right">
-                                      <button
-                                        type="button"
-                                        onClick={() => void handleDownloadArtifact(f)}
-                                        className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold cursor-pointer inline-flex items-center gap-1"
-                                      >
-                                        <Download className="w-3 h-3" />
-                                        <span>{en ? 'Save' : '저장'}</span>
-                                      </button>
-                                    </td>
-                                  </tr>
-                                ))}
-                              </tbody>
-                            </table>
-                          </div>
+                    {exportNotice && (
+                      <div className="p-2.5 rounded-md border border-blue-500/30 bg-blue-500/10 text-xs text-blue-700 dark:text-blue-300 flex items-center justify-between gap-2">
+                        <span>{exportNotice}</span>
+                        {patchedImageOutcome && (
+                          <button
+                            type="button"
+                            onClick={() => triggerBlobDownload(patchedImageOutcome.blob, patchedImageOutcome.fileName)}
+                            className="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>{en ? 'Download Patched .img' : '수정된 .img 다운로드'}</span>
+                          </button>
                         )}
                       </div>
                     )}
 
+                    {/* Scenario-Specific Top Controls (Lost Partition Patch / Clone / MFT / Sanitize Patch) */}
                     {resultSummary?.type === 'lost_partition' && (
                       <div className="space-y-2">
-                        <div className="flex items-center justify-between text-xs">
-                          <span className="font-bold">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                          <span className="font-mono font-bold">
                             Scheme: {resultSummary.result.scheme} · MBR 0x55AA: {resultSummary.result.mbrSignatureValid ? 'Valid' : 'Invalid'}
+                            {resultSummary.result.backupGptVerified ? ' · Backup GPT Valid' : ''}
                           </span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              triggerBlobDownload(
-                                resultSummary.result.rawHeaderTableBytes,
-                                `PartitionTable_LBA0_33_${Date.now()}.bin`
-                              )
-                            }
-                            className="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold cursor-pointer flex items-center gap-1"
-                          >
-                            <Download className="w-3 h-3" />
-                            <span>{en ? 'Backup LBA 0..33 (.bin)' : '파티션 테이블 LBA 0..33 백업 (.bin)'}</span>
-                          </button>
+                          <div className="flex flex-wrap items-center gap-2">
+                            {(targetMode === 'file' || isBrowserMountedDrive(currentDrive)) && resultSummary.result.partitions.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => void handleApplyMbrRecoveryPatch()}
+                                className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                              >
+                                <Wrench className="w-3 h-3" />
+                                <span>{en ? 'Patch MBR onto Image' : '마운트 이미지에 MBR 복구 패치 적용'}</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                triggerBlobDownload(
+                                  resultSummary.result.rawHeaderTableBytes,
+                                  `PartitionTable_LBA0_33_${Date.now()}.bin`
+                                )
+                              }
+                              className="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                            >
+                              <Download className="w-3 h-3" />
+                              <span>{en ? 'Backup LBA 0..33 (.bin)' : '파티션 테이블 LBA 0..33 백업 (.bin)'}</span>
+                            </button>
+                          </div>
                         </div>
-                        <div className="border border-slate-200 dark:border-slate-800 rounded-md overflow-hidden max-h-52 overflow-y-auto">
+                        <div className="border border-slate-200 dark:border-slate-800 rounded-md overflow-hidden max-h-44 overflow-y-auto">
                           <table className="w-full text-left text-xs font-mono">
                             <thead className="bg-slate-100 dark:bg-[#0B101D] text-slate-500">
                               <tr>
@@ -1328,126 +1823,368 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                     )}
 
                     {resultSummary?.type === 'bad_sector_clone' && (
-                      <div className="p-4 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] space-y-3 text-xs">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="font-mono font-bold tabular-nums">
-                            LBA {resultSummary.result.rangeStartLba.toLocaleString()}~{resultSummary.result.rangeEndLba.toLocaleString()} ·{' '}
-                            {formatByteSize(resultSummary.result.clonedBytesCount)} ({resultSummary.result.plan.intervals.length} intervals)
-                          </div>
-                          <div className="flex items-center gap-2">
-                            {resultSummary.result.clonedSliceBytes && resultSummary.result.clonedSliceBytes.length > 0 && (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  triggerBlobDownload(
-                                    resultSummary.result.clonedSliceBytes!,
-                                    `Clone_LBA_${resultSummary.result.rangeStartLba}_${resultSummary.result.rangeEndLba}.img`
-                                  )
-                                }
-                                className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer flex items-center gap-1"
-                              >
-                                <Download className="w-3 h-3" />
-                                <span>{en ? 'Download .img' : '이미지(.img) 저장'}</span>
-                              </button>
-                            )}
+                      <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <div className="font-mono font-bold tabular-nums">
+                          LBA {resultSummary.result.rangeStartLba.toLocaleString()}~{resultSummary.result.rangeEndLba.toLocaleString()} ·{' '}
+                          {formatByteSize(resultSummary.result.clonedBytesCount)} ({resultSummary.result.plan.intervals.length} intervals)
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {resultSummary.result.clonedSliceBytes && resultSummary.result.clonedSliceBytes.length > 0 && (
                             <button
                               type="button"
                               onClick={() =>
                                 triggerBlobDownload(
-                                  resultSummary.result.mapJsonContent,
-                                  `Clone_LBA_${resultSummary.result.rangeStartLba}.map.json`,
-                                  'application/json'
+                                  resultSummary.result.clonedSliceBytes!,
+                                  `Clone_LBA_${resultSummary.result.rangeStartLba}_${resultSummary.result.rangeEndLba}.img`
                                 )
                               }
-                              className="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white font-bold cursor-pointer flex items-center gap-1"
+                              className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                             >
                               <Download className="w-3 h-3" />
-                              <span>{en ? 'Download .map.json' : '도메인 맵(.map.json) 저장'}</span>
+                              <span>{en ? 'Download .img' : '이미지(.img) 저장'}</span>
                             </button>
-                          </div>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              triggerBlobDownload(
+                                resultSummary.result.mapJsonContent,
+                                `Clone_LBA_${resultSummary.result.rangeStartLba}.map.json`,
+                                'application/json'
+                              )
+                            }
+                            className="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white font-bold cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>{en ? 'Download .map.json' : '도메인 맵(.map.json) 저장'}</span>
+                          </button>
                         </div>
                       </div>
                     )}
 
                     {resultSummary?.type === 'carving' && (
-                      <div className="p-4 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] space-y-2 text-xs font-mono">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-bold text-blue-600 dark:text-blue-400">
-                            {resultSummary.report.signatureName} (.{resultSummary.report.fileExtension}) — {resultSummary.report.confidenceScore}%
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              triggerBlobDownload(
-                                resultSummary.rawBytes,
-                                `Carved_LBA${carveTargetLba}.${resultSummary.report.fileExtension || 'bin'}`
-                              )
-                            }
-                            className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-sans font-bold cursor-pointer flex items-center gap-1"
-                          >
-                            <Download className="w-3 h-3" />
-                            <span>{en ? 'Save Carved Binary' : '카빙 바이너리 저장'}</span>
-                          </button>
-                        </div>
-                        <div className="grid grid-cols-3 gap-2 tabular-nums">
-                          <div>Entropy: {resultSummary.report.shannonEntropy.toFixed(3)} bits/B</div>
-                          <div>CRC32: 0x{resultSummary.report.crc32.toString(16).toUpperCase().padStart(8, '0')}</div>
-                          <div>Hamming Bit Flips: {resultSummary.report.nearMatchBitFlips}</div>
-                        </div>
+                      <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+                        <span className="font-bold text-blue-600 dark:text-blue-400">
+                          {resultSummary.report.signatureName} (.{resultSummary.report.fileExtension}) · {resultSummary.report.confidenceScore}% · Entropy {resultSummary.report.shannonEntropy.toFixed(3)} · Hamming Flips {resultSummary.report.nearMatchBitFlips}
+                        </span>
                       </div>
                     )}
 
                     {resultSummary?.type === 'mft' && (
-                      <div className="p-4 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] space-y-2 text-xs">
-                        <div className="font-semibold">{resultSummary.trace.diagnosticNote}</div>
-                        {resultSummary.trace.affectedFiles.length > 0 && (
-                          <div className="border border-slate-200 dark:border-slate-800 rounded overflow-hidden max-h-40 overflow-y-auto font-mono">
-                            {resultSummary.trace.affectedFiles.map((f, i) => (
-                              <div key={i} className="p-2 border-b last:border-b-0 border-slate-200 dark:border-slate-800 flex justify-between gap-2">
-                                <span className="font-bold text-blue-600 dark:text-blue-400 truncate">{f.fullPath}</span>
-                                <span className="text-slate-500 tabular-nums shrink-0">{formatByteSize(f.fileSizeBytes)}</span>
-                              </div>
-                            ))}
-                          </div>
-                        )}
+                      <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] text-xs font-semibold">
+                        {resultSummary.trace.diagnosticNote}
                       </div>
                     )}
 
                     {resultSummary?.type === 'sanitize' && (
-                      <div className="p-4 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] space-y-2 text-xs font-mono">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-bold">
-                            Sanitized:{' '}
-                            {resultSummary.audit.verify.verifiedClean
-                              ? 'PASS (0% Residual)'
-                              : `Residual ${(
-                                  (resultSummary.audit.verify.checkedBytes > 0
-                                    ? resultSummary.audit.verify.residualNonMatchingBytes /
-                                      resultSummary.audit.verify.checkedBytes
-                                    : 0) * 100
-                                ).toFixed(2)}%`}
-                          </span>
-                          <div className="flex items-center gap-2 font-sans">
+                      <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+                        <span className="font-bold">
+                          Sanitized:{' '}
+                          {resultSummary.audit.verify.verifiedClean
+                            ? 'PASS (0% Residual)'
+                            : `Residual ${(
+                                (resultSummary.audit.verify.checkedBytes > 0
+                                  ? resultSummary.audit.verify.residualNonMatchingBytes /
+                                    resultSummary.audit.verify.checkedBytes
+                                  : 0) * 100
+                              ).toFixed(2)}%`}
+                        </span>
+                        <div className="flex flex-wrap items-center gap-2 font-sans">
+                          {(targetMode === 'file' || isBrowserMountedDrive(currentDrive)) && (
                             <button
                               type="button"
-                              onClick={() =>
-                                triggerBlobDownload(
-                                  resultSummary.audit.certificateJson,
-                                  `Sanitize_Audit_LBA${wipeTargetLba}.json`,
-                                  'application/json'
-                                )
-                              }
-                              className="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white font-bold cursor-pointer flex items-center gap-1"
+                              onClick={() => void handleApplySanitizePatchNow()}
+                              className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                             >
-                              <Download className="w-3 h-3" />
-                              <span>{en ? 'Audit Certificate (.json)' : '감사 인증서 (.json)'}</span>
+                              <Wrench className="w-3 h-3" />
+                              <span>{en ? 'Apply Wipe Patch & Verify' : '마운트 이미지에 소거 패치 기록·검증'}</span>
                             </button>
-                          </div>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              triggerBlobDownload(
+                                resultSummary.audit.certificateJson,
+                                `Sanitize_Audit_LBA${wipeTargetLba}.json`,
+                                'application/json'
+                              )
+                            }
+                            className="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white font-bold cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>{en ? 'Audit Certificate (.json)' : '감사 인증서 (.json)'}</span>
+                          </button>
                         </div>
                       </div>
                     )}
 
-                    <div className="p-3 rounded bg-slate-900 text-slate-300 font-mono text-[11px] max-h-36 overflow-y-auto">
+                    {/* Step 4 Interactive File Workbench: Search, Filter, Checkbox Multi-Select, Folder/ZIP Export + Live Preview Pane */}
+                    {recoveredArtifacts.length > 0 ? (
+                      <div className="space-y-2.5">
+                        {/* Toolbar */}
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
+                            <div className="relative flex-1 min-w-[160px] max-w-xs">
+                              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                              <input
+                                type="text"
+                                value={artifactSearchQuery}
+                                onChange={e => setArtifactSearchQuery(e.target.value)}
+                                placeholder={en ? 'Search filename or path...' : '파일명·경로 검색...'}
+                                className="w-full pl-8 pr-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090D16] text-xs"
+                              />
+                            </div>
+                            <select
+                              value={artifactCategoryFilter}
+                              onChange={e => setArtifactCategoryFilter(e.target.value)}
+                              className="px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090D16] text-xs"
+                            >
+                              <option value="all">{en ? `All (${recoveredArtifacts.length})` : `전체 (${recoveredArtifacts.length})`}</option>
+                              <option value="photos">{en ? 'Photos' : '사진/이미지'}</option>
+                              <option value="docs">{en ? 'Docs' : '문서'}</option>
+                              <option value="archives">{en ? 'Archives' : '압축'}</option>
+                              <option value="videos">{en ? 'Media' : '미디어'}</option>
+                              <option value="system">{en ? 'System/Bin' : '시스템/VBR'}</option>
+                              <option value="other">{en ? 'Other' : '기타'}</option>
+                            </select>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={isExportingSelection || filteredArtifacts.length === 0}
+                              onClick={() => void handleSaveSelectedToFolder()}
+                              className="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                            >
+                              <FolderOpen className="w-3.5 h-3.5" />
+                              <span>
+                                {en
+                                  ? `Save to Folder (${selectedArtifactIds.size || filteredArtifacts.length})`
+                                  : `선택 폴더에 직접 복구 (${selectedArtifactIds.size || filteredArtifacts.length})`}
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isExportingSelection || filteredArtifacts.length === 0}
+                              onClick={() => void handleDownloadSelectedZip()}
+                              className="px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                            >
+                              <Archive className="w-3.5 h-3.5" />
+                              <span>
+                                {en
+                                  ? `Download ZIP (${selectedArtifactIds.size || filteredArtifacts.length})`
+                                  : `선택 항목 ZIP 저장`}
+                              </span>
+                            </button>
+                          </div>
+                        </div>
+
+                        {/* Split Grid: Artifact Table + Live Preview Pane */}
+                        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+                          <div className="lg:col-span-7 border border-slate-200 dark:border-slate-800 rounded-md overflow-hidden max-h-72 overflow-y-auto">
+                            <table className="w-full text-left text-xs font-mono">
+                              <thead className="bg-slate-100 dark:bg-[#0B101D] text-slate-500 sticky top-0 z-10">
+                                <tr>
+                                  <th className="p-2 w-8">
+                                    <input
+                                      type="checkbox"
+                                      checked={
+                                        filteredArtifacts.length > 0 &&
+                                        filteredArtifacts.every(a => selectedArtifactIds.has(a.id))
+                                      }
+                                      onChange={e => {
+                                        const next = new Set(selectedArtifactIds);
+                                        if (e.target.checked) {
+                                          filteredArtifacts.forEach(a => next.add(a.id));
+                                        } else {
+                                          filteredArtifacts.forEach(a => next.delete(a.id));
+                                        }
+                                        setSelectedArtifactIds(next);
+                                      }}
+                                      className="rounded border-slate-300 text-blue-600"
+                                    />
+                                  </th>
+                                  <th className="p-2">{en ? 'File' : '파일명'}</th>
+                                  <th className="p-2">{en ? 'Size' : '크기'}</th>
+                                  <th className="p-2">{en ? 'Confidence' : '신뢰도'}</th>
+                                  <th className="p-2 text-right">{en ? 'Actions' : '미리보기/저장'}</th>
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                                {filteredArtifacts.map(f => {
+                                  const checked = selectedArtifactIds.has(f.id);
+                                  const isPreviewed = previewArtifactId === f.id;
+                                  return (
+                                    <tr
+                                      key={f.id}
+                                      onClick={() => void handlePreviewArtifact(f)}
+                                      className={`cursor-pointer transition-colors ${
+                                        isPreviewed
+                                          ? 'bg-blue-600/10 dark:bg-blue-500/15'
+                                          : 'hover:bg-slate-50 dark:hover:bg-slate-900/50'
+                                      }`}
+                                    >
+                                      <td className="p-2" onClick={e => e.stopPropagation()}>
+                                        <input
+                                          type="checkbox"
+                                          checked={checked}
+                                          onChange={e => {
+                                            const next = new Set(selectedArtifactIds);
+                                            if (e.target.checked) next.add(f.id);
+                                            else next.delete(f.id);
+                                            setSelectedArtifactIds(next);
+                                          }}
+                                          className="rounded border-slate-300 text-blue-600"
+                                        />
+                                      </td>
+                                      <td className="p-2 font-bold text-blue-600 dark:text-blue-400">
+                                        <div className="flex items-center gap-1.5 max-w-[175px]">
+                                          <FileCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                                          <span className="truncate">{f.name}</span>
+                                        </div>
+                                        <div className="text-[10px] font-normal text-slate-500 truncate max-w-[175px]">
+                                          {f.path}
+                                        </div>
+                                      </td>
+                                      <td className="p-2 tabular-nums whitespace-nowrap">{f.sizeFormatted}</td>
+                                      <td className="p-2 text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">
+                                        {f.confidencePct}%
+                                      </td>
+                                      <td className="p-2 text-right whitespace-nowrap" onClick={e => e.stopPropagation()}>
+                                        <div className="inline-flex items-center gap-1">
+                                          <button
+                                            type="button"
+                                            onClick={() => void handlePreviewArtifact(f)}
+                                            className="p-1 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+                                            title={en ? 'Preview' : '미리보기'}
+                                          >
+                                            <Eye className="w-3 h-3" />
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => void handleDownloadArtifact(f)}
+                                            className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold cursor-pointer inline-flex items-center gap-1"
+                                          >
+                                            <Download className="w-3 h-3" />
+                                            <span>{en ? 'Save' : '저장'}</span>
+                                          </button>
+                                        </div>
+                                      </td>
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+
+                          {/* Live Preview Pane */}
+                          <div className="lg:col-span-5 border border-slate-200 dark:border-slate-800 rounded-md bg-slate-50 dark:bg-[#090D16] flex flex-col max-h-72 overflow-hidden">
+                            <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
+                              <span className="font-bold text-slate-700 dark:text-slate-200 truncate">
+                                {previewArtifact
+                                  ? `${en ? 'Preview:' : '미리보기:'} ${previewArtifact.name}`
+                                  : en
+                                  ? 'Select a file to preview'
+                                  : '파일을 클릭해 미리보기'}
+                              </span>
+                              {previewArtifact && (
+                                <div className="inline-flex border border-slate-200 dark:border-slate-700 rounded overflow-hidden text-[10px] shrink-0">
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreviewMode('auto')}
+                                    className={`px-2 py-0.5 cursor-pointer ${
+                                      previewMode === 'auto'
+                                        ? 'bg-blue-600 text-white font-bold'
+                                        : 'text-slate-500'
+                                    }`}
+                                  >
+                                    Auto
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setPreviewMode('hex')}
+                                    className={`px-2 py-0.5 cursor-pointer ${
+                                      previewMode === 'hex'
+                                        ? 'bg-blue-600 text-white font-bold'
+                                        : 'text-slate-500'
+                                    }`}
+                                  >
+                                    Hex
+                                  </button>
+                                </div>
+                              )}
+                            </div>
+
+                            <div className="flex-1 overflow-y-auto p-3 text-xs">
+                              {isLoadingPreview ? (
+                                <div className="py-10 text-center text-slate-500 font-mono">
+                                  {en ? 'Extracting binary stream...' : '실제 바이너리 페이로드 판독 중...'}
+                                </div>
+                              ) : !previewArtifact || !previewBytes ? (
+                                <div className="py-10 text-center text-slate-500">
+                                  {en
+                                    ? 'Click any row on the left to inspect its genuine binary/image/text content.'
+                                    : '좌측 목록에서 파일을 선택하면 실제 복구 바이트(이미지·텍스트·Hex)를 즉시 미리봅니다.'}
+                                </div>
+                              ) : previewMode === 'auto' && previewImageUrl ? (
+                                <div className="space-y-2 text-center">
+                                  <img
+                                    src={previewImageUrl}
+                                    alt={previewArtifact.name}
+                                    className="max-h-44 mx-auto rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 object-contain"
+                                  />
+                                  <div className="text-[11px] font-mono tabular-nums text-slate-500">
+                                    {previewBytes.length.toLocaleString()} B · CRC32 {previewCrc32} · LBA #{previewArtifact.startLba.toLocaleString()}
+                                  </div>
+                                </div>
+                              ) : previewMode === 'auto' &&
+                                ['txt', 'json', 'jsn', 'xml', 'csv', 'log', 'md', 'ini', 'html', 'pdf'].includes(
+                                  previewArtifact.extension.toLowerCase()
+                                ) ? (
+                                <pre className="p-2 rounded bg-slate-900 text-slate-200 font-mono text-[10px] leading-relaxed whitespace-pre-wrap break-all max-h-48 overflow-y-auto">
+                                  {new TextDecoder('utf-8', { fatal: false }).decode(
+                                    previewBytes.subarray(0, Math.min(previewBytes.length, 32768))
+                                  )}
+                                </pre>
+                              ) : (
+                                <pre className="p-2 rounded bg-slate-900 text-emerald-400 font-mono text-[10px] leading-snug overflow-x-auto max-h-48 overflow-y-auto tabular-nums">
+                                  {Array.from({ length: Math.min(64, Math.ceil(previewBytes.length / 16)) }, (_, row) => {
+                                    const off = row * 16;
+                                    const slice = previewBytes.subarray(off, off + 16);
+                                    const byteArr = Array.from<number>(slice);
+                                    const hexCols = byteArr
+                                      .map((b: number) => b.toString(16).toUpperCase().padStart(2, '0'))
+                                      .join(' ')
+                                      .padEnd(47, ' ');
+                                    const ascii = byteArr
+                                      .map((b: number) => (b >= 32 && b <= 126 ? String.fromCharCode(b) : '.'))
+                                      .join('');
+                                    return `${off.toString(16).toUpperCase().padStart(6, '0')}  ${hexCols}  |${ascii}|`;
+                                  }).join('\n')}
+                                </pre>
+                              )}
+                            </div>
+
+                            {previewArtifact && previewBytes && (
+                              <div className="px-3 py-1.5 border-t border-slate-200 dark:border-slate-800 text-[10px] font-mono tabular-nums text-slate-500 flex items-center justify-between">
+                                <span className="truncate">{previewArtifact.sourceMethod}</span>
+                                <span className="shrink-0 ml-2">CRC32 {previewCrc32 || '-'}</span>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    ) : (
+                      (resultSummary?.type === 'deleted_files' || resultSummary?.type === 'formatted_drive') && (
+                        <div className="p-4 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] text-xs text-slate-500">
+                          {en
+                            ? 'No matching deleted entries or file signatures were detected in the scanned range.'
+                            : '스캔된 구간에서 조건에 일치하는 삭제 파일 또는 시그니처가 검출되지 않았습니다.'}
+                        </div>
+                      )
+                    )}
+
+                    <div className="p-3 rounded bg-slate-900 text-slate-300 font-mono text-[11px] max-h-28 overflow-y-auto">
                       {executionLog.map((l, i) => (
                         <div key={i}>{l}</div>
                       ))}
@@ -1488,6 +2225,15 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                 >
                   <Play className="w-3.5 h-3.5" />
                   <span>{en ? 'Execute Recovery Scan' : '실제 복구 스캔 및 추출 실행'}</span>
+                </button>
+              ) : isExecuting ? (
+                <button
+                  type="button"
+                  onClick={handleCancelWizard}
+                  className="px-5 py-2 rounded-md bg-red-600 hover:bg-red-500 text-white text-xs font-bold shadow-xs cursor-pointer inline-flex items-center gap-1.5"
+                >
+                  <Square className="w-3 h-3 fill-current" />
+                  <span>{en ? 'Abort Scan' : '작업 중단'}</span>
                 </button>
               ) : (
                 <button

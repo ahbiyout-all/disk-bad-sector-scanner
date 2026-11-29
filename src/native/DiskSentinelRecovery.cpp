@@ -502,9 +502,9 @@ DSR_API bool DSR_CALL DSR_InspectRecoveryCarveBuffer(
 
     double n = (double)bufferLength;
     double entropy = 0.0;
-    for (int i = 0; i < 256; ++i) {
-        if (hist[i] > 0U) {
-            double p = (double)hist[i] / n;
+    for (int bi = 0; bi < 256; ++bi) {
+        if (hist[bi] > 0U) {
+            double p = (double)hist[bi] / n;
             entropy -= p * log2(p);
         }
     }

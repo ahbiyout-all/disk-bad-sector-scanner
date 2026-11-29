@@ -537,10 +537,6 @@ export async function traceAffectedFilesForLba(
           const eOff = idx * 32;
           const firstByte = dirRes.bytes[eOff];
           if (firstByte === 0x00) break;
-          if (firstByte === 0xe5) {
-            lfnParts = [];
-            continue;
-          }
           const attr = dirRes.bytes[eOff + 11];
           if (attr === 0x0f) {
             const chars: string[] = [];
@@ -557,7 +553,8 @@ export async function traceAffectedFilesForLba(
             lfnParts = [];
             continue;
           }
-          const shortNameRaw = String.fromCharCode(...dirRes.bytes.slice(eOff, eOff + 8)).trim();
+          const isDel = firstByte === 0xe5;
+          const shortNameRaw = String.fromCharCode(isDel ? 0x5f : firstByte, ...dirRes.bytes.slice(eOff + 1, eOff + 8)).trim();
           const shortExtRaw = String.fromCharCode(...dirRes.bytes.slice(eOff + 8, eOff + 11)).trim();
           const name =
             lfnParts.length > 0
@@ -575,12 +572,23 @@ export async function traceAffectedFilesForLba(
           const isSubDir = (attr & 0x10) !== 0;
           const fullPath = `${dir.pathPrefix}\\${name}`;
 
-          if (isSubDir && firstCluster >= 2 && visitedDirs.size + dirQueue.length < 25) {
+          if (isSubDir && !isDel && firstCluster >= 2 && visitedDirs.size + dirQueue.length < 25) {
             dirQueue.push({ cluster: firstCluster, pathPrefix: fullPath });
           }
 
-          if (firstCluster >= 2) {
-            const extents = await buildFat32Extents(firstCluster);
+          if (firstCluster >= 2 && !(isDel && isSubDir)) {
+            let extents = await buildFat32Extents(firstCluster);
+            if (isDel && extents.length <= 1 && fileSize > spc * bps) {
+              const span = Math.max(1, Math.ceil(fileSize / (spc * bps)));
+              const sLba = matchingPartition.startLba + fatClusterHeapStartSector + (firstCluster - 2) * spc;
+              extents = [{
+                startLba: sLba,
+                endLba: sLba + span * spc - 1,
+                vcnStart: 0,
+                lcnStart: firstCluster,
+                clusterCount: span
+              }];
+            }
             const hitsTarget = extents.some(
               ext => targetLba >= ext.startLba && targetLba <= ext.endLba
             );
@@ -595,10 +603,192 @@ export async function traceAffectedFilesForLba(
                 isSystemMetafile: false,
                 matchConfidence: 'exact_extent',
                 extents,
-                note: `FAT32 FAT1 클러스터 체인 매핑 일치 (${extents.length}개 단편화 구간)`
+                note: isDel
+                  ? `[삭제됨 / Unlinked] FAT32 삭제 엔트리(0xE5) 클러스터 #${firstCluster}`
+                  : `FAT32 FAT1 클러스터 체인 매핑 일치 (${extents.length}개 단편화 구간)`
               });
             }
           }
+        }
+      }
+    } else if (fsType === 'exFAT') {
+      const fatOffsetSec = readU32Le(vbrRes.bytes, 80);
+      const fatLengthSec = readU32Le(vbrRes.bytes, 84);
+      const exfatBaseLba = matchingPartition.startLba + fatOffsetSec;
+      const exfatSectorCache = new Map<number, number[]>();
+
+      const readExfatNextCluster = async (cluster: number): Promise<number> => {
+        if (fatLengthSec === 0) return 0xffffffff;
+        const fatOffset = cluster * 4;
+        const fatSectorIdx = Math.floor(fatOffset / bps);
+        if (fatSectorIdx >= fatLengthSec) return 0xffffffff;
+        const offsetInSec = fatOffset % bps;
+        let secBytes = exfatSectorCache.get(fatSectorIdx);
+        if (!secBytes) {
+          const r = await queryTauriRawSectorRange(drive, exfatBaseLba + fatSectorIdx, 1);
+          secBytes = r.supported && r.bytes.length >= bps ? r.bytes : [];
+          exfatSectorCache.set(fatSectorIdx, secBytes);
+        }
+        if (secBytes.length < offsetInSec + 4) return 0xffffffff;
+        return readU32Le(secBytes, offsetInSec);
+      };
+
+      const buildExfatExtents = async (
+        firstCluster: number,
+        dataLength: number,
+        noFatChain: boolean
+      ): Promise<LbaFileExtent[]> => {
+        if (firstCluster < 2) return [];
+        const clusterBytes = spc * bps;
+        const clusterSpan = Math.max(1, Math.ceil(Math.max(1, dataLength) / clusterBytes));
+        if (noFatChain) {
+          const startLba = matchingPartition.startLba + fatClusterHeapStartSector + (firstCluster - 2) * spc;
+          return [
+            {
+              startLba,
+              endLba: startLba + clusterSpan * spc - 1,
+              vcnStart: 0,
+              lcnStart: firstCluster,
+              clusterCount: clusterSpan
+            }
+          ];
+        }
+        const visited = new Set<number>();
+        const clusters: number[] = [];
+        let cur = firstCluster;
+        while (cur >= 2 && cur < 0xfffffff8 && !visited.has(cur) && clusters.length < Math.min(16384, clusterSpan + 4)) {
+          if (options.signal?.aborted) break;
+          visited.add(cur);
+          clusters.push(cur);
+          cur = await readExfatNextCluster(cur);
+        }
+        if (clusters.length === 0) {
+          const startLba = matchingPartition.startLba + fatClusterHeapStartSector + (firstCluster - 2) * spc;
+          return [
+            {
+              startLba,
+              endLba: startLba + clusterSpan * spc - 1,
+              vcnStart: 0,
+              lcnStart: firstCluster,
+              clusterCount: clusterSpan
+            }
+          ];
+        }
+        const extents: LbaFileExtent[] = [];
+        let runStart = clusters[0];
+        let runLen = 1;
+        let vcn = 0;
+        for (let i = 1; i < clusters.length; i++) {
+          if (clusters[i] === clusters[i - 1] + 1) {
+            runLen++;
+          } else {
+            const startLba = matchingPartition.startLba + fatClusterHeapStartSector + (runStart - 2) * spc;
+            extents.push({
+              startLba,
+              endLba: startLba + runLen * spc - 1,
+              vcnStart: vcn,
+              lcnStart: runStart,
+              clusterCount: runLen
+            });
+            vcn += runLen;
+            runStart = clusters[i];
+            runLen = 1;
+          }
+        }
+        const startLba = matchingPartition.startLba + fatClusterHeapStartSector + (runStart - 2) * spc;
+        extents.push({
+          startLba,
+          endLba: startLba + runLen * spc - 1,
+          vcnStart: vcn,
+          lcnStart: runStart,
+          clusterCount: runLen
+        });
+        return extents;
+      };
+
+      const dirQueue: { cluster: number; pathPrefix: string }[] = [{ cluster: rootCluster, pathPrefix: '' }];
+      const visitedDirs = new Set<number>();
+      while (dirQueue.length > 0 && visitedDirs.size < 25) {
+        if (options.signal?.aborted) break;
+        const dir = dirQueue.shift()!;
+        if (dir.cluster < 2 || visitedDirs.has(dir.cluster)) continue;
+        visitedDirs.add(dir.cluster);
+
+        const dirLba =
+          matchingPartition.startLba + fatClusterHeapStartSector + Math.max(0, dir.cluster - 2) * spc;
+        const dirRes = await queryTauriRawSectorRange(drive, dirLba, Math.min(32, spc));
+        if (!dirRes.supported || dirRes.bytes.length < 32) continue;
+
+        const entryCount = Math.floor(dirRes.bytes.length / 32);
+        let idx = 0;
+        while (idx < entryCount) {
+          if (options.signal?.aborted) break;
+          const eOff = idx * 32;
+          const etype = dirRes.bytes[eOff];
+          if (etype === 0x00) break;
+
+          // Active File Entry (0x85) or Deleted File Entry (0x05)
+          if (etype === 0x85 || etype === 0x05) {
+            const isDel = etype === 0x05;
+            const secCount = dirRes.bytes[eOff + 1];
+            const fileAttrs = readU16Le(dirRes.bytes, eOff + 4);
+            const isSubDir = (fileAttrs & 0x0010) !== 0;
+
+            let streamFirstCluster = 0;
+            let streamDataLen = 0;
+            let noFatChain = false;
+            let nameLen = 0;
+            let nameStr = '';
+
+            for (let s = 1; s <= secCount && idx + s < entryCount; s++) {
+              const sOff = (idx + s) * 32;
+              const sType = dirRes.bytes[sOff];
+              if (sType === 0xc0 || sType === 0x40) {
+                noFatChain = (dirRes.bytes[sOff + 1] & 0x02) !== 0;
+                nameLen = dirRes.bytes[sOff + 3];
+                streamFirstCluster = readU32Le(dirRes.bytes, sOff + 20);
+                streamDataLen = readU64Le(dirRes.bytes, sOff + 24);
+              } else if (sType === 0xc1 || sType === 0x41) {
+                nameStr += decodeUtf16LeSegment(dirRes.bytes, sOff + 2, 15, sOff + 32);
+              }
+            }
+            if (nameLen > 0 && nameStr.length > nameLen) {
+              nameStr = nameStr.slice(0, nameLen);
+            }
+
+            if (nameStr && streamFirstCluster >= 2 && !(isDel && isSubDir)) {
+              const fullPath = `${dir.pathPrefix}\\${nameStr}`;
+              if (isSubDir && !isDel && visitedDirs.size + dirQueue.length < 25) {
+                dirQueue.push({ cluster: streamFirstCluster, pathPrefix: fullPath });
+              }
+              const extents = await buildExfatExtents(streamFirstCluster, streamDataLen, noFatChain || isDel);
+              const hitsTarget = extents.some(
+                ext => targetLba >= ext.startLba && targetLba <= ext.endLba
+              );
+              if (hitsTarget) {
+                affectedFiles.push({
+                  fileName: nameStr,
+                  fullPath,
+                  filesystem: 'exFAT',
+                  startCluster: streamFirstCluster,
+                  fileSizeBytes: streamDataLen,
+                  isDirectory: isSubDir,
+                  isSystemMetafile: false,
+                  matchConfidence: 'exact_extent',
+                  extents,
+                  note: isDel
+                    ? `[삭제됨 / Unlinked] exFAT 삭제 엔트리 클러스터 #${streamFirstCluster}`
+                    : noFatChain
+                    ? `exFAT NoFatChain 연속 클러스터 매핑 일치 (#${streamFirstCluster})`
+                    : `exFAT FAT 체인 클러스터 매핑 일치 (${extents.length}개 구간)`
+                });
+              }
+            }
+
+            idx += 1 + Math.max(0, secCount);
+            continue;
+          }
+          idx++;
         }
       }
     }
@@ -862,10 +1052,11 @@ export async function traceAffectedFilesForLba(
       matchConfidence: rec.dataRuns.length > 0 ? 'exact_extent' : 'resident_mft',
       extents,
       creationTimestampMs: rec.creationTimestampMs,
-      note:
+      note: `${rec.inUse ? '' : '[삭제됨 / Unlinked] '}${
         rec.dataRuns.length > 0
           ? `NTFS Data Run Extent 일치 (LCN #${targetLcn.toLocaleString()})`
           : '대상 LBA가 해당 파일의 $MFT 레코드(상주 데이터/메타) 내부에 위치합니다.'
+      }`
     };
   });
 

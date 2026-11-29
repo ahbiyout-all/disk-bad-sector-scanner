@@ -24,6 +24,7 @@ import {
   PartitionEntryRecord
 } from '../types';
 import {
+  coalesceCloneIntervals,
   createInitialCloneSession,
   getDefaultClonePaths,
   parseCloneMapJson,
@@ -109,7 +110,7 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
     setBackendStatus(snap);
     setSession({
       version: 2,
-      driveId: `drive-tauri-physical-${snap.driveIndex}`,
+      driveId: browserImageActive ? drive.id : `drive-tauri-physical-${snap.driveIndex}`,
       driveModel: snap.driveModel || drive.model,
       driveSerial: snap.driveSerial || drive.serialNumber,
       sectorSize: snap.sectorSize || sectorSize,
@@ -332,6 +333,8 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
     setMapPath(loaded.mapPath);
     setChunkSectors(loaded.chunkSectors);
     setBackendStatus(null);
+    clonedBytesRef.current = null;
+    setHasDownloadableImage(false);
     setRecoveryPlan(plan);
     setSession({
       ...loaded,
@@ -415,33 +418,58 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
         return;
       }
 
-      const imageBuf =
+      const reusedExistingBuffer = Boolean(
         resumeExisting && clonedBytesRef.current && clonedBytesRef.current.length === totalBytes
-          ? clonedBytesRef.current
-          : new Uint8Array(totalBytes);
+      );
+      const imageBuf = reusedExistingBuffer && clonedBytesRef.current
+        ? clonedBytesRef.current
+        : new Uint8Array(totalBytes);
       clonedBytesRef.current = imageBuf;
       cloneStopRequestedRef.current = false;
       setHasDownloadableImage(false);
       setIsRunning(true);
 
       const startedAt = Date.now();
-      let workingIntervals = [...baseSession.intervals];
-      let finishedSectors = workingIntervals
-        .filter(iv => iv.status === 'finished')
-        .reduce((acc, iv) => acc + iv.sectorCount, 0);
+      const workingIntervals = [...baseSession.intervals];
+      const existingFinished = workingIntervals.filter(iv => iv.status === 'finished');
+      const nextIntervals = [...workingIntervals.filter(iv => iv.status === 'finished' || iv.status === 'bad_sector')];
+
+      let finishedSectors = existingFinished.reduce((acc, iv) => acc + iv.sectorCount, 0);
       let badSectors = workingIntervals
         .filter(iv => iv.status === 'bad_sector')
         .reduce((acc, iv) => acc + iv.sectorCount, 0);
+
+      // Hydrate pre-existing finished intervals from the mounted image when resuming from an imported .map.json
+      if (resumeExisting && !reusedExistingBuffer && existingFinished.length > 0) {
+        for (const iv of existingFinished) {
+          let cursor = iv.startLba;
+          let rem = iv.sectorCount;
+          while (rem > 0) {
+            if (!isMountedRef.current || !isOpenRef.current || cloneStopRequestedRef.current) {
+              break;
+            }
+            const take = Math.min(Math.max(128, chunkSectors), rem);
+            const chunkBytes = await readMountedBrowserImageRange(drive.id, cursor * sectorSize, take * sectorSize);
+            const destOffset = (cursor - baseSession.rangeStartLba) * sectorSize;
+            if (chunkBytes.length > 0 && destOffset >= 0 && destOffset + chunkBytes.length <= imageBuf.length) {
+              imageBuf.set(chunkBytes, destOffset);
+            }
+            cursor += take;
+            rem -= take;
+          }
+          if (cloneStopRequestedRef.current || !isMountedRef.current || !isOpenRef.current) {
+            break;
+          }
+        }
+      }
 
       const pendingWork: Array<{ startLba: number; sectorCount: number }> = workingIntervals
         .filter(iv => iv.status !== 'finished' && iv.status !== 'bad_sector')
         .map(iv => ({ startLba: iv.startLba, sectorCount: iv.sectorCount }));
 
-      if (pendingWork.length === 0) {
+      if (!resumeExisting && pendingWork.length === 0) {
         pendingWork.push({ startLba: baseSession.rangeStartLba, sectorCount: totalCloneSectors });
       }
-
-      const nextIntervals = [...workingIntervals.filter(iv => iv.status === 'finished' || iv.status === 'bad_sector')];
 
       for (const seg of pendingWork) {
         let cursor = seg.startLba;
@@ -455,7 +483,7 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
           const byteLen = take * sectorSize;
           const chunkBytes = await readMountedBrowserImageRange(drive.id, byteOffset, byteLen);
           const destOffset = (cursor - baseSession.rangeStartLba) * sectorSize;
-          if (chunkBytes.length > 0 && destOffset + chunkBytes.length <= imageBuf.length) {
+          if (chunkBytes.length > 0 && destOffset >= 0 && destOffset + chunkBytes.length <= imageBuf.length) {
             imageBuf.set(chunkBytes, destOffset);
             finishedSectors += take;
             nextIntervals.push({
@@ -480,7 +508,7 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
           const bytesWritten = finishedSectors * sectorSize;
           const throughputMbSec = bytesWritten / (1024 * 1024) / (elapsedMs / 1000);
           const remainingTail = rem > 0 ? [{ startLba: cursor, sectorCount: rem, status: 'non_tried' as const, attempts: 0 }] : [];
-          const snapshotIntervals = [...nextIntervals, ...remainingTail];
+          const snapshotIntervals = coalesceCloneIntervals([...nextIntervals, ...remainingTail]);
 
           const snap: DdrescueBackendStatus = {
             isRunning: true,
@@ -527,6 +555,7 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
       const wasPaused = cloneStopRequestedRef.current;
       const finalElapsedMs = Math.max(1, Date.now() - startedAt);
       const finalBytesWritten = finishedSectors * sectorSize;
+      const coalescedFinal = coalesceCloneIntervals(nextIntervals);
       const finalSnap: DdrescueBackendStatus = {
         isRunning: false,
         phase: wasPaused ? 'paused' : 'completed',
@@ -559,7 +588,7 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
         bytesWritten: finalBytesWritten,
         elapsedMs: finalElapsedMs,
         throughputMbSec: finalBytesWritten / (1024 * 1024) / (finalElapsedMs / 1000),
-        intervals: nextIntervals,
+        intervals: coalescedFinal,
         recentEvents: []
       };
       syncSnapshotToSession(finalSnap);

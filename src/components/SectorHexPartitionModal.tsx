@@ -13,7 +13,9 @@ import {
   Info,
   ShieldCheck,
   AlertTriangle,
-  ArrowUpRight
+  ArrowUpRight,
+  ChevronUp,
+  ChevronDown
 } from 'lucide-react';
 import { DiskDrive, ParsedPartitionTable, RawSectorRangeResponse, VbrBootInfo } from '../types';
 import { queryTauriRawSectorRange } from '../utils/nativeDriveEngine';
@@ -65,6 +67,8 @@ export const SectorHexPartitionModal: React.FC<SectorHexPartitionModalProps> = (
   const [lbaInput, setLbaInput] = useState<string>(String(Math.max(0, Math.floor(initialLba))));
   const [sectorSpan, setSectorSpan] = useState<1 | 4 | 8>(1);
   const [searchQuery, setSearchQuery] = useState<string>('');
+  const [activeMatchIdx, setActiveMatchIdx] = useState<number>(0);
+  const [selectedByteOffset, setSelectedByteOffset] = useState<number | null>(null);
   const [copiedHex, setCopiedHex] = useState<boolean>(false);
 
   const [hexLoading, setHexLoading] = useState<boolean>(false);
@@ -88,6 +92,7 @@ export const SectorHexPartitionModal: React.FC<SectorHexPartitionModalProps> = (
   const partReqIdRef = useRef<number>(0);
   const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const prevDriveIdRef = useRef<string>(drive.id);
+  const rowRefsMap = useRef<Record<number, HTMLDivElement | null>>({});
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -212,7 +217,7 @@ export const SectorHexPartitionModal: React.FC<SectorHexPartitionModalProps> = (
 
   useEffect(() => {
     if (!isOpen) return;
-    if (activeTab === 'partition' && !partitionTable && !partitionLoading && !partitionError) {
+    if (!partitionTable && !partitionLoading && !partitionError) {
       void loadPartitionTable();
     }
   }, [isOpen, activeTab, partitionTable, partitionLoading, partitionError, loadPartitionTable]);
@@ -254,12 +259,13 @@ export const SectorHexPartitionModal: React.FC<SectorHexPartitionModalProps> = (
   const entropyReport = nativeEntropy ?? syncEntropy;
   const vbrInfo: VbrBootInfo | null = nativeVbr?.vbr ?? null;
 
-  const { matchedIndices, matchCount } = useMemo(() => {
+  const { matchedIndices, matchCount, matchOffsets, activeMatchByteIndices } = useMemo(() => {
     const { pattern } = parseSearchPattern(searchQuery);
     const set = new Set<number>();
-    let hits = 0;
+    const activeSet = new Set<number>();
+    const offsets: number[] = [];
     if (pattern.length === 0 || bytes.length < pattern.length) {
-      return { matchedIndices: set, matchCount: 0 };
+      return { matchedIndices: set, matchCount: 0, matchOffsets: offsets, activeMatchByteIndices: activeSet };
     }
     for (let i = 0; i <= bytes.length - pattern.length; i++) {
       let ok = true;
@@ -270,14 +276,56 @@ export const SectorHexPartitionModal: React.FC<SectorHexPartitionModalProps> = (
         }
       }
       if (ok) {
-        hits += 1;
+        offsets.push(i);
         for (let j = 0; j < pattern.length; j++) {
           set.add(i + j);
         }
       }
     }
-    return { matchedIndices: set, matchCount: hits };
-  }, [bytes, searchQuery]);
+    if (offsets.length > 0) {
+      const clampedIdx = Math.max(0, Math.min(activeMatchIdx, offsets.length - 1));
+      const startOff = offsets[clampedIdx];
+      for (let j = 0; j < pattern.length; j++) {
+        activeSet.add(startOff + j);
+      }
+    }
+    return {
+      matchedIndices: set,
+      matchCount: offsets.length,
+      matchOffsets: offsets,
+      activeMatchByteIndices: activeSet
+    };
+  }, [bytes, searchQuery, activeMatchIdx]);
+
+  useEffect(() => {
+    setActiveMatchIdx(0);
+  }, [searchQuery, bytes]);
+
+  useEffect(() => {
+    setSelectedByteOffset(null);
+  }, [bytes]);
+
+  const selectedInspector = useMemo(() => {
+    if (selectedByteOffset === null || selectedByteOffset < 0 || selectedByteOffset >= bytes.length) {
+      return null;
+    }
+    const off = selectedByteOffset;
+    const b0 = bytes[off];
+    const hasU16 = off + 2 <= bytes.length;
+    const hasU32 = off + 4 <= bytes.length;
+    const u16le = hasU16 ? (bytes[off] | (bytes[off + 1] << 8)) >>> 0 : null;
+    const u16be = hasU16 ? ((bytes[off] << 8) | bytes[off + 1]) >>> 0 : null;
+    const u32le = hasU32
+      ? (bytes[off] | (bytes[off + 1] << 8) | (bytes[off + 2] << 16) | (bytes[off + 3] << 24)) >>> 0
+      : null;
+    const u32be = hasU32
+      ? ((bytes[off] << 24) | (bytes[off + 1] << 16) | (bytes[off + 2] << 8) | bytes[off + 3]) >>> 0
+      : null;
+    const absSector = (hexResponse?.startLba ?? currentLba) + Math.floor(off / sectorSize);
+    const intraSector = off % sectorSize;
+    const ascii = b0 >= 32 && b0 <= 126 ? String.fromCharCode(b0) : '.';
+    return { off, b0, u16le, u16be, u32le, u32be, absSector, intraSector, ascii };
+  }, [selectedByteOffset, bytes, hexResponse?.startLba, currentLba, sectorSize]);
 
   if (!isOpen) return null;
 
@@ -298,6 +346,17 @@ export const SectorHexPartitionModal: React.FC<SectorHexPartitionModalProps> = (
   const handleSpanChange = (nextSpan: 1 | 4 | 8) => {
     setSectorSpan(nextSpan);
     void loadHexSector(currentLba, nextSpan);
+  };
+
+  const jumpToMatch = (nextIdx: number) => {
+    if (matchOffsets.length === 0) return;
+    const wrapped = (nextIdx + matchOffsets.length) % matchOffsets.length;
+    setActiveMatchIdx(wrapped);
+    const targetByteOffset = matchOffsets[wrapped];
+    setSelectedByteOffset(targetByteOffset);
+    const rowOffset = Math.floor(targetByteOffset / 16) * 16;
+    const rowEl = rowRefsMap.current[rowOffset];
+    rowEl?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   };
 
   const handleCopyHex = () => {
@@ -496,6 +555,22 @@ export const SectorHexPartitionModal: React.FC<SectorHexPartitionModalProps> = (
                   >
                     LBA 1 (GPT)
                   </button>
+                  {partitionTable?.entries.slice(0, 4).map(part => (
+                    <button
+                      key={`jump-vbr-${part.index}-${part.startLba}`}
+                      type="button"
+                      onClick={() => jumpToLba(part.startLba)}
+                      disabled={hexLoading}
+                      title={`${part.name} (${part.typeName}) LBA #${part.startLba.toLocaleString()}`}
+                      className={`px-2 py-1 rounded border font-mono text-[11px] cursor-pointer ${
+                        currentLba === part.startLba
+                          ? 'border-blue-500 bg-blue-600 text-white font-bold'
+                          : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      P{part.index} VBR #{part.startLba.toLocaleString()}
+                    </button>
+                  ))}
                 </form>
 
                 <div className="flex items-center gap-2 flex-wrap">
@@ -522,15 +597,43 @@ export const SectorHexPartitionModal: React.FC<SectorHexPartitionModalProps> = (
                       type="text"
                       value={searchQuery}
                       onChange={e => setSearchQuery(e.target.value)}
+                      onKeyDown={e => {
+                        if (e.key === 'Enter' && matchOffsets.length > 0) {
+                          e.preventDefault();
+                          jumpToMatch(e.shiftKey ? activeMatchIdx - 1 : activeMatchIdx + 1);
+                        }
+                      }}
                       placeholder="Hex(예: 55 AA) / ASCII 검색"
                       className="w-full pl-8 pr-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-500"
                     />
                   </div>
 
                   {searchQuery.trim() && (
-                    <span className="font-mono text-[11px] font-bold text-blue-600 dark:text-blue-400">
-                      {matchCount}건 일치
-                    </span>
+                    <div className="inline-flex items-center gap-1">
+                      <span className="font-mono text-[11px] font-bold text-blue-600 dark:text-blue-400 tabular-nums">
+                        {matchCount > 0 ? `${Math.min(activeMatchIdx + 1, matchCount)} / ${matchCount}건` : '0건 일치'}
+                      </span>
+                      {matchCount > 0 && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => jumpToMatch(activeMatchIdx - 1)}
+                            className="p-0.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
+                            title="이전 일치 위치"
+                          >
+                            <ChevronUp className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => jumpToMatch(activeMatchIdx + 1)}
+                            className="p-0.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 cursor-pointer"
+                            title="다음 일치 위치"
+                          >
+                            <ChevronDown className="w-3.5 h-3.5" />
+                          </button>
+                        </>
+                      )}
+                    </div>
                   )}
                 </div>
               </div>
@@ -561,17 +664,88 @@ export const SectorHexPartitionModal: React.FC<SectorHexPartitionModalProps> = (
                 </div>
               )}
 
-              {/* VBR Boot Info Banner if detected */}
+              {/* VBR / BPB Forensics Card if detected */}
               {vbrInfo && (
-                <div className="p-2.5 rounded-lg border border-emerald-500/30 bg-emerald-50 dark:bg-emerald-950/30 flex items-center justify-between gap-2 flex-wrap text-[11px]">
-                  <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300 font-semibold">
-                    <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
-                    <span>VBR 부트 섹터 시그니처 감지: {vbrInfo.filesystem} ({vbrInfo.oemId})</span>
+                <div className="p-3 rounded-lg border border-emerald-500/35 bg-emerald-50/90 dark:bg-emerald-950/30 space-y-2 text-[11px]">
+                  <div className="flex items-center justify-between gap-2 flex-wrap">
+                    <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300 font-bold">
+                      <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
+                      <span>VBR / BPB 부트 섹터 포렌식 디코딩: {vbrInfo.filesystem} ({vbrInfo.oemId})</span>
+                    </div>
+                    <span
+                      className={`font-mono font-bold px-1.5 py-0.5 rounded text-[10px] ${
+                        vbrInfo.signatureValid
+                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                      }`}
+                    >
+                      {vbrInfo.signatureValid ? '0x55AA VALID' : '0x55AA MISSING'}
+                    </span>
                   </div>
-                  <div className="font-mono tabular-nums text-emerald-700 dark:text-emerald-400">
-                    Sector {vbrInfo.bytesPerSector}B · Cluster {vbrInfo.clusterSizeBytes.toLocaleString()}B ({vbrInfo.sectorsPerCluster} sectors)
-                    {nativeVbr?.mftStartLcn ? ` · $MFT LCN ${nativeVbr.mftStartLcn.toLocaleString()}` : ''} ·{' '}
-                    {vbrInfo.signatureValid ? '0x55AA VALID' : '0x55AA MISSING'}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono tabular-nums text-[10.5px]">
+                    <div className="px-2 py-1 rounded bg-white/80 dark:bg-slate-950/70 border border-emerald-500/20">
+                      <div className="text-[9.5px] font-sans text-slate-500">섹터 / 클러스터 크기</div>
+                      <div className="font-bold text-slate-900 dark:text-slate-100">
+                        {vbrInfo.bytesPerSector}B · {vbrInfo.clusterSizeBytes.toLocaleString()}B ({vbrInfo.sectorsPerCluster}s)
+                      </div>
+                    </div>
+                    <div className="px-2 py-1 rounded bg-white/80 dark:bg-slate-950/70 border border-emerald-500/20">
+                      <div className="text-[9.5px] font-sans text-slate-500">볼륨 총 섹터</div>
+                      <div className="font-bold text-slate-900 dark:text-slate-100">
+                        {nativeVbr?.totalSectors ? nativeVbr.totalSectors.toLocaleString() : '-'}
+                      </div>
+                    </div>
+                    <div className="px-2 py-1 rounded bg-white/80 dark:bg-slate-950/70 border border-emerald-500/20">
+                      <div className="text-[9.5px] font-sans text-slate-500">예약 섹터 (Reserved)</div>
+                      <div className="font-bold text-slate-900 dark:text-slate-100">
+                        {nativeVbr?.reservedSectors !== undefined ? nativeVbr.reservedSectors.toLocaleString() : '-'}
+                      </div>
+                    </div>
+                    <div className="px-2 py-1 rounded bg-white/80 dark:bg-slate-950/70 border border-emerald-500/20">
+                      <div className="text-[9.5px] font-sans text-slate-500">
+                        {nativeVbr?.mftStartLcn ? '$MFT 시작 LCN' : 'Root Cluster'}
+                      </div>
+                      <div className="font-bold text-emerald-700 dark:text-emerald-300">
+                        {nativeVbr?.mftStartLcn
+                          ? `LCN #${nativeVbr.mftStartLcn.toLocaleString()}`
+                          : nativeVbr?.rootCluster
+                          ? `Cluster #${nativeVbr.rootCluster.toLocaleString()}`
+                          : '-'}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Interactive Byte & Multi-Byte Endian Inspector Bar */}
+              {selectedInspector && (
+                <div className="px-3 py-2 rounded-md border border-blue-500/35 bg-blue-50/70 dark:bg-blue-950/30 flex items-center justify-between gap-2 flex-wrap text-[10.5px] font-mono tabular-nums text-slate-800 dark:text-slate-200">
+                  <div className="flex items-center gap-3 flex-wrap">
+                    <span className="font-sans font-bold text-blue-600 dark:text-blue-400">
+                      선택 바이트 인스펙터
+                    </span>
+                    <span>
+                      Off 0x{selectedInspector.off.toString(16).toUpperCase().padStart(4, '0')} ({selectedInspector.off})
+                    </span>
+                    <span>
+                      LBA #{selectedInspector.absSector.toLocaleString()} +0x{selectedInspector.intraSector.toString(16).toUpperCase()}
+                    </span>
+                    <span>
+                      UInt8: <b>0x{selectedInspector.b0.toString(16).toUpperCase().padStart(2, '0')}</b> ({selectedInspector.b0})
+                    </span>
+                    <span>ASCII: &apos;{selectedInspector.ascii}&apos;</span>
+                  </div>
+                  <div className="flex items-center gap-3 flex-wrap text-slate-600 dark:text-slate-300">
+                    {selectedInspector.u16le !== null && (
+                      <span>
+                        U16 LE/BE: <b>{selectedInspector.u16le}</b> / {selectedInspector.u16be}
+                      </span>
+                    )}
+                    {selectedInspector.u32le !== null && (
+                      <span>
+                        U32 LE/BE: <b>{selectedInspector.u32le}</b> / {selectedInspector.u32be}
+                      </span>
+                    )}
                   </div>
                 </div>
               )}
@@ -615,23 +789,35 @@ export const SectorHexPartitionModal: React.FC<SectorHexPartitionModalProps> = (
                               ── LBA #{(hexResponse.startLba + Math.floor(offset / sectorSize)).toLocaleString()} ──
                             </div>
                           )}
-                          <div className="flex items-center gap-3 hover:bg-slate-900/75 px-1 rounded">
+                          <div
+                            ref={el => {
+                              rowRefsMap.current[offset] = el;
+                            }}
+                            className="flex items-center gap-3 hover:bg-slate-900/75 px-1 rounded"
+                          >
                             <span className="text-slate-500 w-16 shrink-0 select-none">
                               0x{offset.toString(16).toUpperCase().padStart(6, '0')}
                             </span>
                             <div className="flex items-center gap-1 flex-1">
                               {rowSlice.map((b, col) => {
                                 const absIdx = offset + col;
+                                const isActiveMatch = activeMatchByteIndices.has(absIdx);
                                 const isMatch = matchedIndices.has(absIdx);
+                                const isSelected = selectedByteOffset === absIdx;
                                 return (
                                   <span
                                     key={absIdx}
-                                    className={`px-0.5 rounded ${col === 8 ? 'ml-1.5 ' : ''}${
-                                      isMatch
+                                    onClick={() => setSelectedByteOffset(absIdx)}
+                                    className={`px-0.5 rounded cursor-pointer select-none ${col === 8 ? 'ml-1.5 ' : ''}${
+                                      isActiveMatch
+                                        ? 'bg-orange-500 text-white font-bold ring-1 ring-white/80'
+                                        : isSelected
+                                        ? 'bg-blue-600 text-white font-bold'
+                                        : isMatch
                                         ? 'bg-amber-500 text-slate-950 font-bold'
                                         : b === 0
-                                        ? 'text-slate-600'
-                                        : 'text-slate-200'
+                                        ? 'text-slate-600 hover:bg-slate-800'
+                                        : 'text-slate-200 hover:bg-slate-800'
                                     }`}
                                   >
                                     {b.toString(16).toUpperCase().padStart(2, '0')}
@@ -643,10 +829,21 @@ export const SectorHexPartitionModal: React.FC<SectorHexPartitionModalProps> = (
                               {rowSlice.map((b, col) => {
                                 const absIdx = offset + col;
                                 const ch = b >= 32 && b <= 126 ? String.fromCharCode(b) : '.';
+                                const isActiveMatch = activeMatchByteIndices.has(absIdx);
+                                const isSelected = selectedByteOffset === absIdx;
                                 return (
                                   <span
                                     key={absIdx}
-                                    className={matchedIndices.has(absIdx) ? 'bg-amber-500 text-slate-950 font-bold' : ''}
+                                    onClick={() => setSelectedByteOffset(absIdx)}
+                                    className={`cursor-pointer ${
+                                      isActiveMatch
+                                        ? 'bg-orange-500 text-white font-bold'
+                                        : isSelected
+                                        ? 'bg-blue-600 text-white font-bold'
+                                        : matchedIndices.has(absIdx)
+                                        ? 'bg-amber-500 text-slate-950 font-bold'
+                                        : ''
+                                    }`}
                                   >
                                     {ch}
                                   </span>
