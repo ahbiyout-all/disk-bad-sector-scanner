@@ -71,7 +71,7 @@ export const RecoveryCompletionSummaryModal: React.FC<RecoveryCompletionSummaryM
     // 1. Play completion chime
     soundManager.playCompletionChime();
 
-    const title = en ? 'DiskSentinel Pro Recovery Completed' : 'DiskSentinel Pro 복구 작업 완료';
+    const title = en ? 'Disk Bad Sector Scanner Recovery Completed' : 'Disk Bad Sector Scanner 복구 작업 완료';
     const body = en
       ? `${summaryData.scenarioTitle}: ${summaryData.recoveredFilesCount} item(s) recovered (${summaryData.successRatePct}% rate).`
       : `${summaryData.scenarioTitle}: 총 ${summaryData.recoveredFilesCount}건 복구/분석 완료 (성공률 ${summaryData.successRatePct}%)`;

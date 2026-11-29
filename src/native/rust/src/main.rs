@@ -1,4 +1,4 @@
-//! DiskSentinel Pro - Native Windows Executable Host (DiskSentinelPro.exe)
+//! Disk Bad Sector Scanner - Native Windows Executable Host (DiskBadSectorScanner.exe)
 //! Author: AhBiYout (CISNet)
 //! Repository: https://github.com/AhBiYout-all/disk-bad-sector-scanner
 //! License: Apache-2.0
@@ -13,7 +13,7 @@ const ENGINE_VERSION: &str = "4.6.0";
 
 fn print_banner() {
     println!("===================================================================");
-    println!("  DiskSentinel Pro v{} (Native Core Engine v{})", APP_VERSION, ENGINE_VERSION);
+    println!("  Disk Bad Sector Scanner v{} (Native Core Engine v{})", APP_VERSION, ENGINE_VERSION);
     println!("  High-Performance Direct Win32 I/O Surface Scanner & Telemetry");
     println!("  Developer: AhBiYout (https://github.com/AhBiYout-all)");
     println!("===================================================================");
@@ -22,12 +22,12 @@ fn print_banner() {
 fn print_help() {
     print_banner();
     println!("Usage:");
-    println!("  DiskSentinelPro.exe [OPTIONS]");
+    println!("  DiskBadSectorScanner.exe [OPTIONS]");
     println!();
     println!("Options:");
     println!("  --gui               Launch interactive Desktop Application Window (Default)");
     println!("  --scan [DRIVE_IDX]  Perform direct surface block scan on storage drive index (default: 0)");
-    println!("                      Example: DiskSentinelPro.exe --scan 0");
+    println!("                      Example: DiskBadSectorScanner.exe --scan 0");
     println!("  --tray              Run background lightweight Guardian Daemon in system tray");
     println!("  -v, --version       Display application version and exit");
     println!("  -h, --help          Display this help message and exit");
@@ -93,7 +93,7 @@ fn is_elevated() -> bool {
 }
 
 fn launch_gui() {
-    println!("[DiskSentinel Pro] Initializing Desktop Application Frame...");
+    println!("[Disk Bad Sector Scanner] Initializing Desktop Application Frame...");
 
     #[cfg(windows)]
     {
@@ -107,7 +107,7 @@ fn launch_gui() {
         Some(p) => p,
         None => {
             eprintln!("[ERROR] Could not locate 'index.html'.");
-            eprintln!("        Please ensure DiskSentinelPro.exe is located in the same directory as index.html or dist/");
+            eprintln!("        Please ensure DiskBadSectorScanner.exe is located in the same directory as index.html or dist/");
             return;
         }
     };
@@ -228,7 +228,7 @@ fn main() {
     if args.len() > 1 {
         match args[1].as_str() {
             "-v" | "--version" => {
-                println!("DiskSentinel Pro v{} (Native Core v{})", APP_VERSION, ENGINE_VERSION);
+                println!("Disk Bad Sector Scanner v{} (Native Core v{})", APP_VERSION, ENGINE_VERSION);
             }
             "-h" | "--help" => {
                 print_help();

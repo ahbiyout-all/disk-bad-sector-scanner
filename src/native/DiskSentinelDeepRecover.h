@@ -64,6 +64,25 @@ typedef enum {
     DSDR_DEPTH_FULL     = 2
 } DSDRScanDepthMode;
 
+#define DSDR_DEPTH_FLAG_NO_CARVE   0x100U
+#define DSDR_DEPTH_FLAG_NO_JOURNAL 0x200U
+
+typedef enum {
+    DSDR_COLLISION_INTACT             = 0,
+    DSDR_COLLISION_PARTIAL            = 1,
+    DSDR_COLLISION_OVERWRITTEN        = 2,
+    DSDR_COLLISION_BAD_SECTOR_OVERLAP = 3,
+    DSDR_COLLISION_CARVED_UNALLOCATED = 4
+} DSDRCollisionState;
+
+#define DSDR_JFLAG_MFT_RECORD     0x01U
+#define DSDR_JFLAG_USNJRNL        0x02U
+#define DSDR_JFLAG_LOGFILE        0x04U
+#define DSDR_JFLAG_ORPHAN_DIR     0x08U
+#define DSDR_JFLAG_FAT32_DEL_DIR  0x10U
+#define DSDR_JFLAG_EXFAT_DEL_DIR  0x20U
+#define DSDR_JFLAG_CARVED_UNALLOC 0x40U
+
 typedef struct {
     char     version[32];
     uint32_t capabilityMask;
@@ -141,6 +160,11 @@ typedef struct {
     char     fullPathUtf8[256];
     char     extension[16];
     char     sourceMethod[64];
+    uint32_t journalFlags;
+    uint64_t deletedTimestampUnix;
+    uint32_t collisionState;  // DSDRCollisionState
+    uint32_t conflictPct;
+    char     conflictHintUtf8[64];
 } DSDRArtifactDescriptor;
 
 DSDR_API bool DSDR_CALL DSDR_GetEngineInfo(DSDREngineInfo* outInfo);

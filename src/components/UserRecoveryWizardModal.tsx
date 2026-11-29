@@ -14,6 +14,7 @@ import {
 } from '../types';
 import {
   applyPatchToMountedOrLocalImage,
+  ArtifactCollisionState,
   buildArtifactsFromTraceResult,
   buildMbrRecoveryPatchSector,
   formatByteSize,
@@ -57,12 +58,16 @@ import {
   AlertTriangle,
   Archive,
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Clock,
   Cpu,
   Download,
   Eraser,
   Eye,
   FileCheck,
   FileSearch,
+  Folder,
   FolderOpen,
   FolderTree,
   HardDrive,
@@ -71,6 +76,7 @@ import {
   RotateCcw,
   Search,
   ShieldAlert,
+  ShieldCheck,
   Square,
   Trash2,
   Trophy,
@@ -86,6 +92,71 @@ interface UserRecoveryWizardModalProps {
   drives: DiskDrive[];
   selectedDriveId: string;
   locale: AppLocale;
+  badSectorRanges?: Array<{ startLba: number; endLba: number }>;
+}
+
+interface FolderTreeNode {
+  path: string;
+  name: string;
+  depth: number;
+  directCount: number;
+  totalCount: number;
+  conflictCount: number;
+  isSpecial: boolean;
+  children: FolderTreeNode[];
+}
+
+function sanitizeExportSegment(seg: string): string {
+  return seg
+    .replace(/[<>:"/\\|?*\x00-\x1F]/g, '_')
+    .trim();
+}
+
+function extractArtifactParentFolder(artifact: RecoveredFileArtifact): string {
+  const raw = (artifact.path || '').replace(/\//g, '\\').replace(/\\+/g, '\\').trim();
+  if (
+    !raw ||
+    raw.startsWith('LBA ') ||
+    raw.startsWith('LBA #') ||
+    raw.startsWith('Residual ') ||
+    /^\d+\s+domain/.test(raw)
+  ) {
+    return '\\';
+  }
+  if (
+    raw.startsWith('Offset 0x') ||
+    (artifact.collisionState === 'carved_unallocated' && !raw.startsWith('\\__'))
+  ) {
+    return '\\__Unallocated_Carved';
+  }
+  let normalized = raw.startsWith('\\') ? raw : `\\${raw}`;
+  const lowerPath = normalized.toLowerCase();
+  const lowerName = (artifact.name || '').toLowerCase();
+  if (lowerName && lowerPath.endsWith(`\\${lowerName}`)) {
+    normalized = normalized.slice(0, normalized.length - lowerName.length - 1);
+  }
+  if (!normalized) return '\\';
+  return normalized.startsWith('\\') ? normalized : `\\${normalized}`;
+}
+
+function buildRelativeExportSegments(
+  artifact: RecoveredFileArtifact,
+  preserveFolders: boolean
+): { subSegments: string[]; relFolder: string } {
+  if (!preserveFolders) {
+    return { subSegments: [], relFolder: '' };
+  }
+  const parent = extractArtifactParentFolder(artifact);
+  const parts = parent
+    .split(/[\\/]+/)
+    .map(p => p.trim())
+    .filter(p => p.length > 0 && p !== '.' && p !== '..' && !/^[A-Za-z]:$/.test(p))
+    .map(sanitizeExportSegment)
+    .filter(Boolean);
+  return {
+    subSegments: parts,
+    relFolder: parts.join('/')
+  };
 }
 
 type WizardScenario =
@@ -132,7 +203,8 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   onClose,
   drives,
   selectedDriveId,
-  locale
+  locale,
+  badSectorRanges = []
 }) => {
   const en = locale === 'en';
   const [activeScenario, setActiveScenario] = useState<WizardScenario>('deleted_files');
@@ -177,6 +249,8 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   // Scenario-specific parameters
   const [fileFilterType, setFileFilterType] = useState<string>('all');
   const [scanDepth, setScanDepth] = useState<ScanDepthMode>('deep');
+  const [includeJournalAndCarving, setIncludeJournalAndCarving] = useState<boolean>(true);
+  const [preserveFolderStructure, setPreserveFolderStructure] = useState<boolean>(true);
   const [maxScanMb, setMaxScanMb] = useState<number>(32);
   const [cloneStartLba, setCloneStartLba] = useState<number>(0);
   const [cloneSectorSpan, setCloneSectorSpan] = useState<number>(2048);
@@ -193,6 +267,11 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   const [selectedArtifactIds, setSelectedArtifactIds] = useState<Set<string>>(new Set());
   const [artifactSearchQuery, setArtifactSearchQuery] = useState<string>('');
   const [artifactCategoryFilter, setArtifactCategoryFilter] = useState<string>('all');
+  const [artifactExtFilter, setArtifactExtFilter] = useState<string>('all');
+  const [artifactCollisionFilter, setArtifactCollisionFilter] = useState<string>('all');
+  const [selectedFolderPath, setSelectedFolderPath] = useState<string>('__ALL__');
+  const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => new Set(['\\']));
+  const [showFolderTree, setShowFolderTree] = useState<boolean>(true);
   const [isExportingSelection, setIsExportingSelection] = useState<boolean>(false);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [patchedImageOutcome, setPatchedImageOutcome] = useState<MountedPatchOutcome | null>(null);
@@ -252,18 +331,118 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     return drives.find(d => d.id === targetDriveId) || drives[0];
   }, [drives, targetDriveId]);
 
+  const availableExtensions = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const a of recoveredArtifacts) {
+      const ext = (a.extension || 'bin').toLowerCase();
+      counts.set(ext, (counts.get(ext) || 0) + 1);
+    }
+    return Array.from(counts.entries())
+      .map(([ext, count]) => ({ ext, count }))
+      .sort((a, b) => b.count - a.count || a.ext.localeCompare(b.ext));
+  }, [recoveredArtifacts]);
+
+  const folderTree = useMemo<FolderTreeNode>(() => {
+    const nodeMap = new Map<string, FolderTreeNode>();
+    const getOrCreate = (folderPath: string): FolderTreeNode => {
+      const existing = nodeMap.get(folderPath);
+      if (existing) return existing;
+      const parts = folderPath.split('\\').filter(Boolean);
+      const name = folderPath === '\\' ? '\\' : parts[parts.length - 1] || '\\';
+      const isSpecial =
+        name.startsWith('__Orphaned') ||
+        name.startsWith('__Unallocated') ||
+        name.startsWith('__Deleted');
+      const created: FolderTreeNode = {
+        path: folderPath,
+        name,
+        depth: parts.length,
+        directCount: 0,
+        totalCount: 0,
+        conflictCount: 0,
+        isSpecial,
+        children: []
+      };
+      nodeMap.set(folderPath, created);
+      if (folderPath !== '\\') {
+        const parentPath = parts.length <= 1 ? '\\' : `\\${parts.slice(0, -1).join('\\')}`;
+        const parentNode = getOrCreate(parentPath);
+        if (!parentNode.children.some(c => c.path === folderPath)) {
+          parentNode.children.push(created);
+        }
+      }
+      return created;
+    };
+
+    const rootNode = getOrCreate('\\');
+    for (const a of recoveredArtifacts) {
+      const parent = extractArtifactParentFolder(a);
+      const leaf = getOrCreate(parent);
+      leaf.directCount++;
+      const hasConflict =
+        a.collisionState === 'partial_collision' ||
+        a.collisionState === 'overwritten' ||
+        a.collisionState === 'bad_sector_overlap';
+
+      const parts = parent.split('\\').filter(Boolean);
+      rootNode.totalCount++;
+      if (hasConflict) rootNode.conflictCount++;
+      let accum = '';
+      for (const seg of parts) {
+        accum += `\\${seg}`;
+        const ancestor = nodeMap.get(accum);
+        if (ancestor) {
+          ancestor.totalCount++;
+          if (hasConflict) ancestor.conflictCount++;
+        }
+      }
+    }
+
+    const sortChildren = (node: FolderTreeNode) => {
+      node.children.sort((a, b) => {
+        if (a.isSpecial !== b.isSpecial) return a.isSpecial ? 1 : -1;
+        return a.name.localeCompare(b.name);
+      });
+      for (const ch of node.children) sortChildren(ch);
+    };
+    sortChildren(rootNode);
+    return rootNode;
+  }, [recoveredArtifacts]);
+
   const filteredArtifacts = useMemo(() => {
     const q = artifactSearchQuery.trim().toLowerCase();
     return recoveredArtifacts.filter(a => {
+      if (selectedFolderPath !== '__ALL__') {
+        const parent = extractArtifactParentFolder(a);
+        if (selectedFolderPath === '\\') {
+          if (parent !== '\\') return false;
+        } else if (parent !== selectedFolderPath && !parent.startsWith(`${selectedFolderPath}\\`)) {
+          return false;
+        }
+      }
       if (artifactCategoryFilter !== 'all' && a.category !== artifactCategoryFilter) return false;
+      if (artifactExtFilter !== 'all' && (a.extension || 'bin').toLowerCase() !== artifactExtFilter) return false;
+      if (artifactCollisionFilter !== 'all') {
+        const state: ArtifactCollisionState = a.collisionState || 'intact';
+        if (state !== artifactCollisionFilter) return false;
+      }
       if (!q) return true;
       return (
         a.name.toLowerCase().includes(q) ||
         a.path.toLowerCase().includes(q) ||
-        a.sourceMethod.toLowerCase().includes(q)
+        a.sourceMethod.toLowerCase().includes(q) ||
+        (a.journalSource || '').toLowerCase().includes(q) ||
+        (a.conflictingOwnerHint || '').toLowerCase().includes(q)
       );
     });
-  }, [recoveredArtifacts, artifactSearchQuery, artifactCategoryFilter]);
+  }, [
+    recoveredArtifacts,
+    selectedFolderPath,
+    artifactSearchQuery,
+    artifactCategoryFilter,
+    artifactExtFilter,
+    artifactCollisionFilter
+  ]);
 
   const previewArtifact = useMemo(
     () => recoveredArtifacts.find(a => a.id === previewArtifactId) || null,
@@ -350,6 +529,10 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     setResultSummary(null);
     setRecoveredArtifacts([]);
     setSelectedArtifactIds(new Set());
+    setArtifactExtFilter('all');
+    setArtifactCollisionFilter('all');
+    setSelectedFolderPath('__ALL__');
+    setExpandedFolders(new Set(['\\']));
     setPreviewArtifactId(null);
     setPreviewBytes(null);
     setExportNotice(null);
@@ -403,6 +586,9 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
         const res = await scanDeletedFilesReal(mediaTarget, {
           fileFilterType,
           scanDepth,
+          includeUnallocatedCarving: includeJournalAndCarving,
+          includeJournalAnalysis: includeJournalAndCarving,
+          badSectorRanges,
           onLog: m => appendLog(logs, m),
           onProgress: handleRealProgress,
           signal: controller.signal
@@ -742,6 +928,14 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       // Auto-select recovered artifacts in Step 4 workbench & preview the first artifact
       if (artifacts.length > 0) {
         setSelectedArtifactIds(new Set(artifacts.map(a => a.id)));
+        const expandSet = new Set<string>(['\\']);
+        for (const a of artifacts) {
+          const parent = extractArtifactParentFolder(a);
+          const segs = parent.split('\\').filter(Boolean);
+          if (segs.length >= 1) expandSet.add(`\\${segs[0]}`);
+          if (segs.length >= 2) expandSet.add(`\\${segs[0]}\\${segs[1]}`);
+        }
+        setExpandedFolders(expandSet);
         void handlePreviewArtifact(artifacts[0]);
       }
 
@@ -844,23 +1038,74 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     setExportNotice(null);
     try {
       const entries: Array<{ name: string; bytes: Uint8Array }> = [];
+      const manifestItems: Array<Record<string, unknown>> = [];
+      const usedRelPaths = new Set<string>();
+
       for (const item of targets) {
         const bytes = await item.extractPayload();
         if (bytes.length > 0) {
-          entries.push({ name: item.name, bytes });
+          const { relFolder } = buildRelativeExportSegments(item, preserveFolderStructure);
+          const safeFile = sanitizeExportSegment(item.name || 'recovered.bin') || 'recovered.bin';
+          let relPath = relFolder ? `${relFolder}/${safeFile}` : safeFile;
+          if (usedRelPaths.has(relPath.toLowerCase())) {
+            const dot = safeFile.lastIndexOf('.');
+            const stem = dot > 0 ? safeFile.slice(0, dot) : safeFile;
+            const ext = dot > 0 ? safeFile.slice(dot) : '';
+            let counter = 2;
+            while (usedRelPaths.has(relPath.toLowerCase())) {
+              const deduped = `${stem}_${counter++}${ext}`;
+              relPath = relFolder ? `${relFolder}/${deduped}` : deduped;
+            }
+          }
+          usedRelPaths.add(relPath.toLowerCase());
+          entries.push({ name: relPath, bytes });
+          const crc = computeCrc32Ieee(bytes);
+          manifestItems.push({
+            exportPath: relPath,
+            originalPath: item.path,
+            sizeBytes: bytes.length,
+            crc32Hex: `0x${crc.toString(16).toUpperCase().padStart(8, '0')}`,
+            startLba: item.startLba,
+            confidencePct: item.confidencePct,
+            collisionState: item.collisionState || 'intact',
+            conflictPct: item.conflictPct ?? 0,
+            conflictingOwnerHint: item.conflictingOwnerHint || null,
+            journalSource: item.journalSource || item.sourceMethod,
+            deletedTimestampIso: item.deletedTimestampIso || null
+          });
         }
       }
       if (entries.length === 0) {
         setExportNotice(en ? 'Selected items contained 0 readable bytes.' : '선택한 항목에서 읽을 수 있는 바이너리 데이터가 없습니다.');
         return;
       }
+      if (preserveFolderStructure) {
+        const manifestJson = JSON.stringify(
+          {
+            generatedAt: new Date().toISOString(),
+            engine: deepRecoverStatus?.nativeDllLoaded
+              ? `DiskSentinelDeepRecover.dll v${deepRecoverStatus.version}`
+              : `Web Parity Engine (${deepRecoverStatus?.version || '4.7.0'})`,
+            scenario: activeScenario,
+            preserveFolderStructure: true,
+            totalFiles: manifestItems.length,
+            files: manifestItems
+          },
+          null,
+          2
+        );
+        entries.push({
+          name: 'recovery_manifest.json',
+          bytes: new TextEncoder().encode(manifestJson)
+        });
+      }
       const zipBytes = buildStoredZipUint8Array(entries);
       const zipName = `DiskSentinel-Recovered-${activeScenario}-${Date.now()}.zip`;
       triggerBlobDownload(zipBytes, zipName, 'application/zip');
       setExportNotice(
         en
-          ? `Downloaded ${entries.length} recovered file(s) inside ${zipName} (${formatByteSize(zipBytes.length)}).`
-          : `선택한 ${entries.length}개 파일을 ZIP(${zipName}, ${formatByteSize(zipBytes.length)})으로 저장했습니다.`
+          ? `Downloaded ${manifestItems.length} recovered file(s)${preserveFolderStructure ? ' with folder tree + manifest' : ''} inside ${zipName} (${formatByteSize(zipBytes.length)}).`
+          : `선택한 ${manifestItems.length}개 파일을 ${preserveFolderStructure ? '폴더 구조 및 무결성 매니페스트와 함께 ' : ''}ZIP(${zipName}, ${formatByteSize(zipBytes.length)})으로 저장했습니다.`
       );
     } finally {
       setIsExportingSelection(false);
@@ -873,6 +1118,8 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     setIsExportingSelection(true);
     setExportNotice(null);
     try {
+      const manifestItems: Array<Record<string, unknown>> = [];
+
       if (isTauriDesktopRuntime()) {
         const dirPath = await pickRecoveryOutputDirNative();
         if (!dirPath) {
@@ -883,58 +1130,151 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
         for (const item of targets) {
           const bytes = await item.extractPayload();
           if (bytes.length > 0) {
-            const outPath = await writeRecoveredFileToDirNative(dirPath, item.name, bytes);
-            if (outPath) savedCount++;
+            const { relFolder } = buildRelativeExportSegments(item, preserveFolderStructure);
+            const outPath = await writeRecoveredFileToDirNative(
+              dirPath,
+              item.name,
+              bytes,
+              relFolder || undefined
+            );
+            if (outPath) {
+              savedCount++;
+              const crc = computeCrc32Ieee(bytes);
+              manifestItems.push({
+                exportPath: relFolder ? `${relFolder}/${item.name}` : item.name,
+                originalPath: item.path,
+                sizeBytes: bytes.length,
+                crc32Hex: `0x${crc.toString(16).toUpperCase().padStart(8, '0')}`,
+                startLba: item.startLba,
+                confidencePct: item.confidencePct,
+                collisionState: item.collisionState || 'intact',
+                conflictPct: item.conflictPct ?? 0,
+                conflictingOwnerHint: item.conflictingOwnerHint || null,
+                journalSource: item.journalSource || item.sourceMethod,
+                deletedTimestampIso: item.deletedTimestampIso || null
+              });
+            }
           }
+        }
+        if (preserveFolderStructure && manifestItems.length > 0) {
+          const manifestJson = JSON.stringify(
+            {
+              generatedAt: new Date().toISOString(),
+              engine: deepRecoverStatus?.nativeDllLoaded
+                ? `DiskSentinelDeepRecover.dll v${deepRecoverStatus.version}`
+                : `Web Parity Engine (${deepRecoverStatus?.version || '4.7.0'})`,
+              scenario: activeScenario,
+              preserveFolderStructure: true,
+              totalFiles: manifestItems.length,
+              files: manifestItems
+            },
+            null,
+            2
+          );
+          await writeRecoveredFileToDirNative(
+            dirPath,
+            'recovery_manifest.json',
+            new TextEncoder().encode(manifestJson)
+          );
         }
         setExportNotice(
           en
-            ? `Saved ${savedCount} file(s) directly to ${dirPath}`
-            : `선택한 ${savedCount}개 파일을 폴더(${dirPath})에 직접 복구 저장했습니다.`
+            ? `Saved ${savedCount} file(s)${preserveFolderStructure ? ' with preserved subfolders + manifest' : ''} directly to ${dirPath}`
+            : `선택한 ${savedCount}개 파일을 ${preserveFolderStructure ? '폴더 구조 유지 + 매니페스트와 함께 ' : ''}폴더(${dirPath})에 직접 복구 저장했습니다.`
         );
         return;
       }
 
-      const pickerWin = window as unknown as {
-        showDirectoryPicker?: () => Promise<{
-          getFileHandle: (name: string, opts: { create: boolean }) => Promise<{
-            createWritable: () => Promise<{
-              write: (data: ArrayBuffer) => Promise<void>;
-              close: () => Promise<void>;
-            }>;
+      type BrowserDirHandle = {
+        getDirectoryHandle: (name: string, opts: { create: boolean }) => Promise<BrowserDirHandle>;
+        getFileHandle: (name: string, opts: { create: boolean }) => Promise<{
+          createWritable: () => Promise<{
+            write: (data: ArrayBuffer) => Promise<void>;
+            close: () => Promise<void>;
           }>;
         }>;
+      };
+      const pickerWin = window as unknown as {
+        showDirectoryPicker?: () => Promise<BrowserDirHandle>;
       };
 
       if (typeof pickerWin.showDirectoryPicker === 'function') {
         try {
-          const dirHandle = await pickerWin.showDirectoryPicker();
-          const usedNames = new Set<string>();
+          const rootDirHandle = await pickerWin.showDirectoryPicker();
+          const usedRelPaths = new Set<string>();
           let savedCount = 0;
+
           for (const item of targets) {
             const bytes = await item.extractPayload();
             if (bytes.length === 0) continue;
-            let safeName = item.name.replace(/[\\/:*?"<>|]/g, '_');
+            const { subSegments, relFolder } = buildRelativeExportSegments(item, preserveFolderStructure);
+            let targetDir = rootDirHandle;
+            for (const seg of subSegments) {
+              targetDir = await targetDir.getDirectoryHandle(seg, { create: true });
+            }
+
+            let safeName = sanitizeExportSegment(item.name || 'recovered.bin') || 'recovered.bin';
+            let relKey = (relFolder ? `${relFolder}/${safeName}` : safeName).toLowerCase();
             let counter = 2;
-            while (usedNames.has(safeName.toLowerCase())) {
+            while (usedRelPaths.has(relKey)) {
               const dot = item.name.lastIndexOf('.');
               const stem = dot > 0 ? item.name.slice(0, dot) : item.name;
               const ext = dot > 0 ? item.name.slice(dot) : '';
-              safeName = `${stem}_${counter++}${ext}`.replace(/[\\/:*?"<>|]/g, '_');
+              safeName = sanitizeExportSegment(`${stem}_${counter++}${ext}`) || `recovered_${counter}.bin`;
+              relKey = (relFolder ? `${relFolder}/${safeName}` : safeName).toLowerCase();
             }
-            usedNames.add(safeName.toLowerCase());
-            const fh = await dirHandle.getFileHandle(safeName, { create: true });
+            usedRelPaths.add(relKey);
+
+            const fh = await targetDir.getFileHandle(safeName, { create: true });
             const writable = await fh.createWritable();
             const copy = new Uint8Array(bytes.byteLength);
             copy.set(bytes);
             await writable.write(copy.buffer);
             await writable.close();
             savedCount++;
+
+            const crc = computeCrc32Ieee(bytes);
+            manifestItems.push({
+              exportPath: relFolder ? `${relFolder}/${safeName}` : safeName,
+              originalPath: item.path,
+              sizeBytes: bytes.length,
+              crc32Hex: `0x${crc.toString(16).toUpperCase().padStart(8, '0')}`,
+              startLba: item.startLba,
+              confidencePct: item.confidencePct,
+              collisionState: item.collisionState || 'intact',
+              conflictPct: item.conflictPct ?? 0,
+              conflictingOwnerHint: item.conflictingOwnerHint || null,
+              journalSource: item.journalSource || item.sourceMethod,
+              deletedTimestampIso: item.deletedTimestampIso || null
+            });
           }
+
+          if (preserveFolderStructure && manifestItems.length > 0) {
+            const manifestJson = JSON.stringify(
+              {
+                generatedAt: new Date().toISOString(),
+                engine: `Web Parity Engine (${deepRecoverStatus?.version || '4.7.0'})`,
+                scenario: activeScenario,
+                preserveFolderStructure: true,
+                totalFiles: manifestItems.length,
+                files: manifestItems
+              },
+              null,
+              2
+            );
+            const manifestBytes = new TextEncoder().encode(manifestJson);
+            const mCopy = new Uint8Array(manifestBytes.byteLength);
+            mCopy.set(manifestBytes);
+            const mfh = await rootDirHandle.getFileHandle('recovery_manifest.json', { create: true });
+            const mw = await mfh.createWritable();
+            await mw.write(mCopy.buffer);
+            await mw.close();
+          }
+
           setExportNotice(
             en
-              ? `Saved ${savedCount} file(s) directly to your selected folder.`
-              : `선택한 로컬 폴더에 ${savedCount}개 파일을 직접 복구 저장했습니다.`
+              ? `Saved ${savedCount} file(s)${preserveFolderStructure ? ' with preserved subfolders + manifest' : ''} directly to your selected folder.`
+              : `선택한 로컬 폴더에 ${savedCount}개 파일을 ${preserveFolderStructure ? '폴더 구조 유지 + 매니페스트와 함께 ' : ''}직접 복구 저장했습니다.`
           );
           return;
         } catch (err: any) {
@@ -1037,7 +1377,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
         aria-modal="true"
       >
         <div
-          className="w-full max-w-5xl bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-lg shadow-2xl overflow-hidden flex flex-col max-h-[92vh]"
+          className={`w-full ${step === 4 ? 'max-w-6xl' : 'max-w-5xl'} bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-lg shadow-2xl overflow-hidden flex flex-col max-h-[92vh] transition-[max-width] duration-150`}
           onClick={e => e.stopPropagation()}
         >
           {/* Header */}
@@ -1438,10 +1778,52 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                         </select>
                       </div>
                     </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
+                      <label className="flex items-start gap-2.5 p-2.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={includeJournalAndCarving}
+                          onChange={e => setIncludeJournalAndCarving(e.target.checked)}
+                          className="mt-0.5 rounded border-slate-300 text-blue-600"
+                        />
+                        <div className="space-y-0.5">
+                          <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                            {en
+                              ? 'NTFS Journal ($UsnJrnl / $LogFile) & Unallocated Carving'
+                              : 'NTFS 저널($UsnJrnl/$LogFile) 상관분석 + 비할당 카빙 병행'}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {en
+                              ? 'Correlate deletion timestamps & recover unlinked/carved raw headers alongside FS trees.'
+                              : '삭제 시각 저널 추적과 메타데이터 유실 시그니처 카빙을 동시에 수행합니다.'}
+                          </div>
+                        </div>
+                      </label>
+                      <label className="flex items-start gap-2.5 p-2.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={preserveFolderStructure}
+                          onChange={e => setPreserveFolderStructure(e.target.checked)}
+                          className="mt-0.5 rounded border-slate-300 text-blue-600"
+                        />
+                        <div className="space-y-0.5">
+                          <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                            {en
+                              ? 'Preserve Folder Tree & Recovery Manifest'
+                              : '원본 폴더 구조 유지 복구 및 무결성 매니페스트 생성'}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {en
+                              ? 'Recreate deleted/orphan directory trees and export recovery_manifest.json (CRC32 + LBA).'
+                              : '재구성된 디렉토리 계층을 그대로 저장하고 CRC32·충돌 진단 JSON 매니페스트를 포함합니다.'}
+                          </div>
+                        </div>
+                      </label>
+                    </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
                       {en
-                        ? 'Parses NTFS $MFT unlinked records, FAT32 0xE5 + FAT1 chains, and exFAT 0x05/0xC0/0xC1 entries, falling back to full-media signature carving if metadata is missing.'
-                        : 'NTFS $MFT 비할당 레코드, FAT32 0xE5+FAT1 체인, exFAT 0x05/0xC0/0xC1 삭제 엔트리를 심층 분석하며 메타데이터 손상 시 원시 시그니처 카빙으로 자동 전환합니다.'}
+                        ? 'Parses NTFS $MFT + $Bitmap collision maps + $UsnJrnl:$J/$LogFile, FAT32 0xE5 + deleted directory trees, and exFAT 0x05/0xC0/0xC1 entries with bad-sector cross-validation.'
+                        : 'NTFS $MFT·$Bitmap 충돌 맵·$UsnJrnl/$LogFile, FAT32 0xE5 삭제 폴더 트리, exFAT 엔트리를 교차 검증하고 배드섹터 중첩 및 클러스터 덮어쓰기를 즉시 진단합니다.'}
                     </p>
                   </div>
                 )}
@@ -1918,28 +2300,41 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                       </div>
                     )}
 
-                    {/* Step 4 Interactive File Workbench: Search, Filter, Checkbox Multi-Select, Folder/ZIP Export + Live Preview Pane */}
+                    {/* Step 4 Interactive File Workbench: Folder Tree, Search, Extension/Collision Filters, Multi-Select, Folder/ZIP Export + Live Preview Pane */}
                     {recoveredArtifacts.length > 0 ? (
                       <div className="space-y-2.5">
                         {/* Toolbar */}
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[240px]">
-                            <div className="relative flex-1 min-w-[160px] max-w-xs">
+                          <div className="flex flex-wrap items-center gap-1.5 flex-1 min-w-[260px]">
+                            <button
+                              type="button"
+                              onClick={() => setShowFolderTree(prev => !prev)}
+                              title={en ? 'Toggle folder tree' : '폴더 트리 표시/숨기기'}
+                              className={`px-2 py-1.5 rounded border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors shrink-0 ${
+                                showFolderTree
+                                  ? 'border-blue-500/60 bg-blue-500/10 text-blue-600 dark:text-blue-400'
+                                  : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090D16] text-slate-600 dark:text-slate-300'
+                              }`}
+                            >
+                              <FolderTree className="w-3.5 h-3.5" />
+                              <span className="hidden sm:inline">{en ? 'Tree' : '폴더'}</span>
+                            </button>
+                            <div className="relative flex-1 min-w-[140px] max-w-[220px]">
                               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
                               <input
                                 type="text"
                                 value={artifactSearchQuery}
                                 onChange={e => setArtifactSearchQuery(e.target.value)}
-                                placeholder={en ? 'Search filename or path...' : '파일명·경로 검색...'}
+                                placeholder={en ? 'Search file, path, hint...' : '파일명·경로·원인 검색...'}
                                 className="w-full pl-8 pr-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090D16] text-xs"
                               />
                             </div>
                             <select
                               value={artifactCategoryFilter}
                               onChange={e => setArtifactCategoryFilter(e.target.value)}
-                              className="px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090D16] text-xs"
+                              className="px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090D16] text-xs"
                             >
-                              <option value="all">{en ? `All (${recoveredArtifacts.length})` : `전체 (${recoveredArtifacts.length})`}</option>
+                              <option value="all">{en ? `All (${recoveredArtifacts.length})` : `분류 전체 (${recoveredArtifacts.length})`}</option>
                               <option value="photos">{en ? 'Photos' : '사진/이미지'}</option>
                               <option value="docs">{en ? 'Docs' : '문서'}</option>
                               <option value="archives">{en ? 'Archives' : '압축'}</option>
@@ -1947,9 +2342,45 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                               <option value="system">{en ? 'System/Bin' : '시스템/VBR'}</option>
                               <option value="other">{en ? 'Other' : '기타'}</option>
                             </select>
+                            <select
+                              value={artifactExtFilter}
+                              onChange={e => setArtifactExtFilter(e.target.value)}
+                              className="px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090D16] text-xs font-mono"
+                            >
+                              <option value="all">{en ? 'Ext: All' : '확장자: 전체'}</option>
+                              {availableExtensions.map(item => (
+                                <option key={item.ext} value={item.ext}>
+                                  .{item.ext} ({item.count})
+                                </option>
+                              ))}
+                            </select>
+                            <select
+                              value={artifactCollisionFilter}
+                              onChange={e => setArtifactCollisionFilter(e.target.value)}
+                              className="px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090D16] text-xs"
+                            >
+                              <option value="all">{en ? 'Integrity: All' : '상태: 전체'}</option>
+                              <option value="intact">{en ? 'Intact (Clean)' : '무결 (충돌 없음)'}</option>
+                              <option value="partial_collision">{en ? 'Partial Collision' : '부분 클러스터 충돌'}</option>
+                              <option value="overwritten">{en ? 'Overwritten' : '덮어쓰기됨'}</option>
+                              <option value="bad_sector_overlap">{en ? 'Bad Sector Overlap' : '배드섹터 중첩'}</option>
+                              <option value="carved_unallocated">{en ? 'Carved Raw' : '비할당 카빙'}</option>
+                            </select>
                           </div>
 
                           <div className="flex flex-wrap items-center gap-2">
+                            <label
+                              className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090D16]"
+                              title={en ? 'Recreate directory hierarchy & write recovery_manifest.json' : '복원 폴더 계층 유지 및 recovery_manifest.json 포함'}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={preserveFolderStructure}
+                                onChange={e => setPreserveFolderStructure(e.target.checked)}
+                                className="rounded border-slate-300 text-blue-600"
+                              />
+                              <span>{en ? 'Keep Folders' : '폴더 구조 유지'}</span>
+                            </label>
                             <button
                               type="button"
                               disabled={isExportingSelection || filteredArtifacts.length === 0}
@@ -1960,7 +2391,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                               <span>
                                 {en
                                   ? `Save to Folder (${selectedArtifactIds.size || filteredArtifacts.length})`
-                                  : `선택 폴더에 직접 복구 (${selectedArtifactIds.size || filteredArtifacts.length})`}
+                                  : `폴더에 직접 복구 (${selectedArtifactIds.size || filteredArtifacts.length})`}
                               </span>
                             </button>
                             <button
@@ -1973,15 +2404,115 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                               <span>
                                 {en
                                   ? `Download ZIP (${selectedArtifactIds.size || filteredArtifacts.length})`
-                                  : `선택 항목 ZIP 저장`}
+                                  : `ZIP 저장`}
                               </span>
                             </button>
                           </div>
                         </div>
 
-                        {/* Split Grid: Artifact Table + Live Preview Pane */}
+                        {/* Split Grid: Folder Tree (optional) + Artifact Table + Live Preview Pane */}
                         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
-                          <div className="lg:col-span-7 border border-slate-200 dark:border-slate-800 rounded-md overflow-hidden max-h-72 overflow-y-auto">
+                          {showFolderTree && (
+                            <div className="lg:col-span-3 border border-slate-200 dark:border-slate-800 rounded-md bg-slate-50 dark:bg-[#090D16] flex flex-col max-h-[340px] overflow-hidden">
+                              <div className="px-2.5 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                                <span className="truncate">{en ? 'Directory Tree' : '복원 디렉토리 트리'}</span>
+                                <span className="font-mono tabular-nums text-slate-400">
+                                  {recoveredArtifacts.length}
+                                </span>
+                              </div>
+                              <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5 text-xs">
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedFolderPath('__ALL__')}
+                                  className={`w-full text-left px-2 py-1 rounded flex items-center justify-between gap-1.5 cursor-pointer transition-colors ${
+                                    selectedFolderPath === '__ALL__'
+                                      ? 'bg-blue-600 text-white font-semibold'
+                                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
+                                  }`}
+                                >
+                                  <span className="inline-flex items-center gap-1.5 truncate">
+                                    <FolderTree className="w-3.5 h-3.5 shrink-0" />
+                                    <span className="truncate">{en ? 'All Folders' : '전체 경로 보기'}</span>
+                                  </span>
+                                  <span className="font-mono tabular-nums text-[10px] opacity-80 shrink-0">
+                                    {recoveredArtifacts.length}
+                                  </span>
+                                </button>
+                                {(() => {
+                                  const renderTreeNodes = (node: FolderTreeNode): React.ReactNode => {
+                                    const hasKids = node.children.length > 0;
+                                    const isExpanded = expandedFolders.has(node.path);
+                                    const isSelected = selectedFolderPath === node.path;
+                                    const label =
+                                      node.path === '\\'
+                                        ? en
+                                          ? 'Root (\\)'
+                                          : '루트 (\\)'
+                                        : node.name;
+                                    return (
+                                      <div key={node.path}>
+                                        <div
+                                          className={`flex items-center gap-1 px-1.5 py-1 rounded cursor-pointer transition-colors ${
+                                            isSelected
+                                              ? 'bg-blue-600 text-white font-semibold'
+                                              : node.isSpecial
+                                              ? 'text-amber-700 dark:text-amber-300 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
+                                              : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
+                                          }`}
+                                          style={{ paddingLeft: `${Math.min(node.depth, 4) * 10 + 6}px` }}
+                                          onClick={() => setSelectedFolderPath(node.path)}
+                                        >
+                                          {hasKids ? (
+                                            <button
+                                              type="button"
+                                              onClick={e => {
+                                                e.stopPropagation();
+                                                setExpandedFolders(prev => {
+                                                  const next = new Set(prev);
+                                                  if (next.has(node.path)) next.delete(node.path);
+                                                  else next.add(node.path);
+                                                  return next;
+                                                });
+                                              }}
+                                              className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 shrink-0 cursor-pointer"
+                                            >
+                                              {isExpanded ? (
+                                                <ChevronDown className="w-3 h-3" />
+                                              ) : (
+                                                <ChevronRight className="w-3 h-3" />
+                                              )}
+                                            </button>
+                                          ) : (
+                                            <span className="w-4 shrink-0" />
+                                          )}
+                                          {isExpanded && hasKids ? (
+                                            <FolderOpen className="w-3.5 h-3.5 shrink-0 opacity-85" />
+                                          ) : (
+                                            <Folder className="w-3.5 h-3.5 shrink-0 opacity-85" />
+                                          )}
+                                          <span className="truncate flex-1 font-mono text-[11px]">{label}</span>
+                                          <span className="font-mono tabular-nums text-[10px] opacity-80 shrink-0">
+                                            {node.path === '\\' ? node.directCount : node.totalCount}
+                                            {node.conflictCount > 0 ? ` · !${node.conflictCount}` : ''}
+                                          </span>
+                                        </div>
+                                        {hasKids && isExpanded && (
+                                          <div>{node.children.map(ch => renderTreeNodes(ch))}</div>
+                                        )}
+                                      </div>
+                                    );
+                                  };
+                                  return renderTreeNodes(folderTree);
+                                })()}
+                              </div>
+                            </div>
+                          )}
+
+                          <div
+                            className={`${
+                              showFolderTree ? 'lg:col-span-5' : 'lg:col-span-7'
+                            } border border-slate-200 dark:border-slate-800 rounded-md overflow-hidden max-h-[340px] overflow-y-auto`}
+                          >
                             <table className="w-full text-left text-xs font-mono">
                               <thead className="bg-slate-100 dark:bg-[#0B101D] text-slate-500 sticky top-0 z-10">
                                 <tr>
@@ -2004,81 +2535,140 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                                       className="rounded border-slate-300 text-blue-600"
                                     />
                                   </th>
-                                  <th className="p-2">{en ? 'File' : '파일명'}</th>
+                                  <th className="p-2">{en ? 'File & Path' : '파일 · 복원 경로'}</th>
                                   <th className="p-2">{en ? 'Size' : '크기'}</th>
-                                  <th className="p-2">{en ? 'Confidence' : '신뢰도'}</th>
-                                  <th className="p-2 text-right">{en ? 'Actions' : '미리보기/저장'}</th>
+                                  <th className="p-2">{en ? 'Integrity' : '신뢰도 / 충돌'}</th>
+                                  <th className="p-2 text-right">{en ? 'Actions' : '저장'}</th>
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                                {filteredArtifacts.map(f => {
-                                  const checked = selectedArtifactIds.has(f.id);
-                                  const isPreviewed = previewArtifactId === f.id;
-                                  return (
-                                    <tr
-                                      key={f.id}
-                                      onClick={() => void handlePreviewArtifact(f)}
-                                      className={`cursor-pointer transition-colors ${
-                                        isPreviewed
-                                          ? 'bg-blue-600/10 dark:bg-blue-500/15'
-                                          : 'hover:bg-slate-50 dark:hover:bg-slate-900/50'
-                                      }`}
-                                    >
-                                      <td className="p-2" onClick={e => e.stopPropagation()}>
-                                        <input
-                                          type="checkbox"
-                                          checked={checked}
-                                          onChange={e => {
-                                            const next = new Set(selectedArtifactIds);
-                                            if (e.target.checked) next.add(f.id);
-                                            else next.delete(f.id);
-                                            setSelectedArtifactIds(next);
-                                          }}
-                                          className="rounded border-slate-300 text-blue-600"
-                                        />
-                                      </td>
-                                      <td className="p-2 font-bold text-blue-600 dark:text-blue-400">
-                                        <div className="flex items-center gap-1.5 max-w-[175px]">
-                                          <FileCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
-                                          <span className="truncate">{f.name}</span>
-                                        </div>
-                                        <div className="text-[10px] font-normal text-slate-500 truncate max-w-[175px]">
-                                          {f.path}
-                                        </div>
-                                      </td>
-                                      <td className="p-2 tabular-nums whitespace-nowrap">{f.sizeFormatted}</td>
-                                      <td className="p-2 text-emerald-600 dark:text-emerald-400 tabular-nums whitespace-nowrap">
-                                        {f.confidencePct}%
-                                      </td>
-                                      <td className="p-2 text-right whitespace-nowrap" onClick={e => e.stopPropagation()}>
-                                        <div className="inline-flex items-center gap-1">
-                                          <button
-                                            type="button"
-                                            onClick={() => void handlePreviewArtifact(f)}
-                                            className="p-1 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
-                                            title={en ? 'Preview' : '미리보기'}
-                                          >
-                                            <Eye className="w-3 h-3" />
-                                          </button>
-                                          <button
-                                            type="button"
-                                            onClick={() => void handleDownloadArtifact(f)}
-                                            className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold cursor-pointer inline-flex items-center gap-1"
-                                          >
-                                            <Download className="w-3 h-3" />
-                                            <span>{en ? 'Save' : '저장'}</span>
-                                          </button>
-                                        </div>
-                                      </td>
-                                    </tr>
-                                  );
-                                })}
+                                {filteredArtifacts.length === 0 ? (
+                                  <tr>
+                                    <td colSpan={5} className="p-6 text-center text-slate-500 font-sans">
+                                      {en
+                                        ? 'No artifacts match the active folder, extension, or status filter.'
+                                        : '선택한 폴더·확장자·상태 필터에 일치하는 파일이 없습니다.'}
+                                    </td>
+                                  </tr>
+                                ) : (
+                                  filteredArtifacts.map(f => {
+                                    const checked = selectedArtifactIds.has(f.id);
+                                    const isPreviewed = previewArtifactId === f.id;
+                                    const colState: ArtifactCollisionState = f.collisionState || 'intact';
+                                    const stateMeta =
+                                      colState === 'bad_sector_overlap'
+                                        ? {
+                                            label: en ? 'Bad Sector' : '배드섹터 중첩',
+                                            cls: 'text-red-600 dark:text-red-400'
+                                          }
+                                        : colState === 'overwritten'
+                                        ? {
+                                            label: en
+                                              ? `Overwritten (${f.conflictPct ?? 100}%)`
+                                              : `덮어쓰기 (${f.conflictPct ?? 100}%)`,
+                                            cls: 'text-red-600 dark:text-red-400'
+                                          }
+                                        : colState === 'partial_collision'
+                                        ? {
+                                            label: en
+                                              ? `Collision (${f.conflictPct ?? 0}%)`
+                                              : `부분 충돌 (${f.conflictPct ?? 0}%)`,
+                                            cls: 'text-amber-600 dark:text-amber-400'
+                                          }
+                                        : colState === 'carved_unallocated'
+                                        ? {
+                                            label: en ? 'Carved Raw' : '비할당 카빙',
+                                            cls: 'text-sky-600 dark:text-sky-400'
+                                          }
+                                        : {
+                                            label: en ? 'Intact' : '무결',
+                                            cls: 'text-emerald-600 dark:text-emerald-400'
+                                          };
+
+                                    return (
+                                      <tr
+                                        key={f.id}
+                                        onClick={() => void handlePreviewArtifact(f)}
+                                        className={`cursor-pointer transition-colors ${
+                                          isPreviewed
+                                            ? 'bg-blue-600/10 dark:bg-blue-500/15'
+                                            : 'hover:bg-slate-50 dark:hover:bg-slate-900/50'
+                                        }`}
+                                      >
+                                        <td className="p-2" onClick={e => e.stopPropagation()}>
+                                          <input
+                                            type="checkbox"
+                                            checked={checked}
+                                            onChange={e => {
+                                              const next = new Set(selectedArtifactIds);
+                                              if (e.target.checked) next.add(f.id);
+                                              else next.delete(f.id);
+                                              setSelectedArtifactIds(next);
+                                            }}
+                                            className="rounded border-slate-300 text-blue-600"
+                                          />
+                                        </td>
+                                        <td className="p-2 font-bold text-blue-600 dark:text-blue-400">
+                                          <div className="flex items-center gap-1.5 max-w-[180px]">
+                                            {colState === 'bad_sector_overlap' || colState === 'overwritten' ? (
+                                              <ShieldAlert className="w-3.5 h-3.5 text-red-500 shrink-0" />
+                                            ) : colState === 'partial_collision' ? (
+                                              <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                                            ) : (
+                                              <FileCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                                            )}
+                                            <span className="truncate">{f.name}</span>
+                                          </div>
+                                          <div className="text-[10px] font-normal text-slate-500 truncate max-w-[180px]">
+                                            {f.path}
+                                            {f.journalSource ? ` · ${f.journalSource}` : ''}
+                                          </div>
+                                        </td>
+                                        <td className="p-2 tabular-nums whitespace-nowrap">{f.sizeFormatted}</td>
+                                        <td className="p-2 tabular-nums whitespace-nowrap">
+                                          <div className={`font-semibold ${stateMeta.cls}`}>
+                                            {f.confidencePct}% · {stateMeta.label}
+                                          </div>
+                                          {f.deletedTimestampIso && (
+                                            <div className="text-[10px] text-slate-400">
+                                              {f.deletedTimestampIso.slice(0, 10)}
+                                            </div>
+                                          )}
+                                        </td>
+                                        <td className="p-2 text-right whitespace-nowrap" onClick={e => e.stopPropagation()}>
+                                          <div className="inline-flex items-center gap-1">
+                                            <button
+                                              type="button"
+                                              onClick={() => void handlePreviewArtifact(f)}
+                                              className="p-1 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+                                              title={en ? 'Preview' : '미리보기'}
+                                            >
+                                              <Eye className="w-3 h-3" />
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() => void handleDownloadArtifact(f)}
+                                              className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold cursor-pointer inline-flex items-center gap-1"
+                                            >
+                                              <Download className="w-3 h-3" />
+                                              <span>{en ? 'Save' : '저장'}</span>
+                                            </button>
+                                          </div>
+                                        </td>
+                                      </tr>
+                                    );
+                                  })
+                                )}
                               </tbody>
                             </table>
                           </div>
 
                           {/* Live Preview Pane */}
-                          <div className="lg:col-span-5 border border-slate-200 dark:border-slate-800 rounded-md bg-slate-50 dark:bg-[#090D16] flex flex-col max-h-72 overflow-hidden">
+                          <div
+                            className={`${
+                              showFolderTree ? 'lg:col-span-4' : 'lg:col-span-5'
+                            } border border-slate-200 dark:border-slate-800 rounded-md bg-slate-50 dark:bg-[#090D16] flex flex-col max-h-[340px] overflow-hidden`}
+                          >
                             <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
                               <span className="font-bold text-slate-700 dark:text-slate-200 truncate">
                                 {previewArtifact
@@ -2124,14 +2714,14 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                                 <div className="py-10 text-center text-slate-500">
                                   {en
                                     ? 'Click any row on the left to inspect its genuine binary/image/text content.'
-                                    : '좌측 목록에서 파일을 선택하면 실제 복구 바이트(이미지·텍스트·Hex)를 즉시 미리봅니다.'}
+                                    : '목록에서 파일을 선택하면 실제 복구 바이트(이미지·텍스트·Hex)와 충돌 진단 정보를 표시합니다.'}
                                 </div>
                               ) : previewMode === 'auto' && previewImageUrl ? (
                                 <div className="space-y-2 text-center">
                                   <img
                                     src={previewImageUrl}
                                     alt={previewArtifact.name}
-                                    className="max-h-44 mx-auto rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 object-contain"
+                                    className="max-h-40 mx-auto rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 object-contain"
                                   />
                                   <div className="text-[11px] font-mono tabular-nums text-slate-500">
                                     {previewBytes.length.toLocaleString()} B · CRC32 {previewCrc32} · LBA #{previewArtifact.startLba.toLocaleString()}
@@ -2141,13 +2731,13 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                                 ['txt', 'json', 'jsn', 'xml', 'csv', 'log', 'md', 'ini', 'html', 'pdf'].includes(
                                   previewArtifact.extension.toLowerCase()
                                 ) ? (
-                                <pre className="p-2 rounded bg-slate-900 text-slate-200 font-mono text-[10px] leading-relaxed whitespace-pre-wrap break-all max-h-48 overflow-y-auto">
+                                <pre className="p-2 rounded bg-slate-900 text-slate-200 font-mono text-[10px] leading-relaxed whitespace-pre-wrap break-all max-h-44 overflow-y-auto">
                                   {new TextDecoder('utf-8', { fatal: false }).decode(
                                     previewBytes.subarray(0, Math.min(previewBytes.length, 32768))
                                   )}
                                 </pre>
                               ) : (
-                                <pre className="p-2 rounded bg-slate-900 text-emerald-400 font-mono text-[10px] leading-snug overflow-x-auto max-h-48 overflow-y-auto tabular-nums">
+                                <pre className="p-2 rounded bg-slate-900 text-emerald-400 font-mono text-[10px] leading-snug overflow-x-auto max-h-44 overflow-y-auto tabular-nums">
                                   {Array.from({ length: Math.min(64, Math.ceil(previewBytes.length / 16)) }, (_, row) => {
                                     const off = row * 16;
                                     const slice = previewBytes.subarray(off, off + 16);
@@ -2165,10 +2755,37 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                               )}
                             </div>
 
-                            {previewArtifact && previewBytes && (
-                              <div className="px-3 py-1.5 border-t border-slate-200 dark:border-slate-800 text-[10px] font-mono tabular-nums text-slate-500 flex items-center justify-between">
-                                <span className="truncate">{previewArtifact.sourceMethod}</span>
-                                <span className="shrink-0 ml-2">CRC32 {previewCrc32 || '-'}</span>
+                            {previewArtifact && (
+                              <div className="px-3 py-2 border-t border-slate-200 dark:border-slate-800 text-[10px] font-mono tabular-nums text-slate-500 space-y-1 bg-slate-100/50 dark:bg-[#0B101D]">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="inline-flex items-center gap-1 truncate text-slate-700 dark:text-slate-300">
+                                    {previewArtifact.collisionState === 'bad_sector_overlap' ||
+                                    previewArtifact.collisionState === 'overwritten' ? (
+                                      <ShieldAlert className="w-3 h-3 text-red-500 shrink-0" />
+                                    ) : previewArtifact.collisionState === 'partial_collision' ? (
+                                      <AlertTriangle className="w-3 h-3 text-amber-500 shrink-0" />
+                                    ) : (
+                                      <ShieldCheck className="w-3 h-3 text-emerald-500 shrink-0" />
+                                    )}
+                                    <span className="truncate">
+                                      {previewArtifact.conflictingOwnerHint || previewArtifact.status}
+                                    </span>
+                                  </span>
+                                  <span className="shrink-0">CRC32 {previewCrc32 || '-'}</span>
+                                </div>
+                                <div className="flex items-center justify-between gap-2 text-slate-400">
+                                  <span className="truncate">
+                                    {previewArtifact.journalSource || previewArtifact.sourceMethod}
+                                  </span>
+                                  {(previewArtifact.deletedTimestampIso || previewArtifact.modifiedTimestampIso) && (
+                                    <span className="inline-flex items-center gap-1 shrink-0">
+                                      <Clock className="w-3 h-3" />
+                                      {(previewArtifact.deletedTimestampIso || previewArtifact.modifiedTimestampIso || '')
+                                        .replace('T', ' ')
+                                        .slice(0, 19)}
+                                    </span>
+                                  )}
+                                </div>
                               </div>
                             )}
                           </div>

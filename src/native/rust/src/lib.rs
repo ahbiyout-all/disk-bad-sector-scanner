@@ -1,4 +1,4 @@
-//! DiskSentinel Pro - Native Core Rust Engine
+//! Disk Bad Sector Scanner - Native Core Rust Engine
 //! Pure Creative Low-Level Storage Engine with C ABI Compatibility
 //! Author: AhBiYout (GitHub: AhBiYout-all)
 //! Affiliation: CISNet (https://www.cisnet.co.kr)

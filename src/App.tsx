@@ -2161,6 +2161,23 @@ export default function App() {
     }));
   }, [blocks]);
 
+  const wizardBadSectorRanges = useMemo(() => {
+    const ranges: Array<{ startLba: number; endLba: number }> = [];
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (b.status === 'bad' || b.status === 'critical') {
+        ranges.push({ startLba: b.lba, endLba: b.endLba });
+      }
+    }
+    for (const rec of scanRecords) {
+      if (rec.driveId !== selectedDriveId || !rec.badLbaList) continue;
+      for (const lba of rec.badLbaList) {
+        ranges.push({ startLba: lba, endLba: lba });
+      }
+    }
+    return ranges;
+  }, [blocks, scanRecords, selectedDriveId]);
+
   return (
     <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#090D16] text-slate-900 dark:text-slate-100 flex font-sans transition-colors duration-150">
       {/* Left Collapsible Navigation Rail + Mobile Drawer */}
@@ -3298,6 +3315,7 @@ export default function App() {
           drives={drives}
           selectedDriveId={selectedDriveId}
           locale={locale}
+          badSectorRanges={wizardBadSectorRanges}
         />
       </Suspense>
 
@@ -3305,7 +3323,7 @@ export default function App() {
       <footer className="border-t border-slate-200 dark:border-slate-800/80 py-2 bg-white/70 dark:bg-[#0F172A]/70 text-xs text-slate-500 dark:text-slate-400">
         <div className="max-w-[1440px] mx-auto px-4 flex flex-col sm:flex-row items-center justify-between gap-2">
           <span className="font-mono text-[11px] font-medium text-slate-700 dark:text-slate-300">
-            {PROJECT_INFO.appName} v{PROJECT_INFO.version}
+            {PROJECT_INFO.appName} {PROJECT_INFO.version}
           </span>
 
           <div className="flex flex-wrap items-center justify-center gap-3 text-[11px]">

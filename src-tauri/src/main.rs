@@ -8886,7 +8886,15 @@ struct DsdrArtifactDescriptorC {
     full_path_utf8: [u8; 256],
     extension: [u8; 16],
     source_method: [u8; 64],
+    journal_flags: u32,
+    deleted_timestamp_unix: u64,
+    collision_state: u32,
+    conflict_pct: u32,
+    conflict_hint_utf8: [u8; 64],
 }
+
+#[cfg(windows)]
+const _: [(); 840] = [(); std::mem::size_of::<DsdrArtifactDescriptorC>()];
 
 #[cfg(windows)]
 struct DeepRecoverDllDispatch {
@@ -8909,6 +8917,13 @@ struct DeepRecoverDllDispatch {
         u32,
         *mut u32,
         *mut u64,
+    ) -> bool,
+    fn_extract_buf: unsafe extern "system" fn(
+        isize,
+        *const DsdrArtifactDescriptorC,
+        *mut u8,
+        u32,
+        *mut u32,
     ) -> bool,
     fn_extract_file: unsafe extern "system" fn(
         isize,
@@ -8958,6 +8973,7 @@ fn get_deep_recover_dll() -> Option<&'static DeepRecoverDllDispatch> {
                     let p_close = GetProcAddress(hmod, b"DSDR_CloseMediaSession\0".as_ptr());
                     let p_scan_del = GetProcAddress(hmod, b"DSDR_ScanDeletedFilesystemArtifacts\0".as_ptr());
                     let p_scan_carve = GetProcAddress(hmod, b"DSDR_ScanSignatureCarving\0".as_ptr());
+                    let p_extract_buf = GetProcAddress(hmod, b"DSDR_ExtractArtifactToBuffer\0".as_ptr());
                     let p_extract = GetProcAddress(hmod, b"DSDR_ExtractArtifactToFile\0".as_ptr());
 
                     if let (
@@ -8966,8 +8982,9 @@ fn get_deep_recover_dll() -> Option<&'static DeepRecoverDllDispatch> {
                         Some(f_close),
                         Some(f_del),
                         Some(f_carve),
+                        Some(f_ext_buf),
                         Some(f_ext),
-                    ) = (p_info, p_open, p_close, p_scan_del, p_scan_carve, p_extract)
+                    ) = (p_info, p_open, p_close, p_scan_del, p_scan_carve, p_extract_buf, p_extract)
                     {
                         return Some(DeepRecoverDllDispatch {
                             loaded_path: path_str,
@@ -8976,6 +8993,7 @@ fn get_deep_recover_dll() -> Option<&'static DeepRecoverDllDispatch> {
                             fn_close: std::mem::transmute(f_close),
                             fn_scan_deleted: std::mem::transmute(f_del),
                             fn_scan_carve: std::mem::transmute(f_carve),
+                            fn_extract_buf: std::mem::transmute(f_ext_buf),
                             fn_extract_file: std::mem::transmute(f_ext),
                         });
                     }
@@ -9011,7 +9029,7 @@ fn inspect_deep_recover_dll_status() -> serde_json::Value {
     serde_json::json!({
         "nativeDllLoaded": false,
         "dllPath": serde_json::Value::Null,
-        "version": "4.6.0-rust-parity",
+        "version": "4.7.0-rust-parity",
         "capabilityMask": 0x3F,
         "selfTestPassed": crc == 0xCBF4_3926,
         "supportedSignatureCount": 16,
@@ -9100,6 +9118,11 @@ fn deep_recover_scan_media(
                                 "fullPath": c_buf_to_string(&a.full_path_utf8),
                                 "extension": c_buf_to_string(&a.extension),
                                 "sourceMethod": c_buf_to_string(&a.source_method),
+                                "journalFlags": a.journal_flags,
+                                "deletedTimestampUnix": a.deleted_timestamp_unix,
+                                "collisionState": a.collision_state,
+                                "conflictPct": a.conflict_pct,
+                                "conflictHint": c_buf_to_string(&a.conflict_hint_utf8),
                             })
                         })
                         .collect();
@@ -9184,17 +9207,116 @@ fn deep_recover_extract_artifact_to_path(
 }
 
 #[tauri::command]
-fn write_recovered_file_to_dir(dir_path: String, file_name: String, bytes: Vec<u8>) -> Result<String, String> {
-    let safe_name: String = file_name
-        .chars()
-        .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
-        .collect();
-    let final_name = if safe_name.trim().is_empty() {
+fn deep_recover_read_artifact_bytes(
+    target_path: String,
+    fs_kind: u32,
+    source_kind: u32,
+    size_bytes: u64,
+    offset_bytes: u64,
+    partition_start_lba: u64,
+    bytes_per_sector: u32,
+    sectors_per_cluster: u32,
+    fat_start_sector: u32,
+    cluster_heap_sector: u32,
+    first_cluster: u32,
+    mft_record_number: u32,
+    runs: Vec<serde_json::Value>,
+) -> Result<Vec<u8>, String> {
+    #[cfg(windows)]
+    {
+        if let Some(dll) = get_deep_recover_dll() {
+            let mut c_target = target_path.as_bytes().to_vec();
+            c_target.push(0);
+            let mut handle: isize = 0;
+            if unsafe { (dll.fn_open)(c_target.as_ptr(), bytes_per_sector.max(512), 0, &mut handle) } && handle != 0 {
+                let mut desc: DsdrArtifactDescriptorC = unsafe { std::mem::zeroed() };
+                desc.fs_kind = fs_kind;
+                desc.source_kind = source_kind;
+                desc.size_bytes = size_bytes;
+                desc.offset_bytes = offset_bytes;
+                desc.partition_start_lba = partition_start_lba;
+                desc.bytes_per_sector = bytes_per_sector;
+                desc.sectors_per_cluster = sectors_per_cluster;
+                desc.fat_start_sector = fat_start_sector;
+                desc.cluster_heap_sector = cluster_heap_sector;
+                desc.first_cluster = first_cluster;
+                desc.mft_record_number = mft_record_number;
+                desc.run_count = std::cmp::min(runs.len(), 16) as u32;
+                for (i, r) in runs.iter().take(16).enumerate() {
+                    desc.runs[i].lcn_start = r.get("lcnStart").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                    desc.runs[i].cluster_count = r.get("clusterCount").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                }
+                let cap = std::cmp::min(size_bytes, 16 * 1024 * 1024) as usize;
+                let mut out_buf = vec![0u8; cap.max(1)];
+                let mut out_written: u32 = 0;
+                let ok = unsafe {
+                    (dll.fn_extract_buf)(
+                        handle,
+                        &desc,
+                        out_buf.as_mut_ptr(),
+                        cap as u32,
+                        &mut out_written,
+                    )
+                };
+                unsafe { (dll.fn_close)(handle) };
+                if ok {
+                    out_buf.truncate(out_written as usize);
+                    return Ok(out_buf);
+                }
+                return Err("DiskSentinelDeepRecover.dll buffer extraction failed.".to_string());
+            }
+        }
+    }
+
+    let _ = (
+        target_path, fs_kind, source_kind, size_bytes, offset_bytes,
+        partition_start_lba, bytes_per_sector, sectors_per_cluster, fat_start_sector,
+        cluster_heap_sector, first_cluster, mft_record_number, runs,
+    );
+    Err("DiskSentinelDeepRecover.dll unavailable for buffer extraction.".to_string())
+}
+
+#[tauri::command]
+fn write_recovered_file_to_dir(
+    dir_path: String,
+    file_name: String,
+    bytes: Vec<u8>,
+    relative_subpath: Option<String>,
+) -> Result<String, String> {
+    let sanitize_seg = |seg: &str| -> String {
+        seg.chars()
+            .filter(|c| !c.is_control())
+            .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
+            .collect::<String>()
+            .trim()
+            .to_string()
+    };
+
+    let safe_name = sanitize_seg(&file_name);
+    let final_name = if safe_name.is_empty() || safe_name == "." || safe_name == ".." {
         format!("recovered_{}.bin", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0))
     } else {
         safe_name
     };
-    let dest = std::path::PathBuf::from(&dir_path).join(final_name);
+
+    let mut dest = std::path::PathBuf::from(&dir_path);
+    if let Some(sub) = relative_subpath {
+        for raw_seg in sub.split(|c| c == '/' || c == '\\') {
+            let trimmed = raw_seg.trim();
+            if trimmed.is_empty() || trimmed == "." || trimmed == ".." || trimmed.contains(':') {
+                continue;
+            }
+            let cleaned = sanitize_seg(trimmed);
+            if !cleaned.is_empty() && cleaned != "." && cleaned != ".." {
+                dest.push(cleaned);
+            }
+        }
+    }
+    dest.push(final_name);
+
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("복구 폴더 생성 실패: {}", e))?;
+    }
     std::fs::write(&dest, &bytes).map_err(|e| format!("파일 기록 실패: {}", e))?;
     Ok(dest.to_string_lossy().to_string())
 }
@@ -9212,7 +9334,7 @@ fn main() {
             use tauri::menu::{MenuBuilder, MenuItemBuilder};
             use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
-            let show_item = MenuItemBuilder::with_id("tray_show", "DiskSentinel 창 열기").build(app)?;
+            let show_item = MenuItemBuilder::with_id("tray_show", "Disk Bad Sector Scanner 창 열기").build(app)?;
             let quit_item = MenuItemBuilder::with_id("tray_quit", "완전 종료 (Exit)").build(app)?;
             let menu = MenuBuilder::new(app)
                 .items(&[&show_item, &quit_item])
@@ -9327,6 +9449,7 @@ fn main() {
             pick_recovery_output_dir,
             deep_recover_scan_media,
             deep_recover_extract_artifact_to_path,
+            deep_recover_read_artifact_bytes,
             write_recovered_file_to_dir,
             inspect_integrity_dll_status,
             compute_integrity_digest,

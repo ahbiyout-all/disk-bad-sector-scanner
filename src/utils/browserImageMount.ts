@@ -215,7 +215,7 @@ export function buildDiagnosticFat32DiskImageBytes(): Uint8Array {
   // 4. Write File Payloads into Clusters 3..7
   const encoder = new TextEncoder();
   const readmeBytes = encoder.encode(
-    'DiskSentinel Pro - Mounted Browser OPFS FAT32 Diagnostic Volume\r\n' +
+    'Disk Bad Sector Scanner - Mounted Browser OPFS FAT32 Diagnostic Volume\r\n' +
     'This real binary disk image enables sector surface scans, hex/MBR/VBR inspection,\r\n' +
     'deleted FAT32 0xE5 file recovery, signature carving, and ddrescue cloning in the browser.\r\n'
   );

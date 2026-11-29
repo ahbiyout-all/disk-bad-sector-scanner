@@ -26,7 +26,7 @@ class RootErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoundar
   }
 
   componentDidCatch(error: Error, errorInfo: ErrorInfo) {
-    console.error('DiskSentinel Pro Runtime Crash Caught:', error, errorInfo);
+    console.error('Disk Bad Sector Scanner Runtime Crash Caught:', error, errorInfo);
   }
 
   handleReset = () => {
@@ -142,7 +142,7 @@ function mountApp() {
       </StrictMode>,
     );
   } catch (err) {
-    console.error('DiskSentinel Pro initialization error:', err);
+    console.error('Disk Bad Sector Scanner initialization error:', err);
   }
 }
 

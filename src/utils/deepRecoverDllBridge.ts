@@ -50,6 +50,11 @@ export interface DeepRecoverNativeArtifact {
   fullPath: string;
   extension: string;
   sourceMethod: string;
+  journalFlags?: number;
+  deletedTimestampUnix?: number;
+  collisionState?: number;
+  conflictPct?: number;
+  conflictHint?: string;
 }
 
 export interface DeepRecoverNativeScanResult {
@@ -96,7 +101,7 @@ export async function getDeepRecoverDllStatus(): Promise<DeepRecoverDllStatus> {
   return {
     nativeDllLoaded: false,
     dllPath: null,
-    version: '4.6.0-web-parity',
+    version: '4.7.0-web-parity',
     capabilityMask: 0x3f,
     selfTestPassed: true,
     supportedSignatureCount: 16,
@@ -112,19 +117,21 @@ export async function pickRecoveryOutputDirNative(): Promise<string | null> {
 export async function writeRecoveredFileToDirNative(
   dirPath: string,
   fileName: string,
-  bytes: Uint8Array
+  bytes: Uint8Array,
+  relativeSubpath?: string
 ): Promise<string | null> {
   return invokeTauriDeepRecover<string>('write_recovered_file_to_dir', {
     dirPath,
     fileName,
-    bytes: Array.from(bytes)
+    bytes: Array.from(bytes),
+    relativeSubpath: relativeSubpath ?? null
   });
 }
 
 export async function runNativeDeepRecoverScan(params: {
   targetPath: string;
   mode: 'deleted' | 'carve';
-  depthMode: 0 | 1 | 2;
+  depthMode: number;
   maxScanBytes: number;
   sectorSize: number;
 }): Promise<DeepRecoverNativeScanResult | null> {
@@ -135,6 +142,29 @@ export async function runNativeDeepRecoverScan(params: {
     maxScanBytes: params.maxScanBytes,
     sectorSize: params.sectorSize
   });
+}
+
+export async function readArtifactBytesViaDeepRecoverDllNative(params: {
+  targetPath: string;
+  artifact: DeepRecoverNativeArtifact;
+}): Promise<Uint8Array | null> {
+  const a = params.artifact;
+  const arr = await invokeTauriDeepRecover<number[]>('deep_recover_read_artifact_bytes', {
+    targetPath: params.targetPath,
+    fsKind: a.fsKind,
+    sourceKind: a.sourceKind,
+    sizeBytes: a.sizeBytes,
+    offsetBytes: a.offsetBytes,
+    partitionStartLba: a.partitionStartLba,
+    bytesPerSector: a.bytesPerSector,
+    sectorsPerCluster: a.sectorsPerCluster,
+    fatStartSector: a.fatStartSector,
+    clusterHeapSector: a.clusterHeapSector,
+    firstCluster: a.firstCluster,
+    mftRecordNumber: a.mftRecordNumber,
+    runs: a.runs
+  });
+  return Array.isArray(arr) ? new Uint8Array(arr) : null;
 }
 
 export async function extractArtifactViaDeepRecoverDllNative(params: {
