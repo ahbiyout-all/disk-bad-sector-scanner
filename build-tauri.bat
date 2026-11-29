@@ -62,7 +62,14 @@ if errorlevel 1 (
     goto END_FAIL
 )
 
-echo [STEP 3] Building Tauri v2 Desktop Executable & Windows Installers (NSIS / MSI)...
+echo [STEP 3] Compiling Native C++ DLL Suite (6 DLLs including DiskSentinelDeepRecover.dll)...
+call build-dll.bat --no-pause
+if errorlevel 1 (
+    echo [ERROR] Native DLL compilation failed. Ensure MSVC or MinGW-w64 is installed.
+    goto END_FAIL
+)
+
+echo [STEP 4] Building Tauri v2 Desktop Executable ^& Windows Installers (NSIS / MSI)...
 call npm run tauri:build
 if errorlevel 1 (
     echo [ERROR] Tauri build failed.

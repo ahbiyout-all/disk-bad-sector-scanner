@@ -1,7 +1,7 @@
 @echo off
 REM ===================================================================
 REM Disk Bad Sector Scanner - Native Core DLL & Host Compilation Script
-REM Builds: DiskSentinelNativeCore.dll, DiskSentinelForensics.dll, DiskSentinelPredictive.dll, DiskSentinelRecovery.dll, DiskSentinelIntegrity.dll & DiskBadSectorScanner.exe
+REM Builds: DiskSentinelNativeCore.dll, DiskSentinelForensics.dll, DiskSentinelPredictive.dll, DiskSentinelRecovery.dll, DiskSentinelDeepRecover.dll, DiskSentinelIntegrity.dll & DiskBadSectorScanner.exe
 REM Target: Windows x64 / ARM64
 REM Author: AhBiYout (CISNet)
 REM Repository: https://github.com/AhBiYout-all/disk-bad-sector-scanner
@@ -17,6 +17,18 @@ if not exist "%OUTPUT_DIR%" mkdir "%OUTPUT_DIR%"
 echo [STEP 1] Detecting C++ Compiler Environment (MSVC / MinGW-GCC)...
 
 rem Check for Microsoft Visual C++ Compiler
+where cl.exe >nul 2>&1
+if %ERRORLEVEL% EQU 0 goto COMPILE_MSVC
+
+rem Attempt automatic MSVC x64 initialization via vswhere if installed
+set "VSWHERE_EXE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
+if exist "%VSWHERE_EXE%" (
+    for /f "usebackq delims=" %%i in (`"%VSWHERE_EXE%" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do (
+        if exist "%%i\VC\Auxiliary\Build\vcvars64.bat" (
+            call "%%i\VC\Auxiliary\Build\vcvars64.bat" >nul 2>&1
+        )
+    )
+)
 where cl.exe >nul 2>&1
 if %ERRORLEVEL% EQU 0 goto COMPILE_MSVC
 
@@ -100,6 +112,19 @@ if %ERRORLEVEL% NEQ 0 (
     exit /b %ERRORLEVEL%
 )
 
+echo -^> MSVC compiler: Compiling Pure Creative DiskSentinelDeepRecover.dll (x64 C++17 Release)...
+cl.exe /O2 /LD /MD /EHsc /W4 /std:c++17 /D_WIN32 /DDSDR_EXPORTS ^
+    src\native\DiskSentinelDeepRecover.cpp ^
+    /Fe"%OUTPUT_DIR%\DiskSentinelDeepRecover.dll" ^
+    /Fo"%OUTPUT_DIR%\DiskSentinelDeepRecover.obj"
+
+if %ERRORLEVEL% NEQ 0 (
+    echo [ERROR] MSVC DeepRecover DLL Compilation failed!
+    if /i "%1"=="--no-pause" exit /b %ERRORLEVEL%
+    pause
+    exit /b %ERRORLEVEL%
+)
+
 if exist "src\native\DiskSentinelLauncher.cpp" (
     echo -^> MSVC: Compiling native desktop host DiskBadSectorScanner.exe...
     cl.exe /O2 /MD /EHsc /D_WIN32 src\native\DiskSentinelLauncher.cpp ^
@@ -175,6 +200,19 @@ if %ERRORLEVEL% NEQ 0 (
     exit /b %ERRORLEVEL%
 )
 
+echo -^> MinGW G++: Compiling Pure Creative DiskSentinelDeepRecover.dll (x64 C++17 Release)...
+g++.exe -std=c++17 -O3 -shared -m64 -DDSDR_EXPORTS -D_WIN32 ^
+    src/native/DiskSentinelDeepRecover.cpp ^
+    -o "%OUTPUT_DIR%/DiskSentinelDeepRecover.dll" ^
+    -Wl,--out-implib,"%OUTPUT_DIR%/libDiskSentinelDeepRecover.a"
+
+if %ERRORLEVEL% NEQ 0 (
+    echo [ERROR] MinGW DeepRecover DLL Compilation failed!
+    if /i "%1"=="--no-pause" exit /b %ERRORLEVEL%
+    pause
+    exit /b %ERRORLEVEL%
+)
+
 if exist "src\native\DiskSentinelLauncher.cpp" (
     echo -^> MinGW: Compiling native desktop host DiskBadSectorScanner.exe...
     g++.exe -O3 -m64 -mwindows src/native/DiskSentinelLauncher.cpp ^
@@ -189,6 +227,7 @@ echo     - %OUTPUT_DIR%\DiskSentinelNativeCore.dll
 echo     - %OUTPUT_DIR%\DiskSentinelForensics.dll
 echo     - %OUTPUT_DIR%\DiskSentinelPredictive.dll
 echo     - %OUTPUT_DIR%\DiskSentinelRecovery.dll
+echo     - %OUTPUT_DIR%\DiskSentinelDeepRecover.dll
 echo     - %OUTPUT_DIR%\DiskSentinelIntegrity.dll
 echo ===================================================================
 
