@@ -46,7 +46,8 @@ typedef enum {
     DSDR_FS_NTFS    = 1,
     DSDR_FS_FAT32   = 2,
     DSDR_FS_EXFAT   = 3,
-    DSDR_FS_CARVED  = 4
+    DSDR_FS_CARVED  = 4,
+    DSDR_FS_EXT4    = 5
 } DSDRFilesystemKind;
 
 typedef enum {
@@ -55,8 +56,20 @@ typedef enum {
     DSDR_SRC_NTFS_DATARUNS = 2,
     DSDR_SRC_FAT32_CHAIN   = 3,
     DSDR_SRC_EXFAT_CONTIG  = 4,
-    DSDR_SRC_EXFAT_CHAIN   = 5
+    DSDR_SRC_EXFAT_CHAIN   = 5,
+    DSDR_SRC_NTFS_I30      = 6,
+    DSDR_SRC_EXT4_EXTENT   = 7,
+    DSDR_SRC_EXT4_DIRECT   = 8,
+    DSDR_SRC_EXT4_JOURNAL  = 9
 } DSDRArtifactSourceKind;
+
+typedef enum {
+    DSDR_VAL_UNVERIFIED       = 0,
+    DSDR_VAL_VALID            = 1,
+    DSDR_VAL_TRUNCATED_FOOTER = 2,
+    DSDR_VAL_ZERO_PADDED      = 3,
+    DSDR_VAL_HEADER_ONLY      = 4
+} DSDRContainerValidationState;
 
 typedef enum {
     DSDR_DEPTH_STANDARD = 0,
@@ -82,6 +95,8 @@ typedef enum {
 #define DSDR_JFLAG_FAT32_DEL_DIR  0x10U
 #define DSDR_JFLAG_EXFAT_DEL_DIR  0x20U
 #define DSDR_JFLAG_CARVED_UNALLOC 0x40U
+#define DSDR_JFLAG_NTFS_I30       0x80U
+#define DSDR_JFLAG_EXT4_JOURNAL   0x100U
 
 typedef struct {
     char     version[32];
@@ -162,9 +177,11 @@ typedef struct {
     char     sourceMethod[64];
     uint32_t journalFlags;
     uint64_t deletedTimestampUnix;
-    uint32_t collisionState;  // DSDRCollisionState
+    uint32_t collisionState;    // DSDRCollisionState
     uint32_t conflictPct;
     char     conflictHintUtf8[64];
+    uint32_t validationState;   // DSDRContainerValidationState
+    uint32_t zeroPaddedSectors; // Number of unreadable sectors zero-padded during recovery
 } DSDRArtifactDescriptor;
 
 DSDR_API bool DSDR_CALL DSDR_GetEngineInfo(DSDREngineInfo* outInfo);
@@ -174,6 +191,12 @@ DSDR_API bool DSDR_CALL DSDR_OpenMediaSession(
     uint32_t sectorSizeHint,
     uint8_t writable,
     DSDRSessionHandle* outHandle
+);
+
+DSDR_API bool DSDR_CALL DSDR_SetSessionLbaBounds(
+    DSDRSessionHandle handle,
+    uint64_t startLba,
+    uint64_t endLba
 );
 
 DSDR_API bool DSDR_CALL DSDR_GetMediaGeometry(
@@ -221,6 +244,16 @@ DSDR_API bool DSDR_CALL DSDR_ExtractArtifactToBuffer(
     uint8_t* outBuffer,
     uint32_t maxBufferBytes,
     uint32_t* outBytesWritten
+);
+
+DSDR_API bool DSDR_CALL DSDR_ExtractArtifactToBufferWithReport(
+    DSDRSessionHandle handle,
+    const DSDRArtifactDescriptor* artifact,
+    uint8_t* outBuffer,
+    uint32_t maxBufferBytes,
+    uint32_t* outBytesWritten,
+    uint32_t* outZeroPaddedSectors,
+    uint32_t* outValidationState
 );
 
 DSDR_API bool DSDR_CALL DSDR_ExtractArtifactToFile(

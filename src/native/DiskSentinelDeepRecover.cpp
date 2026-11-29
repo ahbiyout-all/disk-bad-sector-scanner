@@ -17,7 +17,7 @@
 #endif
 #include "DiskSentinelDeepRecover.h"
 
-static_assert(sizeof(DSDRArtifactDescriptor) == 840, "DSDRArtifactDescriptor ABI layout must be 840 bytes");
+static_assert(sizeof(DSDRArtifactDescriptor) == 848, "DSDRArtifactDescriptor ABI layout must be 848 bytes");
 
 #include <algorithm>
 #include <atomic>
@@ -105,6 +105,13 @@ static inline uint64_t u64le(const uint8_t* b, size_t off) {
            (static_cast<uint64_t>(u32le(b, off + 4)) << 32);
 }
 
+static inline uint32_t u32be(const uint8_t* b, size_t off) {
+    return (static_cast<uint32_t>(b[off]) << 24) |
+           (static_cast<uint32_t>(b[off + 1]) << 16) |
+           (static_cast<uint32_t>(b[off + 2]) << 8) |
+           static_cast<uint32_t>(b[off + 3]);
+}
+
 static inline void write_u16le(uint8_t* b, size_t off, uint16_t v) {
     b[off] = static_cast<uint8_t>(v & 0xFFU);
     b[off + 1] = static_cast<uint8_t>((v >> 8) & 0xFFU);
@@ -189,6 +196,8 @@ struct MediaSession {
     uint32_t sectorSize = 512;
     bool isPhysicalDrive = false;
     bool isWritable = false;
+    uint64_t lbaBoundStart = 0;
+    uint64_t lbaBoundEnd = 0; // 0 = unbounded
 
 #ifdef _WIN32
     HANDLE hFile = INVALID_HANDLE_VALUE;
@@ -260,6 +269,41 @@ struct MediaSession {
         if (totalRead <= intraSkip) return false;
         size_t copyBytes = static_cast<size_t>(std::min<uint64_t>(safeLen, totalRead - intraSkip));
         out.assign(tmp.begin() + intraSkip, tmp.begin() + intraSkip + copyBytes);
+        return !out.empty();
+    }
+
+    bool read_range_fault_tolerant(uint64_t byteOffset, uint32_t length, std::vector<uint8_t>& out, uint32_t* outZeroPaddedSectors) {
+        if (outZeroPaddedSectors) *outZeroPaddedSectors = 0;
+        out.clear();
+        if (length == 0 || byteOffset >= totalBytes) return false;
+        uint64_t safeLen = std::min<uint64_t>(length, totalBytes - byteOffset);
+        if (safeLen == 0) return false;
+
+        if (read_range(byteOffset, static_cast<uint32_t>(safeLen), out) && out.size() == safeLen) {
+            return true;
+        }
+
+        // Sector-by-sector fault-tolerant fallback with 0x00 zero-padding on unreadable sectors
+        out.assign(static_cast<size_t>(safeLen), 0x00U);
+        uint32_t step = sectorSize >= 512U ? sectorSize : 512U;
+        uint64_t cur = byteOffset;
+        uint64_t end = byteOffset + safeLen;
+        uint32_t paddedCount = 0;
+
+        while (cur < end) {
+            uint64_t secOff = (cur / step) * step;
+            uint32_t intra = static_cast<uint32_t>(cur - secOff);
+            uint32_t take = static_cast<uint32_t>(std::min<uint64_t>(step - intra, end - cur));
+            std::vector<uint8_t> secBuf;
+            if (read_range(secOff, step, secBuf) && secBuf.size() >= intra + take) {
+                std::memcpy(out.data() + (cur - byteOffset), secBuf.data() + intra, take);
+            } else {
+                paddedCount++;
+            }
+            cur += take;
+        }
+
+        if (outZeroPaddedSectors) *outZeroPaddedSectors = paddedCount;
         return !out.empty();
     }
 
@@ -392,6 +436,8 @@ struct ParsedMftRec {
     std::vector<DSDRClusterRunCompact> runs;
     std::vector<DSDRClusterRunCompact> usnJRuns;
     uint64_t usnJSize = 0;
+    std::vector<uint8_t> indexRootBytes;
+    std::vector<DSDRClusterRunCompact> indexAllocRuns;
 };
 
 static bool parse_ntfs_record(const uint8_t* raw, size_t len, uint32_t hintIdx, ParsedMftRec& out) {
@@ -497,6 +543,24 @@ static bool parse_ntfs_record(const uint8_t* raw, size_t len, uint32_t hintIdx, 
                     out.usnJSize = u64le(buf.data(), off + 48);
                     decodeRunsFromAttr(off, attrLen, out.usnJRuns);
                 }
+            }
+        } else if (attrType == 0x90U && !nonRes) {
+            uint8_t attrNameLen = buf[off + 9];
+            uint16_t attrNameOff = u16le(buf.data(), off + 10);
+            std::string iName = attrNameLen > 0 ? utf16le_to_utf8(buf.data(), off + attrNameOff, attrNameLen, off + attrLen) : "";
+            if (iName == "$I30" || attrNameLen == 0) {
+                uint32_t cLen = u32le(buf.data(), off + 16);
+                size_t cOff = off + u16le(buf.data(), off + 20);
+                if (cLen >= 32 && cOff + cLen <= off + attrLen) {
+                    out.indexRootBytes.assign(buf.begin() + cOff, buf.begin() + cOff + cLen);
+                }
+            }
+        } else if (attrType == 0xA0U && nonRes && attrLen >= 64) {
+            uint8_t attrNameLen = buf[off + 9];
+            uint16_t attrNameOff = u16le(buf.data(), off + 10);
+            std::string iName = attrNameLen > 0 ? utf16le_to_utf8(buf.data(), off + attrNameOff, attrNameLen, off + attrLen) : "";
+            if (iName == "$I30" || attrNameLen == 0) {
+                decodeRunsFromAttr(off, attrLen, out.indexAllocRuns);
             }
         }
         off += attrLen;
@@ -806,21 +870,119 @@ static bool follow_exfat_chain(
     return !outClusters.empty();
 }
 
-static bool read_artifact_payload(
+static int find_seq_rev(const uint8_t* hay, size_t hayLen, const uint8_t* needle, size_t nLen, size_t minFrom) {
+    if (hayLen < nLen || minFrom >= hayLen) return -1;
+    for (size_t i = hayLen - nLen; ; --i) {
+        if (hay[i] == needle[0] && std::memcmp(hay + i, needle, nLen) == 0) {
+            return static_cast<int>(i);
+        }
+        if (i <= minFrom) break;
+    }
+    return -1;
+}
+
+static uint32_t validate_container_structure(const std::vector<uint8_t>& buf, const std::string& extLower, uint32_t zeroPaddedSectors) {
+    if (buf.size() < 8) return DSDR_VAL_UNVERIFIED;
+    const uint8_t* d = buf.data();
+    size_t n = buf.size();
+    uint32_t baseState = DSDR_VAL_UNVERIFIED;
+
+    if (extLower == "jpg" || extLower == "jpeg") {
+        if (d[0] == 0xFFU && d[1] == 0xD8U && d[2] == 0xFFU) {
+            const uint8_t eoi[2] = {0xFFU, 0xD9U};
+            bool hasEoi = find_seq_rev(d, n, eoi, 2, n > 512 ? n - 512 : 2) >= 0 || find_seq(d, n, eoi, 2, 3, n - 2) >= 0;
+            baseState = hasEoi ? DSDR_VAL_VALID : DSDR_VAL_TRUNCATED_FOOTER;
+        }
+    } else if (extLower == "png") {
+        if (n >= 16 && std::memcmp(d, "\x89PNG\r\n\x1a\n", 8) == 0) {
+            const uint8_t ihdr[4] = {'I', 'H', 'D', 'R'};
+            const uint8_t iend[8] = {0x49U, 0x45U, 0x4EU, 0x44U, 0xAEU, 0x42U, 0x60U, 0x82U};
+            bool hasIhdr = find_seq(d, std::min<size_t>(n, 64), ihdr, 4, 8, std::min<size_t>(n, 64) - 4) >= 0;
+            bool hasIend = n >= 16 && find_seq(d, n, iend, 8, 8, n - 8) >= 0;
+            baseState = (hasIhdr && hasIend) ? DSDR_VAL_VALID : (hasIhdr ? DSDR_VAL_TRUNCATED_FOOTER : DSDR_VAL_HEADER_ONLY);
+        }
+    } else if (extLower == "pdf") {
+        if (std::memcmp(d, "%PDF-", 5) == 0) {
+            const uint8_t eof[5] = {'%', '%', 'E', 'O', 'F'};
+            bool hasEof = find_seq_rev(d, n, eof, 5, n > 2048 ? n - 2048 : 5) >= 0 || find_seq(d, n, eof, 5, 5, n - 5) >= 0;
+            baseState = hasEof ? DSDR_VAL_VALID : DSDR_VAL_TRUNCATED_FOOTER;
+        }
+    } else if (extLower == "zip" || extLower == "docx" || extLower == "xlsx" || extLower == "pptx") {
+        if (d[0] == 0x50U && d[1] == 0x4BU && d[2] == 0x03U && d[3] == 0x04U) {
+            const uint8_t eocd[4] = {0x50U, 0x4BU, 0x05U, 0x06U};
+            bool hasEocd = find_seq_rev(d, n, eocd, 4, n > 4096 ? n - 4096 : 4) >= 0 || find_seq(d, n, eocd, 4, 4, n - 4) >= 0;
+            baseState = hasEocd ? DSDR_VAL_VALID : DSDR_VAL_TRUNCATED_FOOTER;
+        }
+    } else if (extLower == "doc" || extLower == "xls" || extLower == "ppt") {
+        const uint8_t oleSig[8] = {0xD0U, 0xCFU, 0x11U, 0xE0U, 0xA1U, 0xB1U, 0x1AU, 0xE1U};
+        if (n >= 512 && std::memcmp(d, oleSig, 8) == 0) {
+            uint16_t byteOrder = u16le(d, 28);
+            uint16_t secShift = u16le(d, 30);
+            baseState = (byteOrder == 0xFFFEU && (secShift == 9U || secShift == 12U)) ? DSDR_VAL_VALID : DSDR_VAL_HEADER_ONLY;
+        }
+    } else if (extLower == "mp4" || extLower == "mov") {
+        if (n >= 12 && std::memcmp(d + 4, "ftyp", 4) == 0) {
+            const uint8_t moov[4] = {'m', 'o', 'o', 'v'};
+            const uint8_t mdat[4] = {'m', 'd', 'a', 't'};
+            bool hasBody = find_seq(d, n, moov, 4, 8, n - 4) >= 0 || find_seq(d, n, mdat, 4, 8, n - 4) >= 0;
+            baseState = hasBody ? DSDR_VAL_VALID : DSDR_VAL_TRUNCATED_FOOTER;
+        }
+    } else if (extLower == "gif") {
+        if (n >= 12 && (std::memcmp(d, "GIF87a", 6) == 0 || std::memcmp(d, "GIF89a", 6) == 0)) {
+            bool hasTrail = d[n - 1] == 0x3BU;
+            baseState = hasTrail ? DSDR_VAL_VALID : DSDR_VAL_TRUNCATED_FOOTER;
+        }
+    } else if (extLower == "wav" || extLower == "avi" || extLower == "webp") {
+        if (n >= 12 && std::memcmp(d, "RIFF", 4) == 0) {
+            uint32_t declared = u32le(d, 4) + 8U;
+            baseState = (n >= declared || n + 512 >= declared) ? DSDR_VAL_VALID : DSDR_VAL_TRUNCATED_FOOTER;
+        }
+    } else if (extLower == "sqlite") {
+        if (n >= 16 && std::memcmp(d, "SQLite format 3", 15) == 0) {
+            baseState = DSDR_VAL_VALID;
+        }
+    } else if (extLower == "cr2" || extLower == "nef" || extLower == "arw" || extLower == "dng" || extLower == "tif" || extLower == "tiff") {
+        if (n >= 16 && ((d[0] == 'I' && d[1] == 'I' && d[2] == 0x2AU && d[3] == 0x00U) ||
+                        (d[0] == 'M' && d[1] == 'M' && d[2] == 0x00U && d[3] == 0x2AU))) {
+            baseState = DSDR_VAL_HEADER_ONLY;
+        }
+    } else if (extLower == "txt" || extLower == "json" || extLower == "xml" || extLower == "csv") {
+        bool hasNull = false;
+        size_t chk = std::min<size_t>(n, 512);
+        for (size_t k = 0; k < chk; ++k) {
+            if (d[k] == 0) { hasNull = true; break; }
+        }
+        baseState = hasNull ? DSDR_VAL_UNVERIFIED : DSDR_VAL_VALID;
+    }
+
+    if (zeroPaddedSectors > 0) {
+        if (baseState == DSDR_VAL_VALID || baseState == DSDR_VAL_UNVERIFIED || baseState == DSDR_VAL_HEADER_ONLY) {
+            return DSDR_VAL_ZERO_PADDED;
+        }
+    }
+    return baseState;
+}
+
+static bool read_artifact_payload_with_report(
     MediaSession* sess,
     const DSDRArtifactDescriptor& art,
     uint64_t maxBytes,
-    std::vector<uint8_t>& outBytes
+    std::vector<uint8_t>& outBytes,
+    uint32_t* outZeroPaddedSectors,
+    uint32_t* outValidationState
 ) {
     outBytes.clear();
+    if (outZeroPaddedSectors) *outZeroPaddedSectors = 0;
+    if (outValidationState) *outValidationState = DSDR_VAL_UNVERIFIED;
+
     uint64_t targetSize = std::min(art.sizeBytes, maxBytes);
     if (targetSize == 0) return false;
+    uint32_t totalPadded = 0;
+    bool ok = false;
 
     if (art.sourceKind == DSDR_SRC_CARVED_SPAN || art.sourceKind == DSDR_SRC_EXFAT_CONTIG) {
-        return sess->read_range(art.offsetBytes, static_cast<uint32_t>(targetSize), outBytes);
-    }
-
-    if (art.sourceKind == DSDR_SRC_NTFS_RESIDENT) {
+        ok = sess->read_range_fault_tolerant(art.offsetBytes, static_cast<uint32_t>(targetSize), outBytes, &totalPadded);
+    } else if (art.sourceKind == DSDR_SRC_NTFS_RESIDENT) {
         std::vector<uint8_t> mftRecBuf;
         if (!sess->read_range(art.offsetBytes, 4096U, mftRecBuf) || mftRecBuf.size() < 512U) return false;
         uint32_t allocRecSz = u32le(mftRecBuf.data(), 28);
@@ -828,31 +990,36 @@ static bool read_artifact_payload(
             allocRecSz = std::min<uint32_t>(static_cast<uint32_t>(mftRecBuf.size()), 1024U);
         }
         ParsedMftRec parsed{};
-        if (!parse_ntfs_record(mftRecBuf.data(), allocRecSz, art.mftRecordNumber, parsed)) {
-            return false;
-        }
+        if (!parse_ntfs_record(mftRecBuf.data(), allocRecSz, art.mftRecordNumber, parsed)) return false;
         if (parsed.residentBytes.empty()) return false;
         size_t take = static_cast<size_t>(std::min<uint64_t>(parsed.residentBytes.size(), targetSize));
         outBytes.assign(parsed.residentBytes.begin(), parsed.residentBytes.begin() + take);
-        return !outBytes.empty();
-    }
-
-    if (art.sourceKind == DSDR_SRC_NTFS_DATARUNS) {
-        uint64_t clusBytes = static_cast<uint64_t>(art.sectorsPerCluster) * art.bytesPerSector;
+        ok = !outBytes.empty();
+    } else if (art.sourceKind == DSDR_SRC_NTFS_DATARUNS || art.sourceKind == DSDR_SRC_NTFS_I30 ||
+               art.sourceKind == DSDR_SRC_EXT4_EXTENT || art.sourceKind == DSDR_SRC_EXT4_DIRECT ||
+               art.sourceKind == DSDR_SRC_EXT4_JOURNAL) {
+        uint64_t clusBytes = static_cast<uint64_t>(std::max<uint32_t>(1U, art.sectorsPerCluster)) * std::max<uint32_t>(512U, art.bytesPerSector);
         if (clusBytes == 0) return false;
-        outBytes.reserve(static_cast<size_t>(targetSize));
-        uint32_t runLimit = std::min<uint32_t>(art.runCount, DSDR_MAX_INLINE_RUNS);
-        for (uint32_t r = 0; r < runLimit && outBytes.size() < targetSize; ++r) {
-            uint64_t runLen = std::min<uint64_t>(static_cast<uint64_t>(art.runs[r].clusterCount) * clusBytes, targetSize - outBytes.size());
-            uint64_t off = art.partitionStartLba * art.bytesPerSector + static_cast<uint64_t>(art.runs[r].lcnStart) * clusBytes;
-            std::vector<uint8_t> chunk;
-            if (!sess->read_range(off, static_cast<uint32_t>(runLen), chunk)) break;
-            outBytes.insert(outBytes.end(), chunk.begin(), chunk.end());
+        if (art.runCount == 0 && art.offsetBytes > 0) {
+            ok = sess->read_range_fault_tolerant(art.offsetBytes, static_cast<uint32_t>(targetSize), outBytes, &totalPadded);
+        } else {
+            outBytes.reserve(static_cast<size_t>(targetSize));
+            uint32_t runLimit = std::min<uint32_t>(art.runCount, DSDR_MAX_INLINE_RUNS);
+            for (uint32_t r = 0; r < runLimit && outBytes.size() < targetSize; ++r) {
+                uint64_t runLen = std::min<uint64_t>(static_cast<uint64_t>(art.runs[r].clusterCount) * clusBytes, targetSize - outBytes.size());
+                uint64_t off = art.partitionStartLba * std::max<uint32_t>(512U, art.bytesPerSector) + static_cast<uint64_t>(art.runs[r].lcnStart) * clusBytes;
+                std::vector<uint8_t> chunk;
+                uint32_t chunkPadded = 0;
+                if (!sess->read_range_fault_tolerant(off, static_cast<uint32_t>(runLen), chunk, &chunkPadded)) {
+                    chunk.assign(static_cast<size_t>(runLen), 0x00U);
+                    chunkPadded = static_cast<uint32_t>((runLen + sess->sectorSize - 1ULL) / sess->sectorSize);
+                }
+                totalPadded += chunkPadded;
+                outBytes.insert(outBytes.end(), chunk.begin(), chunk.end());
+            }
+            ok = !outBytes.empty();
         }
-        return !outBytes.empty();
-    }
-
-    if (art.sourceKind == DSDR_SRC_FAT32_CHAIN || art.sourceKind == DSDR_SRC_EXFAT_CHAIN) {
+    } else if (art.sourceKind == DSDR_SRC_FAT32_CHAIN || art.sourceKind == DSDR_SRC_EXFAT_CHAIN) {
         uint64_t clusBytes = static_cast<uint64_t>(art.sectorsPerCluster) * art.bytesPerSector;
         if (clusBytes == 0) return false;
         uint32_t maxClus = static_cast<uint32_t>((targetSize + clusBytes - 1) / clusBytes);
@@ -861,22 +1028,243 @@ static bool read_artifact_payload(
             ? follow_fat32_chain(sess, art.partitionStartLba, art.fatStartSector, art.bytesPerSector, art.firstCluster, maxClus, clusters)
             : follow_exfat_chain(sess, art.partitionStartLba, art.fatStartSector, art.bytesPerSector, art.firstCluster, maxClus, clusters);
         if (!chained) {
-            // Unlinked/zeroed FAT deleted file fallback: contiguous cluster read
-            return sess->read_range(art.offsetBytes, static_cast<uint32_t>(targetSize), outBytes);
+            ok = sess->read_range_fault_tolerant(art.offsetBytes, static_cast<uint32_t>(targetSize), outBytes, &totalPadded);
+        } else {
+            outBytes.reserve(static_cast<size_t>(targetSize));
+            for (uint32_t c : clusters) {
+                if (outBytes.size() >= targetSize) break;
+                uint64_t take = std::min<uint64_t>(clusBytes, targetSize - outBytes.size());
+                uint64_t off = (art.partitionStartLba + art.clusterHeapSector + static_cast<uint64_t>(c - 2) * art.sectorsPerCluster) * art.bytesPerSector;
+                std::vector<uint8_t> chunk;
+                uint32_t chunkPadded = 0;
+                if (!sess->read_range_fault_tolerant(off, static_cast<uint32_t>(take), chunk, &chunkPadded)) {
+                    chunk.assign(static_cast<size_t>(take), 0x00U);
+                    chunkPadded = static_cast<uint32_t>((take + sess->sectorSize - 1ULL) / sess->sectorSize);
+                }
+                totalPadded += chunkPadded;
+                outBytes.insert(outBytes.end(), chunk.begin(), chunk.end());
+            }
+            ok = !outBytes.empty();
         }
-        outBytes.reserve(static_cast<size_t>(targetSize));
-        for (uint32_t c : clusters) {
-            if (outBytes.size() >= targetSize) break;
-            uint64_t take = std::min<uint64_t>(clusBytes, targetSize - outBytes.size());
-            uint64_t off = (art.partitionStartLba + art.clusterHeapSector + static_cast<uint64_t>(c - 2) * art.sectorsPerCluster) * art.bytesPerSector;
-            std::vector<uint8_t> chunk;
-            if (!sess->read_range(off, static_cast<uint32_t>(take), chunk)) break;
-            outBytes.insert(outBytes.end(), chunk.begin(), chunk.end());
-        }
-        return !outBytes.empty();
     }
 
-    return false;
+    if (outZeroPaddedSectors) *outZeroPaddedSectors = totalPadded;
+    if (ok && outValidationState) {
+        std::string ext = art.extension[0] ? std::string(art.extension) : extract_ext_lower(art.fileNameUtf8);
+        *outValidationState = validate_container_structure(outBytes, ext, totalPadded);
+    }
+    return ok;
+}
+
+static bool read_artifact_payload(
+    MediaSession* sess,
+    const DSDRArtifactDescriptor& art,
+    uint64_t maxBytes,
+    std::vector<uint8_t>& outBytes
+) {
+    uint32_t dummyPad = 0;
+    uint32_t dummyVal = 0;
+    return read_artifact_payload_with_report(sess, art, maxBytes, outBytes, &dummyPad, &dummyVal);
+}
+
+// ---------------------------------------------------------------------------
+// NTFS $I30 B-Tree Index Parser & Linux ext4 Superblock / Inode / Extent Helper
+// ---------------------------------------------------------------------------
+
+struct NtfsI30RecoveredEntry {
+    uint32_t mftRecNum = 0;
+    uint32_t parentRecNum = 5;
+    uint64_t fileSize = 0;
+    uint64_t modTimeUnix = 0;
+    std::string fileName;
+    bool fromSlack = false;
+};
+
+static bool apply_ntfs_indx_usa_fixup(uint8_t* blk, size_t len) {
+    if (len < 512 || std::memcmp(blk, "INDX", 4) != 0) return false;
+    uint16_t usaOff = u16le(blk, 4);
+    uint16_t usaCnt = u16le(blk, 6);
+    if (usaOff < 40 || usaCnt < 2 || static_cast<size_t>(usaOff) + usaCnt * 2U > len) return false;
+    uint8_t usn0 = blk[usaOff];
+    uint8_t usn1 = blk[usaOff + 1];
+    for (uint16_t s = 1; s < usaCnt; ++s) {
+        size_t secEnd = static_cast<size_t>(s) * 512U - 2U;
+        if (secEnd + 1 >= len) break;
+        if (blk[secEnd] == usn0 && blk[secEnd + 1] == usn1) {
+            blk[secEnd] = blk[usaOff + s * 2U];
+            blk[secEnd + 1] = blk[usaOff + s * 2U + 1U];
+        }
+    }
+    return true;
+}
+
+static void parse_i30_index_node(
+    const uint8_t* buf,
+    size_t bufLen,
+    size_t nodeHeaderOff,
+    bool scanSlack,
+    std::vector<NtfsI30RecoveredEntry>& outEntries
+) {
+    if (nodeHeaderOff + 16 > bufLen) return;
+    uint32_t firstRel = u32le(buf, nodeHeaderOff);
+    uint32_t endUsedRel = u32le(buf, nodeHeaderOff + 4);
+    uint32_t allocRel = u32le(buf, nodeHeaderOff + 8);
+    size_t cur = nodeHeaderOff + firstRel;
+    size_t usedEnd = std::min(bufLen, nodeHeaderOff + endUsedRel);
+    size_t allocEnd = std::min(bufLen, nodeHeaderOff + allocRel);
+
+    auto tryDecodeEntry = [&](size_t off, size_t maxLim, bool isSlack, uint16_t& outStep) -> bool {
+        if (off + 16 > maxLim) return false;
+        uint32_t mftRef = u32le(buf, off);
+        uint16_t eLen = u16le(buf, off + 8);
+        uint16_t fnLen = u16le(buf, off + 10);
+        uint32_t eFlags = u32le(buf, off + 12);
+        if (eLen < 16 || eLen > 600 || (eLen % 8U) != 0U || off + eLen > maxLim) return false;
+        outStep = eLen;
+        if ((eFlags & 0x02U) != 0U) return true; // Last dummy node
+        if (mftRef < 24 || fnLen < 66 || 16U + fnLen > eLen) return true;
+        size_t fnOff = off + 16U;
+        uint32_t pRec = u32le(buf, fnOff);
+        uint64_t realSz = u64le(buf, fnOff + 48);
+        uint8_t nameLen = buf[fnOff + 64];
+        if (nameLen == 0 || 66U + static_cast<size_t>(nameLen) * 2U > fnLen) return true;
+        std::string nm = utf16le_to_utf8(buf, fnOff + 66U, nameLen, fnOff + fnLen);
+        if (!nm.empty() && nm != "." && nm != ".." && nm[0] != '$' && realSz > 0) {
+            uint64_t ts = filetime_to_unix(u64le(buf, fnOff + 24));
+            outEntries.push_back(NtfsI30RecoveredEntry{mftRef, pRec, realSz, ts, nm, isSlack});
+        }
+        return true;
+    };
+
+    while (cur + 16 <= usedEnd) {
+        uint16_t step = 0;
+        if (!tryDecodeEntry(cur, usedEnd, false, step)) break;
+        uint32_t eFlags = u32le(buf, cur + 12);
+        cur += step;
+        if ((eFlags & 0x02U) != 0U) break;
+    }
+
+    if (scanSlack && allocEnd > cur + 84) {
+        size_t sOff = (cur + 7U) & ~size_t(7U);
+        while (sOff + 84 <= allocEnd) {
+            uint32_t mftRef = u32le(buf, sOff);
+            uint16_t eLen = u16le(buf, sOff + 8);
+            uint16_t fnLen = u16le(buf, sOff + 10);
+            if (mftRef >= 24 && eLen >= 82 && eLen <= 512 && (eLen % 8U) == 0U && fnLen >= 66 && 16U + fnLen <= eLen && sOff + eLen <= allocEnd) {
+                uint8_t nameLen = buf[sOff + 16 + 64];
+                if (nameLen >= 1 && 66U + static_cast<size_t>(nameLen) * 2U <= fnLen) {
+                    uint16_t step = 0;
+                    if (tryDecodeEntry(sOff, allocEnd, true, step)) {
+                        sOff += step;
+                        continue;
+                    }
+                }
+            }
+            sOff += 8;
+        }
+    }
+}
+
+struct Ext4SuperInfo {
+    bool valid = false;
+    uint32_t blockSize = 4096;
+    uint64_t blocksCount = 0;
+    uint32_t inodesCount = 0;
+    uint32_t blocksPerGroup = 8192;
+    uint32_t inodesPerGroup = 2048;
+    uint16_t inodeSize = 256;
+    uint16_t descSize = 32;
+    uint32_t firstDataBlock = 0;
+    uint32_t groupCount = 0;
+};
+
+static bool detect_ext4_at_partition(MediaSession* sess, uint64_t partStartLba, Ext4SuperInfo& out) {
+    out = Ext4SuperInfo{};
+    if (!sess) return false;
+    uint64_t sbOff = partStartLba * sess->sectorSize + 1024ULL;
+    std::vector<uint8_t> sb;
+    if (!sess->read_range(sbOff, 1024U, sb) || sb.size() < 256) return false;
+    uint16_t magic = u16le(sb.data(), 0x38);
+    if (magic != 0xEF53U) return false;
+    uint32_t logBlk = u32le(sb.data(), 0x18);
+    if (logBlk > 6U) return false;
+    out.blockSize = 1024U << logBlk;
+    out.inodesCount = u32le(sb.data(), 0x00);
+    uint32_t loBlocks = u32le(sb.data(), 0x04);
+    uint32_t hiBlocks = (u32le(sb.data(), 0x60) & 0x80U) ? u32le(sb.data(), 0x150) : 0U;
+    out.blocksCount = static_cast<uint64_t>(loBlocks) | (static_cast<uint64_t>(hiBlocks) << 32);
+    out.firstDataBlock = u32le(sb.data(), 0x14);
+    out.blocksPerGroup = u32le(sb.data(), 0x20);
+    out.inodesPerGroup = u32le(sb.data(), 0x28);
+    out.inodeSize = u16le(sb.data(), 0x58);
+    if (out.inodeSize < 128U) out.inodeSize = 128U;
+    bool is64Bit = (u32le(sb.data(), 0x60) & 0x80U) != 0U;
+    uint16_t rawDescSz = u16le(sb.data(), 0xFE);
+    out.descSize = (is64Bit && rawDescSz >= 64U) ? rawDescSz : 32U;
+    if (out.blocksPerGroup == 0 || out.inodesPerGroup == 0 || out.blocksCount == 0) return false;
+    out.groupCount = static_cast<uint32_t>((out.blocksCount + out.blocksPerGroup - 1ULL) / out.blocksPerGroup);
+    out.valid = true;
+    return true;
+}
+
+static bool extract_ext4_inode_runs(
+    MediaSession* sess,
+    uint64_t partStartLba,
+    const Ext4SuperInfo& sb,
+    const uint8_t* inodeData,
+    std::vector<DSDRClusterRunCompact>& outRuns,
+    bool& outIsExtent
+) {
+    outRuns.clear();
+    outIsExtent = ((u32le(inodeData, 0x20) & 0x80000U) != 0U) || (u16le(inodeData + 0x28, 0) == 0xF30AU);
+    const uint8_t* iblk = inodeData + 0x28;
+    if (outIsExtent) {
+        uint16_t magic = u16le(iblk, 0);
+        uint16_t entries = u16le(iblk, 2);
+        uint16_t depth = u16le(iblk, 6);
+        if (magic != 0xF30AU || entries == 0) return false;
+        if (depth == 0) {
+            uint16_t take = std::min<uint16_t>(entries, 4U);
+            for (uint16_t i = 0; i < take; ++i) {
+                size_t eOff = 12U + static_cast<size_t>(i) * 12U;
+                uint16_t eeLen = u16le(iblk, eOff + 4) & 0x7FFFU;
+                uint32_t eeLo = u32le(iblk, eOff + 8);
+                if (eeLen > 0 && eeLo > 0) {
+                    outRuns.push_back({eeLo, static_cast<uint32_t>(eeLen)});
+                }
+            }
+        } else if (depth == 1 && entries > 0) {
+            uint32_t leafBlk = u32le(iblk, 12U + 4U);
+            if (leafBlk > 0) {
+                std::vector<uint8_t> blkBuf;
+                if (sess->read_range(partStartLba * sess->sectorSize + static_cast<uint64_t>(leafBlk) * sb.blockSize, sb.blockSize, blkBuf) && blkBuf.size() >= 24) {
+                    if (u16le(blkBuf.data(), 0) == 0xF30AU && u16le(blkBuf.data(), 6) == 0) {
+                        uint16_t lEntries = u16le(blkBuf.data(), 2);
+                        for (uint16_t i = 0; i < lEntries && (12U + (i + 1) * 12U) <= blkBuf.size() && outRuns.size() < DSDR_MAX_INLINE_RUNS; ++i) {
+                            size_t eOff = 12U + static_cast<size_t>(i) * 12U;
+                            uint16_t eeLen = u16le(blkBuf.data(), eOff + 4) & 0x7FFFU;
+                            uint32_t eeLo = u32le(blkBuf.data(), eOff + 8);
+                            if (eeLen > 0 && eeLo > 0) {
+                                outRuns.push_back({eeLo, static_cast<uint32_t>(eeLen)});
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return !outRuns.empty();
+    } else {
+        for (int i = 0; i < 12; ++i) {
+            uint32_t blk = u32le(iblk, static_cast<size_t>(i) * 4U);
+            if (blk == 0) continue;
+            if (!outRuns.empty() && outRuns.back().lcnStart + outRuns.back().clusterCount == blk) {
+                outRuns.back().clusterCount++;
+            } else if (outRuns.size() < DSDR_MAX_INLINE_RUNS) {
+                outRuns.push_back({blk, 1U});
+            }
+        }
+        return !outRuns.empty();
+    }
 }
 
 } // namespace
@@ -884,7 +1272,7 @@ static bool read_artifact_payload(
 DSDR_API bool DSDR_CALL DSDR_GetEngineInfo(DSDREngineInfo* outInfo) {
     if (!outInfo) return false;
     std::memset(outInfo, 0, sizeof(*outInfo));
-    dsdr_strcpy(outInfo->version, "4.7.0-deep-recover", sizeof(outInfo->version));
+    dsdr_strcpy(outInfo->version, "4.8.0-deep-recover", sizeof(outInfo->version));
     outInfo->capabilityMask =
         DSDR_CAP_DIRECT_MEDIA_IO |
         DSDR_CAP_NTFS_DEEP |
@@ -892,7 +1280,7 @@ DSDR_API bool DSDR_CALL DSDR_GetEngineInfo(DSDREngineInfo* outInfo) {
         DSDR_CAP_STREAM_CARVE |
         DSDR_CAP_DIRECT_EXPORT |
         DSDR_CAP_PATCH_REBUILD;
-    outInfo->supportedSignatureCount = 16;
+    outInfo->supportedSignatureCount = 24;
     const char* probe = "123456789";
     uint32_t crc = dsdr_crc32_ieee(reinterpret_cast<const uint8_t*>(probe), 9);
     outInfo->selfTestCrc32 = crc;
@@ -983,6 +1371,24 @@ DSDR_API bool DSDR_CALL DSDR_OpenMediaSession(
     return true;
 }
 
+DSDR_API bool DSDR_CALL DSDR_SetSessionLbaBounds(
+    DSDRSessionHandle handle,
+    uint64_t startLba,
+    uint64_t endLba
+) {
+    if (!handle) return false;
+    auto* sess = static_cast<MediaSession*>(handle);
+    sess->lbaBoundStart = std::min<uint64_t>(startLba, sess->totalSectors);
+    if (endLba == 0 || endLba >= sess->totalSectors) {
+        sess->lbaBoundEnd = 0;
+    } else if (endLba >= sess->lbaBoundStart) {
+        sess->lbaBoundEnd = endLba;
+    } else {
+        sess->lbaBoundEnd = sess->lbaBoundStart;
+    }
+    return true;
+}
+
 DSDR_API bool DSDR_CALL DSDR_GetMediaGeometry(DSDRSessionHandle handle, DSDRMediaGeometry* outGeom) {
     if (!handle || !outGeom) return false;
     auto* sess = static_cast<MediaSession*>(handle);
@@ -1066,12 +1472,18 @@ DSDR_API bool DSDR_CALL DSDR_ScanPartitionsAndVbr(
 
             std::vector<uint8_t> vbrSec;
             VbrSummary vbr{};
+            Ext4SuperInfo ext4Sb{};
             if (sess->read_range(fLba * sess->sectorSize, sess->sectorSize, vbrSec) && detect_vbr(vbrSec.data(), vbrSec.size(), vbr)) {
                 pe.fsKind = vbr.fs;
                 pe.vbrValid = 1U;
                 const char* fn = vbr.fs == DSDR_FS_NTFS ? "NTFS" : (vbr.fs == DSDR_FS_EXFAT ? "exFAT" : "FAT32");
                 dsdr_strcpy(pe.filesystemName, fn, sizeof(pe.filesystemName));
                 dsdr_strcpy(pe.statusLabel, "GPT + VBR Intact", sizeof(pe.statusLabel));
+            } else if (detect_ext4_at_partition(sess, fLba, ext4Sb)) {
+                pe.fsKind = DSDR_FS_EXT4;
+                pe.vbrValid = 1U;
+                dsdr_strcpy(pe.filesystemName, "ext4", sizeof(pe.filesystemName));
+                dsdr_strcpy(pe.statusLabel, "GPT + ext4 Superblock", sizeof(pe.statusLabel));
             } else {
                 pe.fsKind = DSDR_FS_UNKNOWN;
                 dsdr_strcpy(pe.filesystemName, "GPT Data", sizeof(pe.filesystemName));
@@ -1099,12 +1511,18 @@ DSDR_API bool DSDR_CALL DSDR_ScanPartitionsAndVbr(
 
             std::vector<uint8_t> vbrSec;
             VbrSummary vbr{};
+            Ext4SuperInfo ext4Sb{};
             if (sess->read_range(static_cast<uint64_t>(sLba) * sess->sectorSize, sess->sectorSize, vbrSec) && detect_vbr(vbrSec.data(), vbrSec.size(), vbr)) {
                 pe.fsKind = vbr.fs;
                 pe.vbrValid = 1U;
                 const char* fn = vbr.fs == DSDR_FS_NTFS ? "NTFS" : (vbr.fs == DSDR_FS_EXFAT ? "exFAT" : "FAT32");
                 dsdr_strcpy(pe.filesystemName, fn, sizeof(pe.filesystemName));
                 dsdr_strcpy(pe.statusLabel, "MBR + VBR Intact", sizeof(pe.statusLabel));
+            } else if (detect_ext4_at_partition(sess, sLba, ext4Sb)) {
+                pe.fsKind = DSDR_FS_EXT4;
+                pe.vbrValid = 1U;
+                dsdr_strcpy(pe.filesystemName, "ext4", sizeof(pe.filesystemName));
+                dsdr_strcpy(pe.statusLabel, "MBR + ext4 Superblock", sizeof(pe.statusLabel));
             } else {
                 dsdr_strcpy(pe.filesystemName, "MBR Partition", sizeof(pe.filesystemName));
                 dsdr_strcpy(pe.statusLabel, "MBR Entry Valid", sizeof(pe.statusLabel));
@@ -1196,14 +1614,21 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
     for (uint32_t pi = 0; pi < partCount && written < maxArtifacts; ++pi) {
         if (sess->aborted.load(std::memory_order_relaxed)) break;
         const auto& part = parts[pi];
-        std::vector<uint8_t> vbrSec;
-        VbrSummary vbr{};
-        if (!sess->read_range(part.startLba * sess->sectorSize, sess->sectorSize, vbrSec) || !detect_vbr(vbrSec.data(), vbrSec.size(), vbr)) {
+        if (sess->lbaBoundEnd > 0 && part.endLba > 0 && (part.endLba < sess->lbaBoundStart || part.startLba > sess->lbaBoundEnd)) {
             continue;
         }
 
-        uint32_t bps = vbr.bytesPerSector;
-        uint32_t spc = vbr.sectorsPerCluster;
+        Ext4SuperInfo ext4Sb{};
+        std::vector<uint8_t> vbrSec;
+        VbrSummary vbr{};
+        bool isVbr = sess->read_range(part.startLba * sess->sectorSize, sess->sectorSize, vbrSec) && detect_vbr(vbrSec.data(), vbrSec.size(), vbr);
+        bool isExt4 = !isVbr && detect_ext4_at_partition(sess, part.startLba, ext4Sb);
+        if (!isVbr && !isExt4) {
+            continue;
+        }
+
+        uint32_t bps = isVbr ? vbr.bytesPerSector : sess->sectorSize;
+        uint32_t spc = isVbr ? vbr.sectorsPerCluster : std::max<uint32_t>(1U, ext4Sb.blockSize / std::max<uint32_t>(512U, sess->sectorSize));
         uint64_t clusBytes = static_cast<uint64_t>(bps) * spc;
 
         if (vbr.fs == DSDR_FS_NTFS) {
@@ -1230,6 +1655,8 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                 bool inUse = true;
             };
             std::unordered_map<uint32_t, NameNode> nameCache;
+            std::unordered_map<uint32_t, ParsedMftRec> mftByRecNum;
+            std::vector<ParsedMftRec> dirRecsWithI30;
             std::vector<ParsedMftRec> deletedList;
             std::vector<LcnInterval> activeLcnExtents;
             std::vector<DSDRClusterRunCompact> logFileRuns;
@@ -1263,6 +1690,9 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                             } else if (rec.fileName == "$UsnJrnl" && !rec.usnJRuns.empty()) {
                                 usnJRuns = rec.usnJRuns;
                             }
+                            if (rec.isDir && (!rec.indexRootBytes.empty() || !rec.indexAllocRuns.empty()) && dirRecsWithI30.size() < 512U) {
+                                dirRecsWithI30.push_back(rec);
+                            }
                             if (rec.inUse && !rec.isDir && rec.recNum >= 24) {
                                 for (const auto& ar : rec.runs) {
                                     if (ar.clusterCount > 0) {
@@ -1274,8 +1704,9 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                             }
                             if (!rec.inUse && !rec.isDir && (!rec.fileName.empty() || !rec.runs.empty() || rec.isResident) &&
                                 (rec.fileName.empty() || rec.fileName[0] != '$') && rec.fileSize > 0) {
-                                deletedList.push_back(std::move(rec));
+                                deletedList.push_back(rec);
                             }
+                            mftByRecNum[rec.recNum] = std::move(rec);
                         }
                         scanned++;
                         totalEntries++;
@@ -1283,6 +1714,43 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                     cur += slice;
                     uint32_t pct = static_cast<uint32_t>(10 + (scanned * 65ULL) / std::max<uint32_t>(1, maxNtfsRecs));
                     sess->set_progress(pct, scanned, maxNtfsRecs, static_cast<uint32_t>(deletedList.size()), 2, "Scanning NTFS $MFT & metadata");
+                }
+            }
+
+            // NTFS $I30 Directory Index ($INDEX_ROOT + $INDEX_ALLOCATION INDX blocks + slack)
+            std::unordered_map<uint32_t, NtfsI30RecoveredEntry> i30ByMft;
+            std::vector<NtfsI30RecoveredEntry> i30Orphans;
+            for (const auto& dirRec : dirRecsWithI30) {
+                if (sess->aborted.load(std::memory_order_relaxed)) break;
+                std::vector<NtfsI30RecoveredEntry> localHits;
+                if (dirRec.indexRootBytes.size() >= 32) {
+                    parse_i30_index_node(dirRec.indexRootBytes.data(), dirRec.indexRootBytes.size(), 16, false, localHits);
+                }
+                uint32_t indxLimit = rawDepth == DSDR_DEPTH_FULL ? 256U : 64U;
+                uint32_t indxRead = 0;
+                for (const auto& ir : dirRec.indexAllocRuns) {
+                    if (indxRead >= indxLimit) break;
+                    uint64_t allocBytes = static_cast<uint64_t>(ir.clusterCount) * clusBytes;
+                    for (uint64_t offInRun = 0; offInRun + 4096ULL <= allocBytes && indxRead < indxLimit; offInRun += 4096ULL) {
+                        uint64_t diskOff = part.startLba * sess->sectorSize + static_cast<uint64_t>(ir.lcnStart) * clusBytes + offInRun;
+                        std::vector<uint8_t> blk;
+                        if (!sess->read_range(diskOff, 4096U, blk) || blk.size() < 4096U) break;
+                        if (apply_ntfs_indx_usa_fixup(blk.data(), blk.size())) {
+                            parse_i30_index_node(blk.data(), blk.size(), 24, true, localHits);
+                        }
+                        indxRead++;
+                    }
+                }
+                for (auto& h : localHits) {
+                    if (h.parentRecNum == 5 && dirRec.recNum != 5) h.parentRecNum = dirRec.recNum;
+                    if (!i30ByMft.count(h.mftRecNum) || h.fromSlack) {
+                        i30ByMft[h.mftRecNum] = h;
+                    }
+                    auto mIt = mftByRecNum.find(h.mftRecNum);
+                    bool missingOrReused = (mIt == mftByRecNum.end()) || (mIt->second.inUse && mIt->second.fileName != h.fileName);
+                    if (h.fromSlack && missingOrReused) {
+                        i30Orphans.push_back(h);
+                    }
                 }
             }
 
@@ -1346,12 +1814,15 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
             for (const auto& rec : deletedList) {
                 if (written >= maxArtifacts) break;
                 auto usnIt = usnMap.find(rec.recNum);
+                auto i30It = i30ByMft.find(rec.recNum);
                 std::string effName = !rec.fileName.empty()
                     ? rec.fileName
-                    : (usnIt != usnMap.end() ? usnIt->second.fileName : ("MFT_" + std::to_string(rec.recNum) + ".bin"));
+                    : (usnIt != usnMap.end() ? usnIt->second.fileName
+                    : (i30It != i30ByMft.end() ? i30It->second.fileName : ("MFT_" + std::to_string(rec.recNum) + ".bin")));
                 uint32_t effParent = !rec.fileName.empty()
                     ? rec.parentRecNum
-                    : (usnIt != usnMap.end() ? usnIt->second.parentRecNum : rec.parentRecNum);
+                    : (usnIt != usnMap.end() ? usnIt->second.parentRecNum
+                    : (i30It != i30ByMft.end() ? i30It->second.parentRecNum : rec.parentRecNum));
 
                 DSDRArtifactDescriptor art{};
                 art.artifactIndex = written + 1;
@@ -1366,15 +1837,16 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                 art.deletedTimestampUnix = (usnIt != usnMap.end() && usnIt->second.timestampUnix > 0)
                     ? usnIt->second.timestampUnix
                     : rec.stdModTimeUnix;
-                if (usnIt != usnMap.end()) {
-                    art.journalFlags |= DSDR_JFLAG_USNJRNL;
-                }
-                if (hasLogRcrd && logfile_contains_utf16_name(logBuf, effName)) {
-                    art.journalFlags |= DSDR_JFLAG_LOGFILE;
-                }
+                if (usnIt != usnMap.end()) art.journalFlags |= DSDR_JFLAG_USNJRNL;
+                if (i30It != i30ByMft.end()) art.journalFlags |= DSDR_JFLAG_NTFS_I30;
+                if (hasLogRcrd && logfile_contains_utf16_name(logBuf, effName)) art.journalFlags |= DSDR_JFLAG_LOGFILE;
 
                 PathResult pr = buildPath(rec.recNum, effParent, effName);
                 if (pr.isOrphan) art.journalFlags |= DSDR_JFLAG_ORPHAN_DIR;
+                std::string ext = extract_ext_lower(effName);
+                dsdr_strcpy(art.fileNameUtf8, effName.c_str(), sizeof(art.fileNameUtf8));
+                dsdr_strcpy(art.fullPathUtf8, pr.fullPath.c_str(), sizeof(art.fullPathUtf8));
+                dsdr_strcpy(art.extension, ext.c_str(), sizeof(art.extension));
 
                 if (rec.isResident) {
                     art.sourceKind = DSDR_SRC_NTFS_RESIDENT;
@@ -1386,12 +1858,11 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                         ? rec.mftRecordByteOffset
                         : (part.startLba * sess->sectorSize + mftLcn * clusBytes + static_cast<uint64_t>(rec.recNum) * recSize);
                     art.startLba = art.offsetBytes / sess->sectorSize;
+                    art.validationState = validate_container_structure(rec.residentBytes, extract_ext_lower(effName), 0);
                 } else {
                     art.sourceKind = DSDR_SRC_NTFS_DATARUNS;
                     art.runCount = static_cast<uint32_t>(std::min<size_t>(rec.runs.size(), DSDR_MAX_INLINE_RUNS));
-                    for (uint32_t r = 0; r < art.runCount; ++r) {
-                        art.runs[r] = rec.runs[r];
-                    }
+                    for (uint32_t r = 0; r < art.runCount; ++r) art.runs[r] = rec.runs[r];
                     if (art.runCount > 0) {
                         art.offsetBytes = part.startLba * sess->sectorSize + static_cast<uint64_t>(art.runs[0].lcnStart) * clusBytes;
                         art.startLba = art.offsetBytes / sess->sectorSize;
@@ -1406,25 +1877,37 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                                 uint64_t lcn = static_cast<uint64_t>(run.lcnStart) + k;
                                 bool inActive = lcn_in_intervals(activeLcnExtents, lcn);
                                 bool bitAlloc = false;
-                                if (bitmapProbe.is_valid()) {
-                                    bitmapProbe.is_cluster_allocated(lcn, bitAlloc);
-                                }
+                                if (bitmapProbe.is_valid()) bitmapProbe.is_cluster_allocated(lcn, bitAlloc);
                                 if (inActive) activeOverlapClus++;
                                 if (inActive || bitAlloc) conflictClus++;
                             }
                         }
 
                         std::vector<uint8_t> probe;
-                        bool nonZero = sess->read_range(art.offsetBytes, static_cast<uint32_t>(std::min<uint64_t>(512, art.sizeBytes)), probe) &&
-                            std::any_of(probe.begin(), probe.end(), [](uint8_t b) { return b != 0; });
+                        uint32_t padProbe = 0;
+                        bool readOk = sess->read_range_fault_tolerant(art.offsetBytes, static_cast<uint32_t>(std::min<uint64_t>(4096, art.sizeBytes)), probe, &padProbe);
+                        bool nonZero = readOk && std::any_of(probe.begin(), probe.end(), [](uint8_t b) { return b != 0; });
+                        art.zeroPaddedSectors = padProbe;
+                        if (readOk && art.sizeBytes <= 65536ULL) {
+                            std::vector<uint8_t> fullBuf;
+                            uint32_t padFull = 0;
+                            uint32_t valSt = 0;
+                            if (read_artifact_payload_with_report(sess, art, 65536ULL, fullBuf, &padFull, &valSt)) {
+                                art.validationState = valSt;
+                                art.zeroPaddedSectors = padFull;
+                                art.footerVerified = (valSt == DSDR_VAL_VALID || valSt == DSDR_VAL_ZERO_PADDED) ? 1U : 0U;
+                            }
+                        } else if (padProbe > 0) {
+                            art.validationState = DSDR_VAL_ZERO_PADDED;
+                        }
 
                         uint32_t cPct = checkedCap > 0 ? static_cast<uint32_t>((conflictClus * 100ULL) / checkedCap) : 0U;
                         art.conflictPct = cPct;
 
                         if (!nonZero && (cPct > 0 || totalRunClus > 0)) {
-                            art.collisionState = DSDR_COLLISION_OVERWRITTEN;
+                            art.collisionState = padProbe > 0 ? DSDR_COLLISION_BAD_SECTOR_OVERLAP : DSDR_COLLISION_OVERWRITTEN;
                             art.confidencePct = cPct >= 80U ? 15U : 30U;
-                            dsdr_strcpy(art.conflictHintUtf8, "Zeroed/TRIM or overwritten initial cluster", sizeof(art.conflictHintUtf8));
+                            dsdr_strcpy(art.conflictHintUtf8, padProbe > 0 ? "Unreadable sector(s) zero-padded (0x00)" : "Zeroed/TRIM or overwritten initial cluster", sizeof(art.conflictHintUtf8));
                         } else if (cPct >= 80U) {
                             art.collisionState = DSDR_COLLISION_OVERWRITTEN;
                             art.confidencePct = std::max<uint32_t>(18U, 100U - cPct);
@@ -1432,10 +1915,12 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                                 ? ("Reallocated to active file (" + std::to_string(cPct) + "% overlap)")
                                 : ("$Bitmap allocated (" + std::to_string(cPct) + "% clusters)");
                             dsdr_strcpy(art.conflictHintUtf8, hint.c_str(), sizeof(art.conflictHintUtf8));
-                        } else if (cPct > 0U) {
-                            art.collisionState = DSDR_COLLISION_PARTIAL;
+                        } else if (cPct > 0U || padProbe > 0U) {
+                            art.collisionState = padProbe > 0U ? DSDR_COLLISION_BAD_SECTOR_OVERLAP : DSDR_COLLISION_PARTIAL;
                             art.confidencePct = std::max<uint32_t>(25U, 95U - cPct);
-                            std::string hint = "Partial cluster collision (" + std::to_string(cPct) + "%)";
+                            std::string hint = padProbe > 0U
+                                ? ("Zero-padded " + std::to_string(padProbe) + " unreadable sector(s)")
+                                : ("Partial cluster collision (" + std::to_string(cPct) + "%)");
                             dsdr_strcpy(art.conflictHintUtf8, hint.c_str(), sizeof(art.conflictHintUtf8));
                         } else {
                             art.collisionState = DSDR_COLLISION_INTACT;
@@ -1450,14 +1935,41 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                     }
                 }
                 if (art.offsetBytes > 0) discoveredOffsets.insert(art.offsetBytes);
-                std::string ext = extract_ext_lower(effName);
                 std::string sm = "NTFS $MFT";
+                if (art.journalFlags & DSDR_JFLAG_NTFS_I30) sm += "+$I30";
                 if (art.journalFlags & DSDR_JFLAG_USNJRNL) sm += "+$UsnJrnl";
                 if (art.journalFlags & DSDR_JFLAG_LOGFILE) sm += "+$LogFile";
-                dsdr_strcpy(art.fileNameUtf8, effName.c_str(), sizeof(art.fileNameUtf8));
-                dsdr_strcpy(art.fullPathUtf8, pr.fullPath.c_str(), sizeof(art.fullPathUtf8));
-                dsdr_strcpy(art.extension, ext.c_str(), sizeof(art.extension));
                 dsdr_strcpy(art.sourceMethod, sm.c_str(), sizeof(art.sourceMethod));
+                outArtifacts[written++] = art;
+            }
+
+            // Emit additional $I30 B-tree slack hits whose MFT records were overwritten/unreferenced
+            for (const auto& i30 : i30Orphans) {
+                if (written >= maxArtifacts) break;
+                DSDRArtifactDescriptor art{};
+                art.artifactIndex = written + 1;
+                art.fsKind = DSDR_FS_NTFS;
+                art.sourceKind = DSDR_SRC_NTFS_I30;
+                art.isDeleted = 1U;
+                art.sizeBytes = i30.fileSize;
+                art.partitionStartLba = part.startLba;
+                art.bytesPerSector = bps;
+                art.sectorsPerCluster = spc;
+                art.mftRecordNumber = i30.mftRecNum;
+                art.journalFlags = DSDR_JFLAG_NTFS_I30 | DSDR_JFLAG_ORPHAN_DIR;
+                art.deletedTimestampUnix = i30.modTimeUnix;
+                art.confidencePct = 52U;
+                art.collisionState = DSDR_COLLISION_OVERWRITTEN;
+                art.conflictPct = 100U;
+                art.validationState = DSDR_VAL_UNVERIFIED;
+                dsdr_strcpy(art.conflictHintUtf8, "Recovered from $I30 INDX slack ($MFT record overwritten)", sizeof(art.conflictHintUtf8));
+                PathResult pr = buildPath(i30.parentRecNum, 5, i30.fileName);
+                std::string fp = pr.fullPath + "\\" + i30.fileName;
+                std::string ext = extract_ext_lower(i30.fileName);
+                dsdr_strcpy(art.fileNameUtf8, i30.fileName.c_str(), sizeof(art.fileNameUtf8));
+                dsdr_strcpy(art.fullPathUtf8, fp.c_str(), sizeof(art.fullPathUtf8));
+                dsdr_strcpy(art.extension, ext.c_str(), sizeof(art.extension));
+                dsdr_strcpy(art.sourceMethod, "NTFS $I30 INDX Slack", sizeof(art.sourceMethod));
                 outArtifacts[written++] = art;
             }
         } else if (vbr.fs == DSDR_FS_FAT32) {
@@ -1834,6 +2346,267 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                 if (pe.art.offsetBytes > 0) discoveredOffsets.insert(pe.art.offsetBytes);
                 outArtifacts[written++] = pe.art;
             }
+        } else if (isExt4 && ext4Sb.valid) {
+            uint64_t partBaseOff = part.startLba * sess->sectorSize;
+            uint32_t blkSz = ext4Sb.blockSize;
+            uint64_t gdtBlock = (blkSz == 1024U) ? 2ULL : 1ULL;
+            uint32_t maxGroups = std::min<uint32_t>(ext4Sb.groupCount, rawDepth == DSDR_DEPTH_FULL ? 64U : 16U);
+
+            struct Ext4GroupMeta { uint64_t blockBmp = 0; uint64_t inodeTbl = 0; };
+            std::vector<Ext4GroupMeta> groups(maxGroups);
+            std::vector<uint8_t> gdtBuf;
+            if (sess->read_range(partBaseOff + gdtBlock * blkSz, maxGroups * ext4Sb.descSize, gdtBuf)) {
+                for (uint32_t g = 0; g < maxGroups && (g + 1) * ext4Sb.descSize <= gdtBuf.size(); ++g) {
+                    const uint8_t* gd = gdtBuf.data() + static_cast<size_t>(g) * ext4Sb.descSize;
+                    uint64_t bBmp = u32le(gd, 0);
+                    uint64_t iTbl = u32le(gd, 8);
+                    if (ext4Sb.descSize >= 64U) {
+                        bBmp |= static_cast<uint64_t>(u32le(gd, 32)) << 32;
+                        iTbl |= static_cast<uint64_t>(u32le(gd, 40)) << 32;
+                    }
+                    groups[g].blockBmp = bBmp;
+                    groups[g].inodeTbl = iTbl;
+                }
+            }
+
+            auto isExt4BlockAllocated = [&](uint64_t blkNum) -> bool {
+                uint32_t gIdx = static_cast<uint32_t>(blkNum >= ext4Sb.firstDataBlock ? (blkNum - ext4Sb.firstDataBlock) / ext4Sb.blocksPerGroup : 0);
+                if (gIdx >= groups.size() || groups[gIdx].blockBmp == 0) return false;
+                uint32_t rel = static_cast<uint32_t>((blkNum - ext4Sb.firstDataBlock) % ext4Sb.blocksPerGroup);
+                uint32_t byteIdx = rel >> 3;
+                uint8_t bitMask = static_cast<uint8_t>(1U << (rel & 7U));
+                std::vector<uint8_t> bmpPage;
+                if (!sess->read_range(partBaseOff + groups[gIdx].blockBmp * blkSz, std::min<uint32_t>(blkSz, byteIdx + 64U), bmpPage)) return false;
+                return byteIdx < bmpPage.size() && (bmpPage[byteIdx] & bitMask) != 0U;
+            };
+
+            std::unordered_map<uint32_t, std::string> ext4PathMap;
+            std::unordered_map<uint32_t, std::string> ext4DeletedDirNames;
+            std::unordered_map<uint32_t, std::vector<DSDRClusterRunCompact>> inodeDirBlocks;
+            std::set<std::string> jbd2MentionedNames;
+
+            uint32_t maxInodesToRead = rawDepth == DSDR_DEPTH_FULL ? 65536U : (rawDepth == DSDR_DEPTH_DEEP ? 8192U : 2048U);
+            uint32_t scannedInodes = 0;
+
+            struct Ext4DeletedInode {
+                uint32_t ino = 0;
+                uint64_t sizeBytes = 0;
+                uint32_t dtime = 0;
+                bool isExtent = false;
+                std::vector<DSDRClusterRunCompact> runs;
+            };
+            std::vector<Ext4DeletedInode> ext4Deleted;
+
+            for (uint32_t g = 0; g < maxGroups && scannedInodes < maxInodesToRead; ++g) {
+                if (sess->aborted.load(std::memory_order_relaxed) || groups[g].inodeTbl == 0) continue;
+                uint64_t tblBase = partBaseOff + groups[g].inodeTbl * blkSz;
+                uint32_t inodesHere = std::min<uint32_t>(ext4Sb.inodesPerGroup, maxInodesToRead - scannedInodes);
+                uint32_t tblBytes = inodesHere * ext4Sb.inodeSize;
+                uint32_t curOff = 0;
+                while (curOff < tblBytes) {
+                    uint32_t chunk = std::min<uint32_t>(262144U, tblBytes - curOff);
+                    std::vector<uint8_t> ibuf;
+                    if (!sess->read_range(tblBase + curOff, chunk, ibuf) || ibuf.size() < ext4Sb.inodeSize) break;
+                    uint32_t cnt = static_cast<uint32_t>(ibuf.size() / ext4Sb.inodeSize);
+                    for (uint32_t ii = 0; ii < cnt; ++ii) {
+                        uint32_t ino = g * ext4Sb.inodesPerGroup + (curOff / ext4Sb.inodeSize) + ii + 1U;
+                        const uint8_t* rawIno = ibuf.data() + static_cast<size_t>(ii) * ext4Sb.inodeSize;
+                        scannedInodes++;
+                        totalEntries++;
+
+                        uint16_t mode = u16le(rawIno, 0x00);
+                        uint16_t links = u16le(rawIno, 0x1A);
+                        uint32_t dtime = u32le(rawIno, 0x14);
+                        uint64_t szLo = u32le(rawIno, 0x04);
+                        uint64_t szHi = u32le(rawIno, 0x6C);
+                        uint64_t fSize = szLo | ((szHi & 0xFFFFFFFFULL) << 32);
+                        bool isDirIno = (mode & 0xF000U) == 0x4000U;
+                        bool isRegIno = (mode & 0xF000U) == 0x8000U;
+
+                        std::vector<DSDRClusterRunCompact> runs;
+                        bool isExtFlag = false;
+                        extract_ext4_inode_runs(sess, part.startLba, ext4Sb, rawIno, runs, isExtFlag);
+
+                        if (ino == 8U && enableJournal && !runs.empty()) {
+                            for (const auto& jr : runs) {
+                                std::vector<uint8_t> jbuf;
+                                uint32_t jtake = static_cast<uint32_t>(std::min<uint64_t>(static_cast<uint64_t>(jr.clusterCount) * blkSz, 262144ULL));
+                                if (sess->read_range(partBaseOff + static_cast<uint64_t>(jr.lcnStart) * blkSz, jtake, jbuf) && jbuf.size() >= blkSz) {
+                                    if (u32be(jbuf.data(), 0) == 0xC03B3998U) {
+                                        for (size_t jb = 0; jb + blkSz <= jbuf.size(); jb += blkSz) {
+                                            if (u32be(jbuf.data(), jb) == 0xC03B3998U) continue;
+                                            size_t dp = jb;
+                                            while (dp + 12 <= jb + blkSz) {
+                                                uint32_t dIno = u32le(jbuf.data(), dp);
+                                                uint16_t rLen = u16le(jbuf.data(), dp + 4);
+                                                uint8_t nLen = jbuf[dp + 6];
+                                                uint8_t fType = jbuf[dp + 7];
+                                                if (dIno > 0 && rLen >= 8 && dp + rLen <= jb + blkSz && nLen > 0 && nLen <= rLen - 8 && (fType == 1 || fType == 2)) {
+                                                    std::string jn(reinterpret_cast<const char*>(jbuf.data() + dp + 8), nLen);
+                                                    if (jn != "." && jn != "..") jbd2MentionedNames.insert(jn);
+                                                    dp += rLen;
+                                                } else {
+                                                    dp += 4;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else if (isDirIno && !runs.empty() && inodeDirBlocks.size() < 256U) {
+                            inodeDirBlocks[ino] = runs;
+                        } else if (isRegIno && (links == 0 || dtime != 0) && ino >= 11U && fSize > 0 && !runs.empty()) {
+                            ext4Deleted.push_back(Ext4DeletedInode{ino, fSize, dtime, isExtFlag, std::move(runs)});
+                        }
+                    }
+                    curOff += chunk;
+                }
+            }
+
+            // Traverse ext4 directories starting from inode 2 to map names & unlinked dir entries
+            std::queue<std::pair<uint32_t, std::string>> dq;
+            std::set<uint32_t> visitedDirs;
+            if (inodeDirBlocks.count(2U)) dq.push({2U, ""});
+            while (!dq.empty() && visitedDirs.size() < maxFatDirs) {
+                auto [dIno, prefix] = dq.front();
+                dq.pop();
+                if (!visitedDirs.insert(dIno).second) continue;
+                auto it = inodeDirBlocks.find(dIno);
+                if (it == inodeDirBlocks.end()) continue;
+                for (const auto& dr : it->second) {
+                    uint32_t take = static_cast<uint32_t>(std::min<uint64_t>(static_cast<uint64_t>(dr.clusterCount) * blkSz, 65536ULL));
+                    std::vector<uint8_t> dbuf;
+                    if (!sess->read_range(partBaseOff + static_cast<uint64_t>(dr.lcnStart) * blkSz, take, dbuf)) continue;
+                    size_t pos = 0;
+                    while (pos + 8 <= dbuf.size()) {
+                        uint32_t eIno = u32le(dbuf.data(), pos);
+                        uint16_t recLen = u16le(dbuf.data(), pos + 4);
+                        uint8_t nLen = dbuf[pos + 6];
+                        uint8_t fType = dbuf[pos + 7];
+                        if (recLen < 8 || pos + recLen > dbuf.size()) break;
+                        if (eIno > 0 && nLen > 0 && 8U + nLen <= recLen) {
+                            std::string nm(reinterpret_cast<const char*>(dbuf.data() + pos + 8), nLen);
+                            if (nm != "." && nm != "..") {
+                                std::string full = prefix + "\\" + nm;
+                                ext4PathMap[eIno] = full;
+                                if (fType == 2U) dq.push({eIno, full});
+                            }
+                        }
+                        // Check slack inside rec_len for unlinked directory entry ghost
+                        size_t ideal = ((8U + nLen + 3U) & ~size_t(3U));
+                        if (ideal + 12 <= recLen) {
+                            size_t sl = pos + ideal;
+                            while (sl + 12 <= pos + recLen) {
+                                uint32_t sIno = u32le(dbuf.data(), sl);
+                                uint16_t sRec = u16le(dbuf.data(), sl + 4);
+                                uint8_t sNlen = dbuf[sl + 6];
+                                uint8_t sType = dbuf[sl + 7];
+                                if (sIno >= 11 && sIno <= ext4Sb.inodesCount && sNlen > 0 && sNlen <= 128 &&
+                                    sl + 8U + sNlen <= pos + recLen && sType <= 7U) {
+                                    std::string snm(reinterpret_cast<const char*>(dbuf.data() + sl + 8), sNlen);
+                                    bool printable = std::all_of(snm.begin(), snm.end(), [](unsigned char c) { return c >= 0x20 && c != 0x7F; });
+                                    if (printable && snm != "." && snm != "..") {
+                                        ext4DeletedDirNames[sIno] = prefix + "\\" + snm;
+                                        size_t advSlack = (sRec >= 12U && sl + sRec <= pos + recLen)
+                                            ? static_cast<size_t>(sRec)
+                                            : ((8U + sNlen + 3U) & ~size_t(3U));
+                                        sl += std::max<size_t>(12U, advSlack);
+                                        continue;
+                                    }
+                                }
+                                sl += 4;
+                            }
+                        }
+                        pos += recLen;
+                    }
+                }
+            }
+
+            for (const auto& di : ext4Deleted) {
+                if (written >= maxArtifacts) break;
+                std::string fullPath;
+                auto pIt = ext4DeletedDirNames.find(di.ino);
+                if (pIt != ext4DeletedDirNames.end()) fullPath = pIt->second;
+                else if (ext4PathMap.count(di.ino)) fullPath = ext4PathMap[di.ino];
+                else fullPath = "\\__Orphaned_Dirs\\ext4_inode_" + std::to_string(di.ino) + ".bin";
+
+                size_t slash = fullPath.find_last_of('\\');
+                std::string fileName = (slash != std::string::npos) ? fullPath.substr(slash + 1) : fullPath;
+                std::string ext = extract_ext_lower(fileName);
+
+                DSDRArtifactDescriptor art{};
+                art.artifactIndex = written + 1;
+                art.fsKind = DSDR_FS_EXT4;
+                art.sourceKind = di.isExtent ? DSDR_SRC_EXT4_EXTENT : DSDR_SRC_EXT4_DIRECT;
+                art.isDeleted = 1U;
+                art.sizeBytes = di.sizeBytes;
+                art.partitionStartLba = part.startLba;
+                art.bytesPerSector = sess->sectorSize;
+                art.sectorsPerCluster = spc;
+                art.mftRecordNumber = di.ino;
+                art.deletedTimestampUnix = di.dtime;
+                dsdr_strcpy(art.fileNameUtf8, fileName.c_str(), sizeof(art.fileNameUtf8));
+                dsdr_strcpy(art.fullPathUtf8, fullPath.c_str(), sizeof(art.fullPathUtf8));
+                dsdr_strcpy(art.extension, ext.c_str(), sizeof(art.extension));
+                art.runCount = static_cast<uint32_t>(std::min<size_t>(di.runs.size(), DSDR_MAX_INLINE_RUNS));
+                for (uint32_t r = 0; r < art.runCount; ++r) art.runs[r] = di.runs[r];
+                art.offsetBytes = partBaseOff + static_cast<uint64_t>(art.runs[0].lcnStart) * blkSz;
+                art.startLba = art.offsetBytes / sess->sectorSize;
+
+                uint64_t totBlks = 0;
+                uint64_t allocConflict = 0;
+                for (const auto& r : di.runs) {
+                    for (uint32_t k = 0; k < r.clusterCount && totBlks < 1024ULL; ++k, ++totBlks) {
+                        if (isExt4BlockAllocated(static_cast<uint64_t>(r.lcnStart) + k)) allocConflict++;
+                    }
+                }
+                uint32_t cPct = totBlks > 0 ? static_cast<uint32_t>((allocConflict * 100ULL) / totBlks) : 0U;
+                art.conflictPct = cPct;
+
+                std::vector<uint8_t> probe;
+                uint32_t padProbe = 0;
+                bool readOk = sess->read_range_fault_tolerant(art.offsetBytes, static_cast<uint32_t>(std::min<uint64_t>(4096ULL, art.sizeBytes)), probe, &padProbe);
+                bool nonZero = readOk && std::any_of(probe.begin(), probe.end(), [](uint8_t b) { return b != 0; });
+                art.zeroPaddedSectors = padProbe;
+                if (readOk && art.sizeBytes <= 65536ULL) {
+                    std::vector<uint8_t> fullBuf;
+                    uint32_t padFull = 0, valSt = 0;
+                    if (read_artifact_payload_with_report(sess, art, 65536ULL, fullBuf, &padFull, &valSt)) {
+                        art.validationState = valSt;
+                        art.zeroPaddedSectors = padFull;
+                        art.footerVerified = (valSt == DSDR_VAL_VALID || valSt == DSDR_VAL_ZERO_PADDED) ? 1U : 0U;
+                    }
+                } else if (padProbe > 0) {
+                    art.validationState = DSDR_VAL_ZERO_PADDED;
+                }
+
+                if (padProbe > 0) {
+                    art.collisionState = DSDR_COLLISION_BAD_SECTOR_OVERLAP;
+                    art.confidencePct = 45U;
+                    dsdr_strcpy(art.conflictHintUtf8, "ext4 unreadable block sector zero-padded", sizeof(art.conflictHintUtf8));
+                } else if (!nonZero || cPct >= 80U) {
+                    art.collisionState = DSDR_COLLISION_OVERWRITTEN;
+                    art.confidencePct = std::max<uint32_t>(20U, 95U - cPct);
+                    dsdr_strcpy(art.conflictHintUtf8, "ext4 block bitmap reallocated", sizeof(art.conflictHintUtf8));
+                } else if (cPct > 0U) {
+                    art.collisionState = DSDR_COLLISION_PARTIAL;
+                    art.confidencePct = std::max<uint32_t>(30U, 92U - cPct);
+                    dsdr_strcpy(art.conflictHintUtf8, "ext4 partial block bitmap overlap", sizeof(art.conflictHintUtf8));
+                } else {
+                    art.collisionState = DSDR_COLLISION_INTACT;
+                    art.confidencePct = 95U;
+                    dsdr_strcpy(art.conflictHintUtf8, "ext4 blocks unallocated in bitmap", sizeof(art.conflictHintUtf8));
+                }
+
+                if (jbd2MentionedNames.count(fileName)) art.journalFlags |= DSDR_JFLAG_EXT4_JOURNAL;
+                if (fullPath.rfind("\\__Orphaned", 0) == 0) art.journalFlags |= DSDR_JFLAG_ORPHAN_DIR;
+
+                std::string sm = di.isExtent ? "ext4 Extent Tree (0xF30A)" : "ext4 Direct Block";
+                if (art.journalFlags & DSDR_JFLAG_EXT4_JOURNAL) sm += "+JBD2";
+                dsdr_strcpy(art.sourceMethod, sm.c_str(), sizeof(art.sourceMethod));
+                if (art.offsetBytes > 0) discoveredOffsets.insert(art.offsetBytes);
+                outArtifacts[written++] = art;
+            }
         }
     }
 
@@ -1886,10 +2659,21 @@ DSDR_API bool DSDR_CALL DSDR_ScanSignatureCarving(
     sess->aborted.store(false, std::memory_order_relaxed);
     *outCount = 0;
 
-    uint64_t scanLimitTotal = (maxScanBytes == 0 || maxScanBytes > sess->totalBytes) ? sess->totalBytes : maxScanBytes;
+    uint64_t boundStartByte = sess->lbaBoundStart * sess->sectorSize;
+    uint64_t boundEndByte = (sess->lbaBoundEnd > 0 && (sess->lbaBoundEnd + 1ULL) * sess->sectorSize <= sess->totalBytes)
+        ? (sess->lbaBoundEnd + 1ULL) * sess->sectorSize
+        : sess->totalBytes;
+    if (boundStartByte >= boundEndByte) {
+        boundStartByte = 0;
+        boundEndByte = sess->totalBytes;
+    }
+
+    uint64_t spanTotal = boundEndByte - boundStartByte;
+    uint64_t scanLimitTotal = (maxScanBytes == 0 || maxScanBytes > spanTotal) ? spanTotal : maxScanBytes;
     const uint64_t chunkSize = 1024ULL * 1024ULL;
     const uint64_t lookahead = 8ULL * 1024ULL * 1024ULL;
-    uint64_t cursor = 0;
+    uint64_t cursor = boundStartByte;
+    uint64_t endStop = boundStartByte + scanLimitTotal;
     uint32_t written = 0;
 
     const uint8_t jpegEoi[2] = {0xFFU, 0xD9U};
@@ -1897,15 +2681,17 @@ DSDR_API bool DSDR_CALL DSDR_ScanSignatureCarving(
     const uint8_t pdfEof[5]  = {0x25U, 0x25U, 0x45U, 0x4FU, 0x46U};
     const uint8_t zipEocd[4] = {0x50U, 0x4BU, 0x05U, 0x06U};
     const uint8_t gifEnd[2]  = {0x00U, 0x3BU};
+    const uint8_t oleSig[8]  = {0xD0U, 0xCFU, 0x11U, 0xE0U, 0xA1U, 0xB1U, 0x1AU, 0xE1U};
 
-    while (cursor < scanLimitTotal && written < maxArtifacts) {
+    while (cursor < endStop && written < maxArtifacts) {
         if (sess->aborted.load(std::memory_order_relaxed)) break;
-        uint32_t readLen = static_cast<uint32_t>(std::min<uint64_t>(chunkSize + 65536ULL, sess->totalBytes - cursor));
+        uint32_t readLen = static_cast<uint32_t>(std::min<uint64_t>(chunkSize + 65536ULL, boundEndByte - cursor));
         if (readLen < 16) break;
 
         std::vector<uint8_t> buf;
-        if (!sess->read_range(cursor, readLen, buf) || buf.size() < 16) break;
-        size_t innerLimit = std::min<size_t>(buf.size() - 12, static_cast<size_t>(chunkSize));
+        uint32_t padSectors = 0;
+        if (!sess->read_range_fault_tolerant(cursor, readLen, buf, &padSectors) || buf.size() < 16) break;
+        size_t innerLimit = std::min<size_t>(buf.size() - 12, static_cast<size_t>(std::min<uint64_t>(chunkSize, endStop - cursor)));
         size_t i = 0;
 
         while (i < innerLimit && written < maxArtifacts) {
@@ -1937,8 +2723,61 @@ DSDR_API bool DSDR_CALL DSDR_ScanSignatureCarving(
                 int pos = find_seq(buf.data(), buf.size(), zipEocd, 4, i + 30, std::min<size_t>(buf.size() - 22, i + lookahead));
                 payLen = pos > static_cast<int>(i) ? static_cast<uint64_t>(pos + 22 - i) : std::min<uint64_t>(524288ULL, buf.size() - i);
                 eofOk = pos > static_cast<int>(i);
-                ext = "zip";
-                sigName = "ZIP / Office Archive";
+                size_t probeSpan = std::min<size_t>(buf.size() - i, 8192U);
+                if (find_seq(p, probeSpan, reinterpret_cast<const uint8_t*>("word/"), 5, 26, probeSpan) >= 0) {
+                    ext = "docx";
+                    sigName = "Word OOXML Document";
+                } else if (find_seq(p, probeSpan, reinterpret_cast<const uint8_t*>("xl/"), 3, 26, probeSpan) >= 0) {
+                    ext = "xlsx";
+                    sigName = "Excel OOXML Workbook";
+                } else if (find_seq(p, probeSpan, reinterpret_cast<const uint8_t*>("ppt/"), 4, 26, probeSpan) >= 0) {
+                    ext = "pptx";
+                    sigName = "PowerPoint OOXML";
+                } else {
+                    ext = "zip";
+                    sigName = "ZIP / Office Archive";
+                }
+            } else if (i + 512 <= buf.size() && std::memcmp(p, oleSig, 8) == 0) {
+                size_t probeSpan = std::min<size_t>(buf.size() - i, 131072U);
+                // Search UTF-16LE OLE2 root directory stream signatures
+                const uint8_t wd[16] = {'W',0,'o',0,'r',0,'d',0,'D',0,'o',0,'c',0,'u',0};
+                const uint8_t xl[16] = {'W',0,'o',0,'r',0,'k',0,'b',0,'o',0,'o',0,'k',0};
+                const uint8_t pp[16] = {'P',0,'o',0,'w',0,'e',0,'r',0,'P',0,'o',0,'i',0};
+                if (find_seq(p, probeSpan, wd, 16, 512, probeSpan) >= 0) {
+                    ext = "doc";
+                    sigName = "Legacy Word (.doc)";
+                } else if (find_seq(p, probeSpan, xl, 16, 512, probeSpan) >= 0) {
+                    ext = "xls";
+                    sigName = "Legacy Excel (.xls)";
+                } else if (find_seq(p, probeSpan, pp, 16, 512, probeSpan) >= 0) {
+                    ext = "ppt";
+                    sigName = "Legacy PowerPoint (.ppt)";
+                } else {
+                    ext = "doc";
+                    sigName = "OLE2 Compound Document";
+                }
+                payLen = std::min<uint64_t>(262144ULL, buf.size() - i);
+                eofOk = true;
+            } else if (i + 16 <= buf.size() && ((p[0] == 'I' && p[1] == 'I' && p[2] == 0x2AU && p[3] == 0x00U) ||
+                                                (p[0] == 'M' && p[1] == 'M' && p[2] == 0x00U && p[3] == 0x2AU))) {
+                size_t probeSpan = std::min<size_t>(buf.size() - i, 4096U);
+                if (p[0] == 'I' && p[8] == 'C' && p[9] == 'R' && p[10] == 0x02U && p[11] == 0x00U) {
+                    ext = "cr2";
+                    sigName = "Canon CR2 Camera RAW";
+                } else if (find_seq(p, probeSpan, reinterpret_cast<const uint8_t*>("NIKON"), 5, 8, probeSpan) >= 0) {
+                    ext = "nef";
+                    sigName = "Nikon NEF Camera RAW";
+                } else if (find_seq(p, probeSpan, reinterpret_cast<const uint8_t*>("SONY"), 4, 8, probeSpan) >= 0) {
+                    ext = "arw";
+                    sigName = "Sony ARW Camera RAW";
+                } else if (find_seq(p, probeSpan, reinterpret_cast<const uint8_t*>("Adobe"), 5, 8, probeSpan) >= 0) {
+                    ext = "dng";
+                    sigName = "Adobe DNG Camera RAW";
+                }
+                if (!ext.empty()) {
+                    payLen = std::min<uint64_t>(1048576ULL, buf.size() - i);
+                    eofOk = false;
+                }
             } else if (i + 12 <= buf.size() && std::memcmp(p + 4, "ftyp", 4) == 0) {
                 uint32_t box0 = (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) | (static_cast<uint32_t>(p[2]) << 8) | p[3];
                 if (box0 >= 16 && box0 <= 128) {
@@ -1973,6 +2812,7 @@ DSDR_API bool DSDR_CALL DSDR_ScanSignatureCarving(
                 sigName = "GIF Image";
             } else if (std::memcmp(p, "SQLite format 3", 15) == 0 && p[15] == 0) {
                 payLen = std::min<uint64_t>(1048576ULL, buf.size() - i);
+                eofOk = true;
                 ext = "sqlite";
                 sigName = "SQLite 3 Database";
             }
@@ -1981,19 +2821,24 @@ DSDR_API bool DSDR_CALL DSDR_ScanSignatureCarving(
                 uint64_t absOff = cursor + i;
                 uint64_t lba = absOff / sess->sectorSize;
                 uint32_t headChk = static_cast<uint32_t>(std::min<uint64_t>(4096ULL, std::min<uint64_t>(payLen, buf.size() - i)));
+                size_t valSpan = static_cast<size_t>(std::min<uint64_t>(payLen, buf.size() - i));
+                std::vector<uint8_t> valSlice(p, p + valSpan);
+                uint32_t valState = validate_container_structure(valSlice, ext, padSectors);
 
                 DSDRArtifactDescriptor art{};
                 art.artifactIndex = written + 1;
                 art.fsKind = DSDR_FS_CARVED;
                 art.sourceKind = DSDR_SRC_CARVED_SPAN;
                 art.footerVerified = eofOk ? 1U : 0U;
-                art.confidencePct = eofOk ? 96U : 74U;
+                art.confidencePct = (valState == DSDR_VAL_VALID) ? 96U : (eofOk ? 90U : 74U);
                 art.sizeBytes = payLen;
                 art.offsetBytes = absOff;
                 art.startLba = lba;
                 art.bytesPerSector = sess->sectorSize;
                 art.crc32 = dsdr_crc32_ieee(p, headChk);
                 art.shannonEntropy = compute_entropy(p, headChk);
+                art.validationState = valState;
+                art.zeroPaddedSectors = padSectors;
 
                 std::string fname = "Carved_" + std::to_string(written + 1) + "_LBA" + std::to_string(lba) + "." + ext;
                 std::string fpath = "Offset 0x" + std::to_string(absOff) + " (LBA #" + std::to_string(lba) + ")";
@@ -2004,20 +2849,26 @@ DSDR_API bool DSDR_CALL DSDR_ScanSignatureCarving(
                 dsdr_strcpy(art.sourceMethod, sm.c_str(), sizeof(art.sourceMethod));
                 outArtifacts[written++] = art;
 
-                i += std::max<size_t>(512, static_cast<size_t>(std::min<uint64_t>(payLen, 4096ULL)));
+                size_t rawStep = std::max<size_t>(512, static_cast<size_t>(std::min<uint64_t>(payLen, 4096ULL)));
+                if ((i % 512U) == 0U || i + rawStep >= 4096U) {
+                    i = (i + rawStep + 511U) & ~size_t(511U);
+                } else {
+                    i += rawStep;
+                }
                 continue;
             }
             i += (i < 4096) ? 1 : 512;
         }
 
-        cursor = std::min<uint64_t>(scanLimitTotal, cursor + chunkSize);
-        uint32_t pct = scanLimitTotal > 0 ? static_cast<uint32_t>((cursor * 100ULL) / scanLimitTotal) : 100U;
-        sess->set_progress(pct, cursor / sess->sectorSize, scanLimitTotal / sess->sectorSize, written, 3, "Streaming multi-signature carver");
+        cursor = std::min<uint64_t>(endStop, cursor + chunkSize);
+        uint64_t doneBytes = cursor - boundStartByte;
+        uint32_t pct = scanLimitTotal > 0 ? static_cast<uint32_t>((doneBytes * 100ULL) / scanLimitTotal) : 100U;
+        sess->set_progress(pct, doneBytes / sess->sectorSize, scanLimitTotal / sess->sectorSize, written, 3, "Streaming multi-signature carver");
     }
 
-    sess->set_progress(100, cursor / sess->sectorSize, scanLimitTotal / sess->sectorSize, written, 3, "Signature carving completed");
+    sess->set_progress(100, (cursor - boundStartByte) / sess->sectorSize, scanLimitTotal / sess->sectorSize, written, 3, "Signature carving completed");
     *outCount = written;
-    if (outBytesScanned) *outBytesScanned = cursor;
+    if (outBytesScanned) *outBytesScanned = cursor - boundStartByte;
     return true;
 }
 
@@ -2028,10 +2879,32 @@ DSDR_API bool DSDR_CALL DSDR_ExtractArtifactToBuffer(
     uint32_t maxBufferBytes,
     uint32_t* outBytesWritten
 ) {
+    uint32_t dummyPad = 0;
+    uint32_t dummyVal = 0;
+    return DSDR_ExtractArtifactToBufferWithReport(
+        handle,
+        artifact,
+        outBuffer,
+        maxBufferBytes,
+        outBytesWritten,
+        &dummyPad,
+        &dummyVal
+    );
+}
+
+DSDR_API bool DSDR_CALL DSDR_ExtractArtifactToBufferWithReport(
+    DSDRSessionHandle handle,
+    const DSDRArtifactDescriptor* artifact,
+    uint8_t* outBuffer,
+    uint32_t maxBufferBytes,
+    uint32_t* outBytesWritten,
+    uint32_t* outZeroPaddedSectors,
+    uint32_t* outValidationState
+) {
     if (!handle || !artifact || !outBuffer || !outBytesWritten || maxBufferBytes == 0) return false;
     auto* sess = static_cast<MediaSession*>(handle);
     std::vector<uint8_t> payload;
-    if (!read_artifact_payload(sess, *artifact, maxBufferBytes, payload)) {
+    if (!read_artifact_payload_with_report(sess, *artifact, maxBufferBytes, payload, outZeroPaddedSectors, outValidationState)) {
         *outBytesWritten = 0;
         return false;
     }

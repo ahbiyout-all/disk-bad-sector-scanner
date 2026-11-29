@@ -8891,10 +8891,12 @@ struct DsdrArtifactDescriptorC {
     collision_state: u32,
     conflict_pct: u32,
     conflict_hint_utf8: [u8; 64],
+    validation_state: u32,
+    zero_padded_sectors: u32,
 }
 
 #[cfg(windows)]
-const _: [(); 840] = [(); std::mem::size_of::<DsdrArtifactDescriptorC>()];
+const _: [(); 848] = [(); std::mem::size_of::<DsdrArtifactDescriptorC>()];
 
 #[cfg(windows)]
 struct DeepRecoverDllDispatch {
@@ -8902,6 +8904,7 @@ struct DeepRecoverDllDispatch {
     fn_info: unsafe extern "system" fn(*mut DsdrEngineInfoC) -> bool,
     fn_open: unsafe extern "system" fn(*const u8, u32, u8, *mut isize) -> bool,
     fn_close: unsafe extern "system" fn(isize),
+    fn_set_lba_bounds: Option<unsafe extern "system" fn(isize, u64, u64) -> bool>,
     fn_scan_deleted: unsafe extern "system" fn(
         isize,
         u32,
@@ -8925,6 +8928,17 @@ struct DeepRecoverDllDispatch {
         u32,
         *mut u32,
     ) -> bool,
+    fn_extract_buf_report: Option<
+        unsafe extern "system" fn(
+            isize,
+            *const DsdrArtifactDescriptorC,
+            *mut u8,
+            u32,
+            *mut u32,
+            *mut u32,
+            *mut u32,
+        ) -> bool,
+    >,
     fn_extract_file: unsafe extern "system" fn(
         isize,
         *const DsdrArtifactDescriptorC,
@@ -8971,9 +8985,12 @@ fn get_deep_recover_dll() -> Option<&'static DeepRecoverDllDispatch> {
                     let p_info = GetProcAddress(hmod, b"DSDR_GetEngineInfo\0".as_ptr());
                     let p_open = GetProcAddress(hmod, b"DSDR_OpenMediaSession\0".as_ptr());
                     let p_close = GetProcAddress(hmod, b"DSDR_CloseMediaSession\0".as_ptr());
+                    let p_set_bounds = GetProcAddress(hmod, b"DSDR_SetSessionLbaBounds\0".as_ptr());
                     let p_scan_del = GetProcAddress(hmod, b"DSDR_ScanDeletedFilesystemArtifacts\0".as_ptr());
                     let p_scan_carve = GetProcAddress(hmod, b"DSDR_ScanSignatureCarving\0".as_ptr());
                     let p_extract_buf = GetProcAddress(hmod, b"DSDR_ExtractArtifactToBuffer\0".as_ptr());
+                    let p_extract_buf_rep =
+                        GetProcAddress(hmod, b"DSDR_ExtractArtifactToBufferWithReport\0".as_ptr());
                     let p_extract = GetProcAddress(hmod, b"DSDR_ExtractArtifactToFile\0".as_ptr());
 
                     if let (
@@ -8991,9 +9008,11 @@ fn get_deep_recover_dll() -> Option<&'static DeepRecoverDllDispatch> {
                             fn_info: std::mem::transmute(f_info),
                             fn_open: std::mem::transmute(f_open),
                             fn_close: std::mem::transmute(f_close),
+                            fn_set_lba_bounds: p_set_bounds.map(|p| std::mem::transmute(p)),
                             fn_scan_deleted: std::mem::transmute(f_del),
                             fn_scan_carve: std::mem::transmute(f_carve),
                             fn_extract_buf: std::mem::transmute(f_ext_buf),
+                            fn_extract_buf_report: p_extract_buf_rep.map(|p| std::mem::transmute(p)),
                             fn_extract_file: std::mem::transmute(f_ext),
                         });
                     }
@@ -9029,10 +9048,10 @@ fn inspect_deep_recover_dll_status() -> serde_json::Value {
     serde_json::json!({
         "nativeDllLoaded": false,
         "dllPath": serde_json::Value::Null,
-        "version": "4.7.0-rust-parity",
-        "capabilityMask": 0x3F,
+        "version": "4.8.0-rust-parity",
+        "capabilityMask": 0x1FF,
         "selfTestPassed": crc == 0xCBF4_3926,
-        "supportedSignatureCount": 16,
+        "supportedSignatureCount": 24,
         "selfTestCrc32": crc
     })
 }
@@ -9050,6 +9069,8 @@ fn deep_recover_scan_media(
     depth_mode: u32,
     max_scan_bytes: u64,
     sector_size: u32,
+    lba_start_hint: Option<u64>,
+    lba_end_hint: Option<u64>,
 ) -> Result<serde_json::Value, String> {
     #[cfg(windows)]
     {
@@ -9058,6 +9079,17 @@ fn deep_recover_scan_media(
             c_path.push(0);
             let mut handle: isize = 0;
             if unsafe { (dll.fn_open)(c_path.as_ptr(), sector_size, 0, &mut handle) } && handle != 0 {
+                if lba_start_hint.is_some() || lba_end_hint.is_some() {
+                    if let Some(set_bounds) = dll.fn_set_lba_bounds {
+                        unsafe {
+                            let _ = (set_bounds)(
+                                handle,
+                                lba_start_hint.unwrap_or(0),
+                                lba_end_hint.unwrap_or(0),
+                            );
+                        }
+                    }
+                }
                 let mut buf = vec![unsafe { std::mem::zeroed::<DsdrArtifactDescriptorC>() }; 512];
                 let mut count: u32 = 0;
                 let mut scanned: u64 = 0;
@@ -9123,6 +9155,8 @@ fn deep_recover_scan_media(
                                 "collisionState": a.collision_state,
                                 "conflictPct": a.conflict_pct,
                                 "conflictHint": c_buf_to_string(&a.conflict_hint_utf8),
+                                "validationState": a.validation_state,
+                                "zeroPaddedSectors": a.zero_padded_sectors,
                             })
                         })
                         .collect();
@@ -9136,7 +9170,7 @@ fn deep_recover_scan_media(
         }
     }
 
-    let _ = (target_path, mode, depth_mode, max_scan_bytes, sector_size);
+    let _ = (target_path, mode, depth_mode, max_scan_bytes, sector_size, lba_start_hint, lba_end_hint);
     Ok(serde_json::json!({
         "engineSource": "rust-ipc-fallback",
         "scannedUnits": 0,
@@ -9277,12 +9311,361 @@ fn deep_recover_read_artifact_bytes(
 }
 
 #[tauri::command]
+fn deep_recover_read_artifact_with_report(
+    target_path: String,
+    fs_kind: u32,
+    source_kind: u32,
+    size_bytes: u64,
+    offset_bytes: u64,
+    partition_start_lba: u64,
+    bytes_per_sector: u32,
+    sectors_per_cluster: u32,
+    fat_start_sector: u32,
+    cluster_heap_sector: u32,
+    first_cluster: u32,
+    mft_record_number: u32,
+    runs: Vec<serde_json::Value>,
+    extension: Option<String>,
+) -> Result<serde_json::Value, String> {
+    #[cfg(windows)]
+    {
+        if let Some(dll) = get_deep_recover_dll() {
+            let mut c_target = target_path.as_bytes().to_vec();
+            c_target.push(0);
+            let mut handle: isize = 0;
+            if unsafe { (dll.fn_open)(c_target.as_ptr(), bytes_per_sector.max(512), 0, &mut handle) } && handle != 0 {
+                let mut desc: DsdrArtifactDescriptorC = unsafe { std::mem::zeroed() };
+                desc.fs_kind = fs_kind;
+                desc.source_kind = source_kind;
+                desc.size_bytes = size_bytes;
+                desc.offset_bytes = offset_bytes;
+                desc.partition_start_lba = partition_start_lba;
+                desc.bytes_per_sector = bytes_per_sector;
+                desc.sectors_per_cluster = sectors_per_cluster;
+                desc.fat_start_sector = fat_start_sector;
+                desc.cluster_heap_sector = cluster_heap_sector;
+                desc.first_cluster = first_cluster;
+                desc.mft_record_number = mft_record_number;
+                if let Some(ext) = extension.as_deref() {
+                    let b = ext.as_bytes();
+                    let n = std::cmp::min(b.len(), 15);
+                    desc.extension[..n].copy_from_slice(&b[..n]);
+                }
+                desc.run_count = std::cmp::min(runs.len(), 16) as u32;
+                for (i, r) in runs.iter().take(16).enumerate() {
+                    desc.runs[i].lcn_start = r.get("lcnStart").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                    desc.runs[i].cluster_count = r.get("clusterCount").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
+                }
+                let cap = std::cmp::min(size_bytes, 16 * 1024 * 1024) as usize;
+                let mut out_buf = vec![0u8; cap.max(1)];
+                let mut out_written: u32 = 0;
+                let mut out_zero_padded: u32 = 0;
+                let mut out_validation: u32 = 0;
+                let ok = if let Some(fn_rep) = dll.fn_extract_buf_report {
+                    unsafe {
+                        (fn_rep)(
+                            handle,
+                            &desc,
+                            out_buf.as_mut_ptr(),
+                            cap as u32,
+                            &mut out_written,
+                            &mut out_zero_padded,
+                            &mut out_validation,
+                        )
+                    }
+                } else {
+                    unsafe {
+                        (dll.fn_extract_buf)(
+                            handle,
+                            &desc,
+                            out_buf.as_mut_ptr(),
+                            cap as u32,
+                            &mut out_written,
+                        )
+                    }
+                };
+                unsafe { (dll.fn_close)(handle) };
+                if ok {
+                    out_buf.truncate(out_written as usize);
+                    return Ok(serde_json::json!({
+                        "bytes": out_buf,
+                        "zeroPaddedSectors": out_zero_padded,
+                        "validationState": out_validation,
+                    }));
+                }
+                return Err("DiskSentinelDeepRecover.dll report buffer extraction failed.".to_string());
+            }
+        }
+    }
+
+    let _ = (
+        target_path, fs_kind, source_kind, size_bytes, offset_bytes,
+        partition_start_lba, bytes_per_sector, sectors_per_cluster, fat_start_sector,
+        cluster_heap_sector, first_cluster, mft_record_number, runs, extension,
+    );
+    Err("DiskSentinelDeepRecover.dll unavailable for buffer extraction.".to_string())
+}
+
+#[cfg(windows)]
+fn resolve_win32_volume_root_for_path(path_str: &str) -> Option<String> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetVolumePathNameW(
+            lpszFileName: *const u16,
+            lpszVolumePathName: *mut u16,
+            cchBufferLength: u32,
+        ) -> i32;
+    }
+
+    let trimmed = path_str.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut wide_in: Vec<u16> = trimmed.encode_utf16().collect();
+    wide_in.push(0);
+    let mut vol_buf = vec![0u16; 320];
+    let ok = unsafe { GetVolumePathNameW(wide_in.as_ptr(), vol_buf.as_mut_ptr(), vol_buf.len() as u32) };
+    if ok != 0 {
+        let end = vol_buf.iter().position(|&c| c == 0).unwrap_or(vol_buf.len());
+        let s = String::from_utf16_lossy(&vol_buf[..end]).trim().to_string();
+        if !s.is_empty() {
+            return Some(s);
+        }
+    }
+    let bytes = trimmed.as_bytes();
+    if bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+        return Some(format!("{}:\\", (bytes[0] as char).to_ascii_uppercase()));
+    }
+    None
+}
+
+#[cfg(windows)]
+fn query_win32_device_number_for_handle_path(device_path: &str) -> Option<u32> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+
+    const IOCTL_STORAGE_GET_DEVICE_NUMBER: u32 = 0x002D1080;
+
+    #[repr(C)]
+    struct StorageDeviceNumber {
+        device_type: u32,
+        device_number: u32,
+        partition_number: u32,
+    }
+
+    let mut path_norm = device_path.trim().trim_end_matches('\\').to_string();
+    if path_norm.len() == 2 && path_norm.ends_with(':') {
+        path_norm = format!("\\\\.\\{}", path_norm);
+    }
+    let mut wide: Vec<u16> = path_norm.encode_utf16().collect();
+    wide.push(0);
+
+    let handle = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            std::ptr::null(),
+            OPEN_EXISTING,
+            0,
+            0,
+        )
+    };
+    if handle == INVALID_HANDLE_VALUE {
+        return None;
+    }
+
+    let mut sdn: StorageDeviceNumber = unsafe { std::mem::zeroed() };
+    let mut bytes_returned: u32 = 0;
+    let ok = unsafe {
+        DeviceIoControl(
+            handle as _,
+            IOCTL_STORAGE_GET_DEVICE_NUMBER,
+            std::ptr::null(),
+            0,
+            &mut sdn as *mut _ as _,
+            std::mem::size_of::<StorageDeviceNumber>() as u32,
+            &mut bytes_returned,
+            std::ptr::null_mut(),
+        )
+    };
+    unsafe { CloseHandle(handle) };
+    if ok != 0 {
+        Some(sdn.device_number)
+    } else {
+        None
+    }
+}
+
+fn evaluate_same_drive_overwrite_safety(
+    source_target_path: &str,
+    dest_dir_path: &str,
+) -> (bool, Option<u32>, Option<u32>, Option<String>, String) {
+    let src_trim = source_target_path.trim();
+    let dest_trim = dest_dir_path.trim();
+    if src_trim.is_empty() || dest_trim.is_empty() {
+        return (false, None, None, None, "원본/대상 경로 확인 완료".to_string());
+    }
+
+    let src_lower = src_trim.to_ascii_lowercase();
+    let dest_lower = dest_trim.to_ascii_lowercase();
+
+    // Check raw Windows device targets (`\\.\PhysicalDriveN`, `\\.\X:`, `X:`, `X:\`)
+    let parse_physical_drive_num = |s: &str| -> Option<u32> {
+        let lower = s.to_ascii_lowercase();
+        if let Some(rest) = lower.strip_prefix("\\\\.\\physicaldrive") {
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            return digits.parse::<u32>().ok();
+        }
+        None
+    };
+
+    let parse_drive_letter = |s: &str| -> Option<char> {
+        let clean = s.strip_prefix("\\\\.\\").unwrap_or(s);
+        let b = clean.as_bytes();
+        if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+            if clean.len() <= 3 {
+                return Some((b[0] as char).to_ascii_uppercase());
+            }
+        }
+        None
+    };
+
+    let mut source_disk_num = parse_physical_drive_num(src_trim);
+    let source_vol_letter = parse_drive_letter(src_trim);
+    let mut dest_disk_num: Option<u32> = None;
+    let mut dest_vol: Option<String> = None;
+
+    #[cfg(windows)]
+    {
+        if source_disk_num.is_none() {
+            if let Some(ch) = source_vol_letter {
+                let dev = format!("\\\\.\\{}:", ch);
+                source_disk_num = query_win32_device_number_for_handle_path(&dev);
+            }
+        }
+        dest_vol = resolve_win32_volume_root_for_path(dest_trim);
+        if let Some(ref dv) = dest_vol {
+            dest_disk_num = query_win32_device_number_for_handle_path(dv);
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        if let Some(b) = dest_trim.as_bytes().first() {
+            if dest_trim.len() >= 2 && dest_trim.as_bytes()[1] == b':' && b.is_ascii_alphabetic() {
+                dest_vol = Some(format!("{}:\\", (*b as char).to_ascii_uppercase()));
+            }
+        }
+    }
+
+    // 1. Direct physical disk match (PhysicalDriveN or source volume -> same PhysicalDrive)
+    if let (Some(sd), Some(dd)) = (source_disk_num, dest_disk_num) {
+        if sd == dd {
+            return (
+                true,
+                Some(sd),
+                Some(dd),
+                dest_vol.clone(),
+                format!(
+                    "복구 대상 저장 경로({})가 스캔 중인 원본 물리 디스크(PhysicalDrive{})와 동일한 드라이브입니다. 삭제 파일 클러스터 덮어쓰기를 방지하기 위해 저장이 차단되었습니다.",
+                    dest_vol.as_deref().unwrap_or(dest_trim),
+                    sd
+                ),
+            );
+        }
+    }
+
+    // 2. Drive letter fallback match (when DeviceIoControl lacked privileges)
+    if let Some(s_ch) = source_vol_letter {
+        let d_ch = dest_vol
+            .as_deref()
+            .and_then(|v| v.as_bytes().first().copied())
+            .or_else(|| {
+                if dest_trim.len() >= 2 && dest_trim.as_bytes()[1] == b':' {
+                    Some(dest_trim.as_bytes()[0])
+                } else {
+                    None
+                }
+            })
+            .map(|b| (b as char).to_ascii_uppercase());
+        if d_ch == Some(s_ch) {
+            return (
+                true,
+                source_disk_num,
+                dest_disk_num,
+                dest_vol.clone(),
+                format!(
+                    "복구 대상 드라이브({}:)가 복구 원본 볼륨({}:)과 동일합니다. 다른 물리 드라이브를 지정하세요.",
+                    s_ch, s_ch
+                ),
+            );
+        }
+    }
+
+    // 3. Same file / directory check for non-device raw paths
+    if !src_lower.starts_with("\\\\.\\") {
+        let src_p = std::path::Path::new(src_trim);
+        let dest_p = std::path::Path::new(dest_trim);
+        let canon_eq = match (std::fs::canonicalize(src_p), std::fs::canonicalize(dest_p)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => src_lower == dest_lower,
+        };
+        if canon_eq {
+            return (
+                true,
+                source_disk_num,
+                dest_disk_num,
+                dest_vol,
+                "원본 디스크 이미지 파일 경로 자체에 복구 파일을 저장할 수 없습니다.".to_string(),
+            );
+        }
+    }
+
+    (
+        false,
+        source_disk_num,
+        dest_disk_num,
+        dest_vol,
+        "원본 드라이브와 분리된 안전한 복구 대상 경로가 확인되었습니다.".to_string(),
+    )
+}
+
+#[tauri::command]
+fn check_recovery_dest_safety(
+    source_target_path: String,
+    dest_dir_path: String,
+) -> serde_json::Value {
+    let (is_same_drive, src_disk, dst_disk, dst_vol, reason) =
+        evaluate_same_drive_overwrite_safety(&source_target_path, &dest_dir_path);
+    serde_json::json!({
+        "safe": !is_same_drive,
+        "isSameDrive": is_same_drive,
+        "sourceDiskNumber": src_disk,
+        "destDiskNumber": dst_disk,
+        "destVolume": dst_vol,
+        "reason": reason,
+    })
+}
+
+#[tauri::command]
 fn write_recovered_file_to_dir(
     dir_path: String,
     file_name: String,
     bytes: Vec<u8>,
     relative_subpath: Option<String>,
+    source_target_hint: Option<String>,
 ) -> Result<String, String> {
+    if let Some(ref src_hint) = source_target_hint {
+        let (is_same_drive, _, _, _, reason) = evaluate_same_drive_overwrite_safety(src_hint, &dir_path);
+        if is_same_drive {
+            return Err(format!("동일 드라이브 덮어쓰기 차단: {}", reason));
+        }
+    }
+
     let sanitize_seg = |seg: &str| -> String {
         seg.chars()
             .filter(|c| !c.is_control())
@@ -9450,6 +9833,8 @@ fn main() {
             deep_recover_scan_media,
             deep_recover_extract_artifact_to_path,
             deep_recover_read_artifact_bytes,
+            deep_recover_read_artifact_with_report,
+            check_recovery_dest_safety,
             write_recovered_file_to_dir,
             inspect_integrity_dll_status,
             compute_integrity_digest,

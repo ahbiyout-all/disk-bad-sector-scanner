@@ -153,10 +153,12 @@ DSDR_API bool DSDR_CALL DSDR_GetMediaGeometry(DSDRSessionHandle handle, DSDRMedi
 DSDR_API void DSDR_CALL DSDR_CloseMediaSession(DSDRSessionHandle handle);
 DSDR_API bool DSDR_CALL DSDR_AbortSession(DSDRSessionHandle handle);
 DSDR_API bool DSDR_CALL DSDR_GetSessionProgress(DSDRSessionHandle handle, DSDRSessionProgress* outProgress);
+DSDR_API bool DSDR_CALL DSDR_SetSessionLbaBounds(DSDRSessionHandle handle, uint64_t lbaStart, uint64_t lbaEnd);
 DSDR_API bool DSDR_CALL DSDR_ScanPartitionsAndVbr(DSDRSessionHandle handle, DSDRPartitionEntry* outParts, uint32_t maxParts, uint32_t* outCount);
 DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(DSDRSessionHandle handle, uint32_t depthMode, DSDRArtifactDescriptor* outArtifacts, uint32_t maxArtifacts, uint32_t* outCount, uint64_t* outEntriesScanned);
 DSDR_API bool DSDR_CALL DSDR_ScanSignatureCarving(DSDRSessionHandle handle, uint64_t maxScanBytes, DSDRArtifactDescriptor* outArtifacts, uint32_t maxArtifacts, uint32_t* outCount, uint64_t* outBytesScanned);
 DSDR_API bool DSDR_CALL DSDR_ExtractArtifactToBuffer(DSDRSessionHandle handle, const DSDRArtifactDescriptor* artifact, uint8_t* outBuffer, uint32_t maxBufferBytes, uint32_t* outBytesWritten);
+DSDR_API bool DSDR_CALL DSDR_ExtractArtifactToBufferWithReport(DSDRSessionHandle handle, const DSDRArtifactDescriptor* artifact, uint8_t* outBuffer, uint32_t maxBufferBytes, uint32_t* outBytesWritten, uint32_t* outZeroPaddedSectors, uint32_t* outValidationState);
 DSDR_API bool DSDR_CALL DSDR_ExtractArtifactToFile(DSDRSessionHandle handle, const DSDRArtifactDescriptor* artifact, const char* destFilePathUtf8, uint64_t* outBytesWritten);
 DSDR_API bool DSDR_CALL DSDR_BuildMbrRecoverySector(const DSDRPartitionEntry* parts, uint32_t partCount, const uint8_t* existingLba0OrNull, uint8_t* outSector512);
 DSDR_API bool DSDR_CALL DSDR_WriteImageSectorAndVerify(DSDRSessionHandle handle, uint64_t startLba, const uint8_t* dataBytes, uint32_t byteLength, uint32_t* outVerifiedCrc32);`;

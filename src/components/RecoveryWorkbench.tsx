@@ -28,6 +28,7 @@ import {
   HelpCircle,
   Play,
   RefreshCw,
+  RotateCcw,
   ShieldAlert,
   Sparkles,
   Wrench
@@ -669,7 +670,7 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
             </span>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={handleAutoWizardRun}
@@ -678,6 +679,21 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
             >
               <Play className={`w-3 h-3 ${isAutoRunning ? 'animate-spin' : ''}`} />
               <span>{en ? 'Auto Wizard Execution' : '자동 마법사 실행'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setCurrentStep(1);
+                setAutoRunMessage(null);
+                setAutoRunStatus('info');
+              }}
+              disabled={isAutoRunning || (currentStep === 1 && !autoRunMessage)}
+              title={en ? 'Reset stepper guide to Step 1' : '가이드 단계 및 자동 실행 상태 초기화'}
+              className="px-2 h-6 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold cursor-pointer inline-flex items-center gap-1 disabled:opacity-40 transition-colors"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>{en ? 'Reset' : '초기화'}</span>
             </button>
 
             <button
