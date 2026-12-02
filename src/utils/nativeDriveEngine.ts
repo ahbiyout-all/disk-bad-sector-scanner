@@ -517,27 +517,55 @@ export function mapRawPhysicalDriveDtoToDiskDrive(rd: any, idx: number): DiskDri
   return tentativeDrive;
 }
 
+let inFlightPhysicalDrivesPromise: Promise<DiskDrive[]> | null = null;
+let cachedPhysicalDrivesResult: { timestamp: number; drives: DiskDrive[] } | null = null;
+
 /**
  * Physical Storage Discovery via Tauri Desktop Native IPC exclusively.
  * Invokes Rust Win32 IOCTL enumeration across \\.\PhysicalDrive0..31.
- * Returns [] when running inside a standard web browser without Tauri IPC.
+ * Coalesces concurrent callers and bounds waits with a timeout to prevent UI freezing.
  */
-export async function queryTauriPhysicalDrives(): Promise<DiskDrive[]> {
+export async function queryTauriPhysicalDrives(forceRefresh = false): Promise<DiskDrive[]> {
   if (!isTauriDesktopRuntime()) {
     return [];
   }
 
-  const tauri = (window as any).__TAURI__;
-  try {
-    const rawDrives = await tauri.core.invoke('get_physical_drives');
-    if (Array.isArray(rawDrives) && rawDrives.length > 0) {
-      return rawDrives.map((rd: any, idx: number) => mapRawPhysicalDriveDtoToDiskDrive(rd, idx));
-    }
-  } catch (err) {
-    console.warn('Tauri physical drives query failed:', err);
+  if (
+    !forceRefresh &&
+    cachedPhysicalDrivesResult &&
+    Date.now() - cachedPhysicalDrivesResult.timestamp < 2000 &&
+    cachedPhysicalDrivesResult.drives.length > 0
+  ) {
+    return cachedPhysicalDrivesResult.drives;
   }
 
-  return [];
+  if (inFlightPhysicalDrivesPromise) {
+    return inFlightPhysicalDrivesPromise;
+  }
+
+  const tauri = (window as any).__TAURI__;
+  inFlightPhysicalDrivesPromise = (async () => {
+    try {
+      const invokePromise = tauri.core.invoke('get_physical_drives');
+      const timeoutPromise = new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('Tauri physical drives query timeout (external storage spin-up delay)')), 4500)
+      );
+      const rawDrives = (await Promise.race([invokePromise, timeoutPromise])) as any[];
+      if (Array.isArray(rawDrives) && rawDrives.length > 0) {
+        const mapped = rawDrives.map((rd: any, idx: number) => mapRawPhysicalDriveDtoToDiskDrive(rd, idx));
+        cachedPhysicalDrivesResult = { timestamp: Date.now(), drives: mapped };
+        return mapped;
+      }
+    } catch (err) {
+      console.warn('Tauri physical drives query timed out or failed gracefully:', err);
+    } finally {
+      inFlightPhysicalDrivesPromise = null;
+    }
+
+    return cachedPhysicalDrivesResult?.drives ?? [];
+  })();
+
+  return inFlightPhysicalDrivesPromise;
 }
 
 /**
@@ -766,32 +794,58 @@ export async function probeDetailedDriveHardware(drive: DiskDrive): Promise<Disk
   };
 }
 
+let inFlightRescanPromise: Promise<DiskDrive[]> | null = null;
+
 /**
  * Rescans physical storage via Tauri Desktop Native IPC exclusively.
- * Returns [] when no Tauri IPC physical drives are connected or when running in a browser.
+ * Coalesces concurrent rescans and falls back gracefully if an external drive stalls.
  */
-export async function rescanAllDrives(_currentDrives: DiskDrive[] = []): Promise<DiskDrive[]> {
-  const tauriDrives = await queryTauriPhysicalDrives();
-  await loadPersistedOpfsImages();
-  const browserDrives = getMountedBrowserDiskDrives();
-
-  const seenIds = new Set<string>();
-  const updated: DiskDrive[] = [];
-
-  for (const td of tauriDrives) {
-    if (!seenIds.has(td.id)) {
-      seenIds.add(td.id);
-      updated.push(td);
-    }
-  }
-  for (const bd of browserDrives) {
-    if (!seenIds.has(bd.id)) {
-      seenIds.add(bd.id);
-      updated.push(bd);
-    }
+export async function rescanAllDrives(
+  currentDrives: DiskDrive[] = [],
+  forceRefresh = false
+): Promise<DiskDrive[]> {
+  if (inFlightRescanPromise && !forceRefresh) {
+    return inFlightRescanPromise;
   }
 
-  return updated;
+  const run = (async () => {
+    const [tauriDrives] = await Promise.all([
+      queryTauriPhysicalDrives(forceRefresh),
+      loadPersistedOpfsImages()
+    ]);
+    const browserDrives = getMountedBrowserDiskDrives();
+
+    const seenIds = new Set<string>();
+    const updated: DiskDrive[] = [];
+
+    for (const td of tauriDrives) {
+      if (!seenIds.has(td.id)) {
+        seenIds.add(td.id);
+        updated.push(td);
+      }
+    }
+    for (const bd of browserDrives) {
+      if (!seenIds.has(bd.id)) {
+        seenIds.add(bd.id);
+        updated.push(bd);
+      }
+    }
+
+    if (updated.length === 0 && currentDrives.length > 0) {
+      return currentDrives;
+    }
+
+    return updated.length > 0 ? updated : currentDrives;
+  })();
+
+  inFlightRescanPromise = run;
+  try {
+    return await run;
+  } finally {
+    if (inFlightRescanPromise === run) {
+      inFlightRescanPromise = null;
+    }
+  }
 }
 
 /**
@@ -1193,9 +1247,14 @@ export interface StorageRecognitionDiagnostics {
  * Diagnostic Hardware Probe:
  * Inspects all 32 PhysicalDrive channels, volume mappings, and access flags via Tauri IPC.
  */
-export async function getStorageDeviceRecognitionSummary(): Promise<StorageRecognitionDiagnostics> {
+export async function getStorageDeviceRecognitionSummary(
+  existingDrives?: DiskDrive[]
+): Promise<StorageRecognitionDiagnostics> {
   const isTauri = isTauriDesktopRuntime();
-  const physicalDrives = await queryTauriPhysicalDrives();
+  const physicalDrives =
+    existingDrives && existingDrives.length > 0
+      ? existingDrives.filter(d => d.id.startsWith('drive-tauri-physical-'))
+      : await queryTauriPhysicalDrives(false);
 
   const driveList = physicalDrives.map(d => {
     const driveIdx = parseInt(d.id.replace('drive-tauri-physical-', ''), 10) || 0;
@@ -1780,28 +1839,42 @@ export async function queryTauriSmartSelfTestStatus(
   }
 }
 
+let inFlightTempPollPromise: Promise<{ driveIndex: number; temperatureC: number | null }[]> | null = null;
+
 /**
- * Polls live OS hardware drive temperatures via Tauri Core IPC
+ * Polls live OS hardware drive temperatures via Tauri Core IPC (with timeout & singleflight guard)
  */
 export async function queryTauriPollTemperatures(
   driveIndices?: number[]
 ): Promise<{ driveIndex: number; temperatureC: number | null }[]> {
   if (!isTauriDesktopRuntime()) return [];
-  try {
-    const validIndices = driveIndices?.filter(n => Number.isInteger(n) && n >= 0);
-    const res = await (window as any).__TAURI__.core.invoke('poll_drive_temperatures', {
-      driveIndices: validIndices && validIndices.length > 0 ? validIndices : null
-    });
-    if (Array.isArray(res)) {
-      return res.map((r: any) => ({
-        driveIndex: Number(r.driveIndex),
-        temperatureC: typeof r.temperatureC === 'number' && r.temperatureC > 0 ? Number(r.temperatureC) : null
-      }));
+  if (inFlightTempPollPromise) return inFlightTempPollPromise;
+
+  inFlightTempPollPromise = (async () => {
+    try {
+      const validIndices = driveIndices?.filter(n => Number.isInteger(n) && n >= 0);
+      const invokePromise = (window as any).__TAURI__.core.invoke('poll_drive_temperatures', {
+        driveIndices: validIndices && validIndices.length > 0 ? validIndices : null
+      });
+      const timeoutPromise = new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('Temperature poll timeout')), 2500)
+      );
+      const res = await Promise.race([invokePromise, timeoutPromise]);
+      if (Array.isArray(res)) {
+        return res.map((r: any) => ({
+          driveIndex: Number(r.driveIndex),
+          temperatureC: typeof r.temperatureC === 'number' && r.temperatureC > 0 ? Number(r.temperatureC) : null
+        }));
+      }
+    } catch {
+      return [];
+    } finally {
+      inFlightTempPollPromise = null;
     }
-  } catch {
     return [];
-  }
-  return [];
+  })();
+
+  return inFlightTempPollPromise;
 }
 
 /**
@@ -3148,17 +3221,31 @@ export async function queryNativeForensicsEntropy(
   }
 }
 
+let inFlightUsbTopologyPromise: Promise<any[]> | null = null;
+
 /**
- * Probes Win32 USB Host/Hub descriptor topology across all 32 physical slots.
+ * Probes Win32 USB Host/Hub descriptor topology across all 32 physical slots (timeout-protected).
  */
 export async function queryTauriUsbTopologyAll(): Promise<any[]> {
   if (!isTauriDesktopRuntime()) return [];
-  try {
-    const res = await (window as any).__TAURI__.core.invoke('probe_usb_topology_all');
-    return Array.isArray(res) ? res : [];
-  } catch {
-    return [];
-  }
+  if (inFlightUsbTopologyPromise) return inFlightUsbTopologyPromise;
+
+  inFlightUsbTopologyPromise = (async () => {
+    try {
+      const invokePromise = (window as any).__TAURI__.core.invoke('probe_usb_topology_all');
+      const timeoutPromise = new Promise((_, reject) =>
+        setTimeout(() => reject(new Error('USB topology probe timeout')), 3500)
+      );
+      const res = await Promise.race([invokePromise, timeoutPromise]);
+      return Array.isArray(res) ? res : [];
+    } catch {
+      return [];
+    } finally {
+      inFlightUsbTopologyPromise = null;
+    }
+  })();
+
+  return inFlightUsbTopologyPromise;
 }
 
 /**

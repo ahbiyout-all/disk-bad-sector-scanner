@@ -59,8 +59,18 @@ import {
   RecoverySummaryItem
 } from './RecoveryCompletionSummaryModal';
 import {
+  hydrateArtifactsFromScanDocument,
+  hydrateResultSummaryFromScanDocument,
+  parseScanDocumentJson,
+  SavedRecoveryScanDocument,
+  serializeScanDocument,
+  WizardResultSummary,
+  WizardScenario
+} from '../utils/scanResultDocument';
+import {
   AlertTriangle,
   Archive,
+  ArrowRight,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -71,13 +81,17 @@ import {
   Eye,
   FileCheck,
   FileSearch,
+  FileText,
   Folder,
   FolderOpen,
   FolderTree,
   HardDrive,
   Layers,
+  Maximize2,
+  Minimize2,
   Play,
   RotateCcw,
+  Save,
   Search,
   ShieldAlert,
   ShieldCheck,
@@ -163,44 +177,8 @@ function buildRelativeExportSegments(
   };
 }
 
-type WizardScenario =
-  | 'deleted_files'
-  | 'formatted_drive'
-  | 'lost_partition'
-  | 'bad_sector_clone'
-  | 'carving'
-  | 'mft'
-  | 'sanitize';
-
-type WizardResultSummary =
-  | {
-      type: 'deleted_files' | 'formatted_drive';
-      files: RecoveredFileArtifact[];
-      detectedFilesystem?: string;
-      scannedCount: number;
-    }
-  | {
-      type: 'lost_partition';
-      result: RealPartitionRecoveryResult;
-    }
-  | {
-      type: 'bad_sector_clone';
-      result: RealCloneRecoveryResult;
-    }
-  | {
-      type: 'carving';
-      report: RecoveryCarveInspectionReport;
-      entropy: ReturnType<typeof computeSectorEntropySync>;
-      rawBytes: Uint8Array;
-    }
-  | {
-      type: 'mft';
-      trace: LbaFileTraceResult;
-    }
-  | {
-      type: 'sanitize';
-      audit: RealSanitizeAuditResult;
-    };
+// WizardScenario and WizardResultSummary imported from ../utils/scanResultDocument
+const WIZARD_MODAL_SIZE_KEY = 'disksentinel_wizard_modal_size_v1';
 
 export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = ({
   isOpen,
@@ -301,6 +279,99 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     note: string;
   } | null>(null);
   const previewReqIdRef = useRef<number>(0);
+
+  // Scan execution elapsed & ETA time counters
+  const [scanElapsedSec, setScanElapsedSec] = useState<number>(0);
+  const [scanEstimatedRemainingSec, setScanEstimatedRemainingSec] = useState<number>(0);
+
+  useEffect(() => {
+    if (!isExecuting) {
+      setScanElapsedSec(0);
+      setScanEstimatedRemainingSec(0);
+      return;
+    }
+    const startTime = Date.now();
+    const timer = setInterval(() => {
+      const elapsed = Math.max(1, Math.round((Date.now() - startTime) / 1000));
+      setScanElapsedSec(elapsed);
+      if (progressPct > 1 && progressPct < 100) {
+        const totalEstimated = (elapsed / progressPct) * 100;
+        const remaining = Math.max(0, Math.round(totalEstimated - elapsed));
+        setScanEstimatedRemainingSec(remaining);
+      } else if (progressPct >= 100) {
+        setScanEstimatedRemainingSec(0);
+      } else {
+        setScanEstimatedRemainingSec(0);
+      }
+    }, 500);
+    return () => clearInterval(timer);
+  }, [isExecuting, progressPct]);
+
+  const formatTimeDisplay = (totalSec: number): string => {
+    if (!Number.isFinite(totalSec) || totalSec <= 0) return '0초';
+    const m = Math.floor(totalSec / 60);
+    const s = totalSec % 60;
+    if (m === 0) return `${s}초`;
+    return `${m}분 ${s}초`;
+  };
+
+  // Resizable wizard window & log expansion state
+  const [isMaximized, setIsMaximized] = useState<boolean>(false);
+  const [modalSize, setModalSize] = useState<{ width: number; height: number }>(() => {
+    const vw = typeof window !== 'undefined' ? window.innerWidth : 1440;
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 900;
+    const defaultSize = {
+      width: Math.min(1340, Math.max(720, Math.round(vw * 0.9))),
+      height: Math.min(900, Math.max(520, Math.round(vh * 0.9)))
+    };
+    try {
+      const raw =
+        typeof window !== 'undefined' ? window.localStorage.getItem(WIZARD_MODAL_SIZE_KEY) : null;
+      if (raw) {
+        const parsed = JSON.parse(raw) as { width?: unknown; height?: unknown };
+        if (typeof parsed.width === 'number' && typeof parsed.height === 'number') {
+          return {
+            width: Math.min(vw - 16, Math.max(720, Math.round(parsed.width))),
+            height: Math.min(vh - 16, Math.max(500, Math.round(parsed.height)))
+          };
+        }
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+    return defaultSize;
+  });
+  const [isResizingWindow, setIsResizingWindow] = useState<boolean>(false);
+  const [viewportDims, setViewportDims] = useState<{ width: number; height: number }>(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 1440,
+    height: typeof window !== 'undefined' ? window.innerHeight : 900
+  }));
+  const [logExpanded, setLogExpanded] = useState<boolean>(false);
+
+  // Portable Scan Document (.dsscan.json) Save/Load state
+  const scanDocInputRef = useRef<HTMLInputElement | null>(null);
+  const [isSavingScanDoc, setIsSavingScanDoc] = useState<boolean>(false);
+  const [loadedScanDocMeta, setLoadedScanDocMeta] = useState<{
+    fileName: string;
+    createdAtIso: string;
+    embeddedCount: number;
+    totalCount: number;
+    targetLabel: string;
+  } | null>(null);
+
+  useEffect(() => {
+    const handleViewportResize = () => {
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      setViewportDims({ width: vw, height: vh });
+      setModalSize(prev => ({
+        width: Math.min(Math.max(320, vw - 16), Math.max(720, prev.width)),
+        height: Math.min(Math.max(320, vh - 16), Math.max(500, prev.height))
+      }));
+    };
+    window.addEventListener('resize', handleViewportResize);
+    return () => window.removeEventListener('resize', handleViewportResize);
+  }, []);
 
   useEffect(() => {
     if (isOpen) {
@@ -610,6 +681,11 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     setPreviewImageUrl(null);
     setPreviewCrc32(null);
     setPreviewValidation(null);
+    setLoadedScanDocMeta(null);
+    setIsSavingScanDoc(false);
+    if (scanDocInputRef.current) {
+      scanDocInputRef.current.value = '';
+    }
   };
 
   const handleProbeScopePartitions = async () => {
@@ -665,6 +741,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     setExecutionLog([]);
     setResultSummary(null);
     setRecoveredArtifacts([]);
+    setLoadedScanDocMeta(null);
     setSelectedArtifactIds(new Set());
     setArtifactExtFilter('all');
     setArtifactCollisionFilter('all');
@@ -1622,25 +1699,334 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
 
   const handleFileChosen = (file: File | null | undefined) => {
     if (!file) return;
+    if (file.name.toLowerCase().endsWith('.dsscan.json')) {
+      void handleLoadScanDocumentFile(file);
+      return;
+    }
     setLocalFile(file);
     setTargetMode('file');
     setExecutionError(null);
   };
 
+  const handleSaveScanDocument = async () => {
+    if (isExecuting || isSavingScanDoc) return;
+    if (recoveredArtifacts.length === 0 && resultSummary === null && executionLog.length === 0) return;
+
+    setIsSavingScanDoc(true);
+    setExportNotice(null);
+    setExecutionError(null);
+    try {
+      const doc: SavedRecoveryScanDocument = await serializeScanDocument({
+        appEngineVersion: deepRecoverStatus?.nativeDllLoaded
+          ? `DiskSentinelDeepRecover.dll v${deepRecoverStatus.version}`
+          : `Web Parity Engine (${deepRecoverStatus?.version || '4.8.0'})`,
+        activeScenario,
+        targetSnapshot: {
+          targetMode,
+          targetLabel: getTargetLabel(),
+          ...(currentDrive
+            ? {
+                driveId: currentDrive.id,
+                driveModel: currentDrive.model,
+                devicePhysicalPath: currentDrive.hardwareSpecs?.devicePhysicalPath,
+                mountPoint: currentDrive.mountPoint
+              }
+            : {}),
+          ...(localFile
+            ? {
+                localFileName: localFile.name,
+                localFileSize: localFile.size,
+                localSectorSize
+              }
+            : {})
+        },
+        scanOptions: {
+          fileFilterType,
+          scanDepth,
+          scanScopeMode,
+          customStartLba,
+          customEndLba,
+          includeJournalAndCarving,
+          preserveFolderStructure,
+          maxScanMb,
+          cloneStartLba,
+          cloneSectorSpan,
+          carveTargetLba,
+          carveInputHex,
+          mftTargetLba,
+          wipeMode,
+          wipeSeedStr,
+          wipeTargetLba,
+          sanitizeApplyPatch
+        },
+        completionSummaryData,
+        executionLog,
+        resultSummary,
+        artifacts: recoveredArtifacts
+      });
+
+      const jsonStr = JSON.stringify(doc, null, 2);
+      const docName = `DiskSentinel-Scan-${activeScenario}-${Date.now()}.dsscan.json`;
+      triggerBlobDownload(jsonStr, docName, 'application/json');
+      setExportNotice(
+        en
+          ? `Saved portable scan document ${docName} (${doc.stats.embeddedPayloadArtifacts}/${doc.stats.totalArtifacts} file payloads embedded, ${formatByteSize(doc.stats.totalEmbeddedBytes)}). Load it later to recover without re-scanning.`
+          : `스캔 결과 문서(${docName})를 저장했습니다 (${doc.stats.embeddedPayloadArtifacts}/${doc.stats.totalArtifacts}개 파일 바이너리 포함 · ${formatByteSize(doc.stats.totalEmbeddedBytes)}). 나중에 문서만 불러와 재스캔 없이 복구할 수 있습니다.`
+      );
+    } catch (err: any) {
+      const msg = err?.message || String(err);
+      setExecutionError(msg);
+      setExportNotice(msg);
+    } finally {
+      setIsSavingScanDoc(false);
+    }
+  };
+
+  const handleLoadScanDocumentFile = async (file: File | null | undefined) => {
+    if (!file || isExecuting) return;
+    setExecutionError(null);
+    setExportNotice(null);
+    try {
+      const text = await file.text();
+      const doc = parseScanDocumentJson(text);
+      const hydratedArtifacts = hydrateArtifactsFromScanDocument(doc, resolveMediaTarget);
+      const hydratedSummary = hydrateResultSummaryFromScanDocument(doc, hydratedArtifacts);
+
+      if (previewImageUrl) {
+        URL.revokeObjectURL(previewImageUrl);
+        setPreviewImageUrl(null);
+      }
+
+      setActiveScenario(doc.activeScenario);
+      if (doc.scanOptions) {
+        setFileFilterType(doc.scanOptions.fileFilterType ?? 'all');
+        setScanDepth(doc.scanOptions.scanDepth ?? 'deep');
+        setScanScopeMode(doc.scanOptions.scanScopeMode ?? 'full_media');
+        setCustomStartLba(doc.scanOptions.customStartLba ?? 0);
+        setCustomEndLba(doc.scanOptions.customEndLba ?? 0);
+        setIncludeJournalAndCarving(doc.scanOptions.includeJournalAndCarving ?? true);
+        setPreserveFolderStructure(doc.scanOptions.preserveFolderStructure ?? true);
+        setMaxScanMb(doc.scanOptions.maxScanMb ?? 32);
+        setCloneStartLba(doc.scanOptions.cloneStartLba ?? 0);
+        setCloneSectorSpan(doc.scanOptions.cloneSectorSpan ?? 2048);
+        setCarveTargetLba(doc.scanOptions.carveTargetLba ?? 0);
+        setCarveInputHex(doc.scanOptions.carveInputHex ?? '');
+        setMftTargetLba(doc.scanOptions.mftTargetLba ?? 2048);
+        setWipeMode(doc.scanOptions.wipeMode ?? 3);
+        setWipeSeedStr(doc.scanOptions.wipeSeedStr ?? '0x123456789ABCDEF0');
+        setWipeTargetLba(doc.scanOptions.wipeTargetLba ?? 0);
+        setSanitizeApplyPatch(doc.scanOptions.sanitizeApplyPatch ?? false);
+      }
+
+      setRecoveredArtifacts(hydratedArtifacts);
+      setResultSummary(hydratedSummary);
+      setCompletionSummaryData(
+        doc.completionSummaryData || {
+          scenarioTitle: doc.activeScenario.toUpperCase().replace(/_/g, ' '),
+          driveModel: doc.targetSnapshot?.targetLabel || 'Loaded Scan Document',
+          totalFilesScanCount: hydratedArtifacts.length,
+          recoveredFilesCount: hydratedArtifacts.length,
+          successRatePct: 100,
+          totalBytesFormatted: formatByteSize(
+            hydratedArtifacts.reduce((acc, item) => acc + item.sizeBytes, 0)
+          ),
+          durationSeconds: 1,
+          recoveredItemList: []
+        }
+      );
+
+      const loadLogLine = `[Scan Document] Loaded "${file.name}" (${doc.stats.embeddedPayloadArtifacts}/${doc.stats.totalArtifacts} embedded payloads ready without disk re-scan).`;
+      setExecutionLog([...(doc.executionLog || []), loadLogLine]);
+      setLoadedScanDocMeta({
+        fileName: file.name,
+        createdAtIso: doc.createdAtIso,
+        embeddedCount: doc.stats.embeddedPayloadArtifacts,
+        totalCount: doc.stats.totalArtifacts,
+        targetLabel: doc.targetSnapshot?.targetLabel || 'Offline Snapshot'
+      });
+
+      setSelectedArtifactIds(new Set(hydratedArtifacts.map(a => a.id)));
+      const expandSet = new Set<string>(['\\']);
+      for (const a of hydratedArtifacts) {
+        const parent = extractArtifactParentFolder(a);
+        const segs = parent.split('\\').filter(Boolean);
+        if (segs.length >= 1) expandSet.add(`\\${segs[0]}`);
+        if (segs.length >= 2) expandSet.add(`\\${segs[0]}\\${segs[1]}`);
+      }
+      setExpandedFolders(expandSet);
+      setSelectedFolderPath('__ALL__');
+      setArtifactSearchQuery('');
+      setArtifactCategoryFilter('all');
+      setArtifactExtFilter('all');
+      setArtifactCollisionFilter('all');
+      setArtifactValidationFilter('all');
+      setPreviewArtifactId(null);
+      setPreviewBytes(null);
+      setPreviewCrc32(null);
+      setPreviewValidation(null);
+      setPatchedImageOutcome(null);
+      setProgressPct(100);
+      setProgressStatusText(
+        en
+          ? `Restored scan document "${file.name}" (${hydratedArtifacts.length} items ready)`
+          : `스캔 결과 문서 "${file.name}" 로드 완료 (${hydratedArtifacts.length}건 재스캔 없이 복구 가능)`
+      );
+      setExportNotice(
+        en
+          ? `Loaded "${file.name}" — ${doc.stats.embeddedPayloadArtifacts}/${doc.stats.totalArtifacts} file(s) ready for immediate recovery without re-scanning.`
+          : `문서 "${file.name}"에서 스캔 결과를 불러왔습니다 (${doc.stats.embeddedPayloadArtifacts}/${doc.stats.totalArtifacts}개 파일 즉시 복구 가능 · 재스캔 불필요).`
+      );
+      setStep(4);
+
+      if (hydratedArtifacts.length > 0) {
+        void handlePreviewArtifact(hydratedArtifacts[0]);
+      }
+    } catch (err: any) {
+      setExecutionError(err?.message || String(err));
+    } finally {
+      if (scanDocInputRef.current) {
+        scanDocInputRef.current.value = '';
+      }
+    }
+  };
+
+  const startWindowResize = (
+    direction: 'e' | 'w' | 's' | 'n' | 'se' | 'sw' | 'ne' | 'nw',
+    e: React.MouseEvent<HTMLDivElement>
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const baseWidth = isMaximized ? Math.max(720, vw - 24) : modalSize.width;
+    const baseHeight = isMaximized ? Math.max(500, vh - 24) : modalSize.height;
+
+    if (isMaximized) {
+      setIsMaximized(false);
+    }
+    setIsResizingWindow(true);
+
+    let latestSize = { width: baseWidth, height: baseHeight };
+    const onMove = (moveEvt: MouseEvent) => {
+      const dx = moveEvt.clientX - startX;
+      const dy = moveEvt.clientY - startY;
+      let nextW = baseWidth;
+      let nextH = baseHeight;
+
+      if (direction.includes('e')) nextW = baseWidth + dx * 2;
+      if (direction.includes('w')) nextW = baseWidth - dx * 2;
+      if (direction.includes('s')) nextH = baseHeight + dy * 2;
+      if (direction.includes('n')) nextH = baseHeight - dy * 2;
+
+      const clampedW = Math.min(Math.max(720, vw - 16), Math.max(720, Math.round(nextW)));
+      const clampedH = Math.min(Math.max(500, vh - 16), Math.max(500, Math.round(nextH)));
+      latestSize = { width: clampedW, height: clampedH };
+      setModalSize(latestSize);
+    };
+
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      setIsResizingWindow(false);
+      try {
+        window.localStorage.setItem(WIZARD_MODAL_SIZE_KEY, JSON.stringify(latestSize));
+      } catch {
+        // Ignore storage write errors
+      }
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  };
+
+  const hasPreservedResults =
+    recoveredArtifacts.length > 0 || resultSummary !== null || executionLog.length > 0;
+
+  const effectiveModalWidth = isMaximized
+    ? Math.max(720, viewportDims.width - 20)
+    : Math.min(modalSize.width, Math.max(320, viewportDims.width - 16));
+  const effectiveModalHeight = isMaximized
+    ? Math.max(500, viewportDims.height - 20)
+    : Math.min(modalSize.height, Math.max(360, viewportDims.height - 16));
+  const workbenchPaneHeightPx = Math.max(280, effectiveModalHeight - 365);
+
   return (
     <>
+      <input
+        ref={scanDocInputRef}
+        type="file"
+        accept=".json,.dsscan.json,application/json"
+        className="hidden"
+        onChange={e => void handleLoadScanDocumentFile(e.target.files?.[0])}
+      />
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-slate-950/80 backdrop-blur-xs select-none"
+        className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-3 bg-slate-950/80 backdrop-blur-xs select-none"
         onClick={onClose}
         role="dialog"
         aria-modal="true"
       >
         <div
-          className={`w-full ${step === 4 ? 'max-w-6xl' : 'max-w-5xl'} bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-lg shadow-2xl overflow-hidden flex flex-col max-h-[92vh] transition-[max-width] duration-150`}
+          style={{
+            width: `${effectiveModalWidth}px`,
+            height: `${effectiveModalHeight}px`,
+            maxWidth: 'calc(100vw - 16px)',
+            maxHeight: 'calc(100vh - 16px)'
+          }}
+          className={`relative bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-lg shadow-2xl overflow-hidden flex flex-col ${
+            isResizingWindow ? '' : 'transition-[width,height] duration-150 ease-out'
+          }`}
           onClick={e => e.stopPropagation()}
         >
+          {/* Interactive Resize Handles (Edges + Corners) */}
+          <div
+            onMouseDown={e => startWindowResize('n', e)}
+            className="absolute top-0 left-3 right-3 h-1.5 cursor-ns-resize z-30 hover:bg-blue-500/30"
+            title={en ? 'Drag to resize height' : '드래그하여 창 높이 조절'}
+          />
+          <div
+            onMouseDown={e => startWindowResize('s', e)}
+            className="absolute bottom-0 left-3 right-3 h-1.5 cursor-ns-resize z-30 hover:bg-blue-500/30"
+            title={en ? 'Drag to resize height' : '드래그하여 창 높이 조절'}
+          />
+          <div
+            onMouseDown={e => startWindowResize('w', e)}
+            className="absolute left-0 top-3 bottom-3 w-1.5 cursor-ew-resize z-30 hover:bg-blue-500/30"
+            title={en ? 'Drag to resize width' : '드래그하여 창 너비 조절'}
+          />
+          <div
+            onMouseDown={e => startWindowResize('e', e)}
+            className="absolute right-0 top-3 bottom-3 w-1.5 cursor-ew-resize z-30 hover:bg-blue-500/30"
+            title={en ? 'Drag to resize width' : '드래그하여 창 너비 조절'}
+          />
+          <div
+            onMouseDown={e => startWindowResize('nw', e)}
+            className="absolute top-0 left-0 w-3 h-3 cursor-nwse-resize z-40"
+          />
+          <div
+            onMouseDown={e => startWindowResize('ne', e)}
+            className="absolute top-0 right-0 w-3 h-3 cursor-nesw-resize z-40"
+          />
+          <div
+            onMouseDown={e => startWindowResize('sw', e)}
+            className="absolute bottom-0 left-0 w-3 h-3 cursor-nesw-resize z-40"
+          />
+          <div
+            onMouseDown={e => startWindowResize('se', e)}
+            className="absolute bottom-0 right-0 w-4 h-4 cursor-nwse-resize z-40 flex items-end justify-end p-0.5 text-slate-400 hover:text-blue-500"
+            title={en ? 'Drag corner to resize wizard window' : '모서리를 드래그하여 복구 마법사 창 크기 조절'}
+          >
+            <svg viewBox="0 0 12 12" className="w-2.5 h-2.5 fill-none stroke-current stroke-[1.5]">
+              <path d="M11 5L5 11M11 9L9 11" />
+            </svg>
+          </div>
+
           {/* Header */}
-          <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16]">
+          <div
+            onDoubleClick={() => setIsMaximized(prev => !prev)}
+            className="flex items-center justify-between gap-2 px-5 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] shrink-0"
+          >
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="p-2 rounded-md bg-blue-600/10 dark:bg-blue-500/20 text-blue-600 dark:text-blue-400 shrink-0">
                 <Wand2 className="w-5 h-5" />
@@ -1658,15 +2044,52 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                         : `Web Parity Engine (${deepRecoverStatus.version})`}
                     </span>
                   )}
+                  <span className="hidden md:inline text-[10px] font-mono tabular-nums text-slate-400">
+                    ({effectiveModalWidth}×{effectiveModalHeight})
+                  </span>
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                   {en
-                    ? 'Full-media NTFS / FAT32 / exFAT & 16+ signature recovery · Live preview, folder & ZIP export'
-                    : '전체 미디어 NTFS·FAT32·exFAT 및 16+ 시그니처 심층 복구 · 실시간 미리보기, 폴더·ZIP 추출'}
+                    ? 'Full-media NTFS / FAT32 / exFAT & 16+ signature recovery · Portable scan document save/load'
+                    : '전체 미디어 NTFS·FAT32·exFAT 및 16+ 시그니처 심층 복구 · 스캔 결과 문서 저장/불러오기(재스캔 생략)'}
                 </p>
               </div>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => scanDocInputRef.current?.click()}
+                disabled={isExecuting}
+                title={en ? 'Load a saved .dsscan.json document to recover without re-scanning' : '저장된 스캔 결과 문서(.dsscan.json)를 열어 재스캔 없이 복구'}
+                className="px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap"
+              >
+                <Upload className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+                <span className="hidden sm:inline">{en ? 'Load Scan Doc' : '스캔 문서 열기'}</span>
+              </button>
+              {hasPreservedResults && !isExecuting && (
+                <button
+                  type="button"
+                  onClick={() => void handleSaveScanDocument()}
+                  disabled={isSavingScanDoc}
+                  title={en ? 'Save scan results & payloads as a portable document (.dsscan.json)' : '현재 스캔 결과를 문서(.dsscan.json)로 저장해 나중에 재스캔 없이 복구'}
+                  className="px-2.5 py-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-40 cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Save className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">
+                    {isSavingScanDoc
+                      ? en ? 'Saving...' : '저장 중...'
+                      : en ? 'Save Scan Doc' : '스캔 문서 저장'}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setIsMaximized(prev => !prev)}
+                title={isMaximized ? (en ? 'Restore Window Size' : '이전 창 크기로 복원') : (en ? 'Maximize Wizard Window' : '복구 마법사 창 최대화')}
+                className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+              >
+                {isMaximized ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+              </button>
               <button
                 type="button"
                 onClick={handleResetWizard}
@@ -1675,7 +2098,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                 className="px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap"
               >
                 <RotateCcw className="w-3.5 h-3.5" />
-                <span>{en ? 'Reset' : '초기화'}</span>
+                <span className="hidden md:inline">{en ? 'Reset' : '초기화'}</span>
               </button>
               <button
                 type="button"
@@ -1688,33 +2111,111 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
             </div>
           </div>
 
-          {/* Step Indicator Bar */}
-          <div className="grid grid-cols-4 border-b border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-[#0B101D] text-xs font-semibold">
+          {/* Clickable Step Indicator Bar (navigating between steps preserves all results) */}
+          <div className="grid grid-cols-4 border-b border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-[#0B101D] text-xs font-semibold shrink-0">
             {[
-              { s: 1, label: en ? '1. Scenario' : '1. 복구 시나리오' },
-              { s: 2, label: en ? '2. Target Media' : '2. 대상 디스크/이미지' },
-              { s: 3, label: en ? '3. Options' : '3. 상세 옵션' },
-              { s: 4, label: en ? '4. Results & Save' : '4. 결과 및 추출' }
-            ].map(item => (
-              <div
-                key={item.s}
-                className={`py-3 px-3 text-center truncate border-r last:border-r-0 border-slate-200 dark:border-slate-800 ${
-                  step === item.s
-                    ? 'bg-blue-600 text-white font-bold'
-                    : step > item.s
-                    ? 'text-blue-600 dark:text-blue-400 bg-blue-600/5'
-                    : 'text-slate-500 dark:text-slate-400'
-                }`}
-              >
-                {item.label}
-              </div>
-            ))}
+              { s: 1, label: en ? '1. Scenario' : '1. 복구 시나리오', enabled: !isExecuting },
+              { s: 2, label: en ? '2. Target Media' : '2. 대상 디스크/이미지', enabled: !isExecuting },
+              {
+                s: 3,
+                label: en ? '3. Options' : '3. 상세 옵션',
+                enabled: !isExecuting && (step >= 3 || canProceedFromStep2() || hasPreservedResults)
+              },
+              {
+                s: 4,
+                label: en ? '4. Results & Save' : '4. 결과 및 추출',
+                enabled: hasPreservedResults || isExecuting || step === 4
+              }
+            ].map(item => {
+              const isCurrent = step === item.s;
+              const isStep4WithResults = item.s === 4 && hasPreservedResults && !isCurrent;
+              return (
+                <button
+                  key={item.s}
+                  type="button"
+                  disabled={!item.enabled}
+                  onClick={() => {
+                    if (item.enabled) setStep(item.s);
+                  }}
+                  title={
+                    item.enabled
+                      ? en
+                        ? `Go to ${item.label} (preserves current scan results)`
+                        : `${item.label} 단계로 이동 (기존 결과 유지)`
+                      : undefined
+                  }
+                  className={`py-2.5 px-3 text-center truncate border-r last:border-r-0 border-slate-200 dark:border-slate-800 transition-colors flex items-center justify-center gap-1.5 ${
+                    isCurrent
+                      ? 'bg-blue-600 text-white font-bold cursor-default'
+                      : isStep4WithResults
+                      ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 cursor-pointer font-bold'
+                      : item.enabled
+                      ? step > item.s
+                        ? 'text-blue-600 dark:text-blue-400 bg-blue-600/5 hover:bg-blue-600/10 cursor-pointer'
+                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer'
+                      : 'text-slate-400 dark:text-slate-600 cursor-not-allowed opacity-60'
+                  }`}
+                >
+                  <span className="truncate">{item.label}</span>
+                  {item.s === 4 && recoveredArtifacts.length > 0 && (
+                    <span className={`font-mono tabular-nums text-[10px] ${isCurrent ? 'text-blue-100' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                      ({recoveredArtifacts.length})
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
 
           {/* Wizard Body */}
-          <div className="flex-1 overflow-y-auto p-5 sm:p-6 space-y-5 text-slate-800 dark:text-slate-200 text-xs sm:text-sm">
+          <div className="flex-1 min-h-0 overflow-y-auto p-5 sm:p-6 space-y-5 text-slate-800 dark:text-slate-200 text-xs sm:text-sm select-text">
+            {hasPreservedResults && !isExecuting && step < 4 && (
+              <div className="p-2.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-300 font-semibold min-w-0">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  <span className="truncate">
+                    {en
+                      ? `Current results preserved (${recoveredArtifacts.length} recovered item(s) · ${executionLog.length} log lines). Moving between steps keeps all scan data intact.`
+                      : `현재 스캔/문서 결과(${recoveredArtifacts.length}개 파일 · 로그 ${executionLog.length}줄)가 보존되어 있습니다. 단계 이동 시에도 결과가 유지됩니다.`}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setStep(4)}
+                  className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                >
+                  <span>{en ? 'Return to Step 4 Results' : '4단계 결과 화면으로 이동'}</span>
+                  <ArrowRight className="w-3 h-3" />
+                </button>
+              </div>
+            )}
             {step === 1 && (
               <div className="space-y-4">
+                <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <FileText className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                    <div className="text-xs min-w-0">
+                      <span className="font-bold text-slate-800 dark:text-slate-100">
+                        {en
+                          ? 'Have a saved scan result document (.dsscan.json)?'
+                          : '이전에 저장한 스캔 결과 문서(.dsscan.json)가 있나요?'}
+                      </span>
+                      <span className="text-slate-500 dark:text-slate-400 ml-1.5">
+                        {en
+                          ? 'Open it directly to preview and recover files with zero disk re-scan.'
+                          : '디스크를 다시 스캔하지 않고 문서만 읽어 즉시 미리보기·복구할 수 있습니다.'}
+                      </span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => scanDocInputRef.current?.click()}
+                    className="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    <span>{en ? 'Open Scan Document & Recover' : '스캔 문서 불러와 바로 복구'}</span>
+                  </button>
+                </div>
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
                   {en ? 'Select Recovery Scenario' : '어떤 복구/분석 작업을 실행할까요?'}
                 </h3>
@@ -1981,13 +2482,13 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                         <div className="space-y-1">
                           <div className="font-bold text-slate-800 dark:text-slate-200">
                             {en
-                              ? 'Click to browse or drag & drop disk image (.img, .dd, .vhd, .bin, or any file)'
-                              : '디스크 이미지(.img, .dd, .vhd, .bin) 또는 분석할 파일을 클릭/드래그하여 선택'}
+                              ? 'Click to browse or drag & drop disk image (.img, .dd, .vhd, .bin) or saved scan doc (.dsscan.json)'
+                              : '디스크 이미지(.img, .dd, .vhd, .bin) 또는 저장된 스캔 문서(.dsscan.json)를 클릭/드래그하여 선택'}
                           </div>
                           <div className="text-[11px] text-slate-500">
                             {en
-                              ? 'Streaming File.slice() reader — handles large images safely without loading entire file into RAM'
-                              : 'File.slice() 스트리밍 판독 — 대용량 이미지도 메모리 과부하 없이 섹터 단위로 직접 스캔합니다'}
+                              ? 'Streaming File.slice() reader — or drop a .dsscan.json document to recover immediately without re-scanning'
+                              : 'File.slice() 스트리밍 판독 — .dsscan.json 문서를 선택하면 재스캔 없이 바로 4단계 복구로 이동합니다'}
                           </div>
                         </div>
                       )}
@@ -2458,30 +2959,39 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                         style={{ width: `${progressPct}%` }}
                       />
                     </div>
-                    {(progressDetail.processedUnits !== undefined || progressDetail.foundCount !== undefined) && (
-                      <div className="flex flex-wrap items-center justify-center gap-4 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                        {progressDetail.processedUnits !== undefined && (
-                          <span>
-                            {en ? 'Processed:' : '처리 단위:'}{' '}
-                            <strong className="text-slate-900 dark:text-slate-100">
-                              {progressDetail.processedUnits.toLocaleString()}
-                              {progressDetail.totalUnits ? ` / ${progressDetail.totalUnits.toLocaleString()}` : ''}
-                            </strong>
-                          </span>
-                        )}
-                        {progressDetail.foundCount !== undefined && (
-                          <span>
-                            {en ? 'Discovered:' : '실시간 식별:'}{' '}
-                            <strong className="text-emerald-600 dark:text-emerald-400">
-                              {progressDetail.foundCount.toLocaleString()}
-                            </strong>
-                          </span>
-                        )}
-                      </div>
-                    )}
+                    <div className="flex flex-wrap items-center justify-center gap-3 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                      <span>
+                        {en ? 'Progress:' : '진행률:'} <strong className="text-blue-600 dark:text-blue-400">{progressPct}%</strong>
+                      </span>
+                      <span>
+                        {en ? 'Elapsed:' : '진행 시간:'} <strong className="text-slate-900 dark:text-slate-100">{formatTimeDisplay(scanElapsedSec)}</strong>
+                      </span>
+                      {scanEstimatedRemainingSec > 0 && (
+                        <span>
+                          {en ? 'ETA:' : '예상 남은 시간:'} <strong className="text-amber-600 dark:text-amber-400">약 {formatTimeDisplay(scanEstimatedRemainingSec)}</strong>
+                        </span>
+                      )}
+                      {progressDetail.processedUnits !== undefined && (
+                        <span>
+                          {en ? 'Processed:' : '처리 단위:'}{' '}
+                          <strong className="text-slate-900 dark:text-slate-100">
+                            {progressDetail.processedUnits.toLocaleString()}
+                            {progressDetail.totalUnits ? ` / ${progressDetail.totalUnits.toLocaleString()}` : ''}
+                          </strong>
+                        </span>
+                      )}
+                      {progressDetail.foundCount !== undefined && (
+                        <span>
+                          {en ? 'Discovered:' : '실시간 식별:'}{' '}
+                          <strong className="text-emerald-600 dark:text-emerald-400">
+                            {progressDetail.foundCount.toLocaleString()}
+                          </strong>
+                        </span>
+                      )}
+                    </div>
                     <div
                       ref={logContainerRef}
-                      className="max-w-lg mx-auto p-3 rounded bg-slate-900 text-emerald-400 font-mono text-[11px] text-left max-h-44 overflow-y-auto space-y-0.5"
+                      className="max-w-2xl mx-auto p-3 rounded bg-slate-900 text-emerald-400 font-mono text-[11px] text-left max-h-[38vh] min-h-[160px] overflow-y-auto space-y-0.5"
                     >
                       {executionLog.map((l, i) => (
                         <div key={i}>{l}</div>
@@ -2510,7 +3020,15 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                               {progressStatusText} ({progressPct}%)
                             </span>
                           </div>
-                          <div className="flex items-center gap-3 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                          <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                            <span>
+                              {en ? 'Elapsed:' : '진행 시간:'} <strong className="text-slate-900 dark:text-slate-100">{formatTimeDisplay(scanElapsedSec)}</strong>
+                            </span>
+                            {scanEstimatedRemainingSec > 0 && (
+                              <span>
+                                {en ? 'ETA:' : '예상 남은 시간:'} <strong className="text-amber-600 dark:text-amber-400">약 {formatTimeDisplay(scanEstimatedRemainingSec)}</strong>
+                              </span>
+                            )}
                             <span>
                               {en ? 'Live Found:' : '실시간 식별:'}{' '}
                               <strong className="text-emerald-600 dark:text-emerald-400">
@@ -2556,14 +3074,47 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                               : `복구 분석 완료: 총 ${completionSummaryData.recoveredFilesCount}건 식별됨 · 아래 작업대에서 미리보기 및 추출`}
                           </span>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => setIsCompletionModalOpen(true)}
-                          className="px-3 h-7 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer flex items-center gap-1.5 shadow-xs whitespace-nowrap shrink-0"
-                        >
-                          <Trophy className="w-3.5 h-3.5" />
-                          <span>{en ? 'Completion Summary' : '복구 완료 요약 보기'}</span>
-                        </button>
+                      <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handleSaveScanDocument()}
+                            disabled={isSavingScanDoc}
+                            className="px-3 h-7 rounded bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer flex items-center gap-1.5 shadow-xs whitespace-nowrap shrink-0"
+                          >
+                            <Save className="w-3.5 h-3.5" />
+                            <span>
+                              {isSavingScanDoc
+                                ? en ? 'Saving...' : '저장 중...'
+                                : en ? 'Save Scan Doc' : '스캔 문서 저장'}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setIsCompletionModalOpen(true)}
+                            className="px-3 h-7 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer flex items-center gap-1.5 shadow-xs whitespace-nowrap shrink-0"
+                          >
+                            <Trophy className="w-3.5 h-3.5" />
+                            <span>{en ? 'Completion Summary' : '복구 완료 요약 보기'}</span>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
+                    {loadedScanDocMeta && (
+                      <div className="p-2.5 rounded-md border border-blue-500/30 bg-blue-500/10 flex flex-wrap items-center justify-between gap-2 text-xs text-blue-800 dark:text-blue-200">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <FileText className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                          <span className="truncate">
+                            <strong>{loadedScanDocMeta.fileName}</strong>
+                            {' · '}
+                            {en
+                              ? `Scan-free recovery active (${loadedScanDocMeta.embeddedCount}/${loadedScanDocMeta.totalCount} embedded · Source: ${loadedScanDocMeta.targetLabel})`
+                              : `문서 기반 즉시 복구 모드 (${loadedScanDocMeta.embeddedCount}/${loadedScanDocMeta.totalCount}개 내장 페이로드 · 원본: ${loadedScanDocMeta.targetLabel})`}
+                          </span>
+                        </div>
+                        <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
+                          {loadedScanDocMeta.createdAtIso.replace('T', ' ').slice(0, 19)}
+                        </span>
                       </div>
                     )}
 
@@ -2872,10 +3423,13 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                           </div>
                         </div>
 
-                        {/* Split Grid: Folder Tree (optional) + Artifact Table + Live Preview Pane */}
+                        {/* Split Grid: Folder Tree (optional) + Artifact Table + Live Preview Pane (scales with resized modal height) */}
                         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
                           {showFolderTree && (
-                            <div className="lg:col-span-3 border border-slate-200 dark:border-slate-800 rounded-md bg-slate-50 dark:bg-[#090D16] flex flex-col max-h-[340px] overflow-hidden">
+                            <div
+                              style={{ height: `${workbenchPaneHeightPx}px` }}
+                              className="lg:col-span-3 border border-slate-200 dark:border-slate-800 rounded-md bg-slate-50 dark:bg-[#090D16] flex flex-col min-h-[260px] overflow-hidden"
+                            >
                               <div className="px-2.5 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-[11px] font-bold text-slate-600 dark:text-slate-300">
                                 <span className="truncate">{en ? 'Directory Tree' : '복원 디렉토리 트리'}</span>
                                 <span className="font-mono tabular-nums text-slate-400">
@@ -2971,9 +3525,10 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                           )}
 
                           <div
+                            style={{ height: `${workbenchPaneHeightPx}px` }}
                             className={`${
                               showFolderTree ? 'lg:col-span-5' : 'lg:col-span-7'
-                            } border border-slate-200 dark:border-slate-800 rounded-md overflow-hidden max-h-[340px] overflow-y-auto`}
+                            } border border-slate-200 dark:border-slate-800 rounded-md overflow-hidden min-h-[260px] overflow-y-auto`}
                           >
                             <table className="w-full text-left text-xs font-mono">
                               <thead className="bg-slate-100 dark:bg-[#0B101D] text-slate-500 sticky top-0 z-10">
@@ -3135,9 +3690,10 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
 
                           {/* Live Preview Pane */}
                           <div
+                            style={{ height: `${workbenchPaneHeightPx}px` }}
                             className={`${
                               showFolderTree ? 'lg:col-span-4' : 'lg:col-span-5'
-                            } border border-slate-200 dark:border-slate-800 rounded-md bg-slate-50 dark:bg-[#090D16] flex flex-col max-h-[340px] overflow-hidden`}
+                            } border border-slate-200 dark:border-slate-800 rounded-md bg-slate-50 dark:bg-[#090D16] flex flex-col min-h-[260px] overflow-hidden`}
                           >
                             <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
                               <span className="font-bold text-slate-700 dark:text-slate-200 truncate">
@@ -3175,7 +3731,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                               )}
                             </div>
 
-                            <div className="flex-1 overflow-y-auto p-3 text-xs">
+                            <div className="flex-1 min-h-0 overflow-y-auto p-3 text-xs flex flex-col">
                               {isLoadingPreview ? (
                                 <div className="py-10 text-center text-slate-500 font-mono">
                                   {en ? 'Extracting binary stream...' : '실제 바이너리 페이로드 판독 중...'}
@@ -3187,13 +3743,13 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                                     : '목록에서 파일을 선택하면 실제 복구 바이트(이미지·텍스트·Hex)와 충돌 진단 정보를 표시합니다.'}
                                 </div>
                               ) : previewMode === 'auto' && previewImageUrl ? (
-                                <div className="space-y-2 text-center">
+                                <div className="space-y-2 text-center flex-1 flex flex-col items-center justify-center min-h-0">
                                   <img
                                     src={previewImageUrl}
                                     alt={previewArtifact.name}
-                                    className="max-h-40 mx-auto rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 object-contain"
+                                    className="max-h-[calc(100%-24px)] max-w-full mx-auto rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 object-contain"
                                   />
-                                  <div className="text-[11px] font-mono tabular-nums text-slate-500">
+                                  <div className="text-[11px] font-mono tabular-nums text-slate-500 shrink-0">
                                     {previewBytes.length.toLocaleString()} B · CRC32 {previewCrc32} · LBA #{previewArtifact.startLba.toLocaleString()}
                                   </div>
                                 </div>
@@ -3201,13 +3757,13 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                                 ['txt', 'json', 'jsn', 'xml', 'csv', 'log', 'md', 'ini', 'html', 'pdf'].includes(
                                   previewArtifact.extension.toLowerCase()
                                 ) ? (
-                                <pre className="p-2 rounded bg-slate-900 text-slate-200 font-mono text-[10px] leading-relaxed whitespace-pre-wrap break-all max-h-44 overflow-y-auto">
+                                <pre className="flex-1 min-h-[160px] p-2.5 rounded bg-slate-900 text-slate-200 font-mono text-[10px] leading-relaxed whitespace-pre-wrap break-all overflow-y-auto">
                                   {new TextDecoder('utf-8', { fatal: false }).decode(
                                     previewBytes.subarray(0, Math.min(previewBytes.length, 32768))
                                   )}
                                 </pre>
                               ) : (
-                                <pre className="p-2 rounded bg-slate-900 text-emerald-400 font-mono text-[10px] leading-snug overflow-x-auto max-h-44 overflow-y-auto tabular-nums">
+                                <pre className="flex-1 min-h-[160px] p-2.5 rounded bg-slate-900 text-emerald-400 font-mono text-[10px] leading-snug overflow-x-auto overflow-y-auto tabular-nums">
                                   {Array.from({ length: Math.min(64, Math.ceil(previewBytes.length / 16)) }, (_, row) => {
                                     const off = row * 16;
                                     const slice = previewBytes.subarray(off, off + 16);
@@ -3290,10 +3846,28 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                       )
                     )}
 
-                    <div className="p-3 rounded bg-slate-900 text-slate-300 font-mono text-[11px] max-h-28 overflow-y-auto">
-                      {executionLog.map((l, i) => (
-                        <div key={i}>{l}</div>
-                      ))}
+                    <div className="border border-slate-800 rounded-md bg-slate-900 overflow-hidden">
+                      <div className="px-3 py-1.5 border-b border-slate-800 flex items-center justify-between text-[11px] font-mono text-slate-400">
+                        <span>
+                          {en ? `Execution Log (${executionLog.length} lines)` : `실행 로그 (${executionLog.length}줄)`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setLogExpanded(prev => !prev)}
+                          className="text-blue-400 hover:text-blue-300 cursor-pointer"
+                        >
+                          {logExpanded ? (en ? 'Compact' : '접기') : (en ? 'Expand Log' : '로그 크게 보기')}
+                        </button>
+                      </div>
+                      <div
+                        className={`p-3 text-slate-300 font-mono text-[11px] overflow-y-auto space-y-0.5 ${
+                          logExpanded ? 'max-h-72' : 'max-h-28'
+                        }`}
+                      >
+                        {executionLog.map((l, i) => (
+                          <div key={i}>{l}</div>
+                        ))}
+                      </div>
                     </div>
                   </div>
                 )}
@@ -3302,7 +3876,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
           </div>
 
           {/* Footer Navigation Buttons */}
-          <div className="flex items-center justify-between px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16]">
+          <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] shrink-0">
             <button
               type="button"
               onClick={() => setStep(prev => Math.max(1, prev - 1))}
@@ -3312,7 +3886,17 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
               {en ? 'Previous' : '이전'}
             </button>
 
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {hasPreservedResults && !isExecuting && step < 4 && (
+                <button
+                  type="button"
+                  onClick={() => setStep(4)}
+                  className="px-3.5 py-2 rounded-md border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"
+                >
+                  <span>{en ? 'View Preserved Results (Step 4)' : '보존된 결과 보기 (4단계)'}</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              )}
               {step < 3 ? (
                 <button
                   type="button"

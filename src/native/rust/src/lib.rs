@@ -5582,8 +5582,16 @@ pub unsafe fn ds_probe_extended_drive_caps(
             };
         }
 
+        let is_external_or_flash = bus.eq_ignore_ascii_case("USB")
+            || bus.to_ascii_lowercase().contains("usb")
+            || bus.eq_ignore_ascii_case("SD")
+            || bus.eq_ignore_ascii_case("MMC")
+            || bus.eq_ignore_ascii_case("UFS")
+            || bus.eq_ignore_ascii_case("Storage Spaces");
+
         // 1b. Raw LBA 0 fallback for MBR/GPT inspection when GET_DRIVE_LAYOUT_EX fails
-        if !parsed_layout {
+        // Skip synchronous raw sector reads on external USB/SD/MMC buses during discovery to prevent spin-up or bridge hangs
+        if !parsed_layout && !is_external_or_flash {
             let sec_bytes = ctx.sector_size.max(512);
             let mut mbr_buf = vec![0u8; sec_bytes as usize];
             let mut bytes_read = 0u32;
@@ -5705,7 +5713,7 @@ pub unsafe fn ds_probe_extended_drive_caps(
                 }
                 caps.write_cache_flush_supported = Some(true);
             }
-        } else {
+        } else if !is_external_or_flash {
             let mut ata_id = [0u8; 512];
             if DS_AtaIdentifyDevice(drive_handle, ata_id.as_mut_ptr()) {
                 let w = |idx: usize| -> u16 { u16::from_le_bytes([ata_id[idx * 2], ata_id[idx * 2 + 1]]) };

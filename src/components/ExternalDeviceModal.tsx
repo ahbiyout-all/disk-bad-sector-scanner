@@ -89,7 +89,7 @@ export const ExternalDeviceModal: React.FC<ExternalDeviceModalProps> = ({
   useEffect(() => {
     if (!isOpen || activeTab !== 'probe32') return;
     let active = true;
-    getStorageDeviceRecognitionSummary()
+    getStorageDeviceRecognitionSummary(drives)
       .then(diag => {
         if (active) setRecognitionDiag(diag);
       })
@@ -97,7 +97,7 @@ export const ExternalDeviceModal: React.FC<ExternalDeviceModalProps> = ({
     return () => {
       active = false;
     };
-  }, [isOpen, activeTab, drives.length]);
+  }, [isOpen, activeTab, drives]);
 
   useEffect(() => {
     setGuardReport(null);
@@ -167,8 +167,10 @@ export const ExternalDeviceModal: React.FC<ExternalDeviceModalProps> = ({
     if (!onRescanDrives) return;
     setIsRescanning(true);
     try {
-      await onRescanDrives();
-      const diag = await getStorageDeviceRecognitionSummary().catch(() => null);
+      const updated = await Promise.resolve(onRescanDrives() as unknown as DiskDrive[] | void);
+      const diag = await getStorageDeviceRecognitionSummary(
+        Array.isArray(updated) && updated.length > 0 ? updated : drives
+      ).catch(() => null);
       if (diag) setRecognitionDiag(diag);
       setEjectFeedback({
         type: 'success',

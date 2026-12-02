@@ -5,7 +5,7 @@
  * @license Apache-2.0
  */
 
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import {
   AppLocale,
   DiskDrive,
@@ -24,14 +24,17 @@ import {
   Cpu,
   Eraser,
   FileSearch,
+  FolderOpen,
   HardDrive,
   HelpCircle,
   Play,
   RefreshCw,
   RotateCcw,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
-  Wrench
+  Wrench,
+  X
 } from 'lucide-react';
 import { SectorHexPartitionModal } from './SectorHexPartitionModal';
 import { BitCarvingRecoveryModal } from './BitCarvingRecoveryModal';
@@ -50,11 +53,25 @@ import { isBrowserMountedDrive } from '../utils/browserImageMount';
 import { runForensicsPartitionInspection } from '../utils/forensicsDllBridge';
 import { runRecoveryCarveInspection, runRecoveryDdrescuePlan } from '../utils/recoveryDllBridge';
 import { traceAffectedFilesForLba } from '../utils/lbaFileTracer';
+import {
+  checkRecoveryDestSafetyNative,
+  pickRecoveryOutputDirNative
+} from '../utils/deepRecoverDllBridge';
+import {
+  deduplicateDrives,
+  evaluateRecoveryOverwriteRisk,
+  extractProtectedPartitionsForDrive,
+  isOverwriteSafe,
+  registerOverwriteGuardContext,
+  suggestSafeRecoveryOutputDir
+} from '../utils/recoveryOverwriteGuard';
 
 export interface RecoveryWorkbenchProps {
   activeTool: RecoveryToolTab;
   onSelectTool: (tool: RecoveryToolTab) => void;
   activeDrive?: DiskDrive;
+  drives?: DiskDrive[];
+  scanningDriveIds?: string[];
   blocks: SectorBlock[];
   errorLogs: ErrorLogItem[];
   scanRecords: SavedScanRecord[];
@@ -366,6 +383,8 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
   activeTool,
   onSelectTool,
   activeDrive,
+  drives = [],
+  scanningDriveIds = [],
   blocks,
   errorLogs,
   scanRecords,
@@ -392,8 +411,187 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
   const [isGuideExpanded, setIsGuideExpanded] = useState<boolean>(true);
   const [isAutoRunning, setIsAutoRunning] = useState<boolean>(false);
   const [autoRunMessage, setAutoRunMessage] = useState<string | null>(null);
-
   const [autoRunStatus, setAutoRunStatus] = useState<'info' | 'success' | 'warning'>('info');
+
+  const scanningDriveIdSet = useMemo(() => new Set(scanningDriveIds), [scanningDriveIds]);
+  const scanningDrives = useMemo(
+    () => drives.filter(d => scanningDriveIdSet.has(d.id)),
+    [drives, scanningDriveIdSet]
+  );
+  const protectedDrives = useMemo(
+    () => deduplicateDrives([activeDrive, ...scanningDrives]),
+    [activeDrive, scanningDrives]
+  );
+  const protectedPartitionLabels = useMemo(() => {
+    const labels: string[] = [];
+    for (const d of protectedDrives) {
+      const summary = extractProtectedPartitionsForDrive(d);
+      const isScan = scanningDriveIdSet.has(d.id);
+      const partText = summary.displayLabels.length > 0 ? summary.displayLabels.join(', ') : summary.driveModel;
+      labels.push(isScan ? `${partText} (${en ? 'Scanning' : '스캔 중'})` : partText);
+    }
+    return labels;
+  }, [protectedDrives, scanningDriveIdSet, en]);
+
+  const [destHasManualEdit, setDestHasManualEdit] = useState<boolean>(false);
+  const [recoveryDestPath, setRecoveryDestPath] = useState<string>(() =>
+    suggestSafeRecoveryOutputDir([activeDrive, ...scanningDrives], drives)
+  );
+  const [nativeSafetyOverride, setNativeSafetyOverride] = useState<{
+    safe: boolean;
+    reason: string;
+  } | null>(null);
+  const [overwriteWarningModal, setOverwriteWarningModal] = useState<{
+    isOpen: boolean;
+    driveId: string;
+    driveModel: string;
+    targetPath: string;
+    actionLabel: string;
+    reason: string;
+  } | null>(null);
+  const nativeCheckSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    registerOverwriteGuardContext([...drives, activeDrive], scanningDriveIds);
+  }, [drives, activeDrive, scanningDriveIds]);
+
+  useEffect(() => {
+    if (!destHasManualEdit) {
+      setRecoveryDestPath(suggestSafeRecoveryOutputDir(protectedDrives, drives));
+    }
+  }, [destHasManualEdit, protectedDrives, drives]);
+
+  useEffect(() => {
+    const trimmed = recoveryDestPath.trim();
+    if (!isTauriDesktopRuntime() || !trimmed || protectedDrives.length === 0) {
+      setNativeSafetyOverride(null);
+      return;
+    }
+
+    const reqSeq = ++nativeCheckSeqRef.current;
+    const timer = setTimeout(() => {
+      void (async () => {
+        for (const drv of protectedDrives) {
+          const sourceHint =
+            drv.hardwareSpecs?.devicePhysicalPath || drv.mountPoint || drv.id || '';
+          if (!sourceHint) continue;
+          const nativeRes = await checkRecoveryDestSafetyNative(sourceHint, trimmed);
+          if (nativeCheckSeqRef.current !== reqSeq) return;
+          if (nativeRes && !nativeRes.safe) {
+            setNativeSafetyOverride({ safe: false, reason: nativeRes.reason });
+            return;
+          }
+        }
+        if (nativeCheckSeqRef.current === reqSeq) {
+          setNativeSafetyOverride(null);
+        }
+      })();
+    }, 120);
+
+    return () => {
+      clearTimeout(timer);
+    };
+  }, [recoveryDestPath, protectedDrives]);
+
+  const overwriteGuard = useMemo(() => {
+    const clientRes = evaluateRecoveryOverwriteRisk({
+      protectedDrives,
+      destPath: recoveryDestPath,
+      scanningDriveIds,
+      locale
+    });
+    if (clientRes.blocked) return clientRes;
+    if (nativeSafetyOverride && !nativeSafetyOverride.safe) {
+      return {
+        ...clientRes,
+        blocked: true,
+        safe: false,
+        isSameDrive: true,
+        isSamePartition: true,
+        reason: nativeSafetyOverride.reason
+      };
+    }
+    return clientRes;
+  }, [protectedDrives, recoveryDestPath, scanningDriveIds, locale, nativeSafetyOverride]);
+
+  const handleBrowseRecoveryDest = async () => {
+    if (isTauriDesktopRuntime()) {
+      const picked = await pickRecoveryOutputDirNative();
+      if (picked) {
+        setDestHasManualEdit(true);
+        setRecoveryDestPath(picked);
+      }
+      return;
+    }
+
+    const pickerWin = window as unknown as {
+      showDirectoryPicker?: () => Promise<{ name?: string }>;
+    };
+    if (typeof pickerWin.showDirectoryPicker === 'function') {
+      try {
+        const dirHandle = await pickerWin.showDirectoryPicker();
+        if (dirHandle?.name) {
+          setDestHasManualEdit(true);
+          setRecoveryDestPath(dirHandle.name);
+        }
+      } catch {
+        // User cancelled directory picker
+      }
+    }
+  };
+
+  const verifyRecoveryActionSafety = useCallback(
+    (actionLabel: string, overrideTargetPath?: string): boolean => {
+      const effectivePath = (overrideTargetPath ?? recoveryDestPath).trim();
+      const targetDriveId = scanningDrives[0]?.id || activeDrive?.id || '';
+
+      const safe = isOverwriteSafe(targetDriveId, effectivePath, {
+        drives: protectedDrives,
+        scanningDriveIds
+      });
+
+      const usingDefaultWorkbenchPath = overrideTargetPath === undefined;
+      const blocked = !safe || (usingDefaultWorkbenchPath && overwriteGuard.blocked);
+      if (!blocked) {
+        return true;
+      }
+
+      const detailed = evaluateRecoveryOverwriteRisk({
+        protectedDrives,
+        destPath: effectivePath,
+        scanningDriveIds,
+        locale
+      });
+      const resolvedReason =
+        usingDefaultWorkbenchPath && overwriteGuard.blocked
+          ? overwriteGuard.reason
+          : detailed.reason;
+
+      setOverwriteWarningModal({
+        isOpen: true,
+        driveId: detailed.matchedDriveId || targetDriveId,
+        driveModel:
+          detailed.matchedDriveModel ||
+          scanningDrives[0]?.model ||
+          activeDrive?.model ||
+          targetDriveId,
+        targetPath: effectivePath || (en ? '(Not specified)' : '(경로 미지정)'),
+        actionLabel,
+        reason: resolvedReason
+      });
+      return false;
+    },
+    [
+      recoveryDestPath,
+      scanningDrives,
+      activeDrive,
+      protectedDrives,
+      scanningDriveIds,
+      overwriteGuard,
+      locale,
+      en
+    ]
+  );
 
   // Retrieve structured JSON scenario guide data for activeTool
   const scenarioGuide = useMemo(() => {
@@ -403,6 +601,24 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
   const activeStepItem = scenarioGuide.steps.find(s => s.step === currentStep) || scenarioGuide.steps[0];
 
   const handleAutoWizardRun = async () => {
+    const requiresSaveDestinationGuard =
+      activeTool === 'carving' ||
+      activeTool === 'cloner' ||
+      activeTool === 'tracer' ||
+      activeTool === 'hex';
+    if (
+      requiresSaveDestinationGuard &&
+      !verifyRecoveryActionSafety(en ? 'Auto Wizard Execution' : '자동 마법사 파일 복구 실행')
+    ) {
+      setAutoRunStatus('warning');
+      setAutoRunMessage(
+        en
+          ? `Blocked by Same-Drive Overwrite Protection Guard: ${overwriteGuard.reason}`
+          : `동일 드라이브 덮어쓰기 보호 장치가 복구 작업 시작을 차단했습니다: ${overwriteGuard.reason}`
+      );
+      return;
+    }
+
     setIsAutoRunning(true);
     setCurrentStep(1);
     setAutoRunStatus('info');
@@ -660,6 +876,111 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
         </div>
       </div>
 
+      {/* Same-Drive / Same-Partition Overwrite Protection Guard */}
+      <section
+        aria-label={en ? 'Same-Drive Overwrite Protection Guard' : '동일 드라이브 덮어쓰기 보호 장치'}
+        className={`rounded-md border p-3.5 transition-colors ${
+          overwriteGuard.blocked
+            ? 'bg-red-50/70 dark:bg-red-950/25 border-red-500/40'
+            : 'bg-white dark:bg-[#0F172A] border-slate-200 dark:border-slate-800'
+        }`}
+      >
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              {overwriteGuard.blocked ? (
+                <ShieldAlert className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0" />
+              ) : (
+                <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              )}
+              <span className="font-bold text-slate-900 dark:text-slate-100">
+                {en ? 'Same-Drive Overwrite Protection Guard' : '동일 드라이브 덮어쓰기 보호 장치'}
+              </span>
+              <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+              <span
+                className={`font-semibold ${
+                  overwriteGuard.blocked
+                    ? 'text-red-700 dark:text-red-300'
+                    : 'text-emerald-700 dark:text-emerald-300'
+                }`}
+              >
+                {overwriteGuard.blocked
+                  ? en
+                    ? 'Blocked (Same Partition / Drive Conflict)'
+                    : '복구 차단됨 (동일 파티션/드라이브 충돌)'
+                  : en
+                  ? 'Protected (Isolated Destination Confirmed)'
+                  : '보호 활성 (분리된 저장 경로 확인)'}
+              </span>
+              {protectedPartitionLabels.length > 0 && (
+                <>
+                  <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+                  <span className="font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-400 truncate">
+                    {en ? 'Guarded Source: ' : '보호 원본: '}
+                    {protectedPartitionLabels.join(' / ')}
+                  </span>
+                </>
+              )}
+            </div>
+            <p
+              className={`text-[11px] leading-relaxed ${
+                overwriteGuard.blocked
+                  ? 'text-red-700 dark:text-red-300 font-medium'
+                  : 'text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              {overwriteGuard.reason}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0 lg:min-w-[440px]">
+            <div className="flex-1 min-w-[200px]">
+              <label htmlFor="workbench-recovery-dest-input" className="sr-only">
+                {en ? 'Recovery destination path' : '복구 파일 저장 경로'}
+              </label>
+              <input
+                id="workbench-recovery-dest-input"
+                type="text"
+                value={recoveryDestPath}
+                onChange={e => {
+                  setDestHasManualEdit(true);
+                  setRecoveryDestPath(e.target.value);
+                }}
+                placeholder={en ? 'e.g. D:\\DiskSentinel_Recovery' : '예: D:\\DiskSentinel_Recovery'}
+                className={`w-full h-8 px-2.5 rounded border font-mono text-xs bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none ${
+                  overwriteGuard.blocked
+                    ? 'border-red-500 focus:border-red-600'
+                    : 'border-slate-300 dark:border-slate-700 focus:border-blue-500'
+                }`}
+              />
+            </div>
+
+            <button
+              type="button"
+              onClick={() => void handleBrowseRecoveryDest()}
+              className="h-8 px-3 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <FolderOpen className="w-3.5 h-3.5" />
+              <span>{en ? 'Browse' : '폴더 선택'}</span>
+            </button>
+
+            {overwriteGuard.blocked && (
+              <button
+                type="button"
+                onClick={() => {
+                  setDestHasManualEdit(false);
+                  setRecoveryDestPath(suggestSafeRecoveryOutputDir(protectedDrives, drives));
+                }}
+                className="h-8 px-3 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>{en ? 'Use Safe Path' : '안전 경로 적용'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+      </section>
+
       {/* Structured JSON Scenario Guide & Stepper UI Banner with Auto Wizard Button */}
       <div className="bg-white dark:bg-[#0F172A] border border-blue-600/30 rounded-md shadow-xs overflow-hidden">
         <div className="flex items-center justify-between px-4 py-2.5 bg-blue-600/10 dark:bg-blue-600/15 border-b border-blue-600/20">
@@ -887,6 +1208,10 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
               onClose={() => {}}
               drive={activeDrive}
               initialLba={hexInspectorTargetLba}
+              recoveryDestPath={recoveryDestPath}
+              overwriteGuardBlocked={overwriteGuard.blocked}
+              overwriteGuardReason={overwriteGuard.reason}
+              onBeforeRecoveryAction={label => verifyRecoveryActionSafety(label)}
             />
           )}
 
@@ -898,6 +1223,11 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
               initialLba={bitCarvingTargetLba}
               drive={activeDrive}
               driveModel={activeDrive.model}
+              recoveryDestPath={recoveryDestPath}
+              overwriteGuardBlocked={overwriteGuard.blocked}
+              overwriteGuardReason={overwriteGuard.reason}
+              protectedDrives={protectedDrives}
+              onBeforeRecoveryAction={label => verifyRecoveryActionSafety(label)}
             />
           )}
 
@@ -916,6 +1246,9 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
               onOpenHexInspector={onOpenHexInspector}
               onOpenLbaCloner={onOpenLbaCloner}
               onRepairSectors={onRepairSectors}
+              overwriteGuardBlocked={overwriteGuard.blocked}
+              overwriteGuardReason={overwriteGuard.reason}
+              onBeforeRecoveryAction={label => verifyRecoveryActionSafety(label)}
             />
           )}
 
@@ -940,6 +1273,11 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
               onClose={() => {}}
               drive={activeDrive}
               initialRange={lbaClonerRange}
+              additionalProtectedDrives={scanningDrives}
+              workbenchDestDir={recoveryDestPath}
+              overwriteGuardBlocked={overwriteGuard.blocked}
+              overwriteGuardReason={overwriteGuard.reason}
+              onBeforeRecoveryAction={(label, path) => verifyRecoveryActionSafety(label, path)}
             />
           )}
 
@@ -952,6 +1290,91 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
               onRefreshHardware={onRefreshHardware}
             />
           )}
+        </div>
+      )}
+
+      {/* Overwrite Risk Warning Modal */}
+      {overwriteWarningModal?.isOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/75 backdrop-blur-xs"
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="overwrite-warning-modal-title"
+        >
+          <div className="w-full max-w-lg bg-white dark:bg-[#0F172A] border border-red-500/40 rounded-md shadow-xl overflow-hidden">
+            <div className="px-4 py-3 border-b border-red-500/20 bg-red-50 dark:bg-red-950/30 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2 text-red-700 dark:text-red-300">
+                <ShieldAlert className="w-4 h-4 shrink-0" />
+                <h2 id="overwrite-warning-modal-title" className="text-sm font-bold">
+                  {en ? 'Same-Drive Overwrite Risk Warning' : '동일 드라이브 덮어쓰기 경고'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setOverwriteWarningModal(null)}
+                aria-label={en ? 'Close warning' : '경고 창 닫기'}
+                className="p-1 rounded text-slate-500 hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 text-xs">
+              <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
+                {en
+                  ? `Blocked "${overwriteWarningModal.actionLabel}" because the selected save path conflicts with a drive currently being scanned or recovered.`
+                  : `선택한 저장 경로가 현재 스캔 또는 복구 대상 드라이브와 충돌하여 "${overwriteWarningModal.actionLabel}" 작업을 차단했습니다.`}
+              </p>
+
+              <div className="rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 divide-y divide-slate-200 dark:divide-slate-800 font-mono tabular-nums text-[11px]">
+                <div className="px-3 py-2 flex items-center justify-between gap-2">
+                  <span className="font-sans text-slate-500 dark:text-slate-400">
+                    {en ? 'Scanning / Source Drive' : '스캔 / 원본 드라이브'}
+                  </span>
+                  <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                    {overwriteWarningModal.driveModel || overwriteWarningModal.driveId || 'N/A'}
+                  </span>
+                </div>
+                <div className="px-3 py-2 flex items-center justify-between gap-2">
+                  <span className="font-sans text-slate-500 dark:text-slate-400">
+                    {en ? 'Selected Destination Path' : '선택된 저장 경로'}
+                  </span>
+                  <span className="font-semibold text-red-700 dark:text-red-300 truncate">
+                    {overwriteWarningModal.targetPath}
+                  </span>
+                </div>
+              </div>
+
+              <div className="p-2.5 rounded border border-red-500/30 bg-red-50/60 dark:bg-red-950/20 text-red-700 dark:text-red-300 text-[11px] leading-relaxed">
+                {overwriteWarningModal.reason}
+              </div>
+            </div>
+
+            <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setOverwriteWarningModal(null);
+                  document.getElementById('workbench-recovery-dest-input')?.focus();
+                }}
+                className="h-8 px-3 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer whitespace-nowrap"
+              >
+                {en ? 'Change Path Manually' : '경로 직접 수정'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setDestHasManualEdit(false);
+                  setRecoveryDestPath(suggestSafeRecoveryOutputDir(protectedDrives, drives));
+                  setOverwriteWarningModal(null);
+                }}
+                className="h-8 px-3.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <ShieldCheck className="w-3.5 h-3.5" />
+                <span>{en ? 'Use Safe Path' : '안전 경로로 즉시 변경'}</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

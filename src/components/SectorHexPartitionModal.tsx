@@ -18,7 +18,11 @@ import {
   ChevronDown
 } from 'lucide-react';
 import { DiskDrive, ParsedPartitionTable, RawSectorRangeResponse, VbrBootInfo } from '../types';
-import { queryTauriRawSectorRange } from '../utils/nativeDriveEngine';
+import { isTauriDesktopRuntime, queryTauriRawSectorRange } from '../utils/nativeDriveEngine';
+import {
+  checkRecoveryDestSafetyNative,
+  writeRecoveredFileToDirNative
+} from '../utils/deepRecoverDllBridge';
 import {
   computeSectorEntropySync,
   ForensicsPartitionInspection,
@@ -35,6 +39,10 @@ interface SectorHexPartitionModalProps {
   drive: DiskDrive;
   initialLba?: number;
   isInline?: boolean;
+  recoveryDestPath?: string;
+  overwriteGuardBlocked?: boolean;
+  overwriteGuardReason?: string;
+  onBeforeRecoveryAction?: (actionLabel: string) => boolean;
 }
 
 function parseSearchPattern(query: string): { mode: 'hex' | 'ascii'; pattern: number[] } {
@@ -60,7 +68,11 @@ export const SectorHexPartitionModal: React.FC<SectorHexPartitionModalProps> = (
   onClose,
   drive,
   initialLba = 0,
-  isInline = false
+  isInline = false,
+  recoveryDestPath,
+  overwriteGuardBlocked = false,
+  overwriteGuardReason,
+  onBeforeRecoveryAction
 }) => {
   const [activeTab, setActiveTab] = useState<'hex' | 'partition'>('hex');
   const [currentLba, setCurrentLba] = useState<number>(Math.max(0, Math.floor(initialLba)));
@@ -70,6 +82,7 @@ export const SectorHexPartitionModal: React.FC<SectorHexPartitionModalProps> = (
   const [activeMatchIdx, setActiveMatchIdx] = useState<number>(0);
   const [selectedByteOffset, setSelectedByteOffset] = useState<number | null>(null);
   const [copiedHex, setCopiedHex] = useState<boolean>(false);
+  const [exportNotice, setExportNotice] = useState<{ type: 'error' | 'success'; message: string } | null>(null);
 
   const [hexLoading, setHexLoading] = useState<boolean>(false);
   const [hexResponse, setHexResponse] = useState<RawSectorRangeResponse | null>(null);
@@ -379,14 +392,56 @@ export const SectorHexPartitionModal: React.FC<SectorHexPartitionModalProps> = (
     }).catch(() => {});
   };
 
-  const handleExportBin = () => {
+  const handleExportBin = async () => {
     if (bytes.length === 0) return;
+    if (onBeforeRecoveryAction && !onBeforeRecoveryAction('원시 섹터 .BIN 파일 저장')) {
+      setExportNotice({
+        type: 'error',
+        message:
+          overwriteGuardReason ||
+          '동일 드라이브 덮어쓰기 보호 장치에 의해 .BIN 파일 저장이 차단되었습니다.'
+      });
+      return;
+    }
+    if (overwriteGuardBlocked) {
+      setExportNotice({
+        type: 'error',
+        message:
+          overwriteGuardReason ||
+          '동일 드라이브 덮어쓰기 보호 장치에 의해 .BIN 파일 저장이 차단되었습니다.'
+      });
+      return;
+    }
+    setExportNotice(null);
     const uint8 = new Uint8Array(bytes);
+    const fileName = `raw_lba_${currentLba}_${sectorSpan}sec.bin`;
+
+    if (isTauriDesktopRuntime() && recoveryDestPath?.trim()) {
+      const sourceHint =
+        drive.hardwareSpecs?.devicePhysicalPath || drive.mountPoint || drive.id || '';
+      const nativeSafety = await checkRecoveryDestSafetyNative(sourceHint, recoveryDestPath.trim());
+      if (nativeSafety && !nativeSafety.safe) {
+        setExportNotice({ type: 'error', message: nativeSafety.reason });
+        return;
+      }
+      const savedPath = await writeRecoveredFileToDirNative(
+        recoveryDestPath.trim(),
+        fileName,
+        uint8,
+        undefined,
+        sourceHint
+      );
+      if (savedPath) {
+        setExportNotice({ type: 'success', message: `.BIN 섹터 덤프 저장 완료: ${savedPath}` });
+        return;
+      }
+    }
+
     const blob = new Blob([uint8], { type: 'application/octet-stream' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `raw_lba_${currentLba}_${sectorSpan}sec.bin`;
+    link.download = fileName;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -487,7 +542,7 @@ export const SectorHexPartitionModal: React.FC<SectorHexPartitionModalProps> = (
               </button>
               <button
                 type="button"
-                onClick={handleExportBin}
+                onClick={() => void handleExportBin()}
                 disabled={bytes.length === 0}
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-blue-600 hover:bg-blue-500 text-white font-bold cursor-pointer disabled:opacity-40"
               >
@@ -500,6 +555,27 @@ export const SectorHexPartitionModal: React.FC<SectorHexPartitionModalProps> = (
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3 text-xs">
+          {(overwriteGuardBlocked || exportNotice) && (
+            <div
+              className={`p-2.5 rounded-lg border flex items-center gap-2 text-xs ${
+                overwriteGuardBlocked || exportNotice?.type === 'error'
+                  ? 'border-red-500/40 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300'
+                  : 'border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+              }`}
+            >
+              {overwriteGuardBlocked || exportNotice?.type === 'error' ? (
+                <AlertTriangle className="w-4 h-4 shrink-0 text-red-500" />
+              ) : (
+                <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-500" />
+              )}
+              <span>
+                {overwriteGuardBlocked
+                  ? overwriteGuardReason ||
+                    '동일 드라이브 덮어쓰기 보호 장치에 의해 복구 파일 저장이 차단되었습니다.'
+                  : exportNotice?.message}
+              </span>
+            </div>
+          )}
           {activeTab === 'hex' && (
             <>
               {/* LBA Navigation & Search Toolbar */}

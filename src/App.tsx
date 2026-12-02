@@ -105,7 +105,8 @@ import {
   invokeTauriEjectPhysicalDrive,
   invokeTauriSyncTrayState,
   invokeTauriNativeNotification,
-  isSystemOrBootDrive
+  isSystemOrBootDrive,
+  getDriveIndexFromId
 } from './utils/nativeDriveEngine';
 import { calculateHardwareVitals } from './utils/hardwareTelemetry';
 import { classifyFutureDriveStandards } from './utils/vendorDiagnostics';
@@ -135,7 +136,8 @@ import {
   Wand2,
   Database,
   FolderOpen,
-  Download
+  Download,
+  Activity
 } from 'lucide-react';
 
 export default function App() {
@@ -146,6 +148,7 @@ export default function App() {
     return true; // Default to dark mode for diagnostic monitors
   });
   const [locale, setLocale] = useState<AppLocale>(() => loadSavedLocale());
+  const en = locale === 'en';
   const [scanBlockCount, setScanBlockCount] = useState<number>(() => {
     const saved = Number(safeStorage.getItem('disk_scanner_block_count'));
     return [250, 500, 1000, 2500, 5000].includes(saved) ? saved : 1000;
@@ -296,6 +299,7 @@ export default function App() {
 
   // Active Primary Workspace / Telemetry / Workbench Tab
   const [activeTab, setActiveTab] = useState<MainAppTab>('scan');
+  const [surfaceScanSubTab, setSurfaceScanSubTab] = useState<'progress' | 'config'>('progress');
   const [activeRecoveryTool, setActiveRecoveryTool] = useState<RecoveryToolTab>('hex');
   const [activeHardwareTool, setActiveHardwareTool] = useState<HardwareToolTab>('specs');
   const [activeSettingsPanel, setActiveSettingsPanel] = useState<SettingsPanelTab>('options');
@@ -351,7 +355,7 @@ export default function App() {
   const [idleBlocks, setIdleBlocks] = useState<SectorBlock[]>([]);
   const [selectedBlock, setSelectedBlock] = useState<SectorBlock | null>(null);
   const [queuedRepairBlockIds, setQueuedRepairBlockIds] = useState<number[]>([]);
-  const lastInitializedDriveRef = useRef<{ id: string; totalSectors: number } | null>(null);
+  const lastInitializedDriveRef = useRef<{ id: string; totalSectors: number; blockCount: number } | null>(null);
 
   // Multi-Task Queue Manager State
   const [tasks, setTasks] = useState<DiagnosticTask[]>([]);
@@ -369,73 +373,88 @@ export default function App() {
   const [smartSelfTestByDrive, setSmartSelfTestByDrive] = useState<Record<string, SmartSelfTestState>>({});
 
   const userUnmountedDiagnosticRef = useRef<boolean>(false);
+  const selectedDriveIdRef = useRef<string>(selectedDriveId);
+  selectedDriveIdRef.current = selectedDriveId;
+  const engineCheckPromiseRef = useRef<Promise<DiskDrive[]> | null>(null);
 
-  const checkNativeEngineConnection = useCallback(async () => {
-    setBridgeDiagnostics(prev => ({ ...prev, checking: true }));
-    try {
-      const [discoveredDrives, bridgeOk] = await Promise.all([
-        rescanAllDrives([]),
-        detectNativeBridgeAvailable(true)
-      ]);
-      const tauriOk = isTauriDesktopRuntime();
-
-      let allDrives = discoveredDrives;
-      if (
-        allDrives.length === 0 &&
-        !tauriOk &&
-        !bridgeOk &&
-        !userUnmountedDiagnosticRef.current
-      ) {
-        try {
-          await createAndMountOpfsDiagnosticDrive();
-          allDrives = await rescanAllDrives([]);
-        } catch {
-          // ignore OPFS auto-mount failure if storage is unavailable
-        }
-      }
-
-      setDrives(allDrives);
-      if (allDrives.length > 0) {
-        setSelectedDriveId(prevId =>
-          allDrives.some(d => d.id === prevId) ? prevId : allDrives[0].id
-        );
-        setSelectedMethodId(getDefaultMethodForDrive(allDrives[0]));
-      } else {
-        setSelectedDriveId('');
-      }
-
-      const nativeActive =
-        tauriOk ||
-        isNativeHardwareRuntime() ||
-        allDrives.some(d => d.id.startsWith('drive-tauri-physical-'));
-
-      setIsNativeRuntime(nativeActive);
-      if (nativeActive) {
-        setIsThermalPolling(true);
-      } else {
-        setIsThermalPolling(false);
-      }
-
-      setBridgeDiagnostics({
-        tauriAvailable: tauriOk,
-        bridgeReachable: bridgeOk,
-        bridgeElevated: bridgeOk || nativeActive,
-        checkedAt: Date.now(),
-        checking: false
-      });
-      return allDrives;
-    } catch {
-      setBridgeDiagnostics({
-        tauriAvailable: isTauriDesktopRuntime(),
-        bridgeReachable: false,
-        bridgeElevated: false,
-        checkedAt: Date.now(),
-        checking: false
-      });
-      return [] as DiskDrive[];
-    } finally {
-      setIsInitialProbing(false);
+  const checkNativeEngineConnection = useCallback(async (forceRefresh = false): Promise<DiskDrive[]> => {
+    if (!forceRefresh && engineCheckPromiseRef.current) {
+      return engineCheckPromiseRef.current;
     }
+
+    const run = (async (): Promise<DiskDrive[]> => {
+      setBridgeDiagnostics(prev => ({ ...prev, checking: true }));
+      try {
+        const [discoveredDrives, bridgeOk] = await Promise.all([
+          rescanAllDrives([], forceRefresh),
+          detectNativeBridgeAvailable(true)
+        ]);
+        const tauriOk = isTauriDesktopRuntime();
+
+        let allDrives = discoveredDrives;
+        if (
+          allDrives.length === 0 &&
+          !tauriOk &&
+          !bridgeOk &&
+          !userUnmountedDiagnosticRef.current
+        ) {
+          try {
+            await createAndMountOpfsDiagnosticDrive();
+            allDrives = await rescanAllDrives([], true);
+          } catch {
+            // ignore OPFS auto-mount failure if storage is unavailable
+          }
+        }
+
+        setDrives(allDrives);
+        if (allDrives.length > 0) {
+          const currentSelectedId = selectedDriveIdRef.current;
+          const currentStillExists = allDrives.some(d => d.id === currentSelectedId);
+          if (!currentStillExists) {
+            setSelectedDriveId(allDrives[0].id);
+            setSelectedMethodId(getDefaultMethodForDrive(allDrives[0]));
+          }
+        } else {
+          setSelectedDriveId('');
+        }
+
+        const nativeActive =
+          tauriOk ||
+          isNativeHardwareRuntime() ||
+          allDrives.some(d => d.id.startsWith('drive-tauri-physical-'));
+
+        setIsNativeRuntime(nativeActive);
+        if (nativeActive) {
+          setIsThermalPolling(true);
+        } else {
+          setIsThermalPolling(false);
+        }
+
+        setBridgeDiagnostics({
+          tauriAvailable: tauriOk,
+          bridgeReachable: bridgeOk,
+          bridgeElevated: bridgeOk || nativeActive,
+          checkedAt: Date.now(),
+          checking: false
+        });
+        return allDrives;
+      } catch {
+        setBridgeDiagnostics({
+          tauriAvailable: isTauriDesktopRuntime(),
+          bridgeReachable: false,
+          bridgeElevated: false,
+          checkedAt: Date.now(),
+          checking: false
+        });
+        return [] as DiskDrive[];
+      } finally {
+        setIsInitialProbing(false);
+        engineCheckPromiseRef.current = null;
+      }
+    })();
+
+    engineCheckPromiseRef.current = run;
+    return run;
   }, []);
 
   // Probe Real Native OS Hardware Storage on Mount (Tauri Desktop IPC)
@@ -531,7 +550,7 @@ export default function App() {
   const handleRescanDrives = useCallback(async () => {
     setIsRescanningDrives(true);
     try {
-      const updated = await checkNativeEngineConnection();
+      const updated = await checkNativeEngineConnection(true);
       soundManager.playClick();
       if (updated.length > 0) {
         dispatchNotification('디스크 장치 재검색 완료', `스토리지 장치 ${updated.length}대가 진단 엔진에 인식되었습니다.`);
@@ -584,16 +603,14 @@ export default function App() {
   // Initialize blank blocks preview when drive changes
   const initDriveBlocks = useCallback((drive: DiskDrive) => {
     const { blocks: initialBlocks } = generateBlocksForDrive(drive, scanBlockCount);
-    lastInitializedDriveRef.current = { id: drive.id, totalSectors: drive.totalSectors };
+    lastInitializedDriveRef.current = {
+      id: drive.id,
+      totalSectors: drive.totalSectors,
+      blockCount: scanBlockCount
+    };
     setIdleBlocks(initialBlocks);
     setSelectedBlock(null);
   }, [scanBlockCount]);
-
-  useEffect(() => {
-    if (activeDrive && !activeTask) {
-      initDriveBlocks(activeDrive);
-    }
-  }, [scanBlockCount, activeDrive, activeTask, initDriveBlocks]);
 
   const blocks = useMemo(
     () => (activeTask ? activeTask.blocks : idleBlocks),
@@ -611,6 +628,11 @@ export default function App() {
       : activeTask.status
     : 'idle';
   const elapsedSeconds = activeTask ? activeTask.elapsedSeconds : 0;
+  useEffect(() => {
+    if (scanStatus === 'scanning') {
+      setSurfaceScanSubTab('progress');
+    }
+  }, [scanStatus]);
 
   // Non-contiguous Bulk Repair Queue Handlers
   const handleToggleRepairQueueBlock = useCallback((blockId: number) => {
@@ -1027,7 +1049,7 @@ export default function App() {
     };
   }, [blocks]);
 
-  // Initialize blank blocks on drive change or capacity update
+  // Initialize blank blocks on drive change, block count change, or capacity update
   useEffect(() => {
     if (!activeDrive) {
       setIdleBlocks([]);
@@ -1037,14 +1059,14 @@ export default function App() {
     }
     const last = lastInitializedDriveRef.current;
     const driveChanged = !last || last.id !== activeDrive.id;
-    const capacityUpdatedWhileIdle =
+    const capacityOrGranularityUpdatedWhileIdle =
       !activeTask &&
-      last?.totalSectors !== activeDrive.totalSectors;
+      (last?.totalSectors !== activeDrive.totalSectors || last?.blockCount !== scanBlockCount);
 
-    if (driveChanged || capacityUpdatedWhileIdle) {
+    if (driveChanged || capacityOrGranularityUpdatedWhileIdle) {
       initDriveBlocks(activeDrive);
     }
-  }, [activeDrive, activeTask, initDriveBlocks]);
+  }, [activeDrive, activeTask, scanBlockCount, initDriveBlocks]);
 
   // Real-time speed calculation
   const totalScanned = goodCount + normalCount + slowCount + criticalCount + badCount;
@@ -2386,397 +2408,78 @@ export default function App() {
           </section>
         )}
 
-        {/* Tab 1: Live Surface Scan View — Compact Instrument Console */}
+        {/* Tab 1: Live Surface Scan View — Compact Instrument Console with Sub-Tabs prioritizing Live Progress */}
         {activeTab === 'scan' && activeDrive && (
-          <div className="flex flex-col lg:flex-row gap-3 items-start">
-            {/* Left Instrument Config & Queue Rail (~330px on lg+) */}
-            <aside className="w-full lg:w-[330px] shrink-0 space-y-2.5">
-              {/* Surface Test Configurator */}
-              <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-md p-2.5 space-y-2.5">
-                <div className="flex items-center justify-between pb-1.5 border-b border-slate-200 dark:border-slate-800">
-                  <div className="flex items-center gap-1.5">
-                    <SlidersHorizontal className="w-3.5 h-3.5 text-blue-500" />
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-800 dark:text-slate-100">
-                      표면 검사
-                    </span>
-                  </div>
-                  <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
-                    {activeDrive.hardwareSpecs?.busType || activeDrive.type}
-                  </span>
-                </div>
-
-                {/* Target Internal / External Drive Quick Selector */}
-                {(() => {
-                  const stdClass = classifyFutureDriveStandards(activeDrive);
-                  return (
-                    <div className="space-y-1.5 pb-1.5 border-b border-slate-200 dark:border-slate-800">
-                      <div className="flex items-center justify-between gap-1 text-[10px] text-slate-500 dark:text-slate-400">
-                        <span className="font-semibold uppercase tracking-wider">대상 디스크 ({drives.length}대)</span>
-                        <div className="flex items-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => localImageInputRef.current?.click()}
-                            disabled={isMountingImage}
-                            className="px-1.5 py-0.5 rounded border border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-950/40 text-[10px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-50"
-                            title="로컬 .img/.dd/.bin 디스크 이미지 파일 추가 마운트"
-                          >
-                            <FolderOpen className="w-2.5 h-2.5" />
-                            <span>이미지</span>
-                          </button>
-                          {isBrowserMountedDrive(activeDrive) && (
-                            <button
-                              type="button"
-                              onClick={() => void handleExportActiveBrowserImage()}
-                              className="px-1.5 py-0.5 rounded border border-blue-500/30 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 text-[10px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                              title="수정/복구된 디스크 이미지를 .img 파일로 다운로드"
-                            >
-                              <Download className="w-2.5 h-2.5" />
-                              <span>저장</span>
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => void handleRescanDrives()}
-                            disabled={isRescanningDrives}
-                            className="px-1.5 py-0.5 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-[10px] font-medium flex items-center gap-1 cursor-pointer whitespace-nowrap disabled:opacity-50"
-                            title="내·외장 물리 디스크 및 OPFS 이미지 재검색"
-                          >
-                            <RefreshCw className={`w-2.5 h-2.5 ${isRescanningDrives ? 'animate-spin' : ''}`} />
-                            <span>재검색</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openExternalDeviceModal('connected')}
-                            className="px-1.5 py-0.5 rounded border border-blue-500/30 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/40 text-[10px] font-semibold flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                            title="외부 장치 & 32채널 탐색 진단 열기"
-                          >
-                            <Usb className="w-2.5 h-2.5" />
-                            <span>외장</span>
-                          </button>
-                        </div>
-                      </div>
-                      <select
-                        value={selectedDriveId}
-                        onChange={e => handleDriveChange(e.target.value)}
-                        aria-label="표면 검사 대상 디스크 선택"
-                        className="w-full px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-[11px] font-mono font-semibold text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-500 cursor-pointer"
-                      >
-                        {drives.map(d => (
-                          <option key={d.id} value={d.id}>
-                            [{d.isExternal ? '외장' : '내장'} · {d.hardwareSpecs?.busType || d.type}] {d.model} ({d.capacityGb !== null ? `${d.capacityGb}GB` : 'N/A'})
-                          </option>
-                        ))}
-                      </select>
-                      <div className="flex items-center justify-between gap-2 text-[10px] text-slate-500 dark:text-slate-400 font-mono">
-                        <span className="truncate" title={stdClass.adaptiveNote}>
-                          {stdClass.vendorDisplayName} · {stdClass.protocolStandard}
-                        </span>
-                        <span className="shrink-0 text-blue-600 dark:text-blue-400 font-semibold">
-                          {stdClass.recognitionSource === 'Standard Protocol Classifier' ? '표준 추론' : '모델 인식'}
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })()}
-
-                {/* 4-Mode HDDScan Surface Test Selector */}
-                <div className="grid grid-cols-2 gap-1.5">
-                  {(
-                    [
-                      { id: 'verify', label: 'Verify', sub: 'IOCTL 검증' },
-                      { id: 'read', label: 'Read', sub: '순차 읽기' },
-                      { id: 'butterfly', label: 'Butterfly', sub: '외곽↔내곽 탐색' },
-                      { id: 'erase', label: 'Erase', sub: '안전 쓰기 검증' }
-                    ] as { id: SurfaceTestType; label: string; sub: string }[]
-                  ).map(mode => {
-                    const selected = selectedTestType === mode.id;
-                    return (
-                      <button
-                        key={mode.id}
-                        type="button"
-                        onClick={() => setSelectedTestType(mode.id)}
-                        className={`text-left px-2 py-1.5 rounded border transition-colors cursor-pointer ${
-                          selected
-                            ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/45 text-blue-700 dark:text-blue-300'
-                            : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
-                        }`}
-                      >
-                        <div className="text-[11px] font-mono font-bold leading-tight">{mode.label}</div>
-                        <div className="text-[9px] text-slate-500 dark:text-slate-400">{mode.sub}</div>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {/* LBA Start / End Range (%) */}
-                <div className="pt-1 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
-                  <div className="flex items-center justify-between text-[10px] font-mono text-slate-500 dark:text-slate-400">
-                    <span>검사 LBA 구간 (%)</span>
-                    <div className="flex items-center gap-1">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRangeStartPct(0);
-                          setRangeEndPct(100);
-                        }}
-                        className="px-1 py-0.2 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                      >
-                        전체
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRangeStartPct(0);
-                          setRangeEndPct(25);
-                        }}
-                        className="px-1 py-0.2 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                      >
-                        초반 25%
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setRangeStartPct(75);
-                          setRangeEndPct(100);
-                        }}
-                        className="px-1 py-0.2 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                      >
-                        후반 25%
-                      </button>
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5 text-[11px] font-mono tabular-nums">
-                    <label className="flex items-center justify-between px-2 py-1 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
-                      <span className="text-slate-500 text-[10px]">Start</span>
-                      <input
-                        type="number"
-                        min={0}
-                        max={95}
-                        value={rangeStartPct}
-                        onChange={e => {
-                          const parsed = Number(e.target.value);
-                          const nextStart = Number.isFinite(parsed) ? Math.max(0, Math.min(95, Math.round(parsed))) : 0;
-                          setRangeStartPct(nextStart);
-                          if (rangeEndPct <= nextStart) {
-                            setRangeEndPct(Math.min(100, nextStart + 5));
-                          }
-                        }}
-                        className="w-12 bg-transparent text-right font-bold text-slate-900 dark:text-slate-100 focus:outline-none"
-                      />
-                    </label>
-                    <label className="flex items-center justify-between px-2 py-1 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
-                      <span className="text-slate-500 text-[10px]">End</span>
-                      <input
-                        type="number"
-                        min={5}
-                        max={100}
-                        value={rangeEndPct}
-                        onChange={e => {
-                          const parsed = Number(e.target.value);
-                          const nextEnd = Number.isFinite(parsed) ? Math.max(5, Math.min(100, Math.round(parsed))) : 100;
-                          setRangeEndPct(nextEnd);
-                          if (rangeStartPct >= nextEnd) {
-                            setRangeStartPct(Math.max(0, nextEnd - 5));
-                          }
-                        }}
-                        className="w-12 bg-transparent text-right font-bold text-slate-900 dark:text-slate-100 focus:outline-none"
-                      />
-                    </label>
-                  </div>
-                </div>
-
-                {/* Scan Resolution Block Unit Selector */}
-                <div className="pt-1.5 border-t border-slate-200 dark:border-slate-800 space-y-1.5">
-                  <div className="flex items-center justify-between text-[10px] font-mono text-slate-500 dark:text-slate-400">
-                    <span>검사 해상도 단위 (블록 수)</span>
-                    <span className="font-bold text-slate-700 dark:text-slate-300">{scanBlockCount.toLocaleString()} 블록</span>
-                  </div>
-                  <div className="grid grid-cols-5 gap-1">
-                    {[250, 500, 1000, 2500, 5000].map(cnt => {
-                      const active = scanBlockCount === cnt;
-                      return (
-                        <button
-                          key={cnt}
-                          type="button"
-                          onClick={() => setScanBlockCount(cnt)}
-                          className={`py-1 rounded text-[10px] font-mono font-bold transition-colors cursor-pointer border ${
-                            active
-                              ? 'bg-blue-600 border-blue-600 text-white shadow-2xs'
-                              : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                          }`}
-                        >
-                          {cnt >= 1000 ? `${cnt / 1000}k` : cnt}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-
-                {/* Quick Scan Toggle (Every 10th Block Sampling) */}
-                {(() => {
-                  const isQuick = scanMode === 'quick';
-                  const clampedStartPct = Math.max(0, Math.min(95, rangeStartPct));
-                  const clampedEndPct = Math.max(clampedStartPct + 1, Math.min(100, rangeEndPct));
-                  const startB = Math.floor((clampedStartPct / 100) * (scanBlockCount - 1));
-                  const endB = Math.max(startB, Math.floor((clampedEndPct / 100) * (scanBlockCount - 1)));
-                  const rangeBlockTotal = endB - startB + 1;
-                  const targetBlockCount = isQuick
-                    ? Math.floor((endB - startB) / 10) + 1
-                    : rangeBlockTotal;
-
-                  return (
-                    <div className="pt-1.5 border-t border-slate-200 dark:border-slate-800">
-                      <button
-                        type="button"
-                        role="switch"
-                        aria-checked={isQuick}
-                        aria-label="Quick Scan 토글 (매 10번째 블록 샘플링)"
-                        onClick={() => setScanMode(prev => (prev === 'quick' ? 'full' : 'quick'))}
-                        className={`w-full px-2.5 py-2 rounded border text-left transition-colors cursor-pointer flex items-center justify-between gap-2 ${
-                          isQuick
-                            ? 'border-blue-600 bg-blue-50/80 dark:bg-blue-950/45'
-                            : 'border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 hover:bg-slate-100 dark:hover:bg-slate-800/70'
-                        }`}
-                      >
-                        <div className="min-w-0 space-y-0.5">
-                          <div className="flex items-center gap-1.5">
-                            <Zap className={`w-3.5 h-3.5 shrink-0 ${isQuick ? 'text-blue-600 dark:text-blue-400' : 'text-slate-400'}`} />
-                            <span className={`text-[11px] font-bold ${isQuick ? 'text-blue-700 dark:text-blue-300' : 'text-slate-800 dark:text-slate-200'}`}>
-                              Quick Scan
-                            </span>
-                          </div>
-                          <div className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 truncate">
-                            {isQuick
-                              ? `10블록 간격 (${targetBlockCount.toLocaleString()} / ${rangeBlockTotal.toLocaleString()})`
-                              : `전체 블록 (${rangeBlockTotal.toLocaleString()})`}
-                          </div>
-                        </div>
-
-                        <span
-                          aria-hidden="true"
-                          className={`relative inline-flex h-4 w-8 shrink-0 items-center rounded-full transition-colors ${
-                            isQuick ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
-                          }`}
-                        >
-                          <span
-                            className={`inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition-transform ${
-                              isQuick ? 'translate-x-4.5' : 'translate-x-0.5'
-                            }`}
-                          />
-                        </span>
-                      </button>
-                    </div>
-                  );
-                })()}
-
-                {/* Safe Erase Guard Callout */}
-                {selectedTestType === 'erase' && (() => {
-                  const guard = isSafeEraseTarget(activeDrive);
-                  return (
-                    <div
-                      className={`p-2 rounded border text-[10px] space-y-1 ${
-                        guard.allowed
-                          ? 'border-emerald-500/40 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-800 dark:text-emerald-300'
-                          : 'border-amber-500/50 bg-amber-50/80 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200'
-                      }`}
-                    >
-                      <div className="font-bold flex items-center justify-between gap-1">
-                        <span>{guard.allowed ? '쓰기 검증 가능' : '시스템 디스크 Erase 차단'}</span>
-                        <span className="font-mono text-[9px] truncate max-w-[130px]">{guard.targetLabel}</span>
-                      </div>
-                      {!guard.allowed && (
-                        <p className="leading-snug">{guard.reason}</p>
-                      )}
-                    </div>
-                  );
-                })()}
-
-                {/* Enqueue / Start Action Buttons */}
-                <div className="grid grid-cols-2 gap-1.5 pt-1">
-                  <button
-                    type="button"
-                    disabled={selectedTestType === 'erase' && !isSafeEraseTarget(activeDrive).allowed}
-                    onClick={() => createAndEnqueueTask(true)}
-                    className="py-1.5 px-2.5 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                  >
-                    <Play className="w-3 h-3 fill-current" />
-                    <span>즉시 실행</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={selectedTestType === 'erase' && !isSafeEraseTarget(activeDrive).allowed}
-                    onClick={() => createAndEnqueueTask(false)}
-                    className="py-1.5 px-2.5 rounded border border-blue-500/40 text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-blue-950/40 text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                  >
-                    <Layers className="w-3 h-3" />
-                    <span>큐에 추가</span>
-                  </button>
-                </div>
+          <div className="w-full space-y-3">
+            {/* Sub-Tab Navigation Bar: Live Progress & Telemetry vs Configuration */}
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-lg p-2 shadow-xs">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setSurfaceScanSubTab('progress')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5 ${
+                    surfaceScanSubTab === 'progress'
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <Activity className="w-3.5 h-3.5" />
+                  <span>{en ? 'Live Progress & Telemetry' : '📊 실시간 검사 진행 및 텔레메트리'}</span>
+                  {scanStatus === 'scanning' && (
+                    <span className="inline-block w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSurfaceScanSubTab('config')}
+                  className={`px-3 py-1.5 rounded-md text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5 ${
+                    surfaceScanSubTab === 'config'
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  <SlidersHorizontal className="w-3.5 h-3.5" />
+                  <span>{en ? 'Scan Configuration & Options' : '⚙️ 검사 설정 및 세부 옵션'}</span>
+                </button>
               </div>
+              <div className="px-2.5 py-1 rounded bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-300">
+                {activeDrive.model} ({activeDrive.capacityGb !== null ? `${activeDrive.capacityGb}GB` : 'N/A'})
+              </div>
+            </div>
 
-              {/* Multi-Task Queue Manager */}
-              <TaskManagerPanel
-                tasks={tasks}
-                activeTaskId={activeTask?.id || null}
-                onSelectTask={taskId => {
-                  const found = tasks.find(t => t.id === taskId);
-                  setActiveTaskId(taskId);
-                  if (found && found.driveId !== selectedDriveId) {
-                    setSelectedDriveId(found.driveId);
-                  }
-                }}
-                onPauseTask={handlePauseTask}
-                onResumeTask={handleResumeTask}
-                onStopTask={handleStopTask}
-                onRemoveTask={handleRemoveTask}
-                onClearFinished={handleClearFinishedTasks}
-              />
+            {surfaceScanSubTab === 'progress' ? (
+              <div className="space-y-3">
+                {/* Top Telemetry & Control Center (Immediate Visibility) */}
+                <TelemetryPanel
+                  drive={activeDrive}
+                  telemetry={telemetry}
+                  scanMode={scanMode}
+                  onChangeScanMode={setScanMode}
+                  scanSpeedMultiplier={scanSpeedMultiplier}
+                  onChangeSpeedMultiplier={setScanSpeedMultiplier}
+                  onStart={handleStartScan}
+                  onPause={handlePauseScan}
+                  onResume={handleResumeScan}
+                  onStop={handleStopScan}
+                  onReset={handleResetScan}
+                  onOpenReport={handleOpenCurrentReport}
+                  onExportResults={() => handleOpenExportModal()}
+                  activeUsbPolicy={activeUsbPolicy}
+                />
 
-              {/* Live Hardware Thermal Monitor */}
-              <ThermalMonitorWidget
-                drives={drives}
-                activeDriveId={activeDrive.id}
-                historyByDrive={thermalHistoryByDrive}
-                isTauriRuntime={isTauriRuntime}
-                isPollingEnabled={isThermalPolling}
-                onTogglePolling={() => setIsThermalPolling(prev => !prev)}
-                onPollNow={() => void handlePollTemperatures()}
-              />
-            </aside>
-
-            {/* Right Main Telemetry & Map Stage */}
-            <div className="flex-1 min-w-0 w-full space-y-2.5">
-              {/* Storage Media Tailored Inspection Method Selector */}
-              <ScanMethodSelector
-                activeDrive={activeDrive}
-                activeMethodId={selectedMethodId}
-                onSelectMethod={setSelectedMethodId}
-                isScanning={scanStatus === 'scanning'}
-                blocks={blocks}
-                onRepairSectors={handleRepairSectors}
-                onOpenRemapModal={() => openRecoveryTool('remap')}
-                activeUsbPolicy={activeUsbPolicy}
-                isUsbPolicyManual={Boolean(usbPolicyOverrides[activeDrive.id])}
-                onOpenUsbMatrix={() => openExternalDeviceModal('matrix')}
-              />
-
-              {/* Top Telemetry & Control Center */}
-              <TelemetryPanel
-                drive={activeDrive}
-                telemetry={telemetry}
-                scanMode={scanMode}
-                onChangeScanMode={setScanMode}
-                scanSpeedMultiplier={scanSpeedMultiplier}
-                onChangeSpeedMultiplier={setScanSpeedMultiplier}
-                onStart={handleStartScan}
-                onPause={handlePauseScan}
-                onResume={handleResumeScan}
-                onStop={handleStopScan}
-                onReset={handleResetScan}
-                onOpenReport={handleOpenCurrentReport}
-                onExportResults={() => handleOpenExportModal()}
-                activeUsbPolicy={activeUsbPolicy}
-              />
+                {/* Storage Media Tailored Inspection Method Selector */}
+                <ScanMethodSelector
+                  activeDrive={activeDrive}
+                  activeMethodId={selectedMethodId}
+                  onSelectMethod={setSelectedMethodId}
+                  isScanning={scanStatus === 'scanning'}
+                  blocks={blocks}
+                  onRepairSectors={handleRepairSectors}
+                  onOpenRemapModal={() => openRecoveryTool('remap')}
+                  activeUsbPolicy={activeUsbPolicy}
+                  isUsbPolicyManual={Boolean(usbPolicyOverrides[activeDrive.id])}
+                  onOpenUsbMatrix={() => openExternalDeviceModal('matrix')}
+                />
 
               {/* Classic HDDScan 7-Bucket Latency Counter Bar */}
               <ResponseBucketsBar
@@ -2930,6 +2633,167 @@ export default function App() {
                 </button>
               </div>
             </div>
+            ) : (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+                <div className="lg:col-span-8 space-y-3">
+                  <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-4">
+                    <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
+                      <div className="flex items-center gap-2">
+                        <SlidersHorizontal className="w-5 h-5 text-blue-500" />
+                        <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                          {en ? 'Surface Scan Configuration & Parameters' : '표면 검사 설정 및 정밀 파라미터 구성'}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setSurfaceScanSubTab('progress')}
+                        className="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer"
+                      >
+                        {en ? 'View Live Progress →' : '실시간 진행 화면으로 돌아가기 →'}
+                      </button>
+                    </div>
+
+                    {/* 4-Mode HDDScan Surface Test Selector */}
+                    <div className="space-y-2">
+                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                        {en ? 'Surface Test Method (HDDScan Standard)' : '표면 검사 방식 (HDDScan 표준 4종 모드)'}
+                      </label>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        {(
+                          [
+                            { id: 'verify', label: 'Verify', sub: 'IOCTL 검증' },
+                            { id: 'read', label: 'Read', sub: '순차 읽기' },
+                            { id: 'butterfly', label: 'Butterfly', sub: '외곽↔내곽 탐색' },
+                            { id: 'erase', label: 'Erase', sub: '안전 쓰기 검증' }
+                          ] as { id: SurfaceTestType; label: string; sub: string }[]
+                        ).map(mode => {
+                          const selected = selectedTestType === mode.id;
+                          return (
+                            <button
+                              key={mode.id}
+                              type="button"
+                              onClick={() => setSelectedTestType(mode.id)}
+                              className={`text-left p-3 rounded-md border transition-colors cursor-pointer ${
+                                selected
+                                  ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/45 text-blue-700 dark:text-blue-300 font-bold'
+                                  : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                              }`}
+                            >
+                              <div className="text-xs font-mono font-bold">{mode.label}</div>
+                              <div className="text-[10px] text-slate-500 dark:text-slate-400">{mode.sub}</div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* LBA Range & Resolution */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-200 dark:border-slate-800">
+                      <div className="space-y-2">
+                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                          {en ? 'Scan Range (%)' : '검사 LBA 구간 (%)'}
+                        </label>
+                        <div className="grid grid-cols-2 gap-2 text-xs font-mono">
+                          <label className="flex items-center justify-between p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
+                            <span className="text-slate-500 text-[10px]">Start</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={95}
+                              value={rangeStartPct}
+                              onChange={e => {
+                                const parsed = Number(e.target.value);
+                                const nextStart = Number.isFinite(parsed) ? Math.max(0, Math.min(95, Math.round(parsed))) : 0;
+                                setRangeStartPct(nextStart);
+                                if (rangeEndPct <= nextStart) setRangeEndPct(Math.min(100, nextStart + 5));
+                              }}
+                              className="w-14 bg-transparent text-right font-bold text-slate-900 dark:text-slate-100 focus:outline-none"
+                            />
+                          </label>
+                          <label className="flex items-center justify-between p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
+                            <span className="text-slate-500 text-[10px]">End</span>
+                            <input
+                              type="number"
+                              min={5}
+                              max={100}
+                              value={rangeEndPct}
+                              onChange={e => {
+                                const parsed = Number(e.target.value);
+                                const nextEnd = Number.isFinite(parsed) ? Math.max(5, Math.min(100, Math.round(parsed))) : 100;
+                                setRangeEndPct(nextEnd);
+                                if (rangeStartPct >= nextEnd) setRangeStartPct(Math.max(0, nextEnd - 5));
+                              }}
+                              className="w-14 bg-transparent text-right font-bold text-slate-900 dark:text-slate-100 focus:outline-none"
+                            />
+                          </label>
+                        </div>
+                      </div>
+                      <div className="space-y-2">
+                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                          {en ? 'Resolution Unit (Blocks)' : '검사 해상도 단위 (블록 수)'}
+                        </label>
+                        <div className="grid grid-cols-5 gap-1">
+                          {[250, 500, 1000, 2500, 5000].map(cnt => (
+                            <button
+                              key={cnt}
+                              type="button"
+                              onClick={() => setScanBlockCount(cnt)}
+                              className={`py-2 rounded text-xs font-mono font-bold transition-colors cursor-pointer border ${
+                                scanBlockCount === cnt
+                                  ? 'bg-blue-600 border-blue-600 text-white'
+                                  : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+                              }`}
+                            >
+                              {cnt >= 1000 ? `${cnt / 1000}k` : cnt}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Action Buttons */}
+                    <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200 dark:border-slate-800">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          createAndEnqueueTask(true);
+                          setSurfaceScanSubTab('progress');
+                        }}
+                        className="px-5 py-2 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"
+                      >
+                        <Play className="w-3.5 h-3.5 fill-current" />
+                        <span>{en ? 'Start Scan & View Progress' : '즉시 검사 실행 및 실시간 진행 보기'}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+                <div className="lg:col-span-4 space-y-3">
+                  <TaskManagerPanel
+                    tasks={tasks}
+                    activeTaskId={activeTask?.id || null}
+                    onSelectTask={taskId => {
+                      const found = tasks.find(t => t.id === taskId);
+                      setActiveTaskId(taskId);
+                      if (found && found.driveId !== selectedDriveId) setSelectedDriveId(found.driveId);
+                    }}
+                    onPauseTask={handlePauseTask}
+                    onResumeTask={handleResumeTask}
+                    onStopTask={handleStopTask}
+                    onRemoveTask={handleRemoveTask}
+                    onClearFinished={handleClearFinishedTasks}
+                  />
+                  <ThermalMonitorWidget
+                    drives={drives}
+                    activeDriveId={activeDrive.id}
+                    historyByDrive={thermalHistoryByDrive}
+                    isTauriRuntime={isTauriRuntime}
+                    isPollingEnabled={isThermalPolling}
+                    onTogglePolling={() => setIsThermalPolling(prev => !prev)}
+                    onPollNow={() => void handlePollTemperatures()}
+                  />
+                </div>
+              </div>
+            )}
           </div>
         )}
 
@@ -3137,6 +3001,8 @@ export default function App() {
               activeTool={activeRecoveryTool}
               onSelectTool={setActiveRecoveryTool}
               activeDrive={activeDrive}
+              drives={drives}
+              scanningDriveIds={tasks.filter(t => t.status === 'running').map(t => t.driveId)}
               blocks={blocks}
               errorLogs={errorLogs}
               scanRecords={scanRecords}
@@ -3248,6 +3114,7 @@ export default function App() {
       <BackgroundTelemetryRefresher
         drives={drives}
         onUpdateDrives={setDrives}
+        isScanning={scanStatus === 'scanning'}
         isActive={
           (activeTab === 'tools' && activeHardwareTool === 'watchdog') ||
           activeTab === 'health' ||
@@ -3421,84 +3288,136 @@ export default function App() {
 }
 
 /**
- * Lightweight background component that periodically polls physical hardware 
- * for fresh temperature and S.M.A.R.T. status.
+ * Lightweight background component that periodically polls hardware temperatures (every 10s)
+ * and runs a cached full drive/SMART refresh every 30s when no surface scan is running.
  */
 function BackgroundTelemetryRefresher({
   drives,
   onUpdateDrives,
-  isActive
+  isActive,
+  isScanning
 }: {
   drives: DiskDrive[];
   onUpdateDrives: React.Dispatch<React.SetStateAction<DiskDrive[]>>;
   isActive: boolean;
+  isScanning: boolean;
 }) {
   const drivesRef = useRef<DiskDrive[]>(drives);
   drivesRef.current = drives;
+  const isScanningRef = useRef<boolean>(isScanning);
+  isScanningRef.current = isScanning;
+  const inFlightRef = useRef<boolean>(false);
+  const tickRef = useRef<number>(0);
   const hasDrives = drives.length > 0;
 
   useEffect(() => {
     if (!isActive || !hasDrives) return;
 
     const interval = setInterval(async () => {
+      if (inFlightRef.current) return;
+      inFlightRef.current = true;
+      tickRef.current += 1;
       try {
         const snapshot = drivesRef.current;
         if (snapshot.length === 0) return;
-        const updated = await rescanAllDrives(snapshot);
-        if (updated.length === 0) return;
+
+        // Every 3rd tick (30s) when idle, do a full S.M.A.R.T. & drive inventory check
+        if (tickRef.current % 3 === 0 && !isScanningRef.current) {
+          const updated = await rescanAllDrives(snapshot, false);
+          if (updated.length === 0) return;
+
+          onUpdateDrives(prev => {
+            const prevById = new Map<string, DiskDrive>(prev.map(d => [d.id, d] as const));
+            let hasChanged = updated.length !== prev.length;
+
+            const merged = updated.map(nextDrive => {
+              const existing = prevById.get(nextDrive.id);
+              if (!existing) {
+                hasChanged = true;
+                return nextDrive;
+              }
+              const smartSig = (d: DiskDrive) =>
+                d.smartAttributes.map(a => `${a.id}:${a.current}:${a.raw}`).join('|');
+
+              if (
+                existing.temperatureC !== nextDrive.temperatureC ||
+                existing.healthScore !== nextDrive.healthScore ||
+                existing.powerOnHours !== nextDrive.powerOnHours ||
+                smartSig(existing) !== smartSig(nextDrive)
+              ) {
+                hasChanged = true;
+              }
+
+              return {
+                ...nextDrive,
+                hardwareSpecs: nextDrive.hardwareSpecs
+                  ? {
+                      ...nextDrive.hardwareSpecs,
+                      currentTempC:
+                        nextDrive.hardwareSpecs.currentTempC ?? existing.hardwareSpecs?.currentTempC,
+                      measuredKernelLatencyUs:
+                        existing.hardwareSpecs?.measuredKernelLatencyUs ??
+                        nextDrive.hardwareSpecs.measuredKernelLatencyUs,
+                      measuredSequentialReadMbSec:
+                        existing.hardwareSpecs?.measuredSequentialReadMbSec ??
+                        nextDrive.hardwareSpecs.measuredSequentialReadMbSec,
+                      measuredSequentialWriteMbSec:
+                        existing.hardwareSpecs?.measuredSequentialWriteMbSec ??
+                        nextDrive.hardwareSpecs.measuredSequentialWriteMbSec,
+                      measuredRandom4kReadIops:
+                        existing.hardwareSpecs?.measuredRandom4kReadIops ??
+                        nextDrive.hardwareSpecs.measuredRandom4kReadIops
+                    }
+                  : existing.hardwareSpecs
+              };
+            });
+
+            return hasChanged ? merged : prev;
+          });
+          return;
+        }
+
+        // Otherwise run lightweight non-blocking temperature poll only
+        const physicalIndices = snapshot
+          .map(d => getDriveIndexFromId(d))
+          .filter((idx): idx is number => idx !== null);
+        if (physicalIndices.length === 0) return;
+
+        const temps = await queryTauriPollTemperatures(physicalIndices);
+        if (temps.length === 0) return;
+
+        const tempByIdx = new Map<number, number>();
+        for (const item of temps) {
+          if (item.temperatureC !== null) {
+            tempByIdx.set(item.driveIndex, item.temperatureC);
+          }
+        }
+        if (tempByIdx.size === 0) return;
 
         onUpdateDrives(prev => {
-          const prevById = new Map<string, DiskDrive>(prev.map(d => [d.id, d] as const));
-          let hasChanged = updated.length !== prev.length;
-
-          const merged = updated.map(nextDrive => {
-            const existing = prevById.get(nextDrive.id);
-            if (!existing) {
-              hasChanged = true;
-              return nextDrive;
-            }
-            const smartSig = (d: DiskDrive) =>
-              d.smartAttributes.map(a => `${a.id}:${a.current}:${a.raw}`).join('|');
-
-            if (
-              existing.temperatureC !== nextDrive.temperatureC ||
-              existing.healthScore !== nextDrive.healthScore ||
-              existing.powerOnHours !== nextDrive.powerOnHours ||
-              smartSig(existing) !== smartSig(nextDrive)
-            ) {
-              hasChanged = true;
-            }
-
+          let changed = false;
+          const next = prev.map(d => {
+            const idx = getDriveIndexFromId(d);
+            if (idx === null) return d;
+            const nextTemp = tempByIdx.get(idx);
+            if (nextTemp === undefined || nextTemp === d.temperatureC) return d;
+            changed = true;
             return {
-              ...nextDrive,
-              hardwareSpecs: nextDrive.hardwareSpecs
-                ? {
-                    ...nextDrive.hardwareSpecs,
-                    currentTempC:
-                      existing.hardwareSpecs?.currentTempC ?? nextDrive.hardwareSpecs.currentTempC,
-                    measuredKernelLatencyUs:
-                      existing.hardwareSpecs?.measuredKernelLatencyUs ??
-                      nextDrive.hardwareSpecs.measuredKernelLatencyUs,
-                    measuredSequentialReadMbSec:
-                      existing.hardwareSpecs?.measuredSequentialReadMbSec ??
-                      nextDrive.hardwareSpecs.measuredSequentialReadMbSec,
-                    measuredSequentialWriteMbSec:
-                      existing.hardwareSpecs?.measuredSequentialWriteMbSec ??
-                      nextDrive.hardwareSpecs.measuredSequentialWriteMbSec,
-                    measuredRandom4kReadIops:
-                      existing.hardwareSpecs?.measuredRandom4kReadIops ??
-                      nextDrive.hardwareSpecs.measuredRandom4kReadIops
-                  }
-                : existing.hardwareSpecs
+              ...d,
+              temperatureC: nextTemp,
+              hardwareSpecs: d.hardwareSpecs
+                ? { ...d.hardwareSpecs, currentTempC: nextTemp }
+                : d.hardwareSpecs
             };
           });
-
-          return hasChanged ? merged : prev;
+          return changed ? next : prev;
         });
       } catch {
         // Silent background error
+      } finally {
+        inFlightRef.current = false;
       }
-    }, 10000); // 10s polling
+    }, 10000);
 
     return () => clearInterval(interval);
   }, [isActive, hasDrives, onUpdateDrives]);

@@ -66,6 +66,9 @@ interface LbaFileTracerModalProps {
   onOpenLbaCloner?: (range: { startLba: number; endLba: number }) => void;
   onRepairSectors?: (driveId: string, repairedBlockIds: number[], latencyByBlockId?: Record<number, number>) => void;
   isInline?: boolean;
+  overwriteGuardBlocked?: boolean;
+  overwriteGuardReason?: string;
+  onBeforeRecoveryAction?: (actionLabel: string) => boolean;
 }
 
 interface DirTreeNode {
@@ -207,7 +210,10 @@ export const LbaFileTracerModal: React.FC<LbaFileTracerModalProps> = ({
   onOpenHexInspector,
   onOpenLbaCloner,
   onRepairSectors,
-  isInline = false
+  isInline = false,
+  overwriteGuardBlocked = false,
+  overwriteGuardReason,
+  onBeforeRecoveryAction
 }) => {
   const maxLba = Math.max(0, (drive.totalSectors || 2048) - 1);
   const [lbaInput, setLbaInput] = useState<string>(String(Math.max(0, Math.floor(initialLba))));
@@ -592,6 +598,24 @@ export const LbaFileTracerModal: React.FC<LbaFileTracerModalProps> = ({
   }, [selectedFileEntry, hoveredHeatmapCellIdx, selectedHeatmapCellIdx]);
 
   const runTrace = async (targetLbaNum: number) => {
+    if (onBeforeRecoveryAction && !onBeforeRecoveryAction('손상 LBA 영향 파일 역추적')) {
+      setRepairFeedback({
+        type: 'error',
+        message:
+          overwriteGuardReason ||
+          '동일 드라이브 덮어쓰기 보호 장치에 의해 파일 역추적 및 복구 작업이 차단되었습니다.'
+      });
+      return;
+    }
+    if (overwriteGuardBlocked) {
+      setRepairFeedback({
+        type: 'error',
+        message:
+          overwriteGuardReason ||
+          '동일 드라이브 덮어쓰기 보호 장치에 의해 파일 역추적 및 복구 작업이 차단되었습니다.'
+      });
+      return;
+    }
     abortControllerRef.current?.abort();
     const controller = new AbortController();
     abortControllerRef.current = controller;
@@ -633,12 +657,14 @@ export const LbaFileTracerModal: React.FC<LbaFileTracerModalProps> = ({
     repairCancelledRef.current = false;
     const safeLba = Math.max(0, Math.floor(initialLba));
     setLbaInput(String(safeLba));
-    void runTrace(safeLba);
+    if (!overwriteGuardBlocked) {
+      void runTrace(safeLba);
+    }
     return () => {
       abortControllerRef.current?.abort();
       repairCancelledRef.current = true;
     };
-  }, [isOpen, initialLba, drive.id]);
+  }, [isOpen, initialLba, drive.id, overwriteGuardBlocked]);
 
   if (!isOpen) return null;
 
@@ -850,12 +876,16 @@ export const LbaFileTracerModal: React.FC<LbaFileTracerModalProps> = ({
             {onOpenLbaCloner && (
               <button
                 type="button"
-                onClick={() =>
+                onClick={() => {
+                  if (onBeforeRecoveryAction && !onBeforeRecoveryAction('전체 LBA 범위 복제 전환')) {
+                    return;
+                  }
+                  if (overwriteGuardBlocked) return;
                   onOpenLbaCloner({
                     startLba: heatmap.globalStartLba,
                     endLba: heatmap.globalEndLba
-                  })
-                }
+                  });
+                }}
                 className="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap"
               >
                 <Layers className="w-3 h-3" />
@@ -1652,6 +1682,16 @@ export const LbaFileTracerModal: React.FC<LbaFileTracerModalProps> = ({
               </button>
             )}
           </div>
+
+          {overwriteGuardBlocked && (
+            <div className="p-3 rounded-lg border border-red-500/40 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300 flex items-start gap-2">
+              <ShieldAlert className="w-4 h-4 shrink-0 mt-0.5 text-red-500" />
+              <div className="text-[11px]">
+                {overwriteGuardReason ||
+                  '동일 드라이브 덮어쓰기 보호 장치에 의해 복구 작업이 차단되었습니다. 다른 파티션/드라이브 저장 경로를 선택하세요.'}
+              </div>
+            </div>
+          )}
 
           {!mediaActive && (
             <div className="p-3 rounded-lg border border-amber-500/40 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 flex items-start gap-2">

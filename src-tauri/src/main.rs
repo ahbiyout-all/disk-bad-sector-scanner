@@ -8,6 +8,8 @@ use disksentinel_core::*;
 #[link(name = "kernel32")]
 extern "system" {
     fn FreeLibrary(hModule: isize) -> i32;
+    fn GetLogicalDrives() -> u32;
+    fn GetDriveTypeW(lpRootPathName: *const u16) -> u32;
 }
 
 #[tauri::command]
@@ -337,7 +339,42 @@ struct VolumePartitionInfo {
     used_bytes: u64,
 }
 
-// Reverse mapping of Windows drive letters (C:, D:, E:, etc.) to PhysicalDrive index with real space/FS stats
+#[inline]
+fn physical_drive_exists_fast(drive_index: u32) -> bool {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        };
+
+        let path_str = format!("\\\\.\\PhysicalDrive{}\0", drive_index);
+        let wide: Vec<u16> = path_str.encode_utf16().collect();
+        let handle = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                0, // Query-only existence probe (no spin-up or write lock)
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                0,
+            )
+        };
+        if handle != INVALID_HANDLE_VALUE {
+            unsafe { CloseHandle(handle) };
+            return true;
+        }
+        false
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = drive_index;
+        false
+    }
+}
+
+// Reverse mapping of Windows drive letters (C:, D:, E:, etc.) to PhysicalDrive index with parallel timeout isolation
 fn get_volume_mappings() -> std::collections::HashMap<u32, Vec<VolumePartitionInfo>> {
     let mut map: std::collections::HashMap<u32, Vec<VolumePartitionInfo>> = std::collections::HashMap::new();
 
@@ -346,11 +383,15 @@ fn get_volume_mappings() -> std::collections::HashMap<u32, Vec<VolumePartitionIn
         use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
         use windows_sys::Win32::Storage::FileSystem::{
             CreateFileW, GetDiskFreeSpaceExW, GetVolumeInformationW,
-            FILE_SHARE_READ, FILE_SHARE_WRITE, FILE_SHARE_DELETE, OPEN_EXISTING,
+            FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
         };
         use windows_sys::Win32::System::IO::DeviceIoControl;
 
         const IOCTL_STORAGE_GET_DEVICE_NUMBER: u32 = 0x002D1080;
+        const DRIVE_UNKNOWN: u32 = 0;
+        const DRIVE_NO_ROOT_DIR: u32 = 1;
+        const DRIVE_REMOTE: u32 = 4;
+        const DRIVE_CDROM: u32 = 5;
 
         #[repr(C)]
         struct StorageDeviceNumber {
@@ -359,22 +400,43 @@ fn get_volume_mappings() -> std::collections::HashMap<u32, Vec<VolumePartitionIn
             partition_number: u32,
         }
 
-        for letter in b'A'..=b'Z' {
-            let path_str = format!("\\\\.\\{}:\0", letter as char);
-            let wide: Vec<u16> = path_str.encode_utf16().collect();
-            let handle = unsafe {
-                CreateFileW(
-                    wide.as_ptr(),
-                    0, // Query access only (avoids locking issues)
-                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                    std::ptr::null(),
-                    OPEN_EXISTING,
-                    0,
-                    0,
-                )
-            };
+        let logical_mask = unsafe { GetLogicalDrives() };
+        let (tx, rx) = std::sync::mpsc::channel::<(u32, VolumePartitionInfo)>();
+        let mut active_probes = 0usize;
 
-            if handle != INVALID_HANDLE_VALUE {
+        for idx in 0..26u8 {
+            if logical_mask != 0 && (logical_mask & (1u32 << idx)) == 0 {
+                continue;
+            }
+            let ch = (b'A' + idx) as char;
+            let root_str = format!("{}:\\\0", ch);
+            let root_wide: Vec<u16> = root_str.encode_utf16().collect();
+            let drive_type = unsafe { GetDriveTypeW(root_wide.as_ptr()) };
+            if matches!(drive_type, DRIVE_UNKNOWN | DRIVE_NO_ROOT_DIR | DRIVE_REMOTE | DRIVE_CDROM) {
+                continue;
+            }
+
+            let tx_c = tx.clone();
+            active_probes += 1;
+            std::thread::spawn(move || {
+                let path_str = format!("\\\\.\\{}:\0", ch);
+                let wide: Vec<u16> = path_str.encode_utf16().collect();
+                let handle = unsafe {
+                    CreateFileW(
+                        wide.as_ptr(),
+                        0, // Query access only (avoids locking issues)
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                        std::ptr::null(),
+                        OPEN_EXISTING,
+                        0,
+                        0,
+                    )
+                };
+
+                if handle == INVALID_HANDLE_VALUE {
+                    return;
+                }
+
                 let mut sdn: StorageDeviceNumber = unsafe { std::mem::zeroed() };
                 let mut bytes_returned: u32 = 0;
                 let ok = unsafe {
@@ -392,10 +454,7 @@ fn get_volume_mappings() -> std::collections::HashMap<u32, Vec<VolumePartitionIn
                 unsafe { CloseHandle(handle) };
 
                 if ok != 0 {
-                    let drive_letter = format!("{}:", letter as char);
-                    let root_str = format!("{}:\\\0", letter as char);
-                    let root_wide: Vec<u16> = root_str.encode_utf16().collect();
-
+                    let drive_letter = format!("{}:", ch);
                     let mut avail_to_caller: u64 = 0;
                     let mut total_bytes: u64 = 0;
                     let mut free_bytes: u64 = 0;
@@ -432,15 +491,33 @@ fn get_volume_mappings() -> std::collections::HashMap<u32, Vec<VolumePartitionIn
                     let filesystem = if vol_ok != 0 { utf16_to_string(&fs_name_buf) } else { String::new() };
                     let used_bytes = total_bytes.saturating_sub(free_bytes);
 
-                    map.entry(sdn.device_number).or_default().push(VolumePartitionInfo {
-                        drive_letter,
-                        label,
-                        filesystem,
-                        total_bytes,
-                        free_bytes,
-                        used_bytes,
-                    });
+                    let _ = tx_c.send((
+                        sdn.device_number,
+                        VolumePartitionInfo {
+                            drive_letter,
+                            label,
+                            filesystem,
+                            total_bytes,
+                            free_bytes,
+                            used_bytes,
+                        },
+                    ));
                 }
+            });
+        }
+        drop(tx);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(750);
+        for _ in 0..active_probes {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
+            match rx.recv_timeout(deadline.saturating_duration_since(now)) {
+                Ok((dev_num, info)) => {
+                    map.entry(dev_num).or_default().push(info);
+                }
+                Err(_) => break,
             }
         }
     }
@@ -448,29 +525,120 @@ fn get_volume_mappings() -> std::collections::HashMap<u32, Vec<VolumePartitionIn
     map
 }
 
-#[tauri::command]
-fn get_physical_drives() -> Result<Vec<serde_json::Value>, String> {
-    let mut drives = Vec::new();
-    let volume_map = get_volume_mappings();
+static PHYSICAL_DRIVES_SINGLEFLIGHT: std::sync::OnceLock<
+    std::sync::Mutex<Option<(std::time::Instant, Vec<serde_json::Value>)>>,
+> = std::sync::OnceLock::new();
 
-    // Windows IOCTL 32 PhysicalDrive exhaustive search (PhysicalDrive0 to PhysicalDrive31)
-    for i in 0..32 {
-        let mut sector_size: u32 = 512;
-        let handle = unsafe { DS_OpenDriveDirect(i, &mut sector_size) };
-        if !handle.is_null() {
+fn collect_physical_drives_sync() -> Result<Vec<serde_json::Value>, String> {
+    let sf_lock = PHYSICAL_DRIVES_SINGLEFLIGHT.get_or_init(|| std::sync::Mutex::new(None));
+    let mut cache_guard = sf_lock.lock().map_err(|_| "Drive probe lock poisoned".to_string())?;
+    if let Some((ts, ref cached)) = *cache_guard {
+        if ts.elapsed() < std::time::Duration::from_millis(900) && !cached.is_empty() {
+            return Ok(cached.clone());
+        }
+    }
+
+    // Probe mounted volume letters concurrently in background thread with bounded timeout
+    let (vol_tx, vol_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = vol_tx.send(get_volume_mappings());
+    });
+
+    // Fast object-manager existence check across PhysicalDrive0..31 (<2ms)
+    let mut active_indices: Vec<u32> = Vec::new();
+    for i in 0..32u32 {
+        if physical_drive_exists_fast(i) {
+            active_indices.push(i);
+        }
+    }
+
+    let (stage1_tx, stage1_rx) = std::sync::mpsc::channel::<(u32, serde_json::Value)>();
+    let (stage2_tx, stage2_rx) = std::sync::mpsc::channel::<(u32, serde_json::Value)>();
+
+    for &i in &active_indices {
+        let s1 = stage1_tx.clone();
+        let s2 = stage2_tx.clone();
+        std::thread::spawn(move || {
+            let mut sector_size: u32 = 512;
+            let handle = unsafe { DS_OpenDriveDirect(i, &mut sector_size) };
+            if handle.is_null() {
+                return;
+            }
+
             let mut detail: DSPhysicalDriveDetail = unsafe { std::mem::zeroed() };
+            unsafe { DS_GetDriveDetails(handle, &mut detail) };
+
+            let bus = String::from_utf8_lossy(&detail.bus_type).trim_matches(char::from(0)).to_string();
+            let model = String::from_utf8_lossy(&detail.model).trim_matches(char::from(0)).to_string();
+            let serial = String::from_utf8_lossy(&detail.serial_number).trim_matches(char::from(0)).to_string();
+            let firmware = String::from_utf8_lossy(&detail.firmware_rev).trim_matches(char::from(0)).to_string();
+            let path = String::from_utf8_lossy(&detail.device_path).trim_matches(char::from(0)).to_string();
+
+            let is_sd_or_mmc = bus.eq_ignore_ascii_case("SD") || bus.eq_ignore_ascii_case("MMC");
+            let is_external = bus.eq_ignore_ascii_case("USB") || bus.to_lowercase().contains("usb") || is_sd_or_mmc;
+            let connection_type = if is_sd_or_mmc { "sd_card" } else if is_external { "usb" } else { "internal" };
+
+            let basic_temp: Option<u32> = if detail.temperature_celsius > 0 {
+                Some(detail.temperature_celsius)
+            } else {
+                None
+            };
+
+            // Stage 1 snapshot: guarantees immediate recognition even if Stage 2 USB/SMART IOCTLs stall
+            let basic_json = serde_json::json!({
+                "driveIndex": i,
+                "devicePath": path,
+                "model": model,
+                "serialNumber": serial,
+                "firmware": firmware,
+                "busType": bus,
+                "isSsd": detail.is_ssd,
+                "isTrimSupported": detail.is_trim_supported,
+                "isExternal": is_external,
+                "connectionType": connection_type,
+                "usbTopology": serde_json::Value::Null,
+                "mountPoints": [],
+                "partitions": [],
+                "totalCapacityBytes": detail.total_capacity_bytes,
+                "totalCapacityGb": detail.total_capacity_bytes / (1024 * 1024 * 1024),
+                "sectorSize": detail.sector_size,
+                "physicalSectorSize": detail.physical_sector_size,
+                "partitionStyle": "Unknown",
+                "alignmentStatus": "N/A",
+                "misalignedPartitions": 0,
+                "isWriteCacheEnabled": detail.is_write_cache_enabled,
+                "volatileWriteCache": serde_json::Value::Null,
+                "writeCacheFlushSupported": serde_json::Value::Null,
+                "readLookAheadSupported": serde_json::Value::Null,
+                "ncqSupported": serde_json::Value::Null,
+                "queueDepth": serde_json::Value::Null,
+                "apmAamSupported": serde_json::Value::Null,
+                "rotationalSpeedRpm": serde_json::Value::Null,
+                "warningTempThresholdC": serde_json::Value::Null,
+                "temperatureC": basic_temp,
+                "reliabilityScore": serde_json::Value::Null,
+                "powerOnHours": serde_json::Value::Null,
+                "reallocatedSectors": 0,
+                "linkProbe": serde_json::Value::Null,
+                "nvmeTelemetry": serde_json::Value::Null,
+                "smartAttributes": []
+            });
+            let _ = s1.send((i, basic_json));
+
+            // Stage 2: SMART, NVMe log, Extended caps, Bus Link, USB Topology
             let mut health_report: DSDriveHealthReport = unsafe { std::mem::zeroed() };
             let mut smart_entries: [DSSmartEntry; 64] = unsafe { std::mem::zeroed() };
-
-            unsafe { DS_GetDriveDetails(handle, &mut detail) };
-            let entry_count = unsafe { DS_GetSmartTelemetry(handle, smart_entries.as_mut_ptr(), 64) };
+            let entry_count = if is_sd_or_mmc {
+                0
+            } else {
+                unsafe { DS_GetSmartTelemetry(handle, smart_entries.as_mut_ptr(), 64) }
+            };
             let has_reliability = if entry_count > 0 {
                 unsafe { DS_EvaluateDriveReliability(smart_entries.as_ptr(), entry_count, &mut health_report) }
             } else {
                 false
             };
 
-            let bus = String::from_utf8_lossy(&detail.bus_type).trim_matches(char::from(0)).to_string();
             let mut nvme_log: DSNvmeHealthLog = unsafe { std::mem::zeroed() };
             let has_nvme_log = if detail.is_ssd && bus == "NVMe" {
                 unsafe { DS_GetNvmeDeepTelemetry(handle, &mut nvme_log) }
@@ -484,33 +652,8 @@ fn get_physical_drives() -> Result<Vec<serde_json::Value>, String> {
 
             let link_probe = probe_drive_bus_link_and_controller(i, handle, &bus, detail.is_ssd);
 
-            // Close handle after all telemetry is gathered
+            // Close handle after all device handle telemetry is gathered
             unsafe { DS_CloseDrive(handle) };
-
-            let model = String::from_utf8_lossy(&detail.model).trim_matches(char::from(0)).to_string();
-            let serial = String::from_utf8_lossy(&detail.serial_number).trim_matches(char::from(0)).to_string();
-            let firmware = String::from_utf8_lossy(&detail.firmware_rev).trim_matches(char::from(0)).to_string();
-            let path = String::from_utf8_lossy(&detail.device_path).trim_matches(char::from(0)).to_string();
-
-            let vol_infos = volume_map.get(&i).cloned().unwrap_or_default();
-            let mount_points: Vec<String> = vol_infos.iter().map(|v| v.drive_letter.clone()).collect();
-            let partitions_json: Vec<serde_json::Value> = vol_infos.iter().map(|v| {
-                let gb = 1024.0 * 1024.0 * 1024.0;
-                serde_json::json!({
-                    "driveLetter": v.drive_letter,
-                    "label": v.label,
-                    "filesystem": v.filesystem,
-                    "totalBytes": v.total_bytes,
-                    "freeBytes": v.free_bytes,
-                    "usedBytes": v.used_bytes,
-                    "totalGb": (v.total_bytes as f64 / gb).round() as u64,
-                    "usedGb": (v.used_bytes as f64 / gb).round() as u64
-                })
-            }).collect();
-
-            let is_sd_or_mmc = bus.eq_ignore_ascii_case("SD") || bus.eq_ignore_ascii_case("MMC");
-            let is_external = bus.eq_ignore_ascii_case("USB") || bus.to_lowercase().contains("usb") || is_sd_or_mmc;
-            let connection_type = if is_sd_or_mmc { "sd_card" } else if is_external { "usb" } else { "internal" };
 
             let resolved_temp: Option<u32> = if has_nvme_log && nvme_log.temperature_celsius > 0 {
                 Some(nvme_log.temperature_celsius as u32)
@@ -585,7 +728,7 @@ fn get_physical_drives() -> Result<Vec<serde_json::Value>, String> {
                 None
             };
 
-            drives.push(serde_json::json!({
+            let full_json = serde_json::json!({
                 "driveIndex": i,
                 "devicePath": path,
                 "model": model,
@@ -597,8 +740,8 @@ fn get_physical_drives() -> Result<Vec<serde_json::Value>, String> {
                 "isExternal": is_external,
                 "connectionType": connection_type,
                 "usbTopology": usb_topology_json,
-                "mountPoints": mount_points,
-                "partitions": partitions_json,
+                "mountPoints": [],
+                "partitions": [],
                 "totalCapacityBytes": detail.total_capacity_bytes,
                 "totalCapacityGb": detail.total_capacity_bytes / (1024 * 1024 * 1024),
                 "sectorSize": detail.sector_size,
@@ -653,11 +796,73 @@ fn get_physical_drives() -> Result<Vec<serde_json::Value>, String> {
                         "status": if e.health_status == 0 { "good" } else if e.health_status == 1 { "warning" } else { "critical" }
                     })
                 }).collect::<Vec<_>>()
-            }));
+            });
+            let _ = s2.send((i, full_json));
+        });
+    }
+    drop(stage1_tx);
+    drop(stage2_tx);
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1800);
+    let mut stage2_map: std::collections::HashMap<u32, serde_json::Value> = std::collections::HashMap::new();
+    for _ in 0..active_indices.len() {
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        match stage2_rx.recv_timeout(deadline.saturating_duration_since(now)) {
+            Ok((idx, val)) => {
+                stage2_map.insert(idx, val);
+            }
+            Err(_) => break,
         }
     }
 
+    let mut stage1_map: std::collections::HashMap<u32, serde_json::Value> = std::collections::HashMap::new();
+    while let Ok((idx, val)) = stage1_rx.try_recv() {
+        stage1_map.insert(idx, val);
+    }
+
+    let volume_map = vol_rx
+        .recv_timeout(std::time::Duration::from_millis(350))
+        .unwrap_or_default();
+
+    let mut drives = Vec::with_capacity(active_indices.len());
+    for i in active_indices {
+        if let Some(mut drive_json) = stage2_map.remove(&i).or_else(|| stage1_map.remove(&i)) {
+            let vol_infos = volume_map.get(&i).cloned().unwrap_or_default();
+            let mount_points: Vec<String> = vol_infos.iter().map(|v| v.drive_letter.clone()).collect();
+            let partitions_json: Vec<serde_json::Value> = vol_infos.iter().map(|v| {
+                let gb = 1024.0 * 1024.0 * 1024.0;
+                serde_json::json!({
+                    "driveLetter": v.drive_letter,
+                    "label": v.label,
+                    "filesystem": v.filesystem,
+                    "totalBytes": v.total_bytes,
+                    "freeBytes": v.free_bytes,
+                    "usedBytes": v.used_bytes,
+                    "totalGb": (v.total_bytes as f64 / gb).round() as u64,
+                    "usedGb": (v.used_bytes as f64 / gb).round() as u64
+                })
+            }).collect();
+
+            if let Some(obj) = drive_json.as_object_mut() {
+                obj.insert("mountPoints".to_string(), serde_json::json!(mount_points));
+                obj.insert("partitions".to_string(), serde_json::json!(partitions_json));
+            }
+            drives.push(drive_json);
+        }
+    }
+
+    *cache_guard = Some((std::time::Instant::now(), drives.clone()));
     Ok(drives)
+}
+
+#[tauri::command]
+async fn get_physical_drives() -> Result<Vec<serde_json::Value>, String> {
+    tauri::async_runtime::spawn_blocking(collect_physical_drives_sync)
+        .await
+        .map_err(|e| format!("Physical drive enumeration task failed: {}", e))?
 }
 
 #[tauri::command]
@@ -687,39 +892,71 @@ fn eject_physical_drive(drive_index: u32) -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command]
-fn probe_usb_topology_all() -> Result<Vec<serde_json::Value>, String> {
-    let mut list = Vec::new();
-    for i in 0..32u32 {
-        let mut info: DSUsbTopologyInfo = unsafe { std::mem::zeroed() };
-        if unsafe { DS_ProbeUsbTopology(i, &mut info) } && info.probe_succeeded != 0 {
-            let gen_code = info.usb_generation_code;
-            let speed_mbps = info.negotiated_speed_mbps;
-            let tr_code = info.transport_code;
-            let vid = info.vendor_id;
-            let pid = info.product_id;
-            let bcd = info.bcd_usb;
-            let port_num = info.port_number;
-            if gen_code > 0 || tr_code == 1 || tr_code == 2 || tr_code == 4 {
-                list.push(serde_json::json!({
-                    "driveIndex": i,
-                    "usbGenerationCode": gen_code,
-                    "negotiatedSpeedMbps": speed_mbps,
-                    "transportCode": tr_code,
-                    "vendorIdHex": if vid > 0 { Some(format!("{:04X}", vid)) } else { None },
-                    "productIdHex": if pid > 0 { Some(format!("{:04X}", pid)) } else { None },
-                    "bcdUsbHex": if bcd > 0 { Some(format!("{:04X}", bcd)) } else { None },
-                    "portNumber": port_num,
-                    "usbVersionLabel": String::from_utf8_lossy(&info.usb_version_label).trim_matches(char::from(0)).to_string(),
-                    "transportLabel": String::from_utf8_lossy(&info.transport_label).trim_matches(char::from(0)).to_string(),
-                    "driverService": String::from_utf8_lossy(&info.driver_service).trim_matches(char::from(0)).to_string(),
-                    "bridgeChipset": String::from_utf8_lossy(&info.bridge_chipset).trim_matches(char::from(0)).to_string(),
-                    "pnpDeviceId": String::from_utf8_lossy(&info.pnp_device_id).trim_matches(char::from(0)).to_string(),
-                    "probeSucceeded": true
-                }));
+async fn probe_usb_topology_all() -> Result<Vec<serde_json::Value>, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        let mut active_indices = Vec::new();
+        for i in 0..32u32 {
+            if physical_drive_exists_fast(i) {
+                active_indices.push(i);
             }
         }
-    }
-    Ok(list)
+
+        let (tx, rx) = std::sync::mpsc::channel::<(u32, serde_json::Value)>();
+        for &i in &active_indices {
+            let tx_c = tx.clone();
+            std::thread::spawn(move || {
+                let mut info: DSUsbTopologyInfo = unsafe { std::mem::zeroed() };
+                if unsafe { DS_ProbeUsbTopology(i, &mut info) } && info.probe_succeeded != 0 {
+                    let gen_code = info.usb_generation_code;
+                    let speed_mbps = info.negotiated_speed_mbps;
+                    let tr_code = info.transport_code;
+                    let vid = info.vendor_id;
+                    let pid = info.product_id;
+                    let bcd = info.bcd_usb;
+                    let port_num = info.port_number;
+                    if gen_code > 0 || tr_code == 1 || tr_code == 2 || tr_code == 4 {
+                        let _ = tx_c.send((
+                            i,
+                            serde_json::json!({
+                                "driveIndex": i,
+                                "usbGenerationCode": gen_code,
+                                "negotiatedSpeedMbps": speed_mbps,
+                                "transportCode": tr_code,
+                                "vendorIdHex": if vid > 0 { Some(format!("{:04X}", vid)) } else { None },
+                                "productIdHex": if pid > 0 { Some(format!("{:04X}", pid)) } else { None },
+                                "bcdUsbHex": if bcd > 0 { Some(format!("{:04X}", bcd)) } else { None },
+                                "portNumber": port_num,
+                                "usbVersionLabel": String::from_utf8_lossy(&info.usb_version_label).trim_matches(char::from(0)).to_string(),
+                                "transportLabel": String::from_utf8_lossy(&info.transport_label).trim_matches(char::from(0)).to_string(),
+                                "driverService": String::from_utf8_lossy(&info.driver_service).trim_matches(char::from(0)).to_string(),
+                                "bridgeChipset": String::from_utf8_lossy(&info.bridge_chipset).trim_matches(char::from(0)).to_string(),
+                                "pnpDeviceId": String::from_utf8_lossy(&info.pnp_device_id).trim_matches(char::from(0)).to_string(),
+                                "probeSucceeded": true
+                            }),
+                        ));
+                    }
+                }
+            });
+        }
+        drop(tx);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1800);
+        let mut collected: Vec<(u32, serde_json::Value)> = Vec::new();
+        for _ in 0..active_indices.len() {
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                break;
+            }
+            match rx.recv_timeout(deadline.saturating_duration_since(now)) {
+                Ok(item) => collected.push(item),
+                Err(_) => break,
+            }
+        }
+        collected.sort_by_key(|(idx, _)| *idx);
+        Ok(collected.into_iter().map(|(_, v)| v).collect())
+    })
+    .await
+    .map_err(|e| format!("USB topology probe failed: {}", e))?
 }
 
 fn fill_xoshiro256_checkpoint_pattern(buf: &mut [u8], checkpoint_lba: u64) {
@@ -1219,65 +1456,76 @@ fn get_smart_self_test_status(drive_index: u32) -> Result<serde_json::Value, Str
 }
 
 #[tauri::command]
-fn poll_drive_temperatures(drive_indices: Option<Vec<u32>>) -> Result<Vec<serde_json::Value>, String> {
-    let indices: Vec<u32> = match drive_indices {
-        Some(list) if !list.is_empty() => list,
-        _ => (0..32u32).collect(),
-    };
-
-    let mut temps = Vec::with_capacity(indices.len());
-    for i in indices {
-        let Ok(pooled) = acquire_pooled_drive(i) else {
-            continue;
-        };
-        let Ok(guard) = pooled.lock() else {
-            continue;
+async fn poll_drive_temperatures(drive_indices: Option<Vec<u32>>) -> Result<Vec<serde_json::Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let indices: Vec<u32> = match drive_indices {
+            Some(list) if !list.is_empty() => list,
+            _ => (0..32u32).filter(|&i| physical_drive_exists_fast(i)).collect(),
         };
 
-        let mut detail: DSPhysicalDriveDetail = unsafe { std::mem::zeroed() };
-        let detail_ok = unsafe { DS_GetDriveDetails(guard.raw, &mut detail) };
-        let mut temp_c: Option<u32> = if detail.temperature_celsius > 0 && detail.temperature_celsius < 150 {
-            Some(detail.temperature_celsius)
-        } else {
-            None
-        };
-
-        if temp_c.is_none() {
-            let mut nvme_log: DSNvmeHealthLog = unsafe { std::mem::zeroed() };
-            if unsafe { DS_GetNvmeDeepTelemetry(guard.raw, &mut nvme_log) }
-                && nvme_log.temperature_celsius > 0
-                && nvme_log.temperature_celsius < 150
-            {
-                temp_c = Some(nvme_log.temperature_celsius as u32);
+        let mut temps = Vec::with_capacity(indices.len());
+        for i in indices {
+            if !physical_drive_exists_fast(i) {
+                continue;
             }
-        }
+            let Ok(pooled) = acquire_pooled_drive(i) else {
+                continue;
+            };
+            // Use try_lock so an active surface scan or stalled external USB read never freezes temperature polling
+            let Ok(guard) = pooled.try_lock() else {
+                continue;
+            };
 
-        if temp_c.is_none() {
-            let mut entries: [DSSmartEntry; 32] = unsafe { std::mem::zeroed() };
-            let count = unsafe { DS_GetSmartTelemetry(guard.raw, entries.as_mut_ptr(), 32) };
-            for j in 0..(count.max(0) as usize) {
-                if entries[j].attribute_id == 0xC2 || entries[j].attribute_id == 0xBE {
-                    let t = (entries[j].raw_value & 0xFF) as u32;
-                    if t > 0 && t < 150 {
-                        temp_c = Some(t);
-                        break;
+            let mut detail: DSPhysicalDriveDetail = unsafe { std::mem::zeroed() };
+            let detail_ok = unsafe { DS_GetDriveDetails(guard.raw, &mut detail) };
+            let mut temp_c: Option<u32> = if detail.temperature_celsius > 0 && detail.temperature_celsius < 150 {
+                Some(detail.temperature_celsius)
+            } else {
+                None
+            };
+
+            let bus = String::from_utf8_lossy(&detail.bus_type).trim_matches(char::from(0)).to_string();
+            let skip_ata_smart = bus.eq_ignore_ascii_case("SD") || bus.eq_ignore_ascii_case("MMC");
+
+            if temp_c.is_none() && detail.is_ssd && bus == "NVMe" {
+                let mut nvme_log: DSNvmeHealthLog = unsafe { std::mem::zeroed() };
+                if unsafe { DS_GetNvmeDeepTelemetry(guard.raw, &mut nvme_log) }
+                    && nvme_log.temperature_celsius > 0
+                    && nvme_log.temperature_celsius < 150
+                {
+                    temp_c = Some(nvme_log.temperature_celsius as u32);
+                }
+            }
+
+            if temp_c.is_none() && !skip_ata_smart {
+                let mut entries: [DSSmartEntry; 32] = unsafe { std::mem::zeroed() };
+                let count = unsafe { DS_GetSmartTelemetry(guard.raw, entries.as_mut_ptr(), 32) };
+                for j in 0..(count.max(0) as usize) {
+                    if entries[j].attribute_id == 0xC2 || entries[j].attribute_id == 0xBE {
+                        let t = (entries[j].raw_value & 0xFF) as u32;
+                        if t > 0 && t < 150 {
+                            temp_c = Some(t);
+                            break;
+                        }
                     }
                 }
             }
-        }
 
-        drop(guard);
-        if !detail_ok && detail.total_capacity_bytes == 0 && temp_c.is_none() {
-            invalidate_pooled_drive(i);
-            continue;
-        }
+            drop(guard);
+            if !detail_ok && detail.total_capacity_bytes == 0 && temp_c.is_none() {
+                invalidate_pooled_drive(i);
+                continue;
+            }
 
-        temps.push(serde_json::json!({
-            "driveIndex": i,
-            "temperatureC": temp_c
-        }));
-    }
-    Ok(temps)
+            temps.push(serde_json::json!({
+                "driveIndex": i,
+                "temperatureC": temp_c
+            }));
+        }
+        Ok(temps)
+    })
+    .await
+    .map_err(|e| format!("Temperature polling failed: {}", e))?
 }
 
 #[tauri::command]
@@ -6356,7 +6604,7 @@ fn run_cli_batch_mode(args: &[String]) -> i32 {
         i += 1;
     }
 
-    let all_drives = match get_physical_drives() {
+    let all_drives = match collect_physical_drives_sync() {
         Ok(d) => d,
         Err(e) => {
             eprintln!("Batch drive enumeration failed: {}", e);
@@ -7053,9 +7301,13 @@ fn probe_drive_bus_link_and_controller(
         }
     }
 
-    // Query PCI DevNode properties via Win32 SetupAPI + CfgMgr32
+    // Skip PCI DevNode traversal on USB/SD/MMC external buses to avoid stalling SetupAPI/CfgMgr32
     let (p_cur_spd, p_max_spd, p_cur_wid, p_max_wid, p_vid, p_did, p_desc) =
-        probe_pci_devnode_link_for_drive(drive_index);
+        if bus_upper.contains("USB") || bus_upper == "SD" || bus_upper == "MMC" || bus_upper == "UFS" {
+            (None, None, None, None, None, None, None)
+        } else {
+            probe_pci_devnode_link_for_drive(drive_index)
+        };
 
     if let Some(v) = p_vid.or(nvme_vid) {
         pci_vid = Some(v);

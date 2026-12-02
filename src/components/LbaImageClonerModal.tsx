@@ -49,6 +49,7 @@ import {
 import { parsePartitionTableFromRawBytes } from '../utils/partitionParser';
 import { isBrowserMountedDrive, readMountedBrowserImageRange } from '../utils/browserImageMount';
 import { triggerBlobDownload } from '../utils/realRecoveryEngine';
+import { isOverwriteSafe } from '../utils/recoveryOverwriteGuard';
 
 interface LbaImageClonerModalProps {
   isOpen: boolean;
@@ -56,6 +57,11 @@ interface LbaImageClonerModalProps {
   drive: DiskDrive;
   initialRange?: { startLba: number; endLba: number } | null;
   isInline?: boolean;
+  additionalProtectedDrives?: DiskDrive[];
+  workbenchDestDir?: string;
+  overwriteGuardBlocked?: boolean;
+  overwriteGuardReason?: string;
+  onBeforeRecoveryAction?: (actionLabel: string, overrideTargetPath?: string) => boolean;
 }
 
 export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
@@ -63,7 +69,12 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
   onClose,
   drive,
   initialRange,
-  isInline = false
+  isInline = false,
+  additionalProtectedDrives = [],
+  workbenchDestDir,
+  overwriteGuardBlocked = false,
+  overwriteGuardReason,
+  onBeforeRecoveryAction
 }) => {
   const maxLba = Math.max(0, (drive.totalSectors || 2048) - 1);
   const sectorSize = drive.hardwareSpecs?.logicalSectorSize || 512;
@@ -146,9 +157,20 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
     setStartLbaInput(String(sLba));
     setEndLbaInput(String(eLba));
 
-    const defaults = getDefaultClonePaths(drive, sLba, eLba);
-    setOutputPath(defaults.outputPath);
-    setMapPath(defaults.mapPath);
+    const defaults = getDefaultClonePaths(drive, sLba, eLba, additionalProtectedDrives);
+    const trimmedDir = (workbenchDestDir || '').trim().replace(/[\\/]+$/, '');
+    if (trimmedDir && validateCloneOutputPath(drive, trimmedDir, additionalProtectedDrives).valid) {
+      const sep = trimmedDir.includes('/') && !trimmedDir.includes('\\') ? '/' : '\\';
+      const driveIdx = drive.id.startsWith('drive-tauri-physical-')
+        ? parseInt(drive.id.replace('drive-tauri-physical-', ''), 10) || 0
+        : 0;
+      const customOut = `${trimmedDir}${sep}PhysicalDrive${driveIdx}_LBA_${sLba}_${eLba}.img`;
+      setOutputPath(customOut);
+      setMapPath(`${customOut}.map.json`);
+    } else {
+      setOutputPath(defaults.outputPath);
+      setMapPath(defaults.mapPath);
+    }
     setSession(null);
     setBackendStatus(null);
     setRecoveryPlan(null);
@@ -255,10 +277,23 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
     });
   }, [isOpen, drive.id, session, chunkSectors]);
 
-  const pathValidation = useMemo(
-    () => validateCloneOutputPath(drive, outputPath),
-    [drive, outputPath]
-  );
+  const pathValidation = useMemo(() => {
+    const outCheck = validateCloneOutputPath(drive, outputPath, additionalProtectedDrives);
+    if (!outCheck.valid) return outCheck;
+    if (mapPath.trim()) {
+      const mapCheck = validateCloneOutputPath(drive, mapPath, additionalProtectedDrives);
+      if (!mapCheck.valid) return mapCheck;
+    }
+    if (overwriteGuardBlocked) {
+      return {
+        valid: false,
+        reason:
+          overwriteGuardReason ||
+          'Workbench 동일 드라이브 덮어쓰기 보호 장치에 의해 복제 작업이 차단되었습니다.'
+      };
+    }
+    return { valid: true };
+  }, [drive, outputPath, mapPath, additionalProtectedDrives, overwriteGuardBlocked, overwriteGuardReason]);
 
   const stats = useMemo(
     () => (session ? summarizeCloneStats(session) : null),
@@ -362,16 +397,25 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
 
   const handleSaveMap = async () => {
     if (!session) return;
+    const targetMapPath = session.mapPath || mapPath;
+    if (onBeforeRecoveryAction && !onBeforeRecoveryAction('도메인 맵(.map.json) 저장', targetMapPath)) {
+      setErrorMessage(pathValidation.reason || '동일 드라이브 덮어쓰기 보호 장치에 의해 맵 저장이 차단되었습니다.');
+      return;
+    }
+    if (!pathValidation.valid) {
+      setErrorMessage(pathValidation.reason || '동일 드라이브 덮어쓰기 보호 장치에 의해 맵 저장이 차단되었습니다.');
+      return;
+    }
     const json = serializeCloneMapJson(session);
     if (!tauriActive) {
-      const baseName = (session.mapPath || mapPath).split(/[\\/]/).pop() || 'ddrescue_clone.map.json';
+      const baseName = targetMapPath.split(/[\\/]/).pop() || 'ddrescue_clone.map.json';
       triggerBlobDownload(new Blob([json], { type: 'application/json' }), baseName);
       setStatusMessage(`복제 도메인 맵(.map.json) 다운로드 완료: ${baseName}`);
       return;
     }
-    const res = await invokeTauriSaveCloneMap(session.mapPath || mapPath, json);
+    const res = await invokeTauriSaveCloneMap(targetMapPath, json);
     if (res.ok) {
-      setStatusMessage(`복제 상태 맵 저장됨: ${session.mapPath || mapPath}`);
+      setStatusMessage(`복제 상태 맵 저장됨: ${targetMapPath}`);
     } else if (res.error) {
       setErrorMessage(res.error);
     }
@@ -380,6 +424,9 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
   const handleDownloadClonedImage = () => {
     const buf = clonedBytesRef.current;
     if (!buf || buf.length === 0) return;
+    if (onBeforeRecoveryAction && !onBeforeRecoveryAction('복제 이미지(.img) 다운로드', outputPath)) {
+      return;
+    }
     const fileName =
       outputPath.split(/[\\/]/).pop()?.trim() ||
       `${drive.model.replace(/[^a-zA-Z0-9._-]/g, '_')}_LBA${parsedStart}-${parsedEnd}.img`;
@@ -393,15 +440,23 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
     setErrorMessage(null);
     setStatusMessage(null);
 
+    const actionLabel = resumeExisting ? 'ddrescue 복제 이어받기 재개' : '다중 패스 이미지 복제 시작';
+    const localSafe = isOverwriteSafe(drive.id, outputPath, {
+      drives: [drive, ...additionalProtectedDrives]
+    });
+    if (
+      (onBeforeRecoveryAction && !onBeforeRecoveryAction(actionLabel, outputPath)) ||
+      !localSafe ||
+      !pathValidation.valid
+    ) {
+      setErrorMessage(pathValidation.reason || '동일 드라이브 덮어쓰기 보호 장치에 의해 복제가 차단되었습니다.');
+      return;
+    }
+
     if (!mediaActive) {
       setErrorMessage(
         'Tauri 데스크톱 네이티브 IPC 환경 또는 마운트된 브라우저 디스크 이미지(.img/OPFS)에서만 섹터 이미지 복제를 실행할 수 있습니다.'
       );
-      return;
-    }
-
-    if (tauriActive && !pathValidation.valid) {
-      setErrorMessage(pathValidation.reason || '출력 경로가 유효하지 않습니다.');
       return;
     }
 
@@ -952,7 +1007,7 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
             </div>
           </div>
 
-          {tauriActive && !pathValidation.valid && (
+          {!pathValidation.valid && (
             <div className="p-2.5 rounded-lg border border-red-500/40 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300 flex items-center gap-2">
               <ShieldAlert className="w-4 h-4 shrink-0" />
               <span>{pathValidation.reason}</span>
@@ -1288,9 +1343,9 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
                 {session && session.phase === 'paused' && (
                   <button
                     type="button"
-                    disabled={!mediaActive || (tauriActive && !pathValidation.valid)}
+                    disabled={!mediaActive}
                     onClick={() => void handleStartBackendDdrescue(true)}
-                    className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                    className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
                     맵 이어받기 재개
@@ -1298,9 +1353,9 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
                 )}
                 <button
                   type="button"
-                  disabled={!mediaActive || (tauriActive && !pathValidation.valid)}
+                  disabled={!mediaActive}
                   onClick={() => void handleStartBackendDdrescue(false)}
-                  className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                  className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
                 >
                   <Play className="w-3.5 h-3.5 fill-current" />
                   다중 패스 이미지 복제 시작

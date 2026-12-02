@@ -21,10 +21,16 @@ import {
 } from '../utils/recoveryDllBridge';
 import {
   isNativeHardwareRuntime,
+  isTauriDesktopRuntime,
   queryTauriRawSectorBytes
 } from '../utils/nativeDriveEngine';
 import { isBrowserMountedDrive } from '../utils/browserImageMount';
 import { detectTrimmedPayloadEnd } from '../utils/realRecoveryEngine';
+import {
+  checkRecoveryDestSafetyNative,
+  writeRecoveredFileToDirNative
+} from '../utils/deepRecoverDllBridge';
+import { evaluateRecoveryOverwriteRisk, isOverwriteSafe } from '../utils/recoveryOverwriteGuard';
 import { computeCrc32Ieee } from '../utils/storedZip';
 import { DiskDrive } from '../types';
 
@@ -35,6 +41,11 @@ interface BitCarvingRecoveryModalProps {
   drive?: DiskDrive;
   driveModel?: string;
   isInline?: boolean;
+  recoveryDestPath?: string;
+  overwriteGuardBlocked?: boolean;
+  overwriteGuardReason?: string;
+  protectedDrives?: DiskDrive[];
+  onBeforeRecoveryAction?: (actionLabel: string) => boolean;
 }
 
 const IMAGE_PREVIEW_EXTS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp']);
@@ -64,6 +75,11 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
   drive,
   driveModel,
   isInline = false,
+  recoveryDestPath,
+  overwriteGuardBlocked = false,
+  overwriteGuardReason,
+  protectedDrives = [],
+  onBeforeRecoveryAction,
 }) => {
   const [targetLba, setTargetLba] = useState<number>(initialLba);
   const [clusterSpan, setClusterSpan] = useState<number>(8);
@@ -83,6 +99,7 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
   const [carveReport, setCarveReport] = useState<RecoveryCarveInspectionReport | null>(null);
   const [carvedPayloadBytes, setCarvedPayloadBytes] = useState<Uint8Array | null>(null);
   const [previewMode, setPreviewMode] = useState<'auto' | 'hex'>('auto');
+  const [guardNotice, setGuardNotice] = useState<{ type: 'error' | 'success'; message: string } | null>(null);
 
   const isMountedRef = useRef<boolean>(true);
   const isOpenRef = useRef<boolean>(isOpen);
@@ -167,7 +184,43 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
 
   if (!isOpen) return null;
 
+  const verifyOverwriteGuardBeforeAction = (actionLabel: string): boolean => {
+    if (onBeforeRecoveryAction && !onBeforeRecoveryAction(actionLabel)) {
+      setGuardNotice({
+        type: 'error',
+        message:
+          overwriteGuardReason ||
+          '동일 드라이브 덮어쓰기 보호 장치에 의해 차단되었습니다. 다른 파티션/드라이브 저장 경로를 지정한 뒤 다시 시도하세요.'
+      });
+      return false;
+    }
+    if (overwriteGuardBlocked) {
+      setGuardNotice({
+        type: 'error',
+        message:
+          overwriteGuardReason ||
+          '동일 드라이브 덮어쓰기 보호 장치에 의해 차단되었습니다. 다른 파티션/드라이브 저장 경로를 지정한 뒤 다시 시도하세요.'
+      });
+      return false;
+    }
+    if (recoveryDestPath !== undefined) {
+      const candidateDrives = drive ? [drive, ...protectedDrives] : protectedDrives;
+      const safe = isOverwriteSafe(drive?.id || '', recoveryDestPath, { drives: candidateDrives });
+      if (!safe) {
+        const evalRes = evaluateRecoveryOverwriteRisk({
+          protectedDrives: candidateDrives,
+          destPath: recoveryDestPath
+        });
+        setGuardNotice({ type: 'error', message: evalRes.reason });
+        return false;
+      }
+    }
+    setGuardNotice(null);
+    return true;
+  };
+
   const inspectSingleLba = async (lbaToInspect: number) => {
+    if (!verifyOverwriteGuardBeforeAction('LBA 비트 카빙')) return;
     const reqId = ++carveReqIdRef.current;
     const reqDriveId = drive?.id;
     setTargetLba(lbaToInspect);
@@ -265,6 +318,7 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
 
   const handleSweepVolumeSignatures = async () => {
     if (!drive || isProcessing || isSweeping) return;
+    if (!verifyOverwriteGuardBeforeAction('볼륨 전체 시그니처 카빙')) return;
     const reqId = ++carveReqIdRef.current;
     const reqDriveId = drive.id;
     sweepAbortRef.current = false;
@@ -366,6 +420,7 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
 
   const handleExportCarvedData = async () => {
     if (!result || !result.isSalvaged) return;
+    if (!verifyOverwriteGuardBeforeAction('카빙 파일 복구 저장')) return;
 
     let blobPayload: Uint8Array | null = carvedPayloadBytes;
     if (!blobPayload && drive && ((drive.id.startsWith('drive-tauri-physical-') && isNativeHardwareRuntime()) || isBrowserMountedDrive(drive))) {
@@ -381,13 +436,39 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
       blobPayload = new Uint8Array(hexTokens.map(h => parseInt(h, 16) || 0));
     }
 
+    const fileName = `DiskSentinel-Carved-LBA${targetLba}.${resolvedExt}`;
+
+    if (isTauriDesktopRuntime() && recoveryDestPath?.trim()) {
+      const sourceTargetHint =
+        drive?.hardwareSpecs?.devicePhysicalPath || drive?.mountPoint || drive?.id || '';
+      const nativeSafety = await checkRecoveryDestSafetyNative(sourceTargetHint, recoveryDestPath.trim());
+      if (nativeSafety && !nativeSafety.safe) {
+        setGuardNotice({ type: 'error', message: nativeSafety.reason });
+        return;
+      }
+      const writtenPath = await writeRecoveredFileToDirNative(
+        recoveryDestPath.trim(),
+        fileName,
+        blobPayload,
+        undefined,
+        sourceTargetHint
+      );
+      if (writtenPath) {
+        setGuardNotice({
+          type: 'success',
+          message: `복구 파일 저장 완료: ${writtenPath}`
+        });
+        return;
+      }
+    }
+
     const safeCopy = new Uint8Array(blobPayload.byteLength);
     safeCopy.set(blobPayload);
     const blob = new Blob([safeCopy], { type: 'application/octet-stream' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `DiskSentinel-Carved-LBA${targetLba}.${resolvedExt}`;
+    a.download = fileName;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -447,6 +528,27 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
 
         {/* Content */}
         <div className={`p-4 sm:p-5 space-y-4 text-xs ${isInline ? '' : 'overflow-y-auto'}`}>
+          {(overwriteGuardBlocked || guardNotice) && (
+            <div
+              className={`p-3 rounded-lg border flex items-start gap-2 text-xs ${
+                overwriteGuardBlocked || guardNotice?.type === 'error'
+                  ? 'border-red-500/40 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300'
+                  : 'border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
+              }`}
+            >
+              {overwriteGuardBlocked || guardNotice?.type === 'error' ? (
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-500" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-500" />
+              )}
+              <span>
+                {overwriteGuardBlocked
+                  ? overwriteGuardReason ||
+                    '동일 드라이브 덮어쓰기 보호 장치에 의해 복구 작업이 차단되었습니다.'
+                  : guardNotice?.message}
+              </span>
+            </div>
+          )}
 
           {/* Target LBA & Span Config */}
           <div className="p-3.5 rounded-lg border bg-slate-50 dark:bg-slate-900/40 border-slate-200 dark:border-slate-800 space-y-3">

@@ -5,6 +5,10 @@ import {
   LbaClonePassPhase,
   LbaCloneSessionState
 } from '../types';
+import {
+  evaluateRecoveryOverwriteRisk,
+  suggestSafeRecoveryOutputDir
+} from './recoveryOverwriteGuard';
 
 export interface CloneWorkUnit {
   phase: 'copying' | 'trimming' | 'retrying';
@@ -12,7 +16,13 @@ export interface CloneWorkUnit {
   sectorCount: number;
 }
 
-export function getDefaultClonePaths(drive: DiskDrive, startLba: number, endLba: number): {
+export function getDefaultClonePaths(
+  drive: DiskDrive,
+  startLba: number,
+  endLba: number,
+  additionalProtectedDrives: DiskDrive[] = [],
+  allDrives?: DiskDrive[]
+): {
   outputPath: string;
   mapPath: string;
   safeFolderHint: string;
@@ -20,45 +30,42 @@ export function getDefaultClonePaths(drive: DiskDrive, startLba: number, endLba:
   const driveIdx = drive.id.startsWith('drive-tauri-physical-')
     ? parseInt(drive.id.replace('drive-tauri-physical-', ''), 10) || 0
     : 0;
-  const mounted = (drive.hardwareSpecs?.partitions || [])
-    .map(p => (p.letterOrMount || '').trim().toUpperCase())
-    .filter(Boolean);
-
-  // Choose a different drive letter than the source drive when possible
-  const candidateLetters = ['D:', 'E:', 'F:', 'C:'];
-  const safeLetter = candidateLetters.find(l => !mounted.includes(l)) || 'D:';
+  const safeFolderHint = suggestSafeRecoveryOutputDir(
+    [drive, ...additionalProtectedDrives],
+    allDrives
+  );
+  const sep = safeFolderHint.includes('/') && !safeFolderHint.includes('\\') ? '/' : '\\';
   const baseName = `PhysicalDrive${driveIdx}_LBA_${startLba}_${endLba}`;
-  const outputPath = `${safeLetter}\\DiskSentinel_Recovery\\${baseName}.img`;
+  const outputPath = `${safeFolderHint}${sep}${baseName}.img`;
   const mapPath = `${outputPath}.map.json`;
   return {
     outputPath,
     mapPath,
-    safeFolderHint: `${safeLetter}\\DiskSentinel_Recovery`
+    safeFolderHint
   };
 }
 
 export function validateCloneOutputPath(
   drive: DiskDrive,
-  outputPath: string
+  outputPath: string,
+  additionalProtectedDrives: DiskDrive[] = [],
+  scanningDriveIds: string[] = []
 ): { valid: boolean; reason?: string } {
   const trimmed = outputPath.trim();
   if (!trimmed) {
     return { valid: false, reason: '출력 이미지(.img) 파일 경로를 입력하세요.' };
   }
 
-  const mountedLetters = (drive.hardwareSpecs?.partitions || [])
-    .map(p => (p.letterOrMount || '').trim().toUpperCase())
-    .filter(Boolean);
-
-  const match = /^([A-Za-z]:)/.exec(trimmed);
-  if (match) {
-    const targetLetter = match[1].toUpperCase();
-    if (mountedLetters.includes(targetLetter)) {
-      return {
-        valid: false,
-        reason: `안전 가드: 원본 드라이브에 마운트된 볼륨(${targetLetter})과 동일한 드라이브에는 복제 이미지를 저장할 수 없습니다. 다른 물리 드라이브 경로를 지정하세요.`
-      };
-    }
+  const evalRes = evaluateRecoveryOverwriteRisk({
+    protectedDrives: [drive, ...additionalProtectedDrives],
+    destPath: trimmed,
+    scanningDriveIds
+  });
+  if (evalRes.blocked) {
+    return {
+      valid: false,
+      reason: evalRes.reason
+    };
   }
 
   return { valid: true };
