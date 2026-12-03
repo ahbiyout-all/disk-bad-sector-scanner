@@ -24,7 +24,10 @@ import {
   WatchdogTriggerEvent,
   SmartHistorySnapshot,
   CustomSmartThresholdRule,
-  UsbSurfaceScanPolicy
+  UsbSurfaceScanPolicy,
+  SurfacePrecisionOptions,
+  SurfaceScanPrecisionLevel,
+  PartitionEntryRecord
 } from './types';
 import { generateBlocksForDrive, TOTAL_SCAN_BLOCKS } from './utils/drivePresets';
 import { soundManager } from './utils/audio';
@@ -98,7 +101,12 @@ import {
   classifyResponseBucket,
   buildScanBlockSequence,
   isSafeEraseTarget,
-  executeHddScanBlockBatch,
+  executePrecisionBlockBatch,
+  reprobeSingleBlockPrecision,
+  estimateSurfaceCoverageMetrics,
+  DEFAULT_SURFACE_PRECISION_OPTIONS,
+  resolveEffectiveLatencyThresholds,
+  queryTauriRawSectorBytes,
   queryTauriRunSmartSelfTest,
   queryTauriSmartSelfTestStatus,
   queryTauriPollTemperatures,
@@ -108,6 +116,7 @@ import {
   isSystemOrBootDrive,
   getDriveIndexFromId
 } from './utils/nativeDriveEngine';
+import { parsePartitionTableFromRawBytes } from './utils/partitionParser';
 import { calculateHardwareVitals } from './utils/hardwareTelemetry';
 import { classifyFutureDriveStandards } from './utils/vendorDiagnostics';
 import { safeStorage } from './utils/safeStorage';
@@ -151,11 +160,78 @@ export default function App() {
   const en = locale === 'en';
   const [scanBlockCount, setScanBlockCount] = useState<number>(() => {
     const saved = Number(safeStorage.getItem('disk_scanner_block_count'));
-    return [250, 500, 1000, 2500, 5000].includes(saved) ? saved : 1000;
+    return [250, 500, 1000, 2500, 5000, 10000, 20000].includes(saved) ? saved : 1000;
   });
   useEffect(() => {
     safeStorage.setItem('disk_scanner_block_count', String(scanBlockCount));
   }, [scanBlockCount]);
+
+  // Surface Scan Precision Options (persisted)
+  const [surfacePrecisionOptions, setSurfacePrecisionOptions] = useState<SurfacePrecisionOptions>(() => {
+    const raw = safeStorage.getItem('disk_scanner_precision_options_v1');
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed === 'object') {
+          return {
+            ...DEFAULT_SURFACE_PRECISION_OPTIONS,
+            ...parsed
+          };
+        }
+      } catch {
+        // ignore invalid saved JSON
+      }
+    }
+    return DEFAULT_SURFACE_PRECISION_OPTIONS;
+  });
+  useEffect(() => {
+    safeStorage.setItem('disk_scanner_precision_options_v1', JSON.stringify(surfacePrecisionOptions));
+  }, [surfacePrecisionOptions]);
+  const surfacePrecisionRef = useRef<SurfacePrecisionOptions>(surfacePrecisionOptions);
+  surfacePrecisionRef.current = surfacePrecisionOptions;
+
+  const applyPrecisionPreset = useCallback((level: SurfaceScanPrecisionLevel) => {
+    setSurfacePrecisionOptions(prev => {
+      if (level === 'standard') {
+        return {
+          ...prev,
+          precisionLevel: 'standard',
+          subSamplesPerBlock: 1,
+          anomalyReVerifyRetries: 0,
+          enableBinaryDrilldown: false,
+          enableCrcStabilityCheck: false
+        };
+      }
+      if (level === 'exhaustive_drill') {
+        return {
+          ...prev,
+          precisionLevel: 'exhaustive_drill',
+          subSamplesPerBlock: 5,
+          anomalyReVerifyRetries: 3,
+          enableBinaryDrilldown: true,
+          enableCrcStabilityCheck: true
+        };
+      }
+      if (level === 'full_surface') {
+        return {
+          ...prev,
+          precisionLevel: 'full_surface',
+          subSamplesPerBlock: 5,
+          anomalyReVerifyRetries: 2,
+          enableBinaryDrilldown: true,
+          enableCrcStabilityCheck: false
+        };
+      }
+      return {
+        ...prev,
+        precisionLevel: 'multi_point',
+        subSamplesPerBlock: 3,
+        anomalyReVerifyRetries: 2,
+        enableBinaryDrilldown: true,
+        enableCrcStabilityCheck: false
+      };
+    });
+  }, []);
   const handleChangeLocale = useCallback((nextLocale: AppLocale) => {
     setLocale(nextLocale);
     saveLocale(nextLocale);
@@ -348,6 +424,12 @@ export default function App() {
   const [selectedTestType, setSelectedTestType] = useState<SurfaceTestType>('verify');
   const [rangeStartPct, setRangeStartPct] = useState<number>(0);
   const [rangeEndPct, setRangeEndPct] = useState<number>(100);
+  const [lbaRangeMode, setLbaRangeMode] = useState<'percent' | 'lba'>('percent');
+  const [customLbaStart, setCustomLbaStart] = useState<number>(0);
+  const [customLbaEnd, setCustomLbaEnd] = useState<number>(0);
+  const [detectedPartitions, setDetectedPartitions] = useState<PartitionEntryRecord[]>([]);
+  const [isProbingPartitions, setIsProbingPartitions] = useState<boolean>(false);
+  const [isReprobingBlockId, setIsReprobingBlockId] = useState<number | null>(null);
   const [scanViewMode, setScanViewMode] = useState<'split' | 'graph' | 'map'>('split');
   const [activeBucketFilter, setActiveBucketFilter] = useState<BucketKey | null>(null);
 
@@ -355,7 +437,14 @@ export default function App() {
   const [idleBlocks, setIdleBlocks] = useState<SectorBlock[]>([]);
   const [selectedBlock, setSelectedBlock] = useState<SectorBlock | null>(null);
   const [queuedRepairBlockIds, setQueuedRepairBlockIds] = useState<number[]>([]);
-  const lastInitializedDriveRef = useRef<{ id: string; totalSectors: number; blockCount: number } | null>(null);
+  const lastInitializedDriveRef = useRef<{
+    id: string;
+    totalSectors: number;
+    blockCount: number;
+    lbaRangeMode: 'percent' | 'lba';
+    customLbaStart: number;
+    customLbaEnd: number;
+  } | null>(null);
 
   // Multi-Task Queue Manager State
   const [tasks, setTasks] = useState<DiagnosticTask[]>([]);
@@ -601,16 +690,27 @@ export default function App() {
   }, [tasks, activeTaskId, activeDrive]);
 
   // Initialize blank blocks preview when drive changes
-  const initDriveBlocks = useCallback((drive: DiskDrive) => {
-    const { blocks: initialBlocks } = generateBlocksForDrive(drive, scanBlockCount);
+  const initDriveBlocks = useCallback((drive: DiskDrive, overrideRangeMode?: 'percent' | 'lba', overrideStart?: number, overrideEnd?: number) => {
+    const mode = overrideRangeMode ?? lbaRangeMode;
+    const maxLba = Math.max(0, (drive.totalSectors || 1) - 1);
+    const startLba = mode === 'lba' ? Math.max(0, Math.min(maxLba, overrideStart ?? customLbaStart)) : 0;
+    const endLba = mode === 'lba' ? Math.max(startLba, Math.min(maxLba, overrideEnd ?? customLbaEnd)) : maxLba;
+    const { blocks: initialBlocks } = generateBlocksForDrive(
+      drive,
+      scanBlockCount,
+      mode === 'lba' ? { startLba, endLba } : undefined
+    );
     lastInitializedDriveRef.current = {
       id: drive.id,
       totalSectors: drive.totalSectors,
-      blockCount: scanBlockCount
+      blockCount: scanBlockCount,
+      lbaRangeMode: mode,
+      customLbaStart: startLba,
+      customLbaEnd: endLba
     };
     setIdleBlocks(initialBlocks);
     setSelectedBlock(null);
-  }, [scanBlockCount]);
+  }, [scanBlockCount, lbaRangeMode, customLbaStart, customLbaEnd]);
 
   const blocks = useMemo(
     () => (activeTask ? activeTask.blocks : idleBlocks),
@@ -1049,7 +1149,7 @@ export default function App() {
     };
   }, [blocks]);
 
-  // Initialize blank blocks on drive change, block count change, or capacity update
+  // Initialize blank blocks on drive change, block count change, or LBA range change
   useEffect(() => {
     if (!activeDrive) {
       setIdleBlocks([]);
@@ -1059,14 +1159,27 @@ export default function App() {
     }
     const last = lastInitializedDriveRef.current;
     const driveChanged = !last || last.id !== activeDrive.id;
+    const maxLba = Math.max(0, (activeDrive.totalSectors || 1) - 1);
+    if (driveChanged) {
+      setLbaRangeMode('percent');
+      setCustomLbaStart(0);
+      setCustomLbaEnd(maxLba);
+      setDetectedPartitions([]);
+      initDriveBlocks(activeDrive, 'percent', 0, maxLba);
+      return;
+    }
     const capacityOrGranularityUpdatedWhileIdle =
       !activeTask &&
-      (last?.totalSectors !== activeDrive.totalSectors || last?.blockCount !== scanBlockCount);
+      (last.totalSectors !== activeDrive.totalSectors ||
+        last.blockCount !== scanBlockCount ||
+        last.lbaRangeMode !== lbaRangeMode ||
+        (lbaRangeMode === 'lba' &&
+          (last.customLbaStart !== customLbaStart || last.customLbaEnd !== customLbaEnd)));
 
-    if (driveChanged || capacityOrGranularityUpdatedWhileIdle) {
+    if (capacityOrGranularityUpdatedWhileIdle) {
       initDriveBlocks(activeDrive);
     }
-  }, [activeDrive, activeTask, scanBlockCount, initDriveBlocks]);
+  }, [activeDrive, activeTask, scanBlockCount, lbaRangeMode, customLbaStart, customLbaEnd, initDriveBlocks]);
 
   // Real-time speed calculation
   const totalScanned = goodCount + normalCount + slowCount + criticalCount + badCount;
@@ -1086,6 +1199,80 @@ export default function App() {
   const remainingSeconds = blocksPerSecond > 0 ? Math.ceil(remainingSteps / blocksPerSecond) : 0;
   const scanSpeedMbPerSec = scanStatus === 'scanning' && activeTask ? activeTask.speedMbPerSec : 0;
 
+  const effectiveLatencyThresholds = useMemo(() => {
+    if (!activeDrive) return { goodMs: 10, slowMs: 150, criticalMs: 500 };
+    return resolveEffectiveLatencyThresholds(
+      activeDrive,
+      activeTask?.methodId || selectedMethodId,
+      activeUsbPolicy,
+      activeTask?.precisionOptions || surfacePrecisionOptions
+    );
+  }, [activeDrive, activeTask?.methodId, activeTask?.precisionOptions, selectedMethodId, activeUsbPolicy, surfacePrecisionOptions]);
+
+  const coverageEstimate = useMemo(() => {
+    if (!activeDrive) return null;
+    const customRange =
+      lbaRangeMode === 'lba'
+        ? { startLba: customLbaStart, endLba: customLbaEnd }
+        : {
+            startLba: Math.floor(((activeDrive.totalSectors || 1) * rangeStartPct) / 100),
+            endLba: Math.max(0, Math.floor(((activeDrive.totalSectors || 1) * rangeEndPct) / 100) - 1)
+          };
+    return estimateSurfaceCoverageMetrics(
+      activeDrive,
+      blocks.length,
+      activeTask?.precisionOptions || surfacePrecisionOptions,
+      activeUsbPolicy,
+      customRange
+    );
+  }, [
+    activeDrive,
+    blocks.length,
+    activeTask?.precisionOptions,
+    surfacePrecisionOptions,
+    activeUsbPolicy,
+    lbaRangeMode,
+    customLbaStart,
+    customLbaEnd,
+    rangeStartPct,
+    rangeEndPct
+  ]);
+
+  const precisionAggregate = useMemo(() => {
+    let subProbes = 0;
+    let confirmed = 0;
+    let transient = 0;
+    let crcMismatch = 0;
+    let maxJitter = 0;
+    let sectorsScanned = 0;
+    let targetSectors = 0;
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      targetSectors += Math.max(1, b.endLba - b.lba + 1);
+      if (b.status === 'unscanned') continue;
+      subProbes += b.probeSampleCount ?? 1;
+      sectorsScanned += b.sectorsSwept ?? Math.min(128, Math.max(1, b.endLba - b.lba + 1));
+      if (b.anomalyVerdict === 'confirmed') confirmed++;
+      else if (b.anomalyVerdict === 'transient_spike') transient++;
+      else if (b.anomalyVerdict === 'crc_mismatch') crcMismatch++;
+      if (typeof b.latencyJitterMs === 'number' && b.latencyJitterMs > maxJitter) {
+        maxJitter = b.latencyJitterMs;
+      }
+    }
+    const coveragePct =
+      targetSectors > 0 ? Math.min(100, Number(((sectorsScanned / targetSectors) * 100).toFixed(4))) : 0;
+    return {
+      subProbes,
+      confirmed,
+      transient,
+      crcMismatch,
+      maxJitter: Number(maxJitter.toFixed(2)),
+      sectorsScanned,
+      targetSectors,
+      coveragePct
+    };
+  }, [blocks]);
+
   const telemetry: ScanTelemetry = {
     currentBlockIndex: activeBlockIndex >= 0 ? activeBlockIndex : 0,
     totalBlocks: blocks.length,
@@ -1102,7 +1289,30 @@ export default function App() {
     badCount,
     status: scanStatus,
     activeMethodId: activeTask?.methodId || selectedMethodId,
-    activeMethodName: SCAN_METHOD_DEFINITIONS[activeTask?.methodId || selectedMethodId]?.nameKo
+    activeMethodName: SCAN_METHOD_DEFINITIONS[activeTask?.methodId || selectedMethodId]?.nameKo,
+    precisionLevel: (activeTask?.precisionOptions || surfacePrecisionOptions).precisionLevel,
+    subProbesExecuted: activeTask?.subProbesExecuted ?? precisionAggregate.subProbes,
+    confirmedAnomalyCount: activeTask?.confirmedAnomalyCount ?? precisionAggregate.confirmed,
+    transientSpikeCount: activeTask?.transientSpikeCount ?? precisionAggregate.transient,
+    crcMismatchCount: activeTask?.crcMismatchCount ?? precisionAggregate.crcMismatch,
+    maxJitterMs: activeTask?.maxJitterMs ?? precisionAggregate.maxJitter,
+    effectiveSlowThresholdMs: effectiveLatencyThresholds.slowMs,
+    effectiveCriticalThresholdMs: effectiveLatencyThresholds.criticalMs,
+    sectorsScannedCount: activeTask?.sectorsScannedCount ?? precisionAggregate.sectorsScanned,
+    targetSectorsCount: precisionAggregate.targetSectors,
+    coveragePercent:
+      precisionAggregate.targetSectors > 0
+        ? Math.min(
+            100,
+            Number(
+              (
+                ((activeTask?.sectorsScannedCount ?? precisionAggregate.sectorsScanned) /
+                  precisionAggregate.targetSectors) *
+                100
+              ).toFixed(4)
+            )
+          )
+        : 0
   };
 
   // Real-time Hardware Vitals (strictly nullable when sensors unavailable)
@@ -1390,7 +1600,8 @@ export default function App() {
         finishedTask.scanMode,
         finishedTask.blocks,
         finishedTask.elapsedSeconds,
-        finishedTask.methodId
+        finishedTask.methodId,
+        finishedTask.precisionOptions?.precisionLevel
       );
       setScanRecords(prev => [newRecord, ...prev]);
       setCompletedSummaryRecord(newRecord);
@@ -1432,7 +1643,8 @@ export default function App() {
           usbPolicyOverrides[targetDrive.id]
         );
 
-        const batchSize =
+        const taskPrecision = task.precisionOptions || surfacePrecisionRef.current;
+        const baseBatchSize =
           task.testType === 'erase'
             ? 1
             : targetDrive.id.startsWith('drive-tauri-physical-')
@@ -1446,6 +1658,15 @@ export default function App() {
             : scanSpeedMultiplier >= 4
             ? 8
             : 4;
+        const batchSize =
+          task.testType === 'erase' || taskPrecision.precisionLevel === 'full_surface'
+            ? 1
+            : taskPrecision.precisionLevel === 'exhaustive_drill'
+            ? Math.min(4, baseBatchSize)
+            : taskPrecision.precisionLevel === 'multi_point'
+            ? Math.min(6, baseBatchSize)
+            : baseBatchSize;
+
         const batchStartStep = task.completedSteps;
         const batchSteps = task.stepSequence.slice(
           batchStartStep,
@@ -1453,18 +1674,27 @@ export default function App() {
         );
         if (batchSteps.length === 0) continue;
 
-        const batchIndices = batchSteps.map(s => s.blockIndex);
+        const batchBlocks = batchSteps
+          .map(s => task.blocks[s.blockIndex])
+          .filter((b): b is SectorBlock => Boolean(b));
+        if (batchBlocks.length === 0) continue;
+
         inFlightDrivesRef.current.add(task.driveId);
 
         void (async () => {
           try {
-            const batchResults = await executeHddScanBlockBatch(
+            const batchResults = await executePrecisionBlockBatch(
               targetDrive,
               task.methodId,
-              batchIndices,
+              batchBlocks,
               task.blocks.length,
               task.testType,
-              taskUsbPolicy
+              taskPrecision,
+              taskUsbPolicy,
+              () =>
+                isCancelled ||
+                abortedTaskIdsRef.current.has(task.id) ||
+                tasksRef.current.find(t => t.id === task.id)?.status !== 'running'
             );
 
             if (isCancelled || abortedTaskIdsRef.current.has(task.id)) return;
@@ -1501,6 +1731,12 @@ export default function App() {
             let hasBadInBatch = false;
             let hasWarnInBatch = false;
             let lastBadLbaInBatch: number | null = null;
+            let batchSubProbes = 0;
+            let batchConfirmed = 0;
+            let batchTransient = 0;
+            let batchCrcMismatch = 0;
+            let batchMaxJitter = 0;
+            let batchSectorsSwept = 0;
 
             const resolvedItems: Array<{
               idx: number;
@@ -1512,6 +1748,17 @@ export default function App() {
               checksum?: string;
               resolvedErrorCode?: string;
               zoneTag?: typeof batchResults[number]['zoneTag'];
+              latencyMinMs?: number;
+              latencyMaxMs?: number;
+              latencyJitterMs?: number;
+              probeSampleCount?: number;
+              retryAttempts?: number;
+              anomalyVerdict?: 'confirmed' | 'transient_spike' | 'crc_mismatch';
+              pinpointedLba?: number;
+              pinpointedEndLba?: number;
+              pinpointNote?: string;
+              crc32Hex?: string;
+              sectorsSwept?: number;
             }> = [];
 
             const count = Math.min(batchSteps.length, batchResults.length);
@@ -1522,10 +1769,19 @@ export default function App() {
               const targetBlock = latestTask.blocks[idx];
               if (!targetBlock) continue;
 
-              const targetBlockLba = targetBlock.lba;
+              const targetBlockLba = probeResult.pinpointedLba ?? targetBlock.lba;
               let resolvedStatus = probeResult.status;
               let resolvedLatency = probeResult.latencyMs;
               let resolvedErrorCode = probeResult.errorCode;
+
+              batchSubProbes += probeResult.probeSampleCount ?? 1;
+              batchSectorsSwept += probeResult.sectorsSwept ?? Math.min(128, Math.max(1, targetBlock.endLba - targetBlock.lba + 1));
+              if (probeResult.anomalyVerdict === 'confirmed') batchConfirmed++;
+              else if (probeResult.anomalyVerdict === 'transient_spike') batchTransient++;
+              else if (probeResult.anomalyVerdict === 'crc_mismatch') batchCrcMismatch++;
+              if (typeof probeResult.latencyJitterMs === 'number' && probeResult.latencyJitterMs > batchMaxJitter) {
+                batchMaxJitter = probeResult.latencyJitterMs;
+              }
 
               if (resolvedStatus === 'bad' && isAutoRepairModeRef.current && task.testType !== 'erase') {
                 const repairRes = await executeRealZeroFillRepairBlock(idx, targetBlockLba, targetDrive);
@@ -1538,6 +1794,23 @@ export default function App() {
                 }
               }
 
+              const verdictTag =
+                probeResult.anomalyVerdict === 'crc_mismatch'
+                  ? '[CRC32 불일치] '
+                  : probeResult.anomalyVerdict === 'confirmed'
+                  ? '[재검증 확정] '
+                  : probeResult.anomalyVerdict === 'transient_spike'
+                  ? '[일시 스파이크] '
+                  : '';
+              const pinpointText =
+                probeResult.pinpointedLba !== undefined
+                  ? ` · 정밀 위치 LBA #${probeResult.pinpointedLba.toLocaleString()}~#${(probeResult.pinpointedEndLba ?? probeResult.pinpointedLba).toLocaleString()}`
+                  : '';
+              const jitterText =
+                typeof probeResult.latencyJitterMs === 'number' && probeResult.latencyJitterMs > 0
+                  ? ` · 지터 ${probeResult.latencyJitterMs}ms`
+                  : '';
+
               if (resolvedStatus === 'bad') {
                 hasBadInBatch = true;
                 lastBadLbaInBatch = targetBlockLba;
@@ -1549,8 +1822,8 @@ export default function App() {
                   status: 'bad',
                   latencyMs: -1,
                   errorCode: resolvedErrorCode || 'UNC',
-                  description: `섹터 I/O 오류 [${task.testType.toUpperCase()}]: ${resolvedErrorCode || '판독/검증 실패'} (LBA #${targetBlockLba.toLocaleString()})`,
-                  methodContext: `${task.testType.toUpperCase()} Engine`
+                  description: `${verdictTag}섹터 I/O 오류 [${task.testType.toUpperCase()}]: ${resolvedErrorCode || '판독/검증 실패'} (LBA #${targetBlockLba.toLocaleString()}${pinpointText})`,
+                  methodContext: `${task.testType.toUpperCase()} Precision Engine`
                 });
               } else if (resolvedStatus === 'critical' || resolvedStatus === 'slow') {
                 hasWarnInBatch = true;
@@ -1562,21 +1835,32 @@ export default function App() {
                   status: resolvedStatus,
                   latencyMs: resolvedLatency,
                   errorCode: resolvedErrorCode || 'LATENCY',
-                  description: `응답 지연 감지 (${resolvedLatency}ms) - [${task.testType.toUpperCase()}]`,
-                  methodContext: `${task.testType.toUpperCase()} Engine`
+                  description: `${verdictTag}응답 지연 감지 (${resolvedLatency}ms${jitterText}) - [${task.testType.toUpperCase()}]${pinpointText}`,
+                  methodContext: `${task.testType.toUpperCase()} Precision Engine`
                 });
               }
 
               resolvedItems.push({
                 idx,
                 passSide: step.passSide,
-                targetBlockLba,
+                targetBlockLba: targetBlock.lba,
                 resolvedStatus,
                 resolvedLatency,
                 throughputMbSec: probeResult.throughputMbSec,
                 checksum: probeResult.checksum,
                 resolvedErrorCode,
-                zoneTag: probeResult.zoneTag
+                zoneTag: probeResult.zoneTag,
+                latencyMinMs: probeResult.latencyMinMs,
+                latencyMaxMs: probeResult.latencyMaxMs,
+                latencyJitterMs: probeResult.latencyJitterMs,
+                probeSampleCount: probeResult.probeSampleCount,
+                retryAttempts: probeResult.retryAttempts,
+                anomalyVerdict: probeResult.anomalyVerdict,
+                pinpointedLba: probeResult.pinpointedLba,
+                pinpointedEndLba: probeResult.pinpointedEndLba,
+                pinpointNote: probeResult.pinpointNote,
+                crc32Hex: probeResult.crc32Hex,
+                sectorsSwept: probeResult.sectorsSwept
               });
             }
 
@@ -1613,6 +1897,17 @@ export default function App() {
                       checksum: item.checksum,
                       errorCode: item.resolvedErrorCode,
                       zoneTag: item.zoneTag,
+                      latencyMinMs: item.latencyMinMs,
+                      latencyMaxMs: item.latencyMaxMs,
+                      latencyJitterMs: item.latencyJitterMs,
+                      probeSampleCount: item.probeSampleCount,
+                      retryAttempts: item.retryAttempts,
+                      anomalyVerdict: item.anomalyVerdict,
+                      pinpointedLba: item.pinpointedLba,
+                      pinpointedEndLba: item.pinpointedEndLba,
+                      pinpointNote: item.pinpointNote,
+                      crc32Hex: item.crc32Hex,
+                      sectorsSwept: item.sectorsSwept,
                       timestamp: nowMs
                     };
                     const finalBucket = classifyResponseBucket(item.resolvedStatus, item.resolvedLatency);
@@ -1624,7 +1919,11 @@ export default function App() {
                       latencyMs: item.resolvedLatency,
                       throughputMbSec: item.throughputMbSec,
                       status: item.resolvedStatus,
-                      passSide: item.passSide
+                      passSide: item.passSide,
+                      latencyMinMs: item.latencyMinMs,
+                      latencyMaxMs: item.latencyMaxMs,
+                      jitterMs: item.latencyJitterMs,
+                      anomalyVerdict: item.anomalyVerdict
                     };
                   });
                   const lastItem = resolvedItems[resolvedItems.length - 1];
@@ -1635,8 +1934,14 @@ export default function App() {
                     lbaTrace: [...t.lbaTrace, ...appendedTrace],
                     completedSteps: t.completedSteps + resolvedItems.length,
                     currentBlockIndex: lastItem.idx,
-                    currentLba: lastItem.targetBlockLba,
-                    speedMbPerSec: lastItem.throughputMbSec > 0 ? lastItem.throughputMbSec : t.speedMbPerSec
+                    currentLba: lastItem.pinpointedLba ?? lastItem.targetBlockLba,
+                    speedMbPerSec: lastItem.throughputMbSec > 0 ? lastItem.throughputMbSec : t.speedMbPerSec,
+                    subProbesExecuted: (t.subProbesExecuted ?? 0) + batchSubProbes,
+                    confirmedAnomalyCount: (t.confirmedAnomalyCount ?? 0) + batchConfirmed,
+                    transientSpikeCount: (t.transientSpikeCount ?? 0) + batchTransient,
+                    crcMismatchCount: (t.crcMismatchCount ?? 0) + batchCrcMismatch,
+                    maxJitterMs: Math.max(t.maxJitterMs ?? 0, batchMaxJitter),
+                    sectorsScannedCount: (t.sectorsScannedCount ?? 0) + batchSectorsSwept
                   };
                   if (updatedTask.completedSteps % 15 < resolvedItems.length) {
                     saveScanCheckpoint(buildCheckpointFromTask(updatedTask));
@@ -1694,12 +1999,23 @@ export default function App() {
         }
       }
 
-      const { blocks: initialBlocks } = generateBlocksForDrive(targetDrive, scanBlockCount);
+      const useExactLba = lbaRangeMode === 'lba' && !options?.overrideDriveId;
+      const maxDriveLba = Math.max(0, (targetDrive.totalSectors || 1) - 1);
+      const exactStart = useExactLba ? Math.max(0, Math.min(maxDriveLba, Math.floor(customLbaStart))) : undefined;
+      const exactEnd = useExactLba
+        ? Math.max(exactStart ?? 0, Math.min(maxDriveLba, Math.floor(customLbaEnd)))
+        : undefined;
+
+      const { blocks: initialBlocks } = generateBlocksForDrive(
+        targetDrive,
+        scanBlockCount,
+        useExactLba ? { startLba: exactStart, endLba: exactEnd } : undefined
+      );
       const totalB = initialBlocks.length;
       const clampedStartPct = Math.max(0, Math.min(95, rangeStartPct));
       const clampedEndPct = Math.max(clampedStartPct + 1, Math.min(100, rangeEndPct));
-      const startBlock = Math.floor((clampedStartPct / 100) * (totalB - 1));
-      const endBlock = Math.max(startBlock, Math.floor((clampedEndPct / 100) * (totalB - 1)));
+      const startBlock = useExactLba ? 0 : Math.floor((clampedStartPct / 100) * (totalB - 1));
+      const endBlock = useExactLba ? Math.max(0, totalB - 1) : Math.max(startBlock, Math.floor((clampedEndPct / 100) * (totalB - 1)));
 
       const stepSequence = buildScanBlockSequence(totalB, startBlock, endBlock, modeToRun, testTypeToRun);
       const safeGuard = testTypeToRun === 'erase' ? isSafeEraseTarget(targetDrive) : undefined;
@@ -1707,6 +2023,12 @@ export default function App() {
       const driveBusy = tasksRef.current.some(t => t.driveId === targetDrive.id && t.status === 'running');
       const initialStatus: DiagnosticTask['status'] =
         startImmediately && !driveBusy ? 'running' : 'queued';
+
+      const taskPrecision: SurfacePrecisionOptions = {
+        ...surfacePrecisionRef.current,
+        customLbaStart: exactStart,
+        customLbaEnd: exactEnd
+      };
 
       const newTask: DiagnosticTask = {
         id: `task-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -1730,7 +2052,16 @@ export default function App() {
         blocks: initialBlocks,
         lbaTrace: [],
         eraseTargetLabel: safeGuard?.targetLabel,
-        createdAt: Date.now()
+        createdAt: Date.now(),
+        precisionOptions: taskPrecision,
+        subProbesExecuted: 0,
+        confirmedAnomalyCount: 0,
+        transientSpikeCount: 0,
+        crcMismatchCount: 0,
+        maxJitterMs: 0,
+        customLbaStart: exactStart,
+        customLbaEnd: exactEnd,
+        sectorsScannedCount: 0
       };
 
       if (!options?.overrideDriveId || options.overrideDriveId === activeDriveRef.current?.id) {
@@ -1740,7 +2071,117 @@ export default function App() {
       }
       setTasks(prev => [newTask, ...prev]);
     },
-    [selectedTestType, rangeStartPct, rangeEndPct, scanMode, selectedMethodId, scanSpeedMultiplier]
+    [selectedTestType, rangeStartPct, rangeEndPct, lbaRangeMode, customLbaStart, customLbaEnd, scanBlockCount, scanMode, selectedMethodId, scanSpeedMultiplier]
+  );
+
+  // Detect real MBR/GPT partition LBA boundaries for 1-click targeted scanning
+  const handleDetectPartitionBounds = useCallback(async () => {
+    if (!activeDrive) return;
+    setIsProbingPartitions(true);
+    try {
+      const raw = await queryTauriRawSectorBytes(activeDrive, 0, 34);
+      if (raw.supported && raw.bytes.length >= 512) {
+        const parsed = parsePartitionTableFromRawBytes(Array.from(raw.bytes), raw.sectorSize);
+        setDetectedPartitions(parsed.entries.filter(p => p.sectorCount > 0));
+      } else {
+        setDetectedPartitions([]);
+      }
+    } catch {
+      setDetectedPartitions([]);
+    } finally {
+      setIsProbingPartitions(false);
+    }
+  }, [activeDrive]);
+
+  // On-demand single-block 5-Point + 3x Retry + CRC32 + Binary Drilldown re-probe
+  const handleReprobeBlockPrecision = useCallback(
+    async (block: SectorBlock) => {
+      if (!activeDrive || isReprobingBlockId !== null) return;
+      setIsReprobingBlockId(block.id);
+      try {
+        const currentMethod = activeTask?.methodId || selectedMethodId;
+        const currentTestType = activeTask?.testType || selectedTestType;
+        const result = await reprobeSingleBlockPrecision(
+          activeDrive,
+          currentMethod,
+          block,
+          blocksRef.current.length,
+          currentTestType,
+          activeUsbPolicy
+        );
+        if (!result) return;
+
+        const patched: SectorBlock = {
+          ...block,
+          status: result.status,
+          responseTimeMs: result.latencyMs,
+          throughputMbSec: result.throughputMbSec,
+          checksum: result.checksum,
+          errorCode: result.errorCode,
+          zoneTag: result.zoneTag,
+          latencyMinMs: result.latencyMinMs,
+          latencyMaxMs: result.latencyMaxMs,
+          latencyJitterMs: result.latencyJitterMs,
+          probeSampleCount: result.probeSampleCount,
+          retryAttempts: result.retryAttempts,
+          anomalyVerdict: result.anomalyVerdict,
+          pinpointedLba: result.pinpointedLba,
+          pinpointedEndLba: result.pinpointedEndLba,
+          pinpointNote: result.pinpointNote,
+          crc32Hex: result.crc32Hex,
+          timestamp: Date.now()
+        };
+
+        if (activeTask) {
+          setTasks(prev =>
+            prev.map(t => {
+              if (t.id !== activeTask.id) return t;
+              const nextBlocks = t.blocks.map(b => (b.id === block.id ? patched : b));
+              const nextBuckets = createEmptyResponseBuckets();
+              for (let i = 0; i < nextBlocks.length; i++) {
+                const nb = nextBlocks[i];
+                if (nb.status !== 'unscanned') {
+                  const bk = classifyResponseBucket(nb.status, nb.responseTimeMs);
+                  nextBuckets[bk] = nextBuckets[bk] + 1;
+                }
+              }
+              return { ...t, blocks: nextBlocks, buckets: nextBuckets };
+            })
+          );
+        } else {
+          setIdleBlocks(prev => prev.map(b => (b.id === block.id ? patched : b)));
+        }
+        setSelectedBlock(patched);
+
+        const timestampStr = new Date().toLocaleTimeString('ko-KR', { hour12: false });
+        const verdictText = result.anomalyVerdict ? ` [${result.anomalyVerdict}]` : '';
+        const logStatus: ErrorLogItem['status'] =
+          result.status === 'bad'
+            ? 'bad'
+            : result.status === 'critical'
+            ? 'critical'
+            : result.status === 'slow'
+            ? 'slow'
+            : 'repaired';
+        setErrorLogs(prev => [
+          {
+            id: `drill-${Date.now()}-${block.id}`,
+            timestamp: timestampStr,
+            blockIndex: block.id,
+            lba: result.pinpointedLba ?? block.lba,
+            status: logStatus,
+            latencyMs: result.latencyMs,
+            errorCode: result.errorCode || (result.status === 'good' || result.status === 'normal' ? 'DRILL_OK' : 'DRILL_ALERT'),
+            description: `블록 #${block.id} 정밀 드릴다운 재검사 (${result.probeSampleCount}점 · 재시도 ${result.retryAttempts}회): ${result.status.toUpperCase()} (${result.latencyMs >= 0 ? `${result.latencyMs}ms, 지터 ${result.latencyJitterMs}ms` : 'ERR'})${verdictText}${result.pinpointNote ? ` · ${result.pinpointNote}` : ''}`,
+            methodContext: 'On-Demand Precision Drilldown'
+          },
+          ...prev.slice(0, 199)
+        ]);
+      } finally {
+        setIsReprobingBlockId(null);
+      }
+    },
+    [activeDrive, activeTask, selectedMethodId, selectedTestType, activeUsbPolicy, isReprobingBlockId]
   );
 
   // Background Anomaly Watchdog Evaluation & Scheduled Quick Scan Dispatcher
@@ -2002,7 +2443,8 @@ export default function App() {
     if (!activeDrive) return;
     const effMode = activeTask ? activeTask.scanMode : scanMode;
     const effMethod = activeTask ? activeTask.methodId : selectedMethodId;
-    const record = createScanRecordFromSession(activeDrive, effMode, blocks, elapsedSeconds, effMethod);
+    const effPrecision = activeTask?.precisionOptions?.precisionLevel ?? surfacePrecisionOptions.precisionLevel;
+    const record = createScanRecordFromSession(activeDrive, effMode, blocks, elapsedSeconds, effMethod, effPrecision);
     setActiveReportRecord(record);
   };
 
@@ -2014,7 +2456,8 @@ export default function App() {
       if (!activeDrive) return;
       const effMode = activeTask ? activeTask.scanMode : scanMode;
       const effMethod = activeTask ? activeTask.methodId : selectedMethodId;
-      const current = createScanRecordFromSession(activeDrive, effMode, blocks, elapsedSeconds, effMethod);
+      const effPrecision = activeTask?.precisionOptions?.precisionLevel ?? surfacePrecisionOptions.precisionLevel;
+      const current = createScanRecordFromSession(activeDrive, effMode, blocks, elapsedSeconds, effMethod, effPrecision);
       setExportTargetRecord(current);
     }
   };
@@ -2487,15 +2930,21 @@ export default function App() {
                 onSelectBucket={handleSelectBucket}
               />
 
-              {/* Viewport Mode Bar */}
-              <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-md text-[11px]">
-                <div className="flex items-center gap-2 font-mono text-slate-600 dark:text-slate-300">
+              {/* Viewport Mode & Precision Quick Switcher Bar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-md text-[11px]">
+                <div className="flex items-center gap-2 flex-wrap font-mono tabular-nums text-slate-600 dark:text-slate-300">
                   <span className="font-bold text-slate-800 dark:text-slate-100">
                     {activeTask ? activeTask.testType.toUpperCase() : selectedTestType.toUpperCase()}
                   </span>
                   <span className="text-slate-300 dark:text-slate-700">·</span>
                   <span>
-                    {Math.max(0, Math.min(95, rangeStartPct))}~{Math.max(Math.max(0, Math.min(95, rangeStartPct)) + 1, Math.min(100, rangeEndPct))}%
+                    {lbaRangeMode === 'lba'
+                      ? `LBA #${customLbaStart.toLocaleString()}~#${customLbaEnd.toLocaleString()}`
+                      : `${Math.max(0, Math.min(95, rangeStartPct))}~${Math.max(Math.max(0, Math.min(95, rangeStartPct)) + 1, Math.min(100, rangeEndPct))}%`}
+                  </span>
+                  <span className="text-slate-300 dark:text-slate-700">·</span>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    임계 {effectiveLatencyThresholds.slowMs}/{effectiveLatencyThresholds.criticalMs}ms
                   </span>
                   {activeBucketFilter && (
                     <>
@@ -2507,27 +2956,56 @@ export default function App() {
                   )}
                 </div>
 
-                <div className="inline-flex border border-slate-200 dark:border-slate-700 rounded overflow-hidden">
-                  {(
-                    [
-                      { id: 'split', label: 'Graph + Map' },
-                      { id: 'graph', label: 'LBA Graph' },
-                      { id: 'map', label: 'Sector Map' }
-                    ] as const
-                  ).map(v => (
-                    <button
-                      key={v.id}
-                      type="button"
-                      onClick={() => setScanViewMode(v.id)}
-                      className={`px-2 py-0.5 text-[10px] font-semibold cursor-pointer ${
-                        scanViewMode === v.id
-                          ? 'bg-blue-600 text-white'
-                          : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-                      }`}
-                    >
-                      {v.label}
-                    </button>
-                  ))}
+                <div className="flex items-center gap-2 flex-wrap">
+                  <div className="inline-flex border border-slate-200 dark:border-slate-700 rounded overflow-hidden">
+                    {(
+                      [
+                        { id: 'standard', label: en ? 'Std 1-Pt' : '표준 1점' },
+                        { id: 'multi_point', label: en ? 'Precision 3-Pt' : '정밀 3점' },
+                        { id: 'exhaustive_drill', label: en ? 'Drill 5-Pt+CRC' : '초정밀 5점+CRC' },
+                        { id: 'full_surface', label: en ? 'Full 100% Sweep' : '전면 100% 순차' }
+                      ] as const
+                    ).map(p => (
+                      <button
+                        key={p.id}
+                        type="button"
+                        disabled={scanStatus === 'scanning'}
+                        onClick={() => applyPrecisionPreset(p.id)}
+                        className={`px-2 py-0.5 text-[10px] font-semibold cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                          surfacePrecisionOptions.precisionLevel === p.id
+                            ? p.id === 'full_surface'
+                              ? 'bg-blue-600 text-white'
+                              : 'bg-emerald-600 text-white'
+                            : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="inline-flex border border-slate-200 dark:border-slate-700 rounded overflow-hidden">
+                    {(
+                      [
+                        { id: 'split', label: 'Graph + Map' },
+                        { id: 'graph', label: 'LBA Graph' },
+                        { id: 'map', label: 'Sector Map' }
+                      ] as const
+                    ).map(v => (
+                      <button
+                        key={v.id}
+                        type="button"
+                        onClick={() => setScanViewMode(v.id)}
+                        className={`px-2 py-0.5 text-[10px] font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
+                          scanViewMode === v.id
+                            ? 'bg-blue-600 text-white'
+                            : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        {v.label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
               </div>
 
@@ -2571,6 +3049,8 @@ export default function App() {
                   blocks={blocks}
                   testType={activeTask ? activeTask.testType : selectedTestType}
                   totalSectors={activeDrive.totalSectors || 0}
+                  slowThresholdMs={effectiveLatencyThresholds.slowMs}
+                  criticalThresholdMs={effectiveLatencyThresholds.criticalMs}
                   onSelectBlock={b => setSelectedBlock(b)}
                 />
               )}
@@ -2595,6 +3075,10 @@ export default function App() {
                     setQueuedRepairBlockIds(prev => (prev.includes(blockId) ? prev : [...prev, blockId]));
                     openRecoveryTool('remap', { targetLba: lba });
                   }}
+                  onReprobeBlock={handleReprobeBlockPrecision}
+                  isReprobingBlockId={isReprobingBlockId}
+                  effectiveSlowMs={effectiveLatencyThresholds.slowMs}
+                  effectiveCriticalMs={effectiveLatencyThresholds.criticalMs}
                 />
               )}
 
@@ -2622,6 +3106,10 @@ export default function App() {
                   <span className="text-amber-500 font-bold">{slowCount + criticalCount} 지연</span>
                   <span className="text-slate-300 dark:text-slate-700">|</span>
                   <span className="text-emerald-500 font-bold">{goodCount + normalCount} 정상</span>
+                  <span className="text-slate-300 dark:text-slate-700">|</span>
+                  <span className="text-slate-500 dark:text-slate-400">
+                    서브 프로브 {(telemetry.subProbesExecuted ?? 0).toLocaleString()}회
+                  </span>
                 </div>
                 <button
                   onClick={() => setActiveTab('logs')}
@@ -2635,12 +3123,12 @@ export default function App() {
             ) : (
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
                 <div className="lg:col-span-8 space-y-3">
-                  <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-4">
+                  <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-5">
                     <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
                       <div className="flex items-center gap-2">
                         <SlidersHorizontal className="w-5 h-5 text-blue-500" />
                         <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                          {en ? 'Surface Scan Configuration & Parameters' : '표면 검사 설정 및 정밀 파라미터 구성'}
+                          {en ? 'Surface Scan Configuration & Precision Engine' : '표면 검사 설정 및 정밀 프로빙 엔진 구성'}
                         </span>
                       </div>
                       <button
@@ -2652,8 +3140,236 @@ export default function App() {
                       </button>
                     </div>
 
-                    {/* 4-Mode HDDScan Surface Test Selector */}
-                    <div className="space-y-2">
+                    {/* 1. Precision Probing Depth Presets & Fine Controls */}
+                    <div className="space-y-3">
+                      <div className="flex items-center justify-between flex-wrap gap-2">
+                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                          {en ? 'Surface Probing Precision Profile' : '표면 프로빙 정밀도 프로파일'}
+                        </label>
+                        <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                          적용 임계값: Slow {effectiveLatencyThresholds.slowMs}ms · Critical {effectiveLatencyThresholds.criticalMs}ms
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+                        {(
+                          [
+                            {
+                              id: 'standard',
+                              title: '표준 1-Point 샘플링',
+                              sub: '블록 선두 64KB 고속 프로브 · 전체 상태 빠른 파악'
+                            },
+                            {
+                              id: 'multi_point',
+                              title: '정밀 3-Point 샘플링',
+                              sub: '앞/중/끝 3점 교차 + 이상 시 재검증 + LBA 드릴다운'
+                            },
+                            {
+                              id: 'exhaustive_drill',
+                              title: '초정밀 5-Point + CRC32',
+                              sub: '5점 프로브 + 3회 재시도 + 이중판독 Bit-Rot 검증'
+                            },
+                            {
+                              id: 'full_surface',
+                              title: '전면 100% 순차 스캔',
+                              sub: '누락 LBA 없이 100% 전 섹터 순차 판독 (1TB HDD 1~2시간)'
+                            }
+                          ] as const
+                        ).map(preset => {
+                          const selected = surfacePrecisionOptions.precisionLevel === preset.id;
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              onClick={() => applyPrecisionPreset(preset.id)}
+                              className={`text-left p-3 rounded-md border transition-colors cursor-pointer ${
+                                selected
+                                  ? preset.id === 'full_surface'
+                                    ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/35 text-blue-900 dark:text-blue-200'
+                                    : 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/35 text-emerald-800 dark:text-emerald-200'
+                                  : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                              }`}
+                            >
+                              <div className="text-xs font-bold">{preset.title}</div>
+                              <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 leading-snug">
+                                {preset.sub}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {coverageEstimate && (
+                        <div className="px-3 py-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-slate-700 dark:text-slate-300">
+                            <span className="font-sans font-bold">
+                              {coverageEstimate.isFullSurface ? '전면 순차 커버리지' : '통계 샘플링 커버리지'}:
+                            </span>
+                            <span className={coverageEstimate.isFullSurface ? 'text-blue-600 dark:text-blue-400 font-bold' : 'text-amber-600 dark:text-amber-400 font-bold'}>
+                              {coverageEstimate.coveragePercent >= 1
+                                ? `${coverageEstimate.coveragePercent.toFixed(1)}%`
+                                : `${coverageEstimate.coveragePercent.toFixed(3)}%`}
+                            </span>
+                            <span className="text-slate-400">·</span>
+                            <span>
+                              실제 판독 {(coverageEstimate.estimatedReadBytes / (1024 * 1024 * 1024) >= 1
+                                ? `${(coverageEstimate.estimatedReadBytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
+                                : `${(coverageEstimate.estimatedReadBytes / (1024 * 1024)).toFixed(1)} MB`)} /{' '}
+                              {((coverageEstimate.targetSectors * (activeDrive.hardwareSpecs?.logicalSectorSize || 512)) / (1024 * 1024 * 1024)).toFixed(1)} GB
+                            </span>
+                          </div>
+                          <div className="text-slate-600 dark:text-slate-400">
+                            예상 소요:{' '}
+                            <b className="text-slate-900 dark:text-slate-100">
+                              {coverageEstimate.estimatedSeconds >= 3600
+                                ? `${Math.floor(coverageEstimate.estimatedSeconds / 3600)}시간 ${Math.floor((coverageEstimate.estimatedSeconds % 3600) / 60)}분`
+                                : coverageEstimate.estimatedSeconds >= 60
+                                ? `${Math.floor(coverageEstimate.estimatedSeconds / 60)}분 ${coverageEstimate.estimatedSeconds % 60}초`
+                                : `${coverageEstimate.estimatedSeconds}초`}
+                            </b>
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Granular Precision Tuners */}
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-1 text-xs">
+                        <div className="p-2.5 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 space-y-1.5">
+                          <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
+                            {surfacePrecisionOptions.precisionLevel === 'full_surface'
+                              ? '블록 내 프로브 (전면 100% 활성)'
+                              : '블록 내 프로브 포인트'}
+                          </div>
+                          <div className="grid grid-cols-3 gap-1 font-mono">
+                            {([1, 3, 5] as const).map(n => (
+                              <button
+                                key={n}
+                                type="button"
+                                onClick={() =>
+                                  setSurfacePrecisionOptions(prev => ({
+                                    ...prev,
+                                    precisionLevel: prev.precisionLevel === 'full_surface' ? (n === 1 ? 'standard' : 'multi_point') : prev.precisionLevel,
+                                    subSamplesPerBlock: n
+                                  }))
+                                }
+                                className={`py-1 rounded text-[11px] font-bold cursor-pointer border ${
+                                  surfacePrecisionOptions.precisionLevel !== 'full_surface' &&
+                                  surfacePrecisionOptions.subSamplesPerBlock === n
+                                    ? 'bg-blue-600 border-blue-600 text-white'
+                                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                                }`}
+                              >
+                                {n}점
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="p-2.5 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 space-y-1.5">
+                          <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400">이상 지연 다중 재검증</div>
+                          <div className="grid grid-cols-3 gap-1 font-mono">
+                            {([0, 2, 3] as const).map(r => (
+                              <button
+                                key={r}
+                                type="button"
+                                onClick={() => setSurfacePrecisionOptions(prev => ({ ...prev, anomalyReVerifyRetries: r }))}
+                                className={`py-1 rounded text-[11px] font-bold cursor-pointer border ${
+                                  surfacePrecisionOptions.anomalyReVerifyRetries === r
+                                    ? 'bg-blue-600 border-blue-600 text-white'
+                                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
+                                }`}
+                              >
+                                {r === 0 ? 'OFF' : `${r}회`}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+
+                        <label className="p-2.5 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 flex items-center justify-between gap-2 cursor-pointer">
+                          <div>
+                            <div className="text-[11px] font-bold text-slate-800 dark:text-slate-200">이진 LBA 드릴다운</div>
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400">결함 섹터 정밀 역추적</div>
+                          </div>
+                          <input
+                            type="checkbox"
+                            checked={surfacePrecisionOptions.enableBinaryDrilldown}
+                            onChange={e =>
+                              setSurfacePrecisionOptions(prev => ({ ...prev, enableBinaryDrilldown: e.target.checked }))
+                            }
+                            className="w-4 h-4 accent-blue-600 cursor-pointer"
+                          />
+                        </label>
+
+                        <label className="p-2.5 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 flex items-center justify-between gap-2 cursor-pointer">
+                          <div>
+                            <div className="text-[11px] font-bold text-slate-800 dark:text-slate-200">이중판독 CRC32</div>
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400">Bit-Rot 일관성 교차 검증</div>
+                          </div>
+                          <input
+                            type="checkbox"
+                            checked={surfacePrecisionOptions.enableCrcStabilityCheck}
+                            onChange={e =>
+                              setSurfacePrecisionOptions(prev => ({ ...prev, enableCrcStabilityCheck: e.target.checked }))
+                            }
+                            className="w-4 h-4 accent-blue-600 cursor-pointer"
+                          />
+                        </label>
+                      </div>
+
+                      {/* Latency Threshold Custom Overrides */}
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs font-mono">
+                        <label className="flex items-center justify-between p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
+                          <span className="text-slate-500 text-[10px] font-sans font-semibold">Slow 임계치 (ms)</span>
+                          <input
+                            type="number"
+                            min={2}
+                            max={5000}
+                            placeholder={`자동 (${effectiveLatencyThresholds.slowMs})`}
+                            value={surfacePrecisionOptions.slowThresholdOverrideMs ?? ''}
+                            onChange={e => {
+                              const val = e.target.value.trim();
+                              setSurfacePrecisionOptions(prev => ({
+                                ...prev,
+                                slowThresholdOverrideMs: val === '' ? undefined : Math.max(2, Number(val) || 2)
+                              }));
+                            }}
+                            className="w-24 bg-transparent text-right font-bold text-slate-900 dark:text-slate-100 focus:outline-none tabular-nums"
+                          />
+                        </label>
+                        <label className="flex items-center justify-between p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
+                          <span className="text-slate-500 text-[10px] font-sans font-semibold">Critical 임계치 (ms)</span>
+                          <input
+                            type="number"
+                            min={10}
+                            max={10000}
+                            placeholder={`자동 (${effectiveLatencyThresholds.criticalMs})`}
+                            value={surfacePrecisionOptions.criticalThresholdOverrideMs ?? ''}
+                            onChange={e => {
+                              const val = e.target.value.trim();
+                              setSurfacePrecisionOptions(prev => ({
+                                ...prev,
+                                criticalThresholdOverrideMs: val === '' ? undefined : Math.max(10, Number(val) || 10)
+                              }));
+                            }}
+                            className="w-24 bg-transparent text-right font-bold text-slate-900 dark:text-slate-100 focus:outline-none tabular-nums"
+                          />
+                        </label>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSurfacePrecisionOptions(prev => ({
+                              ...prev,
+                              slowThresholdOverrideMs: undefined,
+                              criticalThresholdOverrideMs: undefined
+                            }))
+                          }
+                          className="p-2 rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 font-sans text-[11px] font-semibold cursor-pointer"
+                        >
+                          미디어 자동 임계값 복원
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* 2. 4-Mode HDDScan Surface Test Selector */}
+                    <div className="space-y-2 pt-3 border-t border-slate-200 dark:border-slate-800">
                       <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
                         {en ? 'Surface Test Method (HDDScan Standard)' : '표면 검사 방식 (HDDScan 표준 4종 모드)'}
                       </label>
@@ -2686,53 +3402,164 @@ export default function App() {
                       </div>
                     </div>
 
-                    {/* LBA Range & Resolution */}
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-slate-200 dark:border-slate-800">
+                    {/* 3. LBA Range Targeting (% or Exact LBA + Partition Bounds) & Resolution */}
+                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-3 border-t border-slate-200 dark:border-slate-800">
                       <div className="space-y-2">
-                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                          {en ? 'Scan Range (%)' : '검사 LBA 구간 (%)'}
-                        </label>
-                        <div className="grid grid-cols-2 gap-2 text-xs font-mono">
-                          <label className="flex items-center justify-between p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
-                            <span className="text-slate-500 text-[10px]">Start</span>
-                            <input
-                              type="number"
-                              min={0}
-                              max={95}
-                              value={rangeStartPct}
-                              onChange={e => {
-                                const parsed = Number(e.target.value);
-                                const nextStart = Number.isFinite(parsed) ? Math.max(0, Math.min(95, Math.round(parsed))) : 0;
-                                setRangeStartPct(nextStart);
-                                if (rangeEndPct <= nextStart) setRangeEndPct(Math.min(100, nextStart + 5));
-                              }}
-                              className="w-14 bg-transparent text-right font-bold text-slate-900 dark:text-slate-100 focus:outline-none"
-                            />
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                            {en ? 'Scan Target Range' : '검사 LBA 구간 타게팅'}
                           </label>
-                          <label className="flex items-center justify-between p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
-                            <span className="text-slate-500 text-[10px]">End</span>
-                            <input
-                              type="number"
-                              min={5}
-                              max={100}
-                              value={rangeEndPct}
-                              onChange={e => {
-                                const parsed = Number(e.target.value);
-                                const nextEnd = Number.isFinite(parsed) ? Math.max(5, Math.min(100, Math.round(parsed))) : 100;
-                                setRangeEndPct(nextEnd);
-                                if (rangeStartPct >= nextEnd) setRangeStartPct(Math.max(0, nextEnd - 5));
-                              }}
-                              className="w-14 bg-transparent text-right font-bold text-slate-900 dark:text-slate-100 focus:outline-none"
-                            />
-                          </label>
+                          <div className="inline-flex border border-slate-200 dark:border-slate-700 rounded overflow-hidden text-[10px]">
+                            <button
+                              type="button"
+                              onClick={() => setLbaRangeMode('percent')}
+                              className={`px-2 py-0.5 font-semibold cursor-pointer ${
+                                lbaRangeMode === 'percent'
+                                  ? 'bg-blue-600 text-white'
+                                  : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400'
+                              }`}
+                            >
+                              비율 (%)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setLbaRangeMode('lba')}
+                              className={`px-2 py-0.5 font-semibold cursor-pointer ${
+                                lbaRangeMode === 'lba'
+                                  ? 'bg-blue-600 text-white'
+                                  : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400'
+                              }`}
+                            >
+                              정밀 LBA
+                            </button>
+                          </div>
                         </div>
+
+                        {lbaRangeMode === 'percent' ? (
+                          <div className="grid grid-cols-2 gap-2 text-xs font-mono tabular-nums">
+                            <label className="flex items-center justify-between p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
+                              <span className="text-slate-500 text-[10px]">Start %</span>
+                              <input
+                                type="number"
+                                min={0}
+                                max={95}
+                                value={rangeStartPct}
+                                onChange={e => {
+                                  const parsed = Number(e.target.value);
+                                  const nextStart = Number.isFinite(parsed) ? Math.max(0, Math.min(95, Math.round(parsed))) : 0;
+                                  setRangeStartPct(nextStart);
+                                  if (rangeEndPct <= nextStart) setRangeEndPct(Math.min(100, nextStart + 5));
+                                }}
+                                className="w-16 bg-transparent text-right font-bold text-slate-900 dark:text-slate-100 focus:outline-none"
+                              />
+                            </label>
+                            <label className="flex items-center justify-between p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
+                              <span className="text-slate-500 text-[10px]">End %</span>
+                              <input
+                                type="number"
+                                min={5}
+                                max={100}
+                                value={rangeEndPct}
+                                onChange={e => {
+                                  const parsed = Number(e.target.value);
+                                  const nextEnd = Number.isFinite(parsed) ? Math.max(5, Math.min(100, Math.round(parsed))) : 100;
+                                  setRangeEndPct(nextEnd);
+                                  if (rangeStartPct >= nextEnd) setRangeStartPct(Math.max(0, nextEnd - 5));
+                                }}
+                                className="w-16 bg-transparent text-right font-bold text-slate-900 dark:text-slate-100 focus:outline-none"
+                              />
+                            </label>
+                          </div>
+                        ) : (
+                          <div className="space-y-2">
+                            <div className="grid grid-cols-2 gap-2 text-xs font-mono tabular-nums">
+                              <label className="flex items-center justify-between p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
+                                <span className="text-slate-500 text-[10px]">Start LBA</span>
+                                <input
+                                  type="number"
+                                  min={0}
+                                  max={Math.max(0, (activeDrive.totalSectors || 1) - 1)}
+                                  value={customLbaStart}
+                                  onChange={e => {
+                                    const maxS = Math.max(0, (activeDrive.totalSectors || 1) - 1);
+                                    const val = Math.max(0, Math.min(maxS, Math.floor(Number(e.target.value) || 0)));
+                                    setCustomLbaStart(val);
+                                    if (customLbaEnd < val) setCustomLbaEnd(val);
+                                  }}
+                                  className="w-28 bg-transparent text-right font-bold text-slate-900 dark:text-slate-100 focus:outline-none"
+                                />
+                              </label>
+                              <label className="flex items-center justify-between p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
+                                <span className="text-slate-500 text-[10px]">End LBA</span>
+                                <input
+                                  type="number"
+                                  min={customLbaStart}
+                                  max={Math.max(0, (activeDrive.totalSectors || 1) - 1)}
+                                  value={customLbaEnd}
+                                  onChange={e => {
+                                    const maxS = Math.max(0, (activeDrive.totalSectors || 1) - 1);
+                                    const val = Math.max(customLbaStart, Math.min(maxS, Math.floor(Number(e.target.value) || 0)));
+                                    setCustomLbaEnd(val);
+                                  }}
+                                  className="w-28 bg-transparent text-right font-bold text-slate-900 dark:text-slate-100 focus:outline-none"
+                                />
+                              </label>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 flex-wrap">
+                              <button
+                                type="button"
+                                disabled={isProbingPartitions}
+                                onClick={() => void handleDetectPartitionBounds()}
+                                className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
+                              >
+                                {isProbingPartitions ? '파티션 테이블 조회 중...' : '파티션 LBA 경계 자동 탐지'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setCustomLbaStart(0);
+                                  setCustomLbaEnd(Math.max(0, (activeDrive.totalSectors || 1) - 1));
+                                }}
+                                className="text-[11px] font-mono text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                              >
+                                전체 LBA (0~{Math.max(0, (activeDrive.totalSectors || 1) - 1).toLocaleString()})
+                              </button>
+                            </div>
+                            {detectedPartitions.length > 0 && (
+                              <div className="flex items-center gap-1.5 flex-wrap pt-1">
+                                {detectedPartitions.map((part, idx) => (
+                                  <button
+                                    key={`${part.scheme}-${part.index}-${idx}`}
+                                    type="button"
+                                    onClick={() => {
+                                      const maxS = Math.max(0, (activeDrive.totalSectors || 1) - 1);
+                                      setCustomLbaStart(Math.max(0, Math.min(maxS, part.startLba)));
+                                      setCustomLbaEnd(Math.max(0, Math.min(maxS, part.endLba)));
+                                    }}
+                                    className="px-2 py-1 rounded border border-blue-500/30 bg-blue-50 dark:bg-blue-950/30 hover:bg-blue-100 dark:hover:bg-blue-900/40 text-[10px] font-mono text-blue-700 dark:text-blue-300 cursor-pointer tabular-nums"
+                                  >
+                                    {part.name} ({part.startLba.toLocaleString()}~{part.endLba.toLocaleString()} · {part.sizeGb}GB)
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                          </div>
+                        )}
                       </div>
+
                       <div className="space-y-2">
-                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                          {en ? 'Resolution Unit (Blocks)' : '검사 해상도 단위 (블록 수)'}
-                        </label>
-                        <div className="grid grid-cols-5 gap-1">
-                          {[250, 500, 1000, 2500, 5000].map(cnt => (
+                        <div className="flex items-center justify-between gap-2">
+                          <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                            {en ? 'Resolution Unit (Blocks)' : '검사 해상도 단위 (최대 20k 블록)'}
+                          </label>
+                          {blocks.length > 0 && (
+                            <span className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                              블록당 ~{Math.max(1, (blocks[0].endLba - blocks[0].lba + 1)).toLocaleString()} 섹터
+                            </span>
+                          )}
+                        </div>
+                        <div className="grid grid-cols-7 gap-1">
+                          {[250, 500, 1000, 2500, 5000, 10000, 20000].map(cnt => (
                             <button
                               key={cnt}
                               type="button"
@@ -2761,7 +3588,7 @@ export default function App() {
                         className="px-5 py-2 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"
                       >
                         <Play className="w-3.5 h-3.5 fill-current" />
-                        <span>{en ? 'Start Scan & View Progress' : '즉시 검사 실행 및 실시간 진행 보기'}</span>
+                        <span>{en ? 'Start Scan & View Progress' : '즉시 정밀 검사 실행 및 진행 보기'}</span>
                       </button>
                     </div>
                   </div>

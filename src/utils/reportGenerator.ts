@@ -1,4 +1,4 @@
-import { DiskDrive, SavedScanRecord, SectorBlock, SpecializedScanMethodId } from '../types';
+import { DiskDrive, SavedScanRecord, SectorBlock, SpecializedScanMethodId, SurfaceScanPrecisionLevel } from '../types';
 import { SCAN_METHOD_DEFINITIONS, generateMediaSpecificDiagnosis } from './scanProfiles';
 import { jsPDF } from 'jspdf';
 
@@ -7,7 +7,8 @@ export function createScanRecordFromSession(
   scanMode: 'quick' | 'full',
   blocks: SectorBlock[],
   durationSeconds: number,
-  methodId?: SpecializedScanMethodId
+  methodId?: SpecializedScanMethodId,
+  precisionLevel?: SurfaceScanPrecisionLevel
 ): SavedScanRecord {
   const scannedBlocks = blocks.filter(b => b.status !== 'unscanned');
   const goodCount = blocks.filter(b => b.status === 'good').length;
@@ -16,7 +17,7 @@ export function createScanRecordFromSession(
   const criticalCount = blocks.filter(b => b.status === 'critical').length;
   const badBlocks = blocks.filter(b => b.status === 'bad');
   const badCount = badBlocks.length;
-  const badLbaList = badBlocks.map(b => b.lba);
+  const badLbaList = badBlocks.map(b => b.pinpointedLba ?? b.lba);
 
   const latencies = scannedBlocks
     .filter(b => b.responseTimeMs > 0)
@@ -24,6 +25,32 @@ export function createScanRecordFromSession(
 
   const avgLatency = latencies.length > 0 ? Number((latencies.reduce((a, b) => a + b, 0) / latencies.length).toFixed(1)) : 0;
   const maxLatency = latencies.length > 0 ? Math.max(...latencies) : 0;
+
+  let subProbesExecuted = 0;
+  let confirmedAnomalyCount = 0;
+  let transientSpikeCount = 0;
+  let crcMismatchCount = 0;
+  let maxJitterMs = 0;
+  let sectorsScannedCount = 0;
+  let targetSectorsCount = 0;
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    targetSectorsCount += Math.max(1, b.endLba - b.lba + 1);
+  }
+  for (let i = 0; i < scannedBlocks.length; i++) {
+    const b = scannedBlocks[i];
+    subProbesExecuted += b.probeSampleCount ?? 1;
+    sectorsScannedCount += b.sectorsSwept ?? Math.min(128, Math.max(1, b.endLba - b.lba + 1));
+    if (b.anomalyVerdict === 'confirmed') confirmedAnomalyCount++;
+    else if (b.anomalyVerdict === 'transient_spike') transientSpikeCount++;
+    else if (b.anomalyVerdict === 'crc_mismatch') crcMismatchCount++;
+    if (typeof b.latencyJitterMs === 'number' && b.latencyJitterMs > maxJitterMs) {
+      maxJitterMs = b.latencyJitterMs;
+    }
+  }
+  const coveragePercent = targetSectorsCount > 0
+    ? Math.min(100, Number(((sectorsScannedCount / targetSectorsCount) * 100).toFixed(4)))
+    : 0;
 
   const speeds = scannedBlocks
     .filter(b => typeof b.throughputMbSec === 'number' && b.throughputMbSec > 0)
@@ -96,7 +123,16 @@ export function createScanRecordFromSession(
     avgSpeedMbSec,
     smartSnapshot: [...drive.smartAttributes],
     recommendation,
-    mediaSpecificDiagnosis: mediaDiagnosis
+    mediaSpecificDiagnosis: mediaDiagnosis,
+    precisionLevel,
+    subProbesExecuted,
+    confirmedAnomalyCount,
+    transientSpikeCount,
+    crcMismatchCount,
+    maxJitterMs: Number(maxJitterMs.toFixed(2)),
+    sectorsScannedCount,
+    targetSectorsCount,
+    coveragePercent
   };
 }
 
@@ -131,6 +167,11 @@ export function exportCsvReport(record: SavedScanRecord, badBlocks: SectorBlock[
     ['물리/논리 배드섹터 (Bad Sectors)', String(record.badCount)],
     ['평균 응답 지연 (Avg Latency)', `${record.avgLatencyMs} ms`],
     ['최대 응답 지연 (Max Latency)', `${record.maxLatencyMs} ms`],
+    ['정밀 프로빙 깊이 (Precision)', record.precisionLevel === 'full_surface' ? '전면 100% 순차 (Full Sweep)' : (record.precisionLevel || 'multi_point')],
+    ['실제 판독 커버리지 (Coverage)', `${(record.coveragePercent ?? 0).toFixed(2)}% (${(record.sectorsScannedCount ?? 0).toLocaleString()} / ${(record.targetSectorsCount ?? 0).toLocaleString()} 섹터)`],
+    ['누적 서브 프로브 수 (Sub-Probes)', String(record.subProbesExecuted ?? record.totalBlocks)],
+    ['확정 이상 / 일시 스파이크 / CRC 불일치', `${record.confirmedAnomalyCount ?? 0} / ${record.transientSpikeCount ?? 0} / ${record.crcMismatchCount ?? 0}`],
+    ['최대 레이턴시 지터 (Max Jitter)', `${record.maxJitterMs ?? 0} ms`],
     ['진단 소견 및 권장 조치', record.recommendation],
     ['공식 배포자', 'AhBiYout (CISNet - https://www.cisnet.co.kr)'],
     []
@@ -158,7 +199,7 @@ export function exportCsvReport(record: SavedScanRecord, badBlocks: SectorBlock[
   // Defective Blocks Section
   const blockRows: string[][] = [
     ['=== 검출된 결함 및 배드섹터 목록 ==='],
-    ['순번 (No)', '블록 ID (Block ID)', '시작 LBA (Start LBA)', '종료 LBA (End LBA)', '상태 (Status)', '응답 지연 (Latency ms)', '오류 코드 (Error Code)']
+    ['순번 (No)', '블록 ID (Block ID)', '시작 LBA (Start LBA)', '종료 LBA (End LBA)', '드릴다운 LBA (Pinpoint LBA)', '상태 (Status)', '응답 지연 (Latency ms)', '지터 (Jitter ms)', '검증 판정 (Verdict)', '오류 코드 (Error Code)']
   ];
 
   if (badBlocks.length > 0) {
@@ -168,13 +209,16 @@ export function exportCsvReport(record: SavedScanRecord, badBlocks: SectorBlock[
         String(b.id),
         String(b.lba),
         String(b.endLba),
+        b.pinpointedLba !== undefined ? `${b.pinpointedLba}~${b.pinpointedEndLba ?? b.pinpointedLba}` : '-',
         b.status.toUpperCase(),
         String(b.responseTimeMs),
+        typeof b.latencyJitterMs === 'number' ? String(b.latencyJitterMs) : '-',
+        b.anomalyVerdict || '-',
         b.errorCode || 'N/A'
       ]);
     });
   } else {
-    blockRows.push(['-', 'N/A', '-', '-', '배드섹터 없음 (Healthy)', '-', '정상 (OK)']);
+    blockRows.push(['-', 'N/A', '-', '-', '-', '배드섹터 없음 (Healthy)', '-', '-', '-', '정상 (OK)']);
   }
 
   const csvContent = '\uFEFF' + [

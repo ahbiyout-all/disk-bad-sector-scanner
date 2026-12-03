@@ -26,8 +26,12 @@ import {
   UsbSurfaceScanPolicy,
   UsbTopologyMetadata,
   DriveBusLinkProbe,
-  IntegrityProbeResult
+  IntegrityProbeResult,
+  SectorBlock,
+  SurfacePrecisionOptions,
+  SurfaceScanPrecisionLevel
 } from '../types';
+import { SCAN_METHOD_DEFINITIONS } from './scanProfiles';
 import { detectVendor, getVendorProfile } from './vendorDiagnostics';
 import { parseRawUsbTopologyToMetadata, resolveUsbSurfaceScanPolicy } from './usbScanMatrix';
 import { parsePartitionTableFromRawBytes } from './partitionParser';
@@ -1716,7 +1720,7 @@ export async function executeHddScanBlockBatch(
             checksum: status !== 'bad'
               ? (verifyMode ? 'IOCTL_DISK_VERIFY_OK' : 'WIN32_IO_OK')
               : undefined,
-            zoneTag: verifyMode ? undefined : computeZoneTagForBlock(drive, methodId, blockIndex, totalBlocks)
+            zoneTag: computeZoneTagForBlock(drive, methodId, blockIndex, totalBlocks)
           };
         });
       }
@@ -1731,6 +1735,1152 @@ export async function executeHddScanBlockBatch(
     fallbackResults.push({ blockIndex, ...res });
   }
   return fallbackResults;
+}
+
+// ============================================================================
+// High-Precision Surface Scan Engine (Multi-Point, Re-Verify, CRC32 & Drilldown)
+// ============================================================================
+
+export const DEFAULT_SURFACE_PRECISION_OPTIONS: SurfacePrecisionOptions = {
+  precisionLevel: 'multi_point',
+  subSamplesPerBlock: 3,
+  anomalyReVerifyRetries: 2,
+  enableBinaryDrilldown: true,
+  enableCrcStabilityCheck: false
+};
+
+export interface EffectiveLatencyThresholds {
+  goodMs: number;
+  slowMs: number;
+  criticalMs: number;
+}
+
+export function resolveEffectiveLatencyThresholds(
+  _drive: DiskDrive,
+  methodId: SpecializedScanMethodId,
+  usbPolicy?: UsbSurfaceScanPolicy,
+  precisionOptions?: SurfacePrecisionOptions
+): EffectiveLatencyThresholds {
+  const methodDef = SCAN_METHOD_DEFINITIONS[methodId];
+  const baseSlow = usbPolicy?.slowThresholdMs ?? methodDef?.slowThresholdMs ?? 150;
+  const baseCrit = usbPolicy?.criticalThresholdMs ?? methodDef?.criticalThresholdMs ?? 500;
+
+  const slowMs = Math.max(
+    2,
+    typeof precisionOptions?.slowThresholdOverrideMs === 'number' &&
+      Number.isFinite(precisionOptions.slowThresholdOverrideMs) &&
+      precisionOptions.slowThresholdOverrideMs >= 2
+      ? Math.round(precisionOptions.slowThresholdOverrideMs)
+      : baseSlow
+  );
+
+  const rawCrit =
+    typeof precisionOptions?.criticalThresholdOverrideMs === 'number' &&
+    Number.isFinite(precisionOptions.criticalThresholdOverrideMs) &&
+    precisionOptions.criticalThresholdOverrideMs > slowMs
+      ? Math.round(precisionOptions.criticalThresholdOverrideMs)
+      : baseCrit;
+
+  const criticalMs = Math.max(slowMs + 5, rawCrit);
+  const goodMs = Math.max(1, Math.min(20, Math.round(slowMs * 0.25)));
+
+  return { goodMs, slowMs, criticalMs };
+}
+
+export function classifyLatencyWithThresholds(
+  latencyMs: number,
+  thresholds: EffectiveLatencyThresholds
+): 'good' | 'normal' | 'slow' | 'critical' {
+  if (latencyMs < thresholds.goodMs) return 'good';
+  if (latencyMs < thresholds.slowMs) return 'normal';
+  if (latencyMs < thresholds.criticalMs) return 'slow';
+  return 'critical';
+}
+
+const IEEE_CRC32_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    table[i] = c >>> 0;
+  }
+  return table;
+})();
+
+function computeBufferCrc32Hex(bytes: Uint8Array): string {
+  let crc = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) {
+    crc = IEEE_CRC32_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+  }
+  return ((crc ^ 0xffffffff) >>> 0).toString(16).toUpperCase().padStart(8, '0');
+}
+
+export interface PrecisionBlockProbeResult extends HddScanBlockProbeResult {
+  targetLba: number;
+  latencyMinMs: number;
+  latencyMaxMs: number;
+  latencyJitterMs: number;
+  probeSampleCount: number;
+  retryAttempts: number;
+  anomalyVerdict?: 'confirmed' | 'transient_spike' | 'crc_mismatch';
+  pinpointedLba?: number;
+  pinpointedEndLba?: number;
+  pinpointNote?: string;
+  crc32Hex?: string;
+  sectorsSwept?: number;
+}
+
+interface SubWindowProbeOutcome {
+  lba: number;
+  endLba: number;
+  sectorCount: number;
+  status: 'good' | 'normal' | 'slow' | 'critical' | 'bad';
+  latencyMs: number;
+  throughputMbSec: number;
+  errorCode?: string;
+  crc32Hex?: string;
+  checksum?: string;
+}
+
+async function probeSubLbaWindow(
+  drive: DiskDrive,
+  startLba: number,
+  sectorCount: number,
+  testType: SurfaceTestType,
+  thresholds: EffectiveLatencyThresholds,
+  computeCrc: boolean
+): Promise<SubWindowProbeOutcome> {
+  const safeTotal = Math.max(1, drive.totalSectors || 1);
+  const clampedStart = Math.max(0, Math.min(safeTotal - 1, Math.floor(startLba)));
+  const clampedCount = Math.max(1, Math.min(sectorCount, safeTotal - clampedStart));
+  const secBytes = drive.hardwareSpecs?.logicalSectorSize || 512;
+
+  if (drive.id.startsWith('drive-tauri-physical-') && isTauriDesktopRuntime()) {
+    const driveIndex = getDriveIndexFromId(drive);
+    if (driveIndex === null) {
+      return {
+        lba: clampedStart,
+        endLba: clampedStart + clampedCount - 1,
+        sectorCount: clampedCount,
+        status: 'bad',
+        latencyMs: -1,
+        throughputMbSec: 0,
+        errorCode: 'INVALID_DRIVE_INDEX'
+      };
+    }
+
+    if (computeCrc) {
+      const crcSectors = Math.min(32, clampedCount);
+      const t0 = performance.now();
+      const raw = await queryTauriRawSectorBytes(drive, clampedStart, crcSectors);
+      const t1 = performance.now();
+      const latencyMs = Math.max(0.05, Number((t1 - t0).toFixed(3)));
+      if (!raw.supported || raw.bytes.length === 0) {
+        return {
+          lba: clampedStart,
+          endLba: clampedStart + crcSectors - 1,
+          sectorCount: crcSectors,
+          status: 'bad',
+          latencyMs: -1,
+          throughputMbSec: 0,
+          errorCode: raw.reason || 'RAW_SECTOR_READ_FAILED'
+        };
+      }
+      const crc32Hex = computeBufferCrc32Hex(raw.bytes);
+      const throughputMbSec = Number(((raw.bytes.length / (1024 * 1024)) / (latencyMs / 1000)).toFixed(1));
+      return {
+        lba: clampedStart,
+        endLba: clampedStart + crcSectors - 1,
+        sectorCount: crcSectors,
+        status: classifyLatencyWithThresholds(latencyMs, thresholds),
+        latencyMs,
+        throughputMbSec,
+        crc32Hex,
+        checksum: `CRC32:${crc32Hex}`
+      };
+    }
+
+    try {
+      const res =
+        testType === 'verify'
+          ? await queryTauriVerifyBlock(driveIndex, clampedStart, clampedCount)
+          : await queryTauriScanBlock(driveIndex, clampedStart, clampedCount);
+      if (res) {
+        const latencyMs = Math.max(0.05, Number(res.latencyMs ?? 0));
+        const statusCode = Number(res.statusCode ?? 4);
+        const status: SubWindowProbeOutcome['status'] =
+          statusCode >= 4 ? 'bad' : classifyLatencyWithThresholds(latencyMs, thresholds);
+        const throughputMbSec =
+          latencyMs > 0
+            ? Number((((clampedCount * secBytes) / (1024 * 1024)) / (latencyMs / 1000)).toFixed(1))
+            : 0;
+        return {
+          lba: clampedStart,
+          endLba: clampedStart + clampedCount - 1,
+          sectorCount: clampedCount,
+          status,
+          latencyMs,
+          throughputMbSec,
+          errorCode:
+            statusCode >= 4
+              ? `${testType === 'verify' ? 'VERIFY_WIN32_' : 'WIN32_ERROR_'}${res.win32ErrorCode ?? 0}`
+              : undefined,
+          checksum:
+            status !== 'bad'
+              ? testType === 'verify'
+                ? 'IOCTL_DISK_VERIFY_OK'
+                : 'WIN32_IO_OK'
+              : undefined
+        };
+      }
+    } catch (err: any) {
+      return {
+        lba: clampedStart,
+        endLba: clampedStart + clampedCount - 1,
+        sectorCount: clampedCount,
+        status: 'bad',
+        latencyMs: -1,
+        throughputMbSec: 0,
+        errorCode: `WIN32_IO_ERROR: ${err?.message || 'Access Denied'}`
+      };
+    }
+  }
+
+  if (isBrowserMountedDrive(drive)) {
+    const entry = getMountedBrowserImageEntry(drive.id);
+    if (!entry || drive.totalSectors <= 0) {
+      return {
+        lba: clampedStart,
+        endLba: clampedStart + clampedCount - 1,
+        sectorCount: clampedCount,
+        status: 'bad',
+        latencyMs: -1,
+        throughputMbSec: 0,
+        errorCode: 'BROWSER_IMAGE_NOT_MOUNTED'
+      };
+    }
+    const imgSecBytes = entry.sectorSize || secBytes;
+    const browserCount = Math.min(computeCrc ? 64 : 256, clampedCount);
+    const t0 = performance.now();
+    const bytes = await readMountedBrowserImageRange(
+      drive.id,
+      clampedStart * imgSecBytes,
+      browserCount * imgSecBytes
+    );
+    const t1 = performance.now();
+    const latencyMs = Math.max(0.05, Number((t1 - t0).toFixed(3)));
+    if (bytes.length === 0) {
+      return {
+        lba: clampedStart,
+        endLba: clampedStart + browserCount - 1,
+        sectorCount: browserCount,
+        status: 'bad',
+        latencyMs: -1,
+        throughputMbSec: 0,
+        errorCode: 'IMAGE_EOF_OR_READ_FAIL'
+      };
+    }
+    const crc32Hex = computeBufferCrc32Hex(bytes);
+    const throughputMbSec = Number(((bytes.length / (1024 * 1024)) / (latencyMs / 1000)).toFixed(1));
+    return {
+      lba: clampedStart,
+      endLba: clampedStart + browserCount - 1,
+      sectorCount: browserCount,
+      status: classifyLatencyWithThresholds(latencyMs, thresholds),
+      latencyMs,
+      throughputMbSec,
+      crc32Hex,
+      checksum: `CRC32:${crc32Hex}`
+    };
+  }
+
+  return {
+    lba: clampedStart,
+    endLba: clampedStart + clampedCount - 1,
+    sectorCount: clampedCount,
+    status: 'bad',
+    latencyMs: -1,
+    throughputMbSec: 0,
+    errorCode: 'TAURI_NATIVE_IPC_REQUIRED'
+  };
+}
+
+function buildSampleLbasForBlock(block: SectorBlock, requestedSamples: number, chunkSectors: number): number[] {
+  const start = Math.max(0, block.lba);
+  const end = Math.max(start, block.endLba);
+  const span = end - start + 1;
+  if (requestedSamples <= 1 || span <= chunkSectors) {
+    return [start];
+  }
+  const tailStart = Math.max(start, end - Math.min(chunkSectors, span) + 1);
+  if (tailStart <= start) return [start];
+
+  const fractions =
+    requestedSamples >= 5
+      ? [0, 0.25, 0.5, 0.75, 1]
+      : requestedSamples >= 3
+      ? [0, 0.5, 1]
+      : [0];
+
+  const seen = new Set<number>();
+  const lbas: number[] = [];
+  for (const frac of fractions) {
+    const lba = frac === 1 ? tailStart : start + Math.floor((tailStart - start) * frac);
+    if (!seen.has(lba)) {
+      seen.add(lba);
+      lbas.push(lba);
+    }
+  }
+  return lbas;
+}
+
+const STATUS_SEVERITY: Record<'good' | 'normal' | 'slow' | 'critical' | 'bad', number> = {
+  good: 0,
+  normal: 1,
+  slow: 2,
+  critical: 3,
+  bad: 4
+};
+
+async function verifyAndDrillSuspectBlock(
+  drive: DiskDrive,
+  block: SectorBlock,
+  worstOutcome: SubWindowProbeOutcome,
+  testType: SurfaceTestType,
+  thresholds: EffectiveLatencyThresholds,
+  precisionOptions: SurfacePrecisionOptions,
+  chunkSectors: number
+): Promise<{
+  finalStatus: 'good' | 'normal' | 'slow' | 'critical' | 'bad';
+  finalLatencyMs: number;
+  retryAttempts: number;
+  anomalyVerdict?: 'confirmed' | 'transient_spike' | 'crc_mismatch';
+  pinpointedLba?: number;
+  pinpointedEndLba?: number;
+  pinpointNote?: string;
+  errorCode?: string;
+  crc32Hex?: string;
+}> {
+  let finalStatus = worstOutcome.status;
+  let finalLatencyMs = worstOutcome.latencyMs;
+  let retryAttempts = 0;
+  let anomalyVerdict: 'confirmed' | 'transient_spike' | 'crc_mismatch' | undefined;
+  let errorCode = worstOutcome.errorCode;
+  let crc32Hex = worstOutcome.crc32Hex;
+
+  // 1. Double-read CRC32 stability check if enabled
+  if (precisionOptions.enableCrcStabilityCheck && worstOutcome.status !== 'bad') {
+    const crcSecond = await probeSubLbaWindow(
+      drive,
+      worstOutcome.lba,
+      Math.min(32, worstOutcome.sectorCount),
+      testType,
+      thresholds,
+      true
+    );
+    retryAttempts++;
+    if (
+      crcSecond.status === 'bad' ||
+      (worstOutcome.crc32Hex && crcSecond.crc32Hex && worstOutcome.crc32Hex !== crcSecond.crc32Hex)
+    ) {
+      return {
+        finalStatus: 'bad',
+        finalLatencyMs: crcSecond.status === 'bad' ? -1 : Math.max(finalLatencyMs, crcSecond.latencyMs),
+        retryAttempts,
+        anomalyVerdict: 'crc_mismatch',
+        pinpointedLba: worstOutcome.lba,
+        pinpointedEndLba: worstOutcome.endLba,
+        pinpointNote: `이중 판독 CRC32 불일치 (${worstOutcome.crc32Hex || 'N/A'} ≠ ${crcSecond.crc32Hex || 'ERR'})`,
+        errorCode: crcSecond.errorCode || 'CRC32_READ_INSTABILITY',
+        crc32Hex: crcSecond.crc32Hex || crc32Hex
+      };
+    }
+    crc32Hex = crcSecond.crc32Hex || crc32Hex;
+  }
+
+  // 2. Multi-pass anomaly re-verification
+  if (
+    precisionOptions.anomalyReVerifyRetries > 0 &&
+    (finalStatus === 'slow' || finalStatus === 'critical' || finalStatus === 'bad')
+  ) {
+    let persistentAnomalyHits = 0;
+    let maxObserved = finalLatencyMs;
+    let recoveredSamples = 0;
+    let lastRecoveredLatency = finalLatencyMs;
+    const tries = precisionOptions.anomalyReVerifyRetries;
+
+    for (let r = 0; r < tries; r++) {
+      retryAttempts++;
+      const retryOutcome = await probeSubLbaWindow(
+        drive,
+        worstOutcome.lba,
+        worstOutcome.sectorCount,
+        testType,
+        thresholds,
+        precisionOptions.enableCrcStabilityCheck
+      );
+      if (retryOutcome.status === 'bad') {
+        persistentAnomalyHits++;
+        errorCode = retryOutcome.errorCode || errorCode;
+      } else if (retryOutcome.status === 'slow' || retryOutcome.status === 'critical') {
+        persistentAnomalyHits++;
+        if (retryOutcome.latencyMs > maxObserved) maxObserved = retryOutcome.latencyMs;
+      } else {
+        recoveredSamples++;
+        lastRecoveredLatency = retryOutcome.latencyMs;
+      }
+    }
+
+    if (persistentAnomalyHits === 0 && recoveredSamples === tries) {
+      anomalyVerdict = 'transient_spike';
+      if (finalStatus === 'bad') {
+        // Intermittent read failure that recovered on re-read — never treat as totally healthy
+        finalStatus = 'critical';
+        errorCode = `${errorCode || 'INTERMITTENT_IO'} (RECOVERED_ON_RETRY)`;
+      } else {
+        finalStatus = 'normal';
+        finalLatencyMs = Number(((Math.max(0, finalLatencyMs) + lastRecoveredLatency) / 2).toFixed(2));
+        errorCode = undefined;
+      }
+    } else {
+      anomalyVerdict = 'confirmed';
+      if (finalStatus !== 'bad' && maxObserved > 0) {
+        finalLatencyMs = maxObserved;
+      }
+    }
+  } else if (finalStatus === 'slow' || finalStatus === 'critical' || finalStatus === 'bad') {
+    anomalyVerdict = 'confirmed';
+  }
+
+  // 3. Adaptive binary LBA sub-window drilldown when anomaly persists
+  let pinpointedLba: number | undefined;
+  let pinpointedEndLba: number | undefined;
+  let pinpointNote: string | undefined;
+
+  if (
+    precisionOptions.enableBinaryDrilldown &&
+    (finalStatus === 'slow' || finalStatus === 'critical' || finalStatus === 'bad') &&
+    block.endLba - block.lba > 32
+  ) {
+    let lo = block.lba;
+    let hi = block.endLba;
+    const minWindow = Math.min(16, Math.max(4, Math.floor(chunkSectors / 4)));
+    let stepsDone = 0;
+
+    // Narrow to the worse half up to 5 steps
+    while (hi - lo + 1 > minWindow && stepsDone < 5) {
+      const mid = lo + Math.floor((hi - lo) / 2);
+      const subChunk = Math.max(4, Math.min(64, Math.floor((mid - lo + 1) / 2)));
+      const leftProbe = await probeSubLbaWindow(drive, lo, subChunk, testType, thresholds, false);
+      const rightStart = Math.min(hi, mid + 1);
+      const rightProbe = await probeSubLbaWindow(drive, rightStart, subChunk, testType, thresholds, false);
+      stepsDone++;
+
+      const leftScore = leftProbe.status === 'bad' ? 1e9 : leftProbe.latencyMs;
+      const rightScore = rightProbe.status === 'bad' ? 1e9 : rightProbe.latencyMs;
+
+      if (leftScore >= rightScore) {
+        hi = mid;
+        if (leftProbe.status === 'bad') {
+          finalStatus = 'bad';
+          finalLatencyMs = -1;
+          errorCode = leftProbe.errorCode || errorCode;
+        }
+      } else {
+        lo = rightStart;
+        if (rightProbe.status === 'bad') {
+          finalStatus = 'bad';
+          finalLatencyMs = -1;
+          errorCode = rightProbe.errorCode || errorCode;
+        }
+      }
+    }
+
+    pinpointedLba = lo;
+    pinpointedEndLba = hi;
+    pinpointNote = `이진 LBA 드릴다운 (${stepsDone}단계): #${lo.toLocaleString()}~#${hi.toLocaleString()}`;
+  }
+
+  return {
+    finalStatus,
+    finalLatencyMs,
+    retryAttempts,
+    anomalyVerdict,
+    pinpointedLba,
+    pinpointedEndLba,
+    pinpointNote,
+    errorCode,
+    crc32Hex
+  };
+}
+
+export interface SurfaceCoverageEstimate {
+  targetSectors: number;
+  estimatedReadSectors: number;
+  coveragePercent: number;
+  estimatedReadBytes: number;
+  estimatedSeconds: number;
+  isFullSurface: boolean;
+}
+
+export function estimateSurfaceCoverageMetrics(
+  drive: DiskDrive,
+  totalBlocks: number,
+  precisionOptions: SurfacePrecisionOptions,
+  usbPolicy?: UsbSurfaceScanPolicy,
+  customRange?: { startLba?: number; endLba?: number }
+): SurfaceCoverageEstimate {
+  const safeTotalSectors = Math.max(1, drive.totalSectors || 1);
+  const startLba = Math.max(0, Math.min(safeTotalSectors - 1, customRange?.startLba ?? 0));
+  const endLba = Math.max(startLba, Math.min(safeTotalSectors - 1, customRange?.endLba ?? safeTotalSectors - 1));
+  const targetSectors = Math.max(1, endLba - startLba + 1);
+  const secBytes = drive.hardwareSpecs?.logicalSectorSize || 512;
+
+  const isFullSurface = precisionOptions.precisionLevel === 'full_surface';
+  const chunkSectors = usbPolicy ? Math.max(1, Math.min(4096, usbPolicy.chunkSectors)) : 128;
+  const samples =
+    precisionOptions.precisionLevel === 'exhaustive_drill'
+      ? Math.max(3, precisionOptions.subSamplesPerBlock)
+      : precisionOptions.precisionLevel === 'multi_point'
+      ? Math.max(1, precisionOptions.subSamplesPerBlock)
+      : 1;
+
+  const estimatedReadSectors = isFullSurface
+    ? targetSectors
+    : Math.min(targetSectors, Math.max(1, totalBlocks) * samples * chunkSectors);
+
+  const coveragePercent = Math.min(100, Number(((estimatedReadSectors / targetSectors) * 100).toFixed(4)));
+  const estimatedReadBytes = estimatedReadSectors * secBytes;
+
+  const sustainedMbPerSec =
+    drive.type === 'NVMe'
+      ? 1800
+      : drive.type === 'SSD'
+      ? 450
+      : drive.type === 'USB'
+      ? 75
+      : 145; // Typical 1TB+ HDD average sequential throughput (~145 MB/s)
+
+  const readSeconds = estimatedReadBytes / (1024 * 1024) / sustainedMbPerSec;
+  const seekOverheadPerProbeSec =
+    drive.type === 'NVMe' || drive.type === 'SSD'
+      ? 0.0004
+      : drive.type === 'USB'
+      ? 0.004
+      : 0.008;
+  const seekSeconds = isFullSurface
+    ? 0
+    : Math.max(1, totalBlocks) * samples * seekOverheadPerProbeSec;
+
+  const estimatedSeconds = Math.max(1, Math.round(readSeconds + seekSeconds));
+
+  return {
+    targetSectors,
+    estimatedReadSectors,
+    coveragePercent,
+    estimatedReadBytes,
+    estimatedSeconds,
+    isFullSurface
+  };
+}
+
+async function sweepFullBlockPrecision(
+  drive: DiskDrive,
+  methodId: SpecializedScanMethodId,
+  blk: SectorBlock,
+  totalBlocks: number,
+  testType: SurfaceTestType,
+  thresholds: EffectiveLatencyThresholds,
+  precisionOptions: SurfacePrecisionOptions,
+  usbPolicy?: UsbSurfaceScanPolicy,
+  shouldAbort?: () => boolean
+): Promise<PrecisionBlockProbeResult> {
+  const safeTotal = Math.max(1, drive.totalSectors || 1);
+  const startLba = Math.max(0, Math.min(safeTotal - 1, blk.lba));
+  const endLba = Math.max(startLba, Math.min(safeTotal - 1, blk.endLba));
+  const totalBlockSectors = endLba - startLba + 1;
+  const secBytes = drive.hardwareSpecs?.logicalSectorSize || 512;
+
+  const defaultSweepChunk = secBytes >= 4096 ? 512 : 4096; // ~2 MB sequential window
+  const sweepChunkSectors = usbPolicy
+    ? Math.max(256, Math.min(defaultSweepChunk, usbPolicy.chunkSectors * 8))
+    : defaultSweepChunk;
+
+  const subWindows: Array<{ lba: number; sectorCount: number }> = [];
+  let cursor = startLba;
+  while (cursor <= endLba) {
+    const count = Math.min(sweepChunkSectors, endLba - cursor + 1);
+    subWindows.push({ lba: cursor, sectorCount: count });
+    cursor += count;
+  }
+
+  let worstOutcome: SubWindowProbeOutcome | null = null;
+  let minLat = Infinity;
+  let maxLat = 0;
+  let latSum = 0;
+  let validCount = 0;
+  let totalBytesSwept = 0;
+  let totalIoMs = 0;
+  let sweptWindowsCount = 0;
+  let sweptSectorsActual = 0;
+
+  const updateAggregate = (outcome: SubWindowProbeOutcome) => {
+    sweptWindowsCount++;
+    sweptSectorsActual += outcome.sectorCount;
+    if (
+      !worstOutcome ||
+      STATUS_SEVERITY[outcome.status] > STATUS_SEVERITY[worstOutcome.status] ||
+      (outcome.status === worstOutcome.status && outcome.latencyMs > worstOutcome.latencyMs)
+    ) {
+      worstOutcome = outcome;
+    }
+    if (outcome.latencyMs >= 0) {
+      if (outcome.latencyMs < minLat) minLat = outcome.latencyMs;
+      if (outcome.latencyMs > maxLat) maxLat = outcome.latencyMs;
+      latSum += outcome.latencyMs;
+      validCount++;
+      totalIoMs += outcome.latencyMs;
+      totalBytesSwept += outcome.sectorCount * secBytes;
+    }
+  };
+
+  if (drive.id.startsWith('drive-tauri-physical-') && isTauriDesktopRuntime()) {
+    const driveIndex = getDriveIndexFromId(drive);
+    if (driveIndex !== null) {
+      const verifyMode = testType === 'verify';
+      const batchLimit = verifyMode ? 32 : 128;
+      const nativePolicyArg = usbPolicy
+        ? {
+            slowThresholdMs: usbPolicy.slowThresholdMs,
+            criticalThresholdMs: usbPolicy.criticalThresholdMs,
+            maxRetries: usbPolicy.maxRetries,
+            retryDelayMs: usbPolicy.retryDelayMs,
+            cooldownEveryNBlocks: usbPolicy.cooldownEveryNBlocks,
+            cooldownMs: usbPolicy.cooldownMs
+          }
+        : null;
+
+      for (let off = 0; off < subWindows.length; off += batchLimit) {
+        if (shouldAbort?.()) break;
+        const slice = subWindows.slice(off, off + batchLimit);
+        const items = slice.map((w, idx) => ({
+          blockId: off + idx,
+          lba: w.lba,
+          sectorCount: w.sectorCount
+        }));
+        try {
+          const batchRes = await (window as any).__TAURI__.core.invoke('scan_lba_batch', {
+            driveIndex,
+            items,
+            verifyMode,
+            policy: nativePolicyArg
+          });
+          if (Array.isArray(batchRes) && batchRes.length > 0) {
+            for (let i = 0; i < batchRes.length; i++) {
+              const res = batchRes[i];
+              const w = slice[i] ?? slice[0];
+              const latencyMs = Math.max(0.05, Number(res?.latencyMs ?? 0));
+              const statusCode = Number(res?.statusCode ?? 4);
+              const win32ErrorCode = Number(res?.win32ErrorCode ?? 0);
+              const status: SubWindowProbeOutcome['status'] =
+                statusCode >= 4 ? 'bad' : classifyLatencyWithThresholds(latencyMs, thresholds);
+              const throughputMbSec =
+                latencyMs > 0
+                  ? Number((((w.sectorCount * secBytes) / (1024 * 1024)) / (latencyMs / 1000)).toFixed(1))
+                  : 0;
+              updateAggregate({
+                lba: w.lba,
+                endLba: w.lba + w.sectorCount - 1,
+                sectorCount: w.sectorCount,
+                status,
+                latencyMs,
+                throughputMbSec,
+                errorCode:
+                  statusCode >= 4
+                    ? `${verifyMode ? 'VERIFY_WIN32_' : 'WIN32_ERROR_'}${win32ErrorCode}`
+                    : undefined,
+                checksum:
+                  status !== 'bad'
+                    ? verifyMode
+                      ? 'IOCTL_DISK_VERIFY_OK'
+                      : 'FULL_SWEEP_OK'
+                    : undefined
+              });
+            }
+            continue;
+          }
+        } catch {
+          // fallback per-window below
+        }
+
+        for (const w of slice) {
+          if (shouldAbort?.()) break;
+          const outcome = await probeSubLbaWindow(drive, w.lba, w.sectorCount, testType, thresholds, false);
+          updateAggregate(outcome);
+        }
+      }
+    } else {
+      worstOutcome = {
+        lba: startLba,
+        endLba,
+        sectorCount: totalBlockSectors,
+        status: 'bad',
+        latencyMs: -1,
+        throughputMbSec: 0,
+        errorCode: 'INVALID_DRIVE_INDEX'
+      };
+    }
+  } else if (isBrowserMountedDrive(drive)) {
+    const entry = getMountedBrowserImageEntry(drive.id);
+    const imgSecBytes = entry?.sectorSize || secBytes;
+    const browserSliceSectors = imgSecBytes >= 4096 ? 512 : 4096; // 2 MB slice
+    let bCursor = startLba;
+    while (bCursor <= endLba) {
+      if (shouldAbort?.()) break;
+      const count = Math.min(browserSliceSectors, endLba - bCursor + 1);
+      const t0 = performance.now();
+      const bytes = await readMountedBrowserImageRange(drive.id, bCursor * imgSecBytes, count * imgSecBytes);
+      const t1 = performance.now();
+      const latencyMs = Math.max(0.05, Number((t1 - t0).toFixed(3)));
+      if (bytes.length === 0) {
+        updateAggregate({
+          lba: bCursor,
+          endLba: bCursor + count - 1,
+          sectorCount: count,
+          status: 'bad',
+          latencyMs: -1,
+          throughputMbSec: 0,
+          errorCode: 'IMAGE_EOF_OR_READ_FAIL'
+        });
+      } else {
+        const crc32Hex = precisionOptions.enableCrcStabilityCheck ? computeBufferCrc32Hex(bytes) : undefined;
+        const throughputMbSec = Number(((bytes.length / (1024 * 1024)) / (latencyMs / 1000)).toFixed(1));
+        updateAggregate({
+          lba: bCursor,
+          endLba: bCursor + count - 1,
+          sectorCount: count,
+          status: classifyLatencyWithThresholds(latencyMs, thresholds),
+          latencyMs,
+          throughputMbSec,
+          crc32Hex,
+          checksum: crc32Hex ? `CRC32:${crc32Hex}` : 'BROWSER_FULL_SWEEP_OK'
+        });
+      }
+      bCursor += count;
+    }
+  } else {
+    worstOutcome = {
+      lba: startLba,
+      endLba,
+      sectorCount: totalBlockSectors,
+      status: 'bad',
+      latencyMs: -1,
+      throughputMbSec: 0,
+      errorCode: 'TAURI_NATIVE_IPC_REQUIRED'
+    };
+  }
+
+  const resolvedWorst: SubWindowProbeOutcome =
+    worstOutcome ?? {
+      lba: startLba,
+      endLba,
+      sectorCount: totalBlockSectors,
+      status: 'bad',
+      latencyMs: -1,
+      throughputMbSec: 0,
+      errorCode: 'SWEEP_ABORTED_OR_EMPTY'
+    };
+
+  const avgLat = validCount > 0 ? Number((latSum / validCount).toFixed(3)) : -1;
+  const minLatencyMs = Number.isFinite(minLat) ? Number(minLat.toFixed(3)) : -1;
+  const maxLatencyMs = validCount > 0 ? Number(maxLat.toFixed(3)) : -1;
+  const jitterMs =
+    minLatencyMs >= 0 && maxLatencyMs >= 0
+      ? Number(Math.max(0, maxLatencyMs - minLatencyMs).toFixed(3))
+      : 0;
+  const sweepThroughput =
+    totalIoMs > 0
+      ? Number(((totalBytesSwept / (1024 * 1024)) / (totalIoMs / 1000)).toFixed(1))
+      : 0;
+
+  let finalStatus = resolvedWorst.status;
+  let finalLatencyMs =
+    finalStatus === 'bad'
+      ? -1
+      : finalStatus === 'slow' || finalStatus === 'critical'
+      ? maxLatencyMs
+      : avgLat;
+
+  let retryAttempts = 0;
+  let anomalyVerdict: PrecisionBlockProbeResult['anomalyVerdict'];
+  let pinpointedLba: number | undefined;
+  let pinpointedEndLba: number | undefined;
+  let pinpointNote: string | undefined;
+  let errorCode = resolvedWorst.errorCode;
+  let crc32Hex = resolvedWorst.crc32Hex;
+
+  if (
+    !shouldAbort?.() &&
+    (finalStatus === 'slow' || finalStatus === 'critical' || finalStatus === 'bad')
+  ) {
+    const suspectBlock: SectorBlock = {
+      ...blk,
+      lba: resolvedWorst.lba,
+      endLba: resolvedWorst.endLba
+    };
+    const verified = await verifyAndDrillSuspectBlock(
+      drive,
+      suspectBlock,
+      resolvedWorst,
+      testType,
+      thresholds,
+      precisionOptions,
+      Math.min(128, resolvedWorst.sectorCount)
+    );
+    finalStatus = verified.finalStatus;
+    finalLatencyMs = verified.finalLatencyMs;
+    retryAttempts = verified.retryAttempts;
+    anomalyVerdict = verified.anomalyVerdict;
+    pinpointedLba = verified.pinpointedLba ?? resolvedWorst.lba;
+    pinpointedEndLba = verified.pinpointedEndLba ?? resolvedWorst.endLba;
+    pinpointNote = verified.pinpointNote ?? `전면 순차 결함 구간: #${resolvedWorst.lba.toLocaleString()}~#${resolvedWorst.endLba.toLocaleString()}`;
+    errorCode = verified.errorCode;
+    crc32Hex = verified.crc32Hex || crc32Hex;
+  }
+
+  return {
+    blockIndex: blk.id,
+    targetLba: blk.lba,
+    status: finalStatus,
+    latencyMs: finalLatencyMs,
+    throughputMbSec: sweepThroughput,
+    errorCode,
+    checksum: crc32Hex ? `CRC32:${crc32Hex}` : resolvedWorst.checksum,
+    zoneTag: computeZoneTagForBlock(drive, methodId, blk.id, totalBlocks),
+    latencyMinMs: minLatencyMs,
+    latencyMaxMs: finalLatencyMs > maxLatencyMs ? finalLatencyMs : maxLatencyMs,
+    latencyJitterMs: jitterMs,
+    probeSampleCount: Math.max(1, sweptWindowsCount),
+    retryAttempts,
+    anomalyVerdict,
+    pinpointedLba,
+    pinpointedEndLba,
+    pinpointNote,
+    crc32Hex,
+    sectorsSwept: Math.max(1, sweptSectorsActual || totalBlockSectors)
+  };
+}
+
+export async function executePrecisionBlockBatch(
+  drive: DiskDrive,
+  methodId: SpecializedScanMethodId,
+  blocksToProbe: SectorBlock[],
+  totalBlocks: number,
+  testType: SurfaceTestType,
+  precisionOptions: SurfacePrecisionOptions = DEFAULT_SURFACE_PRECISION_OPTIONS,
+  usbPolicy?: UsbSurfaceScanPolicy,
+  shouldAbort?: () => boolean
+): Promise<PrecisionBlockProbeResult[]> {
+  if (blocksToProbe.length === 0) return [];
+
+  const thresholds = resolveEffectiveLatencyThresholds(drive, methodId, usbPolicy, precisionOptions);
+  const effectivePolicy = usbPolicy ?? resolveUsbSurfaceScanPolicy(drive, methodId);
+  const chunkSectors = effectivePolicy
+    ? Math.max(1, Math.min(4096, effectivePolicy.chunkSectors))
+    : 128;
+
+  if (testType === 'erase') {
+    const eraseRes = await executeHddScanBlockBatch(
+      drive,
+      methodId,
+      blocksToProbe.map(b => b.id),
+      totalBlocks,
+      testType,
+      usbPolicy
+    );
+    return eraseRes.map((r, i) => {
+      const blk = blocksToProbe[i];
+      return {
+        ...r,
+        targetLba: blk?.lba ?? 0,
+        latencyMinMs: r.latencyMs,
+        latencyMaxMs: r.latencyMs,
+        latencyJitterMs: 0,
+        probeSampleCount: 1,
+        retryAttempts: 0,
+        sectorsSwept: blk ? Math.max(1, blk.endLba - blk.lba + 1) : 1
+      };
+    });
+  }
+
+  // Full-Surface 100% Sequential Sector Sweep (no skipped LBAs)
+  if (precisionOptions.precisionLevel === 'full_surface') {
+    const fullResults: PrecisionBlockProbeResult[] = [];
+    for (const blk of blocksToProbe) {
+      if (shouldAbort?.()) break;
+      const res = await sweepFullBlockPrecision(
+        drive,
+        methodId,
+        blk,
+        totalBlocks,
+        testType,
+        thresholds,
+        precisionOptions,
+        effectivePolicy,
+        shouldAbort
+      );
+      fullResults.push(res);
+    }
+    return fullResults;
+  }
+
+  const samplesPerBlock =
+    precisionOptions.precisionLevel === 'exhaustive_drill'
+      ? Math.max(3, precisionOptions.subSamplesPerBlock)
+      : precisionOptions.precisionLevel === 'multi_point'
+      ? Math.max(1, precisionOptions.subSamplesPerBlock)
+      : 1;
+
+  // Fast path: 1-point Standard scan on Tauri PhysicalDrive without mandatory CRC check uses batch IPC,
+  // then re-classifies using effective media thresholds + runs anomaly re-verify only on flagged blocks
+  if (
+    samplesPerBlock === 1 &&
+    !precisionOptions.enableCrcStabilityCheck &&
+    drive.id.startsWith('drive-tauri-physical-') &&
+    isTauriDesktopRuntime()
+  ) {
+    const batchRes = await executeHddScanBlockBatch(
+      drive,
+      methodId,
+      blocksToProbe.map(b => b.id),
+      totalBlocks,
+      testType,
+      usbPolicy
+    );
+
+    const out: PrecisionBlockProbeResult[] = [];
+    for (let i = 0; i < batchRes.length; i++) {
+      const r = batchRes[i];
+      const blk = blocksToProbe[i];
+      if (!blk) continue;
+      const reclassifiedStatus: PrecisionBlockProbeResult['status'] =
+        r.status === 'bad'
+          ? 'bad'
+          : classifyLatencyWithThresholds(Math.max(0.05, r.latencyMs), thresholds);
+
+      let finalResult: PrecisionBlockProbeResult = {
+        ...r,
+        status: reclassifiedStatus,
+        targetLba: blk.lba,
+        latencyMinMs: r.latencyMs,
+        latencyMaxMs: r.latencyMs,
+        latencyJitterMs: 0,
+        probeSampleCount: 1,
+        retryAttempts: 0,
+        sectorsSwept: Math.min(chunkSectors, Math.max(1, blk.endLba - blk.lba + 1))
+      };
+
+      if (
+        (reclassifiedStatus === 'slow' || reclassifiedStatus === 'critical' || reclassifiedStatus === 'bad') &&
+        (precisionOptions.anomalyReVerifyRetries > 0 || precisionOptions.enableBinaryDrilldown)
+      ) {
+        const verified = await verifyAndDrillSuspectBlock(
+          drive,
+          blk,
+          {
+            lba: blk.lba,
+            endLba: Math.min(blk.endLba, blk.lba + chunkSectors - 1),
+            sectorCount: chunkSectors,
+            status: reclassifiedStatus,
+            latencyMs: r.latencyMs,
+            throughputMbSec: r.throughputMbSec,
+            errorCode: r.errorCode,
+            checksum: r.checksum
+          },
+          testType,
+          thresholds,
+          precisionOptions,
+          chunkSectors
+        );
+        finalResult = {
+          ...finalResult,
+          status: verified.finalStatus,
+          latencyMs: verified.finalLatencyMs,
+          latencyMaxMs:
+            verified.finalLatencyMs > 0
+              ? Math.max(finalResult.latencyMaxMs, verified.finalLatencyMs)
+              : finalResult.latencyMaxMs,
+          latencyJitterMs:
+            verified.finalLatencyMs > 0 && finalResult.latencyMinMs > 0
+              ? Number(Math.abs(verified.finalLatencyMs - finalResult.latencyMinMs).toFixed(2))
+              : 0,
+          retryAttempts: verified.retryAttempts,
+          anomalyVerdict: verified.anomalyVerdict,
+          pinpointedLba: verified.pinpointedLba,
+          pinpointedEndLba: verified.pinpointedEndLba,
+          pinpointNote: verified.pinpointNote,
+          errorCode: verified.errorCode
+        };
+      }
+      out.push(finalResult);
+    }
+    return out;
+  }
+
+  // Multi-point (3-pt / 5-pt) & Browser Mounted / CRC-Verified Precision Probing
+  const results: PrecisionBlockProbeResult[] = [];
+  for (const blk of blocksToProbe) {
+    const sampleLbas = buildSampleLbasForBlock(blk, samplesPerBlock, chunkSectors);
+    const outcomes: SubWindowProbeOutcome[] = [];
+
+    for (const sLba of sampleLbas) {
+      const outcome = await probeSubLbaWindow(
+        drive,
+        sLba,
+        chunkSectors,
+        testType,
+        thresholds,
+        precisionOptions.enableCrcStabilityCheck
+      );
+      outcomes.push(outcome);
+    }
+
+    let worstOutcome = outcomes[0];
+    let minLat = Infinity;
+    let maxLat = 0;
+    let validLatSum = 0;
+    let validCount = 0;
+    let tpSum = 0;
+
+    for (const o of outcomes) {
+      if (STATUS_SEVERITY[o.status] > STATUS_SEVERITY[worstOutcome.status]) {
+        worstOutcome = o;
+      } else if (
+        o.status === worstOutcome.status &&
+        o.latencyMs > worstOutcome.latencyMs
+      ) {
+        worstOutcome = o;
+      }
+      if (o.latencyMs >= 0) {
+        if (o.latencyMs < minLat) minLat = o.latencyMs;
+        if (o.latencyMs > maxLat) maxLat = o.latencyMs;
+        validLatSum += o.latencyMs;
+        validCount++;
+        tpSum += o.throughputMbSec;
+      }
+    }
+
+    const avgLat = validCount > 0 ? Number((validLatSum / validCount).toFixed(3)) : -1;
+    const minLatencyMs = Number.isFinite(minLat) ? Number(minLat.toFixed(3)) : -1;
+    const maxLatencyMs = validCount > 0 ? Number(maxLat.toFixed(3)) : -1;
+    const jitterMs =
+      minLatencyMs >= 0 && maxLatencyMs >= 0
+        ? Number(Math.max(0, maxLatencyMs - minLatencyMs).toFixed(3))
+        : 0;
+    const avgThroughput = validCount > 0 ? Number((tpSum / validCount).toFixed(1)) : 0;
+
+    let finalStatus = worstOutcome.status;
+    // Report worst latency when anomaly occurred, otherwise average across samples for clean stability
+    let finalLatencyMs =
+      finalStatus === 'bad'
+        ? -1
+        : finalStatus === 'slow' || finalStatus === 'critical'
+        ? maxLatencyMs
+        : avgLat;
+
+    let retryAttempts = 0;
+    let anomalyVerdict: PrecisionBlockProbeResult['anomalyVerdict'];
+    let pinpointedLba: number | undefined;
+    let pinpointedEndLba: number | undefined;
+    let pinpointNote: string | undefined;
+    let errorCode = worstOutcome.errorCode;
+    let crc32Hex = worstOutcome.crc32Hex;
+
+    if (
+      finalStatus === 'slow' ||
+      finalStatus === 'critical' ||
+      finalStatus === 'bad' ||
+      precisionOptions.enableCrcStabilityCheck
+    ) {
+      const verified = await verifyAndDrillSuspectBlock(
+        drive,
+        blk,
+        worstOutcome,
+        testType,
+        thresholds,
+        precisionOptions,
+        chunkSectors
+      );
+      finalStatus = verified.finalStatus;
+      finalLatencyMs = verified.finalLatencyMs;
+      retryAttempts = verified.retryAttempts;
+      anomalyVerdict = verified.anomalyVerdict;
+      pinpointedLba = verified.pinpointedLba;
+      pinpointedEndLba = verified.pinpointedEndLba;
+      pinpointNote = verified.pinpointNote;
+      errorCode = verified.errorCode;
+      crc32Hex = verified.crc32Hex || crc32Hex;
+    }
+
+    results.push({
+      blockIndex: blk.id,
+      targetLba: blk.lba,
+      status: finalStatus,
+      latencyMs: finalLatencyMs,
+      throughputMbSec: avgThroughput,
+      errorCode,
+      checksum: crc32Hex ? `CRC32:${crc32Hex}` : worstOutcome.checksum,
+      zoneTag: computeZoneTagForBlock(drive, methodId, blk.id, totalBlocks),
+      latencyMinMs: minLatencyMs,
+      latencyMaxMs: finalLatencyMs > maxLatencyMs ? finalLatencyMs : maxLatencyMs,
+      latencyJitterMs: jitterMs,
+      probeSampleCount: outcomes.length,
+      retryAttempts,
+      anomalyVerdict,
+      pinpointedLba,
+      pinpointedEndLba,
+      pinpointNote,
+      crc32Hex,
+      sectorsSwept: Math.min(
+        Math.max(1, blk.endLba - blk.lba + 1),
+        outcomes.reduce((acc, o) => acc + o.sectorCount, 0)
+      )
+    });
+  }
+
+  return results;
+}
+
+/**
+ * On-demand single-block high-precision re-probe (5-Point + 3x Retry + CRC32 + Binary Drilldown)
+ */
+export async function reprobeSingleBlockPrecision(
+  drive: DiskDrive,
+  methodId: SpecializedScanMethodId,
+  block: SectorBlock,
+  totalBlocks: number,
+  testType: SurfaceTestType,
+  usbPolicy?: UsbSurfaceScanPolicy
+): Promise<PrecisionBlockProbeResult | null> {
+  const exhaustiveOptions: SurfacePrecisionOptions = {
+    precisionLevel: 'exhaustive_drill',
+    subSamplesPerBlock: 5,
+    anomalyReVerifyRetries: 3,
+    enableBinaryDrilldown: true,
+    enableCrcStabilityCheck: true
+  };
+  const results = await executePrecisionBlockBatch(
+    drive,
+    methodId,
+    [block],
+    totalBlocks,
+    testType === 'erase' ? 'read' : testType,
+    exhaustiveOptions,
+    usbPolicy
+  );
+  return results[0] ?? null;
 }
 
 /**

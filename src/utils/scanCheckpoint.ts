@@ -54,7 +54,19 @@ export function buildCheckpointFromTask(task: DiagnosticTask, driveSerial = ''):
         status: b.status,
         responseTimeMs: b.responseTimeMs,
         throughputMbSec: b.throughputMbSec,
-        errorCode: b.errorCode
+        errorCode: b.errorCode,
+        latencyMinMs: b.latencyMinMs,
+        latencyMaxMs: b.latencyMaxMs,
+        latencyJitterMs: b.latencyJitterMs,
+        probeSampleCount: b.probeSampleCount,
+        retryAttempts: b.retryAttempts,
+        anomalyVerdict: b.anomalyVerdict,
+        pinpointedLba: b.pinpointedLba,
+        pinpointedEndLba: b.pinpointedEndLba,
+        pinpointNote: b.pinpointNote,
+        crc32Hex: b.crc32Hex,
+        zoneTag: b.zoneTag,
+        sectorsSwept: b.sectorsSwept
       });
     }
   }
@@ -78,7 +90,16 @@ export function buildCheckpointFromTask(task: DiagnosticTask, driveSerial = ''):
     speedMbPerSec: task.speedMbPerSec,
     buckets: { ...task.buckets },
     scannedBlocks,
-    savedAt: Date.now()
+    savedAt: Date.now(),
+    precisionOptions: task.precisionOptions,
+    subProbesExecuted: task.subProbesExecuted,
+    confirmedAnomalyCount: task.confirmedAnomalyCount,
+    transientSpikeCount: task.transientSpikeCount,
+    crcMismatchCount: task.crcMismatchCount,
+    maxJitterMs: task.maxJitterMs,
+    customLbaStart: task.customLbaStart,
+    customLbaEnd: task.customLbaEnd,
+    sectorsScannedCount: task.sectorsScannedCount
   };
 }
 
@@ -125,7 +146,11 @@ export function restoreTaskFromCheckpoint(
   autoStart = false
 ): DiagnosticTask {
   const blockCount = checkpoint.totalBlocks > 0 ? checkpoint.totalBlocks : TOTAL_SCAN_BLOCKS;
-  const { blocks } = generateBlocksForDrive(drive, blockCount);
+  const lbaRange =
+    typeof checkpoint.customLbaStart === 'number' || typeof checkpoint.customLbaEnd === 'number'
+      ? { startLba: checkpoint.customLbaStart, endLba: checkpoint.customLbaEnd }
+      : undefined;
+  const { blocks } = generateBlocksForDrive(drive, blockCount, lbaRange);
   const stepSequence = buildScanBlockSequence(
     blocks.length,
     checkpoint.startBlock,
@@ -148,7 +173,19 @@ export function restoreTaskFromCheckpoint(
       status: patch.status,
       responseTimeMs: patch.responseTimeMs,
       throughputMbSec: patch.throughputMbSec,
-      errorCode: patch.errorCode
+      errorCode: patch.errorCode,
+      latencyMinMs: patch.latencyMinMs,
+      latencyMaxMs: patch.latencyMaxMs,
+      latencyJitterMs: patch.latencyJitterMs,
+      probeSampleCount: patch.probeSampleCount,
+      retryAttempts: patch.retryAttempts,
+      anomalyVerdict: patch.anomalyVerdict,
+      pinpointedLba: patch.pinpointedLba,
+      pinpointedEndLba: patch.pinpointedEndLba,
+      pinpointNote: patch.pinpointNote,
+      crc32Hex: patch.crc32Hex,
+      zoneTag: patch.zoneTag,
+      sectorsSwept: patch.sectorsSwept
     };
   });
 
@@ -162,7 +199,11 @@ export function restoreTaskFromCheckpoint(
       latencyMs: blk?.responseTimeMs ?? 0,
       throughputMbSec: blk?.throughputMbSec ?? checkpoint.speedMbPerSec ?? 0,
       status: blk?.status ?? 'unscanned',
-      passSide: step.passSide
+      passSide: step.passSide,
+      latencyMinMs: blk?.latencyMinMs,
+      latencyMaxMs: blk?.latencyMaxMs,
+      jitterMs: blk?.latencyJitterMs,
+      anomalyVerdict: blk?.anomalyVerdict
     };
   });
 
@@ -187,6 +228,15 @@ export function restoreTaskFromCheckpoint(
     buckets: recalculatedBuckets,
     blocks: patchedBlocks,
     lbaTrace: restoredTrace,
-    createdAt: Date.now()
+    createdAt: Date.now(),
+    precisionOptions: checkpoint.precisionOptions,
+    subProbesExecuted: checkpoint.subProbesExecuted,
+    confirmedAnomalyCount: checkpoint.confirmedAnomalyCount,
+    transientSpikeCount: checkpoint.transientSpikeCount,
+    crcMismatchCount: checkpoint.crcMismatchCount,
+    maxJitterMs: checkpoint.maxJitterMs,
+    customLbaStart: checkpoint.customLbaStart,
+    customLbaEnd: checkpoint.customLbaEnd,
+    sectorsScannedCount: checkpoint.sectorsScannedCount
   };
 }

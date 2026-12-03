@@ -2,14 +2,29 @@ import { DiskDrive, SectorBlock } from '../types';
 
 export const TOTAL_SCAN_BLOCKS = 1000;
 
-export function generateBlocksForDrive(drive: DiskDrive, blockCount = TOTAL_SCAN_BLOCKS) {
+export function generateBlocksForDrive(
+  drive: DiskDrive,
+  blockCount = TOTAL_SCAN_BLOCKS,
+  lbaRange?: { startLba?: number; endLba?: number }
+) {
   const blocks: SectorBlock[] = [];
   const safeTotalSectors = Math.max(blockCount, drive.totalSectors || blockCount);
-  const lbaStep = Math.max(1, Math.floor(safeTotalSectors / blockCount));
+  const rawStart = typeof lbaRange?.startLba === 'number' && Number.isFinite(lbaRange.startLba)
+    ? Math.max(0, Math.min(safeTotalSectors - 1, Math.floor(lbaRange.startLba)))
+    : 0;
+  const rawEnd = typeof lbaRange?.endLba === 'number' && Number.isFinite(lbaRange.endLba)
+    ? Math.max(rawStart, Math.min(safeTotalSectors - 1, Math.floor(lbaRange.endLba)))
+    : safeTotalSectors - 1;
 
-  for (let i = 0; i < blockCount; i++) {
-    const lba = i * lbaStep;
-    const endLba = (i + 1) * lbaStep - 1;
+  const spanSectors = Math.max(1, rawEnd - rawStart + 1);
+  const effectiveBlockCount = Math.max(1, Math.min(blockCount, spanSectors));
+
+  for (let i = 0; i < effectiveBlockCount; i++) {
+    const lba = rawStart + Number((BigInt(i) * BigInt(spanSectors)) / BigInt(effectiveBlockCount));
+    const nextStart = rawStart + Number((BigInt(i + 1) * BigInt(spanSectors)) / BigInt(effectiveBlockCount));
+    const endLba = i === effectiveBlockCount - 1
+      ? rawEnd
+      : Math.max(lba, Math.min(rawEnd, nextStart - 1));
 
     blocks.push({
       id: i,

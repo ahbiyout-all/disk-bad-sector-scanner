@@ -37,6 +37,10 @@ interface SectorGridProps {
   onTraceLbaFile?: (lba: number) => void;
   onCloneLbaRange?: (range: { startLba: number; endLba: number }) => void;
   onOpenRemapForBlock?: (blockId: number, lba: number) => void;
+  onReprobeBlock?: (block: SectorBlock) => void;
+  isReprobingBlockId?: number | null;
+  effectiveSlowMs?: number;
+  effectiveCriticalMs?: number;
 }
 
 export type ZoomLevel = 1 | 2 | 4 | 8;
@@ -85,7 +89,7 @@ const SectorTile = React.memo<{
   } else if (block.status === 'critical') {
     colorClass = 'bg-orange-500 hover:bg-orange-400 border-orange-500/50 text-orange-100';
   } else if (block.status === 'bad') {
-    colorClass = 'bg-red-500 hover:bg-red-400 border-red-500 shadow-[0_0_10px_rgba(239,68,68,0.6)] animate-pulse text-white';
+    colorClass = 'bg-red-500 hover:bg-red-400 border-red-500 shadow-[0_0_8px_rgba(239,68,68,0.55)] text-white';
   }
 
   if (isActive) {
@@ -173,6 +177,10 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
   onTraceLbaFile,
   onCloneLbaRange,
   onOpenRemapForBlock,
+  onReprobeBlock,
+  isReprobingBlockId = null,
+  effectiveSlowMs = 150,
+  effectiveCriticalMs = 500,
 }) => {
   const [hoveredBlock, setHoveredBlock] = useState<SectorBlock | null>(null);
   const [highlightFilter, setHighlightFilter] = useState<'all' | 'bad' | 'slow'>('all');
@@ -343,14 +351,56 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
   }, [selectedBlock, blockIndexById, zoomLevel]);
 
   // Compute active visible window based on zoom level and viewCenterIndex
-  const { visibleBlocks, windowStartIdx, windowEndIdx, windowSize } = useMemo(() => {
+  const { visibleBlocks, windowStartIdx, windowEndIdx, windowSize, isMacroAggregated, macroGroupSize } = useMemo(() => {
     const total = blocks.length;
     if (zoomLevel === 1) {
+      if (total > 4000) {
+        const targetCells = 2000;
+        const groupSize = Math.ceil(total / targetCells);
+        const severityRank: Record<SectorBlock['status'], number> = {
+          unscanned: 0,
+          good: 1,
+          normal: 2,
+          slow: 3,
+          critical: 4,
+          bad: 5
+        };
+        const aggregated: SectorBlock[] = [];
+        for (let g = 0; g < total; g += groupSize) {
+          const sliceEnd = Math.min(total - 1, g + groupSize - 1);
+          let worst = blocks[g];
+          for (let j = g + 1; j <= sliceEnd; j++) {
+            const candidate = blocks[j];
+            if (severityRank[candidate.status] > severityRank[worst.status]) {
+              worst = candidate;
+            } else if (
+              candidate.status === worst.status &&
+              candidate.responseTimeMs > worst.responseTimeMs
+            ) {
+              worst = candidate;
+            }
+          }
+          aggregated.push({
+            ...worst,
+            endLba: blocks[sliceEnd].endLba
+          });
+        }
+        return {
+          visibleBlocks: aggregated,
+          windowStartIdx: 0,
+          windowEndIdx: total - 1,
+          windowSize: total,
+          isMacroAggregated: true,
+          macroGroupSize: groupSize
+        };
+      }
       return {
         visibleBlocks: blocks,
         windowStartIdx: 0,
         windowEndIdx: total - 1,
-        windowSize: total
+        windowSize: total,
+        isMacroAggregated: false,
+        macroGroupSize: 1
       };
     }
 
@@ -370,7 +420,9 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
       visibleBlocks: blocks.slice(start, end + 1),
       windowStartIdx: start,
       windowEndIdx: end,
-      windowSize: size
+      windowSize: size,
+      isMacroAggregated: false,
+      macroGroupSize: 1
     };
   }, [blocks, zoomLevel, viewCenterIndex]);
 
@@ -432,8 +484,11 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
                 {zoomLevel === 1 ? '전체 보기 (1x)' : `줌 ${zoomLevel}x 확대`}
               </span>
             </h2>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-              총 {blocks.length.toLocaleString()}개 블록 중 {visibleBlocks.length}개 표시 중
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
+              총 {blocks.length.toLocaleString()}개 블록 중{' '}
+              {isMacroAggregated
+                ? `${visibleBlocks.length.toLocaleString()}개 매크로 셀(${macroGroupSize}블록 묶음·최악 상태 표시)`
+                : `${visibleBlocks.length.toLocaleString()}개 표시 중`}
               {visibleBlocks.length > 0
                 ? ` · LBA 범위: #${visibleBlocks[0].lba.toLocaleString()} ~ #${visibleBlocks[visibleBlocks.length - 1].endLba.toLocaleString()}`
                 : ' · LBA 범위: N/A'}
@@ -633,11 +688,11 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
 
       {/* 3. LBA Mini-Map & Defective Cluster Jumper Bar */}
       <div className="mb-2.5 space-y-1.5">
-        {/* Defective LBA Cluster Quick Jumper Pills (if bad sectors exist) */}
+        {/* Defective LBA Cluster Quick Jumper Strip (if bad sectors exist) */}
         {badClusters.length > 0 && (
           <div className="flex items-center gap-1.5 overflow-x-auto pb-1 text-xs no-scrollbar">
             <span className="text-[10px] font-semibold text-red-500 dark:text-red-400 flex items-center gap-1 shrink-0 font-mono">
-              <Flame className="w-3 h-3 text-red-500 animate-pulse" />
+              <Flame className="w-3 h-3 text-red-500" />
               배드섹터 결함 영역 ({badClusters.length}개):
             </span>
             {badClusters.map((cluster) => {
@@ -652,7 +707,7 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
                       onSelectBlock(cluster.badBlocksList[0]);
                     }
                   }}
-                  className={`shrink-0 px-2.5 py-0.5 rounded-full text-[11px] font-mono transition-all flex items-center gap-1 cursor-pointer border ${
+                  className={`shrink-0 px-2.5 py-0.5 rounded text-[11px] font-mono tabular-nums transition-all flex items-center gap-1.5 cursor-pointer border ${
                     isCurrentCluster
                       ? 'bg-red-600 text-white border-red-500 font-bold shadow-xs'
                       : 'bg-red-950/20 text-red-400 border-red-500/30 hover:bg-red-900/40 hover:border-red-400'
@@ -660,8 +715,8 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
                   title={`LBA #${cluster.startLba.toLocaleString()} ~ #${cluster.endLba.toLocaleString()} 결함 집중 영역으로 4배율 줌 이동`}
                 >
                   <span>LBA {(cluster.startLba / 1000000).toFixed(1)}M 결함대</span>
-                  <span className="px-1 rounded-full text-[9px] bg-red-900/60 text-red-200">
-                    {cluster.badCount}개 배드
+                  <span className="text-[10px] font-bold opacity-90">
+                    ({cluster.badCount}개 배드)
                   </span>
                 </button>
               );
@@ -837,19 +892,30 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
           }}
         >
           {visibleBlocks.map((block, localIdx) => {
-            const actualIndex = windowStartIdx + localIdx;
+            const actualIndex = isMacroAggregated
+              ? localIdx * macroGroupSize
+              : windowStartIdx + localIdx;
+            const isActiveTile = isMacroAggregated
+              ? activeBlockIndex >= actualIndex && activeBlockIndex < actualIndex + macroGroupSize
+              : actualIndex === activeBlockIndex;
             return (
               <SectorTile
-                key={block.id}
+                key={`${block.id}-${localIdx}`}
                 block={block}
-                isActive={actualIndex === activeBlockIndex}
+                isActive={isActiveTile}
                 isSelected={selectedBlock?.id === block.id}
                 isQueuedForRepair={queuedRepairSet.has(block.id)}
                 isBulkSelectMode={isBulkSelectMode}
                 zoomLevel={zoomLevel}
                 highlightFilter={highlightFilter}
                 onHoverBlock={handleHoverBlock}
-                onTileClick={handleTileClick}
+                onTileClick={(clickedBlk, ev) => {
+                  if (isMacroAggregated) {
+                    focusOnBlockWithZoom(clickedBlk, 4);
+                    return;
+                  }
+                  handleTileClick(clickedBlk, ev);
+                }}
               />
             );
           })}
@@ -859,29 +925,33 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
       {/* 6. Sector Legend & Live Inspector Bar */}
       <div className="mt-2.5 flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
         {/* High Density Legend */}
-        <div className="flex items-center gap-3 sm:gap-4 flex-wrap text-[10px] text-slate-500 dark:text-slate-400">
+        <div className="flex items-center gap-3 sm:gap-4 flex-wrap text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
           <div className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-emerald-500" />
-            <span>정상 (&lt;10ms)</span>
+            <span className="w-2 h-2 rounded-xs bg-emerald-500" />
+            <span>최적 (&lt;{Math.max(1, Math.min(20, Math.round(effectiveSlowMs * 0.25)))}ms)</span>
           </div>
           <div className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-blue-500" />
+            <span className="w-2 h-2 rounded-xs bg-blue-500" />
             <span>읽는 중 (I/O)</span>
           </div>
           <div className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-lime-500" />
-            <span>양호 (&lt;50ms)</span>
+            <span className="w-2 h-2 rounded-xs bg-lime-500" />
+            <span>정상 (&lt;{effectiveSlowMs}ms)</span>
           </div>
           <div className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-amber-500" />
-            <span>경고 (&gt;150ms)</span>
+            <span className="w-2 h-2 rounded-xs bg-amber-500" />
+            <span>지연 (&ge;{effectiveSlowMs}ms)</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="w-2 h-2 rounded-xs bg-orange-500" />
+            <span>위험 (&ge;{effectiveCriticalMs}ms)</span>
           </div>
           <div className="flex items-center gap-1.5 text-red-500 dark:text-red-400 font-semibold">
-            <span className="w-2 h-2 rounded-full bg-red-500 shadow-[0_0_6px_rgba(239,68,68,0.5)]" />
+            <span className="w-2 h-2 rounded-xs bg-red-500" />
             <span>배드섹터 (Bad UNC)</span>
           </div>
           <div className="flex items-center gap-1.5">
-            <span className="w-2 h-2 rounded-full bg-slate-800 border border-slate-700" />
+            <span className="w-2 h-2 rounded-xs bg-slate-800 border border-slate-700" />
             <span>대기 중</span>
           </div>
           <div className="flex items-center gap-1.5 text-cyan-600 dark:text-cyan-400 font-semibold">
@@ -892,7 +962,7 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
 
         {/* Live Block Inspector Box */}
         {inspectedBlock && inspectedBlock.status !== 'unscanned' ? (
-          <div className="flex items-center gap-2 px-2.5 py-1 bg-slate-100 dark:bg-slate-950 rounded text-[11px] font-mono text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-800 flex-wrap">
+          <div className="flex items-center gap-2 px-2.5 py-1.5 bg-slate-100 dark:bg-slate-950 rounded text-[11px] font-mono tabular-nums text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-800 flex-wrap">
             <Eye className="w-3 h-3 text-blue-500" />
             <span>Block #{inspectedBlock.id}</span>
             {inspectedBlock.zoneTag && (
@@ -902,10 +972,20 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
             )}
             <span className="text-slate-500">|</span>
             <span>LBA: #{inspectedBlock.lba.toLocaleString()} ~ #{inspectedBlock.endLba.toLocaleString()}</span>
-            {inspectedBlock.checksum && (
+            {inspectedBlock.pinpointedLba !== undefined && (
               <>
                 <span className="text-slate-500">|</span>
-                <span className="text-cyan-600 dark:text-cyan-400 font-bold">CRC: {inspectedBlock.checksum}</span>
+                <span className="text-rose-500 dark:text-rose-400 font-bold" title={inspectedBlock.pinpointNote}>
+                  드릴다운: #{inspectedBlock.pinpointedLba.toLocaleString()}~#{(inspectedBlock.pinpointedEndLba ?? inspectedBlock.pinpointedLba).toLocaleString()}
+                </span>
+              </>
+            )}
+            {(inspectedBlock.crc32Hex || inspectedBlock.checksum) && (
+              <>
+                <span className="text-slate-500">|</span>
+                <span className="text-cyan-600 dark:text-cyan-400 font-bold">
+                  {inspectedBlock.crc32Hex ? `CRC32: ${inspectedBlock.crc32Hex}` : `IO: ${inspectedBlock.checksum}`}
+                </span>
               </>
             )}
             {inspectedBlock.throughputMbSec && inspectedBlock.throughputMbSec > 0 && (
@@ -914,19 +994,63 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
                 <span className="text-violet-600 dark:text-violet-400">{inspectedBlock.throughputMbSec} MB/s</span>
               </>
             )}
+            {typeof inspectedBlock.probeSampleCount === 'number' && (
+              <>
+                <span className="text-slate-500">|</span>
+                <span className="text-slate-500 dark:text-slate-400">
+                  {inspectedBlock.probeSampleCount}점/{inspectedBlock.retryAttempts ?? 0}재시도
+                </span>
+              </>
+            )}
             <span className="text-slate-500">|</span>
-            <span className="font-semibold">
+            <span className="font-semibold flex items-center gap-1.5">
               {inspectedBlock.status === 'bad' ? (
                 <span className="text-red-400 font-bold flex items-center gap-1">
                   <ShieldAlert className="w-3 h-3" />
                   BAD ({inspectedBlock.errorCode || 'UNC'})
                 </span>
               ) : (
-                <span className={inspectedBlock.responseTimeMs > 150 ? 'text-amber-400' : 'text-emerald-400'}>
-                  {inspectedBlock.responseTimeMs} ms
+                <span className={inspectedBlock.responseTimeMs >= effectiveSlowMs ? 'text-amber-400' : 'text-emerald-400'}>
+                  {inspectedBlock.responseTimeMs}ms
+                  {typeof inspectedBlock.latencyMinMs === 'number' &&
+                    typeof inspectedBlock.latencyMaxMs === 'number' &&
+                    inspectedBlock.latencyJitterMs !== undefined &&
+                    inspectedBlock.latencyJitterMs > 0 && (
+                      <span className="text-[10px] text-slate-400 ml-1">
+                        ({inspectedBlock.latencyMinMs}~{inspectedBlock.latencyMaxMs} · ±{inspectedBlock.latencyJitterMs})
+                      </span>
+                    )}
+                </span>
+              )}
+              {inspectedBlock.anomalyVerdict && (
+                <span className={`px-1 rounded text-[9px] font-bold uppercase ${
+                  inspectedBlock.anomalyVerdict === 'crc_mismatch'
+                    ? 'bg-red-500/20 text-red-400'
+                    : inspectedBlock.anomalyVerdict === 'confirmed'
+                    ? 'bg-amber-500/20 text-amber-400'
+                    : 'bg-emerald-500/20 text-emerald-400'
+                }`}>
+                  {inspectedBlock.anomalyVerdict === 'crc_mismatch'
+                    ? 'CRC불일치'
+                    : inspectedBlock.anomalyVerdict === 'confirmed'
+                    ? '확정결함'
+                    : '일시스파이크'}
                 </span>
               )}
             </span>
+
+            {onReprobeBlock && (
+              <button
+                type="button"
+                disabled={isReprobingBlockId !== null}
+                onClick={() => onReprobeBlock(inspectedBlock)}
+                className="ml-1 px-1.5 py-0.2 rounded text-[10px] bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-sans font-semibold transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                title="선택 블록에 대해 5점 다중 프로빙 + 3회 재시도 + CRC32 + 이진 LBA 드릴다운 즉시 실행"
+              >
+                <Crosshair className="w-2.5 h-2.5" />
+                <span>{isReprobingBlockId === inspectedBlock.id ? '드릴다운 중...' : '정밀 재검사'}</span>
+              </button>
+            )}
 
             {/* Quick Zoom Button for inspected block if currently in 1x */}
             {zoomLevel === 1 && (

@@ -65,6 +65,20 @@ export interface ScanMethodDefinition {
   recommendedFor: string;
 }
 
+export type SurfaceScanPrecisionLevel = 'standard' | 'multi_point' | 'exhaustive_drill' | 'full_surface';
+
+export interface SurfacePrecisionOptions {
+  precisionLevel: SurfaceScanPrecisionLevel;
+  subSamplesPerBlock: 1 | 3 | 5;
+  anomalyReVerifyRetries: 0 | 2 | 3;
+  enableBinaryDrilldown: boolean;
+  enableCrcStabilityCheck: boolean;
+  slowThresholdOverrideMs?: number;
+  criticalThresholdOverrideMs?: number;
+  customLbaStart?: number;
+  customLbaEnd?: number;
+}
+
 export interface SectorBlock {
   id: number;
   lba: number;
@@ -76,6 +90,18 @@ export interface SectorBlock {
   checksum?: string;
   throughputMbSec?: number;
   zoneTag?: 'Outer Track' | 'Middle Zone' | 'Inner Track' | 'MBR/FAT Area' | 'NAND Die Ch1' | 'NAND Die Ch2' | 'UASP Stream';
+  // High-precision multi-point & drill-down telemetry
+  latencyMinMs?: number;
+  latencyMaxMs?: number;
+  latencyJitterMs?: number;
+  probeSampleCount?: number;
+  retryAttempts?: number;
+  anomalyVerdict?: 'confirmed' | 'transient_spike' | 'crc_mismatch';
+  pinpointedLba?: number;
+  pinpointedEndLba?: number;
+  pinpointNote?: string;
+  crc32Hex?: string;
+  sectorsSwept?: number;
 }
 
 export interface DriveSmartAttribute {
@@ -238,6 +264,17 @@ export interface ScanTelemetry {
   activeMethodId?: SpecializedScanMethodId;
   activeMethodName?: string;
   adaptiveNote?: string;
+  precisionLevel?: SurfaceScanPrecisionLevel;
+  subProbesExecuted?: number;
+  confirmedAnomalyCount?: number;
+  transientSpikeCount?: number;
+  crcMismatchCount?: number;
+  maxJitterMs?: number;
+  effectiveSlowThresholdMs?: number;
+  effectiveCriticalThresholdMs?: number;
+  sectorsScannedCount?: number;
+  targetSectorsCount?: number;
+  coveragePercent?: number;
 }
 
 export interface ErrorLogItem {
@@ -278,6 +315,15 @@ export interface SavedScanRecord {
   smartSnapshot: DriveSmartAttribute[];
   recommendation: string;
   mediaSpecificDiagnosis?: string;
+  precisionLevel?: SurfaceScanPrecisionLevel;
+  subProbesExecuted?: number;
+  confirmedAnomalyCount?: number;
+  transientSpikeCount?: number;
+  crcMismatchCount?: number;
+  maxJitterMs?: number;
+  sectorsScannedCount?: number;
+  targetSectorsCount?: number;
+  coveragePercent?: number;
 }
 
 export interface SmartHistorySnapshot {
@@ -328,6 +374,10 @@ export interface LbaTracePoint {
   throughputMbSec: number;
   status: SectorState;
   passSide?: 'outer' | 'inner' | 'sequential';
+  latencyMinMs?: number;
+  latencyMaxMs?: number;
+  jitterMs?: number;
+  anomalyVerdict?: 'confirmed' | 'transient_spike' | 'crc_mismatch';
 }
 
 export type DiagnosticTaskStatus = 'queued' | 'running' | 'paused' | 'completed' | 'aborted';
@@ -356,6 +406,15 @@ export interface DiagnosticTask {
   eraseTargetLabel?: string;
   createdAt: number;
   finishedAt?: number;
+  precisionOptions?: SurfacePrecisionOptions;
+  subProbesExecuted?: number;
+  confirmedAnomalyCount?: number;
+  transientSpikeCount?: number;
+  crcMismatchCount?: number;
+  maxJitterMs?: number;
+  customLbaStart?: number;
+  customLbaEnd?: number;
+  sectorsScannedCount?: number;
 }
 
 export type SmartSelfTestType = 'short' | 'extended' | 'conveyance';
@@ -915,6 +974,18 @@ export interface SurfaceScanCheckpointBlockPatch {
   responseTimeMs: number;
   throughputMbSec?: number;
   errorCode?: string;
+  latencyMinMs?: number;
+  latencyMaxMs?: number;
+  latencyJitterMs?: number;
+  probeSampleCount?: number;
+  retryAttempts?: number;
+  anomalyVerdict?: 'confirmed' | 'transient_spike' | 'crc_mismatch';
+  pinpointedLba?: number;
+  pinpointedEndLba?: number;
+  pinpointNote?: string;
+  crc32Hex?: string;
+  zoneTag?: SectorBlock['zoneTag'];
+  sectorsSwept?: number;
 }
 
 export interface SurfaceScanCheckpoint {
@@ -937,6 +1008,15 @@ export interface SurfaceScanCheckpoint {
   buckets: ResponseBucketCounts;
   scannedBlocks: SurfaceScanCheckpointBlockPatch[];
   savedAt: number;
+  precisionOptions?: SurfacePrecisionOptions;
+  subProbesExecuted?: number;
+  confirmedAnomalyCount?: number;
+  transientSpikeCount?: number;
+  crcMismatchCount?: number;
+  maxJitterMs?: number;
+  customLbaStart?: number;
+  customLbaEnd?: number;
+  sectorsScannedCount?: number;
 }
 
 // ---------------------------------------------------------------------------

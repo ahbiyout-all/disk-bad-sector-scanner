@@ -222,7 +222,7 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
       </div>
 
       {/* High Density Telemetry Metric Cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-2.5 mt-3">
+      <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-2.5 mt-3 tabular-nums">
         <div className="bg-slate-50 dark:bg-slate-950/80 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800">
           <div className="text-[10px] uppercase font-semibold text-slate-500 dark:text-slate-400 mb-0.5 flex items-center justify-between">
             <span>Scan Speed</span>
@@ -246,8 +246,8 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
 
         <div className="bg-slate-50 dark:bg-slate-950/80 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800">
           <div className="text-[10px] uppercase font-semibold text-slate-500 dark:text-slate-400 mb-0.5 flex items-center justify-between">
-            <span>Healthy (&lt;10ms)</span>
-            <div className="w-1.5 h-1.5 rounded-full bg-emerald-500"></div>
+            <span>Healthy (&lt;{Math.max(1, Math.min(20, Math.round((telemetry.effectiveSlowThresholdMs ?? 150) * 0.25)))}ms)</span>
+            <span className="w-1.5 h-1.5 rounded-xs bg-emerald-500" />
           </div>
           <div className="text-sm sm:text-base font-semibold font-mono text-emerald-600 dark:text-emerald-400">
             {telemetry.goodCount.toLocaleString()}
@@ -256,8 +256,8 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
 
         <div className="bg-slate-50 dark:bg-slate-950/80 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800">
           <div className="text-[10px] uppercase font-semibold text-slate-500 dark:text-slate-400 mb-0.5 flex items-center justify-between">
-            <span>Normal (&lt;50ms)</span>
-            <div className="w-1.5 h-1.5 rounded-full bg-lime-500"></div>
+            <span>Normal (&lt;{telemetry.effectiveSlowThresholdMs ?? 150}ms)</span>
+            <span className="w-1.5 h-1.5 rounded-xs bg-lime-500" />
           </div>
           <div className="text-sm sm:text-base font-semibold font-mono text-lime-600 dark:text-lime-400">
             {telemetry.normalCount.toLocaleString()}
@@ -266,8 +266,8 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
 
         <div className="bg-slate-50 dark:bg-slate-950/80 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800">
           <div className="text-[10px] uppercase font-semibold text-slate-500 dark:text-slate-400 mb-0.5 flex items-center justify-between">
-            <span>Delayed (&gt;150ms)</span>
-            <div className="w-1.5 h-1.5 rounded-full bg-amber-500"></div>
+            <span>Delayed (&ge;{telemetry.effectiveSlowThresholdMs ?? 150}ms)</span>
+            <span className="w-1.5 h-1.5 rounded-xs bg-amber-500" />
           </div>
           <div className="text-sm sm:text-base font-semibold font-mono text-amber-600 dark:text-amber-400">
             {(telemetry.slowCount + telemetry.criticalCount).toLocaleString()}
@@ -281,11 +281,53 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
         }`}>
           <div className="text-[10px] uppercase font-semibold text-slate-500 dark:text-slate-400 mb-0.5 flex items-center justify-between">
             <span>Bad Blocks</span>
-            <div className={`w-1.5 h-1.5 rounded-full ${telemetry.badCount > 0 ? 'bg-red-500' : 'bg-slate-500'}`}></div>
+            <span className={`w-1.5 h-1.5 rounded-xs ${telemetry.badCount > 0 ? 'bg-red-500' : 'bg-slate-500'}`} />
           </div>
           <div className={`text-sm sm:text-base font-semibold font-mono ${telemetry.badCount > 0 ? 'text-red-400' : 'text-slate-400'}`}>
             {telemetry.badCount.toLocaleString()}
           </div>
+        </div>
+      </div>
+
+      {/* Precision Probing & Re-Verification Strip */}
+      <div className="mt-2 px-3 py-1.5 rounded border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span className="font-sans font-semibold text-slate-700 dark:text-slate-300">
+            정밀도:{' '}
+            {telemetry.precisionLevel === 'full_surface'
+              ? '전면 100% 순차'
+              : telemetry.precisionLevel === 'exhaustive_drill'
+              ? '초정밀 5점+CRC'
+              : telemetry.precisionLevel === 'standard'
+              ? '표준 1점'
+              : '정밀 3점 교차'}
+          </span>
+          <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+          <span>
+            물리 커버리지{' '}
+            <b className="text-slate-900 dark:text-slate-100">
+              {(telemetry.coveragePercent ?? 0) >= 1
+                ? `${(telemetry.coveragePercent ?? 0).toFixed(1)}%`
+                : `${(telemetry.coveragePercent ?? 0).toFixed(3)}%`}
+            </b>
+          </span>
+          <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+          <span>서브 프로브 <b className="text-slate-900 dark:text-slate-100">{(telemetry.subProbesExecuted ?? 0).toLocaleString()}회</b></span>
+          <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+          <span>최대 지터 <b className="text-slate-900 dark:text-slate-100">{(telemetry.maxJitterMs ?? 0).toFixed(2)}ms</b></span>
+        </div>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+          <span>
+            확정 이상 <b className={(telemetry.confirmedAnomalyCount ?? 0) > 0 ? 'text-amber-500' : 'text-slate-700 dark:text-slate-300'}>{telemetry.confirmedAnomalyCount ?? 0}</b>
+          </span>
+          <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+          <span>
+            일시 스파이크 완화 <b className="text-emerald-600 dark:text-emerald-400">{telemetry.transientSpikeCount ?? 0}</b>
+          </span>
+          <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+          <span>
+            CRC32 불일치 <b className={(telemetry.crcMismatchCount ?? 0) > 0 ? 'text-red-500' : 'text-slate-700 dark:text-slate-300'}>{telemetry.crcMismatchCount ?? 0}</b>
+          </span>
         </div>
       </div>
 

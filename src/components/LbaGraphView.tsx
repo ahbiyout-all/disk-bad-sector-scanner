@@ -8,6 +8,8 @@ interface LbaGraphViewProps {
   blocks: SectorBlock[];
   testType: SurfaceTestType;
   totalSectors: number;
+  slowThresholdMs?: number;
+  criticalThresholdMs?: number;
   onSelectBlock?: (block: SectorBlock) => void;
 }
 
@@ -72,6 +74,8 @@ export const LbaGraphView: React.FC<LbaGraphViewProps> = React.memo(({
   blocks,
   testType,
   totalSectors,
+  slowThresholdMs = 150,
+  criticalThresholdMs = 500,
   onSelectBlock
 }) => {
   const [metric, setMetric] = useState<'latency' | 'throughput'>('latency');
@@ -180,8 +184,8 @@ export const LbaGraphView: React.FC<LbaGraphViewProps> = React.memo(({
     };
   }, [validPoints]);
 
-  const warn100Y = metric === 'latency' && yMax >= 100 ? yScale(100) : null;
-  const crit500Y = metric === 'latency' && yMax >= 500 ? yScale(500) : null;
+  const warnRefY = metric === 'latency' && yMax >= slowThresholdMs ? yScale(slowThresholdMs) : null;
+  const critRefY = metric === 'latency' && yMax >= criticalThresholdMs ? yScale(criticalThresholdMs) : null;
 
   return (
     <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-md p-2.5">
@@ -288,47 +292,47 @@ export const LbaGraphView: React.FC<LbaGraphViewProps> = React.memo(({
                 );
               })}
 
-              {/* 100ms & 500ms Threshold Reference Lines */}
-              {warn100Y !== null && (
+              {/* Media-Aware Slow & Critical Threshold Reference Lines */}
+              {warnRefY !== null && (
                 <g>
                   <line
                     x1={0}
                     x2={innerW}
-                    y1={warn100Y}
-                    y2={warn100Y}
+                    y1={warnRefY}
+                    y2={warnRefY}
                     className="stroke-amber-500/80"
                     strokeWidth={1}
                     strokeDasharray="4,3"
                   />
                   <text
                     x={innerW - 4}
-                    y={warn100Y - 3}
+                    y={warnRefY - 3}
                     textAnchor="end"
                     className="fill-amber-600 dark:fill-amber-400 text-[9px] font-mono font-bold"
                   >
-                    100ms WARN
+                    {slowThresholdMs}ms WARN
                   </text>
                 </g>
               )}
 
-              {crit500Y !== null && (
+              {critRefY !== null && (
                 <g>
                   <line
                     x1={0}
                     x2={innerW}
-                    y1={crit500Y}
-                    y2={crit500Y}
+                    y1={critRefY}
+                    y2={critRefY}
                     className="stroke-red-500/80"
                     strokeWidth={1}
                     strokeDasharray="4,3"
                   />
                   <text
                     x={innerW - 4}
-                    y={crit500Y - 3}
+                    y={critRefY - 3}
                     textAnchor="end"
                     className="fill-red-500 text-[9px] font-mono font-bold"
                   >
-                    500ms CRIT
+                    {criticalThresholdMs}ms CRIT
                   </text>
                 </g>
               )}
@@ -356,8 +360,8 @@ export const LbaGraphView: React.FC<LbaGraphViewProps> = React.memo(({
 
                 let fillClass = metric === 'latency' ? 'fill-blue-500' : 'fill-emerald-500';
                 if (pt.status === 'bad') fillClass = 'fill-red-600';
-                else if (pt.status === 'critical' || pt.latencyMs >= 150) fillClass = 'fill-orange-500';
-                else if (pt.status === 'slow' || pt.latencyMs >= 100) fillClass = 'fill-amber-500';
+                else if (pt.status === 'critical' || pt.latencyMs >= criticalThresholdMs) fillClass = 'fill-orange-500';
+                else if (pt.status === 'slow' || pt.latencyMs >= slowThresholdMs) fillClass = 'fill-amber-500';
                 else if (pt.passSide === 'inner') fillClass = 'fill-sky-400';
 
                 return (
@@ -365,7 +369,7 @@ export const LbaGraphView: React.FC<LbaGraphViewProps> = React.memo(({
                     key={`${pt.seqIndex}-${pt.blockId}`}
                     cx={cx}
                     cy={cy}
-                    r={pt.status === 'bad' || pt.latencyMs >= 100 ? 3.5 : hoveredPoint?.seqIndex === pt.seqIndex ? 4 : 2}
+                    r={pt.status === 'bad' || pt.latencyMs >= slowThresholdMs ? 3.5 : hoveredPoint?.seqIndex === pt.seqIndex ? 4 : 2}
                     className={`${fillClass} cursor-pointer transition-all`}
                     onMouseEnter={() => setHoveredPoint(pt)}
                     onMouseLeave={() => setHoveredPoint(null)}
@@ -385,15 +389,23 @@ export const LbaGraphView: React.FC<LbaGraphViewProps> = React.memo(({
         )}
 
         {/* Compact Hover Telemetry Readout Bar */}
-        <div className="mt-1 flex items-center justify-between text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+        <div className="mt-1 flex items-center justify-between text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 gap-2 flex-wrap">
           {hoveredPoint ? (
-            <div className="flex items-center gap-3 text-slate-700 dark:text-slate-200">
+            <div className="flex items-center gap-3 flex-wrap text-slate-700 dark:text-slate-200">
               <span>BLK #{hoveredPoint.blockId}</span>
               <span>LBA {hoveredPoint.lba.toLocaleString()}</span>
               <span>
                 {hoveredPoint.latencyMs < 0 ? 'ERR/BAD' : `${hoveredPoint.latencyMs}ms`}
               </span>
+              {typeof hoveredPoint.jitterMs === 'number' && hoveredPoint.jitterMs > 0 && (
+                <span className="text-amber-500">
+                  Jitter {hoveredPoint.jitterMs}ms ({hoveredPoint.latencyMinMs}~{hoveredPoint.latencyMaxMs}ms)
+                </span>
+              )}
               <span>{hoveredPoint.throughputMbSec} MB/s</span>
+              {hoveredPoint.anomalyVerdict && (
+                <span className="uppercase font-bold text-cyan-500">{hoveredPoint.anomalyVerdict}</span>
+              )}
               {hoveredPoint.passSide && hoveredPoint.passSide !== 'sequential' && (
                 <span className="uppercase text-sky-600 dark:text-sky-400">{hoveredPoint.passSide}</span>
               )}
