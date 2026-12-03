@@ -11,7 +11,6 @@ import {
   Menu,
   Moon,
   RefreshCw,
-  Search,
   Sun,
   Usb,
   Volume2,
@@ -40,7 +39,6 @@ export interface NavbarProps {
   onOpenReport: () => void;
   locale: AppLocale;
   onChangeLocale: (locale: AppLocale) => void;
-  onOpenCommandPalette: () => void;
   onMountLocalImage: () => void;
 }
 
@@ -186,35 +184,8 @@ export const Navbar: React.FC<NavbarProps> = ({
         )}
       </div>
 
-      {/* Zone 2: Center — Global Command Palette Trigger */}
-      <div className="hidden sm:flex items-center justify-center shrink-0">
-        <button
-          type="button"
-          onClick={onOpenCommandPalette}
-          className="h-8 px-2.5 lg:w-56 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090D16] hover:border-blue-500/60 text-slate-500 dark:text-slate-400 text-xs flex items-center justify-between gap-2 cursor-pointer transition-colors"
-          title={`${t(locale, 'nav.commandPalette')} (Ctrl+K)`}
-        >
-          <span className="flex items-center gap-1.5 truncate">
-            <Search className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-            <span className="truncate">{t(locale, 'nav.commandPalette')}</span>
-          </span>
-          <kbd className="font-mono text-[10px] px-1 py-0.5 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-500 dark:text-slate-300 shrink-0">
-            Ctrl+K
-          </kbd>
-        </button>
-      </div>
-
       {/* Zone 3: Right — Report / Export + Utility Toggles + Single Primary Cobalt CTA */}
       <div className="flex items-center gap-1.5 shrink-0">
-        {/* Compact Command Palette trigger on < sm screens */}
-        <button
-          type="button"
-          onClick={onOpenCommandPalette}
-          aria-label={t(locale, 'nav.commandPalette')}
-          className="sm:hidden h-8 w-8 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center justify-center cursor-pointer"
-        >
-          <Search className="w-3.5 h-3.5" />
-        </button>
 
         {/* Report & Export Quick Actions */}
         <button

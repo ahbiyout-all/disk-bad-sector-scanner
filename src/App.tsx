@@ -2249,7 +2249,6 @@ export default function App() {
           onOpenReport={handleOpenCurrentReport}
           locale={locale}
           onChangeLocale={handleChangeLocale}
-          onOpenCommandPalette={() => setIsCommandPaletteOpen(true)}
           onMountLocalImage={() => localImageInputRef.current?.click()}
         />
 
