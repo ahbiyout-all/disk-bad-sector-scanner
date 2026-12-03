@@ -9956,6 +9956,77 @@ fn write_recovered_file_to_dir(
     Ok(dest.to_string_lossy().to_string())
 }
 
+#[tauri::command]
+fn write_recovered_file_chunk_to_dir(
+    dir_path: String,
+    file_name: String,
+    bytes: Vec<u8>,
+    append: bool,
+    relative_subpath: Option<String>,
+    source_target_hint: Option<String>,
+) -> Result<String, String> {
+    use std::io::Write;
+    if let Some(ref src_hint) = source_target_hint {
+        let (is_same_drive, _, _, _, reason) = evaluate_same_drive_overwrite_safety(src_hint, &dir_path);
+        if is_same_drive {
+            return Err(format!("동일 드라이브 덮어쓰기 차단: {}", reason));
+        }
+    }
+
+    let sanitize_seg = |seg: &str| -> String {
+        seg.chars()
+            .filter(|c| !c.is_control())
+            .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
+            .collect::<String>()
+            .trim()
+            .to_string()
+    };
+
+    let safe_name = sanitize_seg(&file_name);
+    let final_name = if safe_name.is_empty() || safe_name == "." || safe_name == ".." {
+        format!("recovered_{}.bin", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0))
+    } else {
+        safe_name
+    };
+
+    let mut dest = std::path::PathBuf::from(&dir_path);
+    if let Some(sub) = relative_subpath {
+        for raw_seg in sub.split(|c| c == '/' || c == '\\') {
+            let trimmed = raw_seg.trim();
+            if trimmed.is_empty() || trimmed == "." || trimmed == ".." || trimmed.contains(':') {
+                continue;
+            }
+            let cleaned = sanitize_seg(trimmed);
+            if !cleaned.is_empty() && cleaned != "." && cleaned != ".." {
+                dest.push(cleaned);
+            }
+        }
+    }
+    dest.push(final_name);
+
+    if let Some(parent) = dest.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("복구 폴더 생성 실패: {}", e))?;
+    }
+
+    let mut file = if append {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&dest)
+            .map_err(|e| format!("스트리밍 파일 열기 실패: {}", e))?
+    } else {
+        std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(&dest)
+            .map_err(|e| format!("스트리밍 파일 생성 실패: {}", e))?
+    };
+
+    file.write_all(&bytes).map_err(|e| format!("스트리밍 청크 기록 실패: {}", e))?;
+    Ok(dest.to_string_lossy().to_string())
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--batch") {
@@ -10088,6 +10159,7 @@ fn main() {
             deep_recover_read_artifact_with_report,
             check_recovery_dest_safety,
             write_recovered_file_to_dir,
+            write_recovered_file_chunk_to_dir,
             inspect_integrity_dll_status,
             compute_integrity_digest,
             evaluate_extent_integrity,

@@ -424,15 +424,23 @@ export const SectorHexPartitionModal: React.FC<SectorHexPartitionModalProps> = (
         setExportNotice({ type: 'error', message: nativeSafety.reason });
         return;
       }
-      const savedPath = await writeRecoveredFileToDirNative(
-        recoveryDestPath.trim(),
-        fileName,
-        uint8,
-        undefined,
-        sourceHint
-      );
-      if (savedPath) {
-        setExportNotice({ type: 'success', message: `.BIN 섹터 덤프 저장 완료: ${savedPath}` });
+      try {
+        const savedPath = await writeRecoveredFileToDirNative(
+          recoveryDestPath.trim(),
+          fileName,
+          uint8,
+          undefined,
+          sourceHint
+        );
+        if (savedPath) {
+          setExportNotice({ type: 'success', message: `.BIN 섹터 덤프 저장 완료: ${savedPath}` });
+          return;
+        }
+      } catch (err: any) {
+        setExportNotice({
+          type: 'error',
+          message: err?.message || String(err) || '.BIN 섹터 덤프 저장 중 오류가 발생했습니다.'
+        });
         return;
       }
     }

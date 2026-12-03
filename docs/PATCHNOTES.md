@@ -4,6 +4,38 @@ All notable changes to this project will be documented in this file. This projec
 
 ---
 
+## [v4.6.6] - 2026-12-03
+### Added & Enhanced
+- **동일 드라이브 덮어쓰기 보호 장치 (`src/utils/recoveryOverwriteGuard.ts`, `RecoveryWorkbench.tsx`, `src-tauri/src/main.rs`)**:
+  - 복구 작업 시작 전 스캔 중인 드라이브 또는 선택된 원본 디스크와 동일한 물리 디스크·파티션(`mountPoint` / 볼륨 문자 / PhysicalDrive 번호 / 이미지 경로)에 복구 파일을 저장하려는 경우 사전 차단하는 **`isOverwriteSafe(driveId, targetPath)`** 및 `evaluateRecoveryOverwriteRisk` 엔진 구축.
+  - Tauri 데스크톱 환경에서는 Win32 `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` 기반 `check_recovery_dest_safety` 및 `write_recovered_file_to_dir` 네이티브 2차 검증을 연동하고, 충돌 감지 시 경고 모달을 즉시 표시해 데이터 영구 덮어쓰기 손상을 원천 차단.
+  - `BitCarvingRecoveryModal`, `SectorHexPartitionModal`, `LbaImageClonerModal`, `UserRecoveryWizardModal` 전 복구 모달에 동일 드라이브 저장 차단 가드 통합.
+- **리사이즈 가능 통합 복구 마법사 · 포터블 스캔 문서(`.dsscan.json`) · 진행률/경과시간/ETA HUD (`UserRecoveryWizardModal.tsx`, `scanResultDocument.ts`)**:
+  - 마법사 창의 상하좌우 4변 및 4모서리 드래그 리사이즈·더블클릭/버튼 최대화(`localStorage` 크기 기억)와 동적 작업대 높이를 지원해 좁은 창으로 인한 결과/로그 가독성 저하 해소.
+  - 디스크 스캔 결과를 휴대용 JSON 문서(`.dsscan.json`, 단일 2MB / 총 28MB 내장 페이로드 및 LBA Runlist 폴백 지원)로 저장하고, 추후 디스크 재스캔 없이 문서를 불러와 미리보기·ZIP/폴더 복구를 즉시 실행할 수 있는 `serializeScanDocument` / `hydrateArtifactsFromScanDocument` 구축.
+  - 1~4단계 클릭 이동 시 기존 스캔 결과·선택 목록·미리보기·옵션 상태를 유지하도록 단계 간 상태 보존 아키텍처 적용.
+  - 스캔 실행 중 실시간 백분율(`%`), 경과 시간(`Elapsed`), 예상 남은 시간(`ETA`), 처리 단위, 실시간 식별 파일 수를 표시하는 진행 HUD 추가.
+- **표면 검사 서브탭 구조 개편 & 다중 파일시스템 복구 엔진 고도화 (`App.tsx`, `realRecoveryEngine.ts`)**:
+  - 라이브 표면 검사 화면을 `실시간 검사 진행 및 텔레메트리` 탭과 `검사 설정 및 세부 옵션` 탭으로 분리하여 검사 시작 직후 진행률, 레이턴시 버킷, LBA 그래프 및 섹터 맵을 스크롤 없이 즉시 확인 가능하도록 개선.
+  - `realRecoveryEngine.ts`에 NTFS `$I30` 인덱스 복구, Linux `ext4`/JBD2 저널 파싱, 24+ 파일 시그니처 카빙, 배드섹터 `0x00` 결함 허용 패딩(`readFaultTolerantRange`), 컨테이너 무결성 검증(`validateRecoveredContainerBytes`) 및 복구 범위(LBA Scope) 세분화 확장.
+- **외장 저장장치 인식 프리징(Freezing) 해소 (`src-tauri/src/main.rs`, `src/native/rust/src/lib.rs`, `App.tsx`)**:
+  - `tauri::async_runtime::spawn_blocking` 기반 비동기 명령 실행, Singleflight 동시 호출 병합 및 드라이브 열거 스냅샷 TTL 캐시 적용으로 UI 스레드 블로킹 제거.
+  - USB/SD/MMC 외장·플래시 버스(`is_external_or_flash`)에서 불필요한 SAT/NVMe 패스스루 타임아웃 지연을 고속 스킵하고 온도 폴링 경량 커맨드를 분리해 외장 장치 연결·재검색 시 응답 정지 현상 해소.
+- **상단 헤더 UI 정리 (`Navbar.tsx`, `App.tsx`)**:
+  - 상단 헤더에서 '명령 팔레트 검색' 트리거 버튼을 제거(`Ctrl+K` 단축키 진입 유지)하고, 단일 Primary CTA(`장치 재검색`) 계층 및 보조 아웃라인 버튼(`이미지 마운트`, `보고서`, `내보내기`)·KO/EN 툴팁 일원화.
+
+### Fixed (Self-Reflection Deep Audit)
+- **복구 마법사 경과 시간/ETA 타이머 초기화 결함 및 다국어 누락 수정 (`UserRecoveryWizardModal.tsx`)**:
+  - `useEffect` 의존성 배열에 `progressPct`가 포함되어 진행률 갱신마다 `startTime = Date.now()`가 초기화되던 버그를 `scanStartTimeRef`·`progressPctRef` 기반 `[isExecuting]` 단일 효과로 교정하고, 영문(`en`) 로케일 시 `0s`/`m s`/`~` ETA 표기 지원.
+- **Tauri 네이티브 폴더 복구 Null 역참조 차단 · 중복 파일명 덮어쓰기 방지 & 4Kn/배경 닫힘 보완 (`UserRecoveryWizardModal.tsx`, `BitCarvingRecoveryModal.tsx`, `SectorHexPartitionModal.tsx`)**:
+  - `checkRecoveryDestSafetyNative`가 `null` 반환 시 `!safetyCheck.safe`에서 발생하던 런타임 예외를 null 가드 및 클라이언트 `checkSameDriveOverwriteRisk` 폴백으로 제거.
+  - Tauri 네이티브 폴더 저장 루프에 `usedRelPaths` 기반 `stem_N.ext` 중복 파일명 회피 로직을 적용(브라우저 `showDirectoryPicker` 경로 stem 계산 보정 포함)하고, `BitCarvingRecoveryModal`/`SectorHexPartitionModal`의 `writeRecoveredFileToDirNative` IPC 호출을 `try/catch`로 감싸 미처리 거부 제거.
+  - 비트 카빙 오프셋 계산의 `512` 하드코딩을 동적 섹터 크기(`getMediaSectorSize`)로 교체하고, 스캔 실행 중 또는 창 리사이즈 드래그 중 배경 클릭으로 모달이 예기치 않게 닫히지 않도록 차단.
+- **헤더 Props 정합성 및 표면 검사 서브탭 UI 정돈 (`Navbar.tsx`, `App.tsx`)**:
+  - `Navbar.tsx`에서 제거된 미사용 `onOpenCommandPalette` 구조 분해 인자를 정리하고, 표면 검사 서브탭의 중복 이모지 및 `animate-ping` 효과를 제거해 계측 콘솔 시각 위계 정돈.
+
+---
+
 ## [v4.6.5] - 2026-11-24
 ### Added & Enhanced
 - **인터랙티브 단계별 가이드 및 구조화된 JSON 시나리오 데이터 (`RecoveryWorkbench.tsx`)**:

@@ -446,17 +446,25 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
         setGuardNotice({ type: 'error', message: nativeSafety.reason });
         return;
       }
-      const writtenPath = await writeRecoveredFileToDirNative(
-        recoveryDestPath.trim(),
-        fileName,
-        blobPayload,
-        undefined,
-        sourceTargetHint
-      );
-      if (writtenPath) {
+      try {
+        const writtenPath = await writeRecoveredFileToDirNative(
+          recoveryDestPath.trim(),
+          fileName,
+          blobPayload,
+          undefined,
+          sourceTargetHint
+        );
+        if (writtenPath) {
+          setGuardNotice({
+            type: 'success',
+            message: `복구 파일 저장 완료: ${writtenPath}`
+          });
+          return;
+        }
+      } catch (err: any) {
         setGuardNotice({
-          type: 'success',
-          message: `복구 파일 저장 완료: ${writtenPath}`
+          type: 'error',
+          message: err?.message || String(err) || '네이티브 경로 저장 중 오류가 발생했습니다.'
         });
         return;
       }

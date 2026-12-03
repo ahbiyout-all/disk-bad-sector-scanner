@@ -1,4 +1,4 @@
-# Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기 v4.6.5)
+# Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기 v4.6.6)
 
 > **고성능 물리 스토리지 정밀 진단 · HDDScan 방식 4종 표면 검사 · D3 레이턴시 히스토그램 · 자동 수복 엔진**  
 > **Official Repository**: [https://github.com/AhBiYout-all/disk-bad-sector-scanner](https://github.com/AhBiYout-all/disk-bad-sector-scanner)  
@@ -40,6 +40,10 @@
 - **인터랙티브 단계별 가이드, 자동 마법사 & 복구 완료 결과 모달 (`v4.6.5`)**:
   - 6대 복구 도구별 4단계 상세 가이드와 힌트를 정형화된 JSON 데이터셋(`RECOVERY_SCENARIO_GUIDES_JSON`)으로 정의하고 상단에 세련된 **Stepper UI** 및 **[자동 마법사 실행]** 버튼 제공.
   - 데이터 복구 최종 완료 시 오디오 차임벨(`soundManager.playCompletionChime()`) 재생 및 브라우저/OS **시스템 네이티브 데스크톱 알림(`window.Notification`)**을 자동 발송하는 **복구 완료 결과 요약 모달 (`RecoveryCompletionSummaryModal`)** 탑재.
+- **동일 드라이브 덮어쓰기 보호, 리사이즈 복구 마법사·스캔 문서(`.dsscan.json`) & 외장 프리징 해소 (`v4.6.6`)**:
+  - `isOverwriteSafe` 및 Win32 `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` 이중 검증으로 스캔/원본 드라이브 동일 파티션 저장 차단.
+  - 창 크기 자유 조절이 가능한 통합 복구 마법사, 단계 이동 결과 보존, 경과시간/ETA 진행 HUD 및 디스크 재스캔 없이 즉시 복구가 가능한 포터블 스캔 문서(`.dsscan.json`) 저장/불러오기 지원.
+  - 비동기 `spawn_blocking`·드라이브 캐시·외장 버스 고속 스킵(`is_external_or_flash`)으로 외장 저장장치 인식 프리징 제거 및 표면 검사 진행/설정 서브탭·상단 헤더 계층 정리.
 
 ---
 

@@ -17,8 +17,12 @@ import {
   RealSanitizeAuditResult,
   RecoveredFileArtifact,
   RecoveredPartitionArtifact,
-  ScanDepthMode
+  ScanDepthMode,
+  streamByteSpansFaultTolerant,
+  StreamingExtractionResult
 } from './realRecoveryEngine';
+import { enrichArtifactWithGrading } from './recoveryEnhancements';
+import { enrichPartitionsWithGradingAndConflicts } from './partitionEnhancements';
 import { computeCrc32Ieee } from './storedZip';
 import { RecoveryCarveInspectionReport, WipePatternMode } from './recoveryDllBridge';
 import { computeSectorEntropySync } from './forensicsDllBridge';
@@ -103,7 +107,7 @@ export interface ScanTargetSnapshot {
 }
 
 export interface SerializedRecoveredArtifact
-  extends Omit<RecoveredFileArtifact, 'extractPayload'> {
+  extends Omit<RecoveredFileArtifact, 'extractPayload' | 'streamExtractPayload'> {
   payloadBase64?: string;
   payloadEmbeddedBytes?: number;
   payloadOmittedReason?: 'too_large' | 'budget_exceeded' | 'empty_or_unreadable';
@@ -121,8 +125,9 @@ export type SerializedResultSummary =
     }
   | {
       type: 'lost_partition';
-      result: Omit<RealPartitionRecoveryResult, 'rawHeaderTableBytes' | 'partitions'> & {
+      result: Omit<RealPartitionRecoveryResult, 'rawHeaderTableBytes' | 'rawBackupGptBytes' | 'partitions'> & {
         rawHeaderTableBase64: string;
+        rawBackupGptBase64?: string;
         partitions: SerializedPartitionArtifact[];
       };
     }
@@ -217,7 +222,7 @@ export async function serializeScanDocument(
 
   for (let i = 0; i < input.artifacts.length; i++) {
     const a = input.artifacts[i];
-    const { extractPayload, ...rest } = a;
+    const { extractPayload, streamExtractPayload: _streamExtract, ...rest } = a;
     let payloadBase64: string | undefined;
     let payloadEmbeddedBytes: number | undefined;
     let payloadOmittedReason: SerializedRecoveredArtifact['payloadOmittedReason'];
@@ -280,12 +285,15 @@ export async function serializeScanDocument(
         scannedCount: rs.scannedCount
       };
     } else if (rs.type === 'lost_partition') {
-      const { rawHeaderTableBytes, partitions, ...restRes } = rs.result;
+      const { rawHeaderTableBytes, rawBackupGptBytes, partitions, ...restRes } = rs.result;
       serializedSummary = {
         type: 'lost_partition',
         result: {
           ...restRes,
           rawHeaderTableBase64: uint8ArrayToBase64(rawHeaderTableBytes),
+          ...(rawBackupGptBytes && rawBackupGptBytes.length > 0
+            ? { rawBackupGptBase64: uint8ArrayToBase64(rawBackupGptBytes) }
+            : {}),
           partitions: partitions.map(p => {
             const { headerBytes, ...pRest } = p;
             return {
@@ -449,10 +457,92 @@ export function hydrateArtifactsFromScanDocument(
       return new Uint8Array(0);
     };
 
-    return {
-      ...meta,
-      extractPayload
+    const streamExtractPayload = async (
+      onChunk: (chunk: Uint8Array) => Promise<void> | void,
+      options?: {
+        signal?: AbortSignal;
+        maxRetries?: number;
+        onProgress?: (writtenBytes: number, totalBytes: number) => void;
+      }
+    ): Promise<StreamingExtractionResult> => {
+      if (payloadBase64 && payloadBase64.length > 0) {
+        if (!decodedCache) {
+          decodedCache = base64ToUint8Array(payloadBase64);
+        }
+        const chunkLen = 2 * 1024 * 1024;
+        let written = 0;
+        let aborted = false;
+        for (let off = 0; off < decodedCache.length; off += chunkLen) {
+          if (options?.signal?.aborted) {
+            aborted = true;
+            break;
+          }
+          const sub = decodedCache.subarray(off, Math.min(decodedCache.length, off + chunkLen));
+          await onChunk(sub);
+          written += sub.length;
+          options?.onProgress?.(written, decodedCache.length);
+        }
+        return {
+          bytesWritten: written,
+          aborted,
+          damageReport: meta.damageReport ?? {
+            totalBytesRequested: decodedCache.length,
+            totalBytesRead: written,
+            totalSectorsChecked: Math.max(1, Math.ceil(decodedCache.length / 512)),
+            totalRetries: 0,
+            zeroPaddedSectors: meta.zeroPaddedSectors ?? 0,
+            zeroPaddedBytes: (meta.zeroPaddedSectors ?? 0) * 512,
+            intactRatePct: 100,
+            damagedSectors: []
+          }
+        };
+      }
+
+      const liveTarget = resolveMediaTargetFn ? resolveMediaTargetFn() : null;
+      if (liveTarget) {
+        const secSize = getMediaSectorSize(liveTarget);
+        const spans: Array<{ byteOffset: number; byteLength: number }> = [];
+        if (meta.clusterRanges && meta.clusterRanges.length > 0) {
+          for (const r of meta.clusterRanges) {
+            const len = Math.max(1, r.endLba - r.startLba + 1) * secSize;
+            spans.push({ byteOffset: r.startLba * secSize, byteLength: len });
+          }
+        } else if (meta.offsetBytes >= 0 && meta.sizeBytes > 0) {
+          spans.push({ byteOffset: meta.offsetBytes, byteLength: meta.sizeBytes });
+        }
+        if (spans.length > 0) {
+          return streamByteSpansFaultTolerant(
+            liveTarget,
+            spans,
+            meta.sizeBytes,
+            undefined,
+            onChunk,
+            options
+          );
+        }
+      }
+
+      return {
+        bytesWritten: 0,
+        aborted: false,
+        damageReport: meta.damageReport ?? {
+          totalBytesRequested: meta.sizeBytes,
+          totalBytesRead: 0,
+          totalSectorsChecked: 1,
+          totalRetries: 0,
+          zeroPaddedSectors: meta.zeroPaddedSectors ?? 0,
+          zeroPaddedBytes: (meta.zeroPaddedSectors ?? 0) * 512,
+          intactRatePct: 0,
+          damagedSectors: []
+        }
+      };
     };
+
+    return enrichArtifactWithGrading({
+      ...meta,
+      extractPayload,
+      streamExtractPayload
+    });
   });
 }
 
@@ -472,19 +562,34 @@ export function hydrateResultSummaryFromScanDocument(
     };
   }
   if (rs.type === 'lost_partition') {
-    const { rawHeaderTableBase64, partitions, ...restRes } = rs.result;
+    const { rawHeaderTableBase64, rawBackupGptBase64, partitions, ...restRes } = rs.result;
+    const rawParts: RecoveredPartitionArtifact[] = partitions.map(p => {
+      const { headerBytesBase64, ...pRest } = p;
+      return {
+        ...pRest,
+        ...(headerBytesBase64 ? { headerBytes: base64ToUint8Array(headerBytesBase64) } : {})
+      };
+    });
+    const totalSectorsHint =
+      restRes.totalMediaSectors ||
+      rawParts.reduce((mx, p) => Math.max(mx, p.endLba + 34), 0);
+    const enriched = enrichPartitionsWithGradingAndConflicts(rawParts, totalSectorsHint, {
+      primaryGptHeaderValid: restRes.gptHeaderCrcValid,
+      primaryGptEntriesValid: restRes.gptEntriesCrcValid,
+      backupGptHeaderValid: restRes.backupGptHeaderCrcValid,
+      backupGptEntriesValid: restRes.backupGptEntriesCrcValid,
+      mbrSigValid: restRes.mbrSignatureValid
+    });
     return {
       type: 'lost_partition',
       result: {
         ...restRes,
+        totalMediaSectors: totalSectorsHint,
+        conflictGroupCount: enriched.conflictGroupCount,
+        overlappingPairCount: enriched.overlappingPairCount,
         rawHeaderTableBytes: base64ToUint8Array(rawHeaderTableBase64),
-        partitions: partitions.map(p => {
-          const { headerBytesBase64, ...pRest } = p;
-          return {
-            ...pRest,
-            ...(headerBytesBase64 ? { headerBytes: base64ToUint8Array(headerBytesBase64) } : {})
-          };
-        })
+        ...(rawBackupGptBase64 ? { rawBackupGptBytes: base64ToUint8Array(rawBackupGptBase64) } : {}),
+        partitions: enriched.partitions
       }
     };
   }

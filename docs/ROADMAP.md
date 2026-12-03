@@ -1,7 +1,7 @@
 # Disk Bad Sector Scanner - Project Implementation Roadmap (ROADMAP.md)
 
 - **Application**: Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기)
-- **Current Version**: v4.6.0 (Audit Patch v4.6.5)
+- **Current Version**: v4.6.0 (Audit Patch v4.6.6)
 - **Author**: AhBiYout (GitHub: [AhBiYout-all](https://github.com/AhBiYout-all))
 - **Affiliation**: CISNet (https://www.cisnet.co.kr)
 - **Official Blog**: https://ahbiyoutvibe.blogspot.com/
@@ -381,5 +381,42 @@
   - Linux `g++` KAT & C ABI struct parity tests: PASS
   - `npm run lint` & `npm run build`: PASS (0 errors)
   - *(Windows `cl.exe`/`csc.exe`/`cargo` 타깃은 Linux 환경 제약상 정적 코드 감사로 검증)*
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None
+
+---
+
+### [TASK-REC-14] Same-Drive Overwrite Protection, Resizable Recovery Wizard & `.dsscan.json` Portable Scan Document
+- **Description**: 복구 작업 전 동일 드라이브/파티션 덮어쓰기 차단(`isOverwriteSafe` + Win32 `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS`), 리사이즈 가능 복구 마법사·스캔 결과 문서(`.dsscan.json`) 저장/불러오기·단계 이동 시 결과 보존·진행률/ETA HUD, 표면 검사 서브탭 직관화 및 외장 저장장치 인식 프리징 개선.
+- **Priority**: P0
+- **Dependencies**: None
+- **Target Files**:
+  - `src/utils/recoveryOverwriteGuard.ts`, `src/utils/scanResultDocument.ts`, `src/utils/realRecoveryEngine.ts`
+  - `src/components/RecoveryWorkbench.tsx`, `src/components/UserRecoveryWizardModal.tsx`, `src/components/BitCarvingRecoveryModal.tsx`, `src/components/SectorHexPartitionModal.tsx`, `src/components/LbaImageClonerModal.tsx`
+  - `src/App.tsx`, `src-tauri/src/main.rs`, `src/native/rust/src/lib.rs`
+- **Acceptance Criteria**:
+  - 스캔 중/원본 드라이브와 동일 파티션 경로 저장 시 경고 모달 및 백엔드 2차 차단 동작.
+  - 마법사 창 리사이즈, `.dsscan.json` 저장·재로드(재스캔 생략) 및 단계 간 결과 보존 정상 작동.
+  - 외장 USB/SD/MMC 인식 시 프리징 0건, 표면 검사 시작 시 진행 화면 최우선 노출.
+- **Validation**:
+  - `npm run lint`: PASS (0 errors)
+  - `npm run build`: PASS (0 errors)
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None
+
+---
+
+### [TASK-AUDIT-15] v4.6.6 Self-Reflection Deep Audit, Header UI Cleanup & Docs Sync
+- **Description**: 상단 헤더 '명령 팔레트 검색' 제거·CTA/다국어 정리(`Navbar.tsx`), 복구 마법사 경과시간/ETA 타이머 리셋·Tauri 폴더 저장 Null 역참조 및 중복 파일명 덮어쓰기·동적 섹터 크기·배경 닫힘 가드 수정 및 활성 문서(`docs/`, `README.md`) 일괄 현행화.
+- **Priority**: P0
+- **Dependencies**: None
+- **Target Files**:
+  - `src/components/Navbar.tsx`, `src/components/UserRecoveryWizardModal.tsx`, `src/components/BitCarvingRecoveryModal.tsx`, `src/components/SectorHexPartitionModal.tsx`, `src/App.tsx`
+  - `docs/PATCHNOTES.md`, `docs/WORKLOG.md`, `docs/MODULES.md`, `docs/SECURITY_REPORT.md`, `docs/ROADMAP.md`, `README.md`
+- **Acceptance Criteria**:
+  - 상단 헤더 단일 Primary CTA 및 KO/EN 완전 지원, 마법사 타이머·폴더 저장 안전성 확보.
+  - `tsc --noEmit` 및 `vite build` 오류 0건.
+- **Validation**:
+  - `npm run lint` & `npm run build`: PASS (0 errors)
 - **Current Status**: `VERIFIED`
 - **Remaining Blockers**: None

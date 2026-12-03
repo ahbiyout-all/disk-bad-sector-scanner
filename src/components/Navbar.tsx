@@ -63,11 +63,11 @@ export const Navbar: React.FC<NavbarProps> = ({
   onOpenReport,
   locale,
   onChangeLocale,
-  onOpenCommandPalette,
   onMountLocalImage
 }) => {
   const currentDrive = drives.find(d => d.id === selectedDriveId) || drives[0];
   const temp = currentDrive?.temperatureC ?? currentDrive?.hardwareSpecs?.currentTempC ?? null;
+  const en = locale === 'en';
 
   const getTabTitle = (tab: MainAppTab): string => {
     switch (tab) {
@@ -110,7 +110,7 @@ export const Navbar: React.FC<NavbarProps> = ({
         <button
           type="button"
           onClick={onToggleMobileMenu}
-          aria-label="Open navigation menu"
+          aria-label={en ? 'Open navigation menu' : '탐색 메뉴 열기'}
           className="lg:hidden p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
         >
           <Menu className="w-4 h-4" />
@@ -150,11 +150,12 @@ export const Navbar: React.FC<NavbarProps> = ({
           <button
             type="button"
             onClick={onMountLocalImage}
-            className="h-8 px-2.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 shadow-xs transition-colors"
-            title="로컬 디스크 이미지 (.img/.dd/.bin) 파일 마운트"
+            className="h-8 px-2.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+            title={en ? 'Mount local disk image (.img/.dd/.bin)' : '로컬 디스크 이미지 (.img/.dd/.bin) 파일 마운트'}
+            aria-label={en ? 'Mount local disk image' : '로컬 디스크 이미지 마운트'}
           >
-            <FolderOpen className="w-3.5 h-3.5" />
-            <span className="hidden sm:inline">이미지 마운트</span>
+            <FolderOpen className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+            <span className="hidden sm:inline">{en ? 'Mount Image' : '이미지 마운트'}</span>
           </button>
         </div>
 
@@ -193,9 +194,9 @@ export const Navbar: React.FC<NavbarProps> = ({
           disabled={!currentDrive}
           onClick={onOpenReport}
           title={t(locale, 'nav.report')}
-          className="hidden md:inline-flex items-center gap-1 h-8 px-2.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+          className="hidden md:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap transition-colors"
         >
-          <FileCheck className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+          <FileCheck className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
           <span>{t(locale, 'nav.report')}</span>
         </button>
 
@@ -204,9 +205,9 @@ export const Navbar: React.FC<NavbarProps> = ({
           disabled={!currentDrive}
           onClick={onExportResults}
           title={t(locale, 'nav.export')}
-          className="hidden md:inline-flex items-center gap-1 h-8 px-2.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap"
+          className="hidden md:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed whitespace-nowrap transition-colors"
         >
-          <Download className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+          <Download className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
           <span>{t(locale, 'nav.export')}</span>
         </button>
 
@@ -215,8 +216,16 @@ export const Navbar: React.FC<NavbarProps> = ({
           <button
             type="button"
             onClick={onToggleMute}
-            title={isMuted ? 'Unmute audio alerts' : 'Mute audio alerts'}
-            aria-label={isMuted ? 'Unmute audio alerts' : 'Mute audio alerts'}
+            title={
+              en
+                ? isMuted ? 'Unmute audio alerts' : 'Mute audio alerts'
+                : isMuted ? '오디오 알림 음소거 해제' : '오디오 알림 음소거'
+            }
+            aria-label={
+              en
+                ? isMuted ? 'Unmute audio alerts' : 'Mute audio alerts'
+                : isMuted ? '오디오 알림 음소거 해제' : '오디오 알림 음소거'
+            }
             className="h-full px-2 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer flex items-center justify-center"
           >
             {isMuted ? (
@@ -235,8 +244,16 @@ export const Navbar: React.FC<NavbarProps> = ({
                 onRequestNotification();
               }
             }}
-            title={isNotifActive ? 'Desktop notifications active' : 'Enable desktop notifications'}
-            aria-label={isNotifActive ? 'Disable desktop notifications' : 'Enable desktop notifications'}
+            title={
+              en
+                ? isNotifActive ? 'Desktop notifications active (click to pause)' : 'Enable desktop notifications'
+                : isNotifActive ? '데스크톱 알림 활성 상태 (클릭 시 일시 중지)' : '데스크톱 알림 활성화'
+            }
+            aria-label={
+              en
+                ? isNotifActive ? 'Disable desktop notifications' : 'Enable desktop notifications'
+                : isNotifActive ? '데스크톱 알림 끄기' : '데스크톱 알림 켜기'
+            }
             className="h-full px-2 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer flex items-center justify-center"
           >
             {isNotifActive ? (
@@ -249,7 +266,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           <button
             type="button"
             onClick={() => onChangeLocale(locale === 'ko' ? 'en' : 'ko')}
-            title="Switch KO / EN"
+            title={en ? 'Switch Language (KO / EN)' : '언어 전환 (한국어 / 영어)'}
             className="h-full px-2 font-mono text-[11px] font-bold text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer whitespace-nowrap"
           >
             {locale === 'ko' ? 'KO' : 'EN'}
@@ -258,8 +275,16 @@ export const Navbar: React.FC<NavbarProps> = ({
           <button
             type="button"
             onClick={onToggleDarkMode}
-            title={isDarkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-            aria-label={isDarkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            title={
+              en
+                ? isDarkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'
+                : isDarkMode ? '라이트 모드로 전환' : '다크 모드로 전환'
+            }
+            aria-label={
+              en
+                ? isDarkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode'
+                : isDarkMode ? '라이트 모드로 전환' : '다크 모드로 전환'
+            }
             className="h-full px-2 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer flex items-center justify-center"
           >
             {isDarkMode ? (

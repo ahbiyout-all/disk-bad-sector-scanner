@@ -28,6 +28,10 @@ This document specifies the protocols used to ensure that no confidential data, 
   - `src/native/rust/src/lib.rs` zero-initializes `DS_GetDriveDetails` output structs before populating drive descriptors.
 - **v4.6.5 Stepper Guide & Recovery Completion Modal Hardening**:
   - `RecoveryCompletionSummaryModal.tsx` and `UserRecoveryWizardModal.tsx` ensure secure handling of recovery completion metadata, strict validation of success percentage calculations, and explicit permission checks (`Notification.permission === 'granted'`) prior to dispatching system native notifications.
+- **v4.6.6 Overwrite Protection, Filename Sanitization & IPC Audit Hardening**:
+  - `recoveryOverwriteGuard.ts` (`isOverwriteSafe`) and Win32 `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` (`check_recovery_dest_safety`, `write_recovered_file_to_dir`) enforce dual-layer validation blocking recovery writes onto active/scanning source partitions or physical disks.
+  - `UserRecoveryWizardModal.tsx` null-guards `checkRecoveryDestSafetyNative` with client-side fallback, applies path-segment sanitization (`sanitizeExportSegment`) and `usedRelPaths` deduplication across both Tauri native folder export and browser exports, and guards backdrop dismissal during active scans.
+  - `BitCarvingRecoveryModal.tsx` and `SectorHexPartitionModal.tsx` wrap native Tauri file write invocations in structured error handling to prevent unhandled promise rejections on blocked or denied paths.
 
 5. **Security Scan Checklist**:
    - [x] No personal API keys or OAuth tokens in code.
@@ -38,3 +42,4 @@ This document specifies the protocols used to ensure that no confidential data, 
    - [x] Local HTTP native bridge restricted to loopback Origin callers.
    - [x] Kernel retrieval-pointer reads and FFI buffer lengths bounds-checked; file handles closed on all paths.
    - [x] Directory traversal and file hashing guard against symlink/junction loops; CSV export fields sanitized against formula prefix injection.
+   - [x] Same-drive overwrite protection blocks recovery output onto scanning or source physical disks/partitions at both UI and Rust/Win32 layers.

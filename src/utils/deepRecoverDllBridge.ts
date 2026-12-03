@@ -164,6 +164,31 @@ export async function writeRecoveredFileToDirNative(
   });
 }
 
+export async function writeRecoveredFileChunkToDirNative(
+  dirPath: string,
+  fileName: string,
+  bytes: Uint8Array,
+  append: boolean,
+  relativeSubpath?: string,
+  sourceTargetHint?: string
+): Promise<string | null> {
+  if (!isTauriDesktopRuntime()) return null;
+  const win = window as unknown as {
+    __TAURI_INTERNALS__?: { invoke?: (cmd: string, args?: unknown) => Promise<string> };
+    __TAURI__?: { core?: { invoke?: (cmd: string, args?: unknown) => Promise<string> } };
+  };
+  const invoker = win.__TAURI_INTERNALS__?.invoke ?? win.__TAURI__?.core?.invoke;
+  if (typeof invoker !== 'function') return null;
+  return await invoker('write_recovered_file_chunk_to_dir', {
+    dirPath,
+    fileName,
+    bytes: Array.from(bytes),
+    append,
+    relativeSubpath: relativeSubpath ?? null,
+    sourceTargetHint: sourceTargetHint ?? null
+  });
+}
+
 export async function runNativeDeepRecoverScan(params: {
   targetPath: string;
   mode: 'deleted' | 'carve';

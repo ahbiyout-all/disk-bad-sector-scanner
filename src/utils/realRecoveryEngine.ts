@@ -29,18 +29,24 @@ import {
   writeMountedBrowserImageRange
 } from './browserImageMount';
 import { computeCrc32Ieee } from './storedZip';
-import { detectVbrBootInfo, parsePartitionTableFromRawBytes } from './partitionParser';
+import {
+  detectBtrfsSuperblockAt64K,
+  detectExtendedSuperblockInfo,
+  detectVbrBootInfo,
+  parseBackupGptFromTailBytes,
+  parsePartitionTableFromRawBytes
+} from './partitionParser';
 import {
   computeSectorEntropySync,
   ForensicsPartitionInspection,
   runForensicsPartitionInspection
 } from './forensicsDllBridge';
 import {
-  inspectCarveBufferSync,
   RecoveryCarveInspectionReport,
   RecoveryDdrescuePlanResult,
   RecoveryWipePatternResult,
   RecoveryWipeVerifyResult,
+  inspectCarveBufferSync,
   runRecoveryCarveInspection,
   runRecoveryDdrescuePlan,
   runRecoveryWipePatternGen,
@@ -55,11 +61,60 @@ import {
   runNativeDeepRecoverScan
 } from './deepRecoverDllBridge';
 import { traceAffectedFilesForLba } from './lbaFileTracer';
+import {
+  correlateWindowsRecycleBinArtifacts,
+  deduplicateRecoveredArtifacts,
+  extractRecycleBinKey,
+  parseRecycleBinIMetadata,
+  RecycleBinIMetadata,
+  ScanPauseController
+} from './recoveryEnhancements';
+import {
+  enrichPartitionsWithGradingAndConflicts,
+  PartitionDiscoverySource,
+  PartitionGradeBreakdown
+} from './partitionEnhancements';
 
 export type RawMediaTarget =
   | { kind: 'tauri_drive'; drive: DiskDrive }
   | { kind: 'local_file'; file: File; sectorSize: number }
   | { kind: 'hex_buffer'; bytes: Uint8Array; label: string };
+
+export type RecoverabilityGrade = 'A' | 'B' | 'C' | 'D' | 'F';
+
+export interface ArtifactGradeBreakdown {
+  clusterIntegrityPts: number;
+  containerValidationPts: number;
+  entropyHealthPts: number;
+  metadataCompletenessPts: number;
+  reasons: string[];
+}
+
+export interface DamagedSectorEntry {
+  lba: number;
+  byteOffsetInFile: number;
+  lengthBytes: number;
+  attempts: number;
+  recoveredOnRetry: boolean;
+  zeroPadded: boolean;
+}
+
+export interface ArtifactDamageReport {
+  totalBytesRequested: number;
+  totalBytesRead: number;
+  totalSectorsChecked: number;
+  totalRetries: number;
+  zeroPaddedSectors: number;
+  zeroPaddedBytes: number;
+  intactRatePct: number;
+  damagedSectors: DamagedSectorEntry[];
+}
+
+export interface StreamingExtractionResult {
+  bytesWritten: number;
+  damageReport: ArtifactDamageReport;
+  aborted: boolean;
+}
 
 export type ArtifactCollisionState =
   | 'intact'
@@ -102,14 +157,36 @@ export interface RecoveredFileArtifact {
   journalSource?: string;
   isOrphanPath?: boolean;
   clusterRanges?: Array<{ startLba: number; endLba: number }>;
-  /** Extracts the genuine recovered binary bytes for saving/downloading */
+  recoverabilityGrade?: RecoverabilityGrade;
+  recoverabilityScore?: number;
+  gradeBreakdown?: ArtifactGradeBreakdown;
+  damageReport?: ArtifactDamageReport;
+  recycleBinRecovered?: boolean;
+  recycleBinOriginalPath?: string;
+  isFragmented?: boolean;
+  fragmentCount?: number;
+  mergedDuplicateCount?: number;
+  /** Extracts recovered binary bytes into memory (safe cap for previews / ZIP / scan doc) */
   extractPayload: () => Promise<Uint8Array>;
+  /** Memory-safe chunked streaming extraction for multi-GB files directly to disk */
+  streamExtractPayload?: (
+    onChunk: (chunk: Uint8Array) => Promise<void> | void,
+    options?: {
+      signal?: AbortSignal;
+      maxRetries?: number;
+      onProgress?: (writtenBytes: number, totalBytes: number) => void;
+    }
+  ) => Promise<StreamingExtractionResult>;
 }
 
 export interface RecoveredPartitionArtifact {
+  id?: string;
   index: number;
   scheme: 'MBR' | 'GPT' | 'VBR_ORPHAN';
   typeName: string;
+  typeCodeOrGuid?: string;
+  partitionGuid?: string;
+  volumeLabel?: string;
   filesystem: string;
   startLba: number;
   endLba: number;
@@ -118,6 +195,17 @@ export interface RecoveredPartitionArtifact {
   sizeFormatted: string;
   is4kAligned: boolean;
   vbrValid: boolean;
+  backupVbrVerified?: boolean;
+  superblockVerified?: boolean;
+  fsRootVerified?: boolean;
+  recoveredFromBackupGpt?: boolean;
+  discoverySources?: PartitionDiscoverySource[];
+  confidenceScore?: number;
+  grade?: RecoverabilityGrade;
+  gradeBreakdown?: PartitionGradeBreakdown;
+  overlapsWithIds?: string[];
+  hasOverlapConflict?: boolean;
+  recommendedSelected?: boolean;
   status: string;
   headerBytes?: Uint8Array;
 }
@@ -127,10 +215,32 @@ export interface RealPartitionRecoveryResult {
   sectorSize: number;
   mbrSignatureValid: boolean;
   gptHeaderCrcValid?: boolean;
+  gptEntriesCrcValid?: boolean;
+  gptStoredHeaderCrc32?: number;
+  gptComputedHeaderCrc32?: number;
+  gptStoredEntriesCrc32?: number;
+  gptComputedEntriesCrc32?: number;
+  gptDiskGuid?: string;
   backupGptVerified?: boolean;
+  backupGptHeaderCrcValid?: boolean;
+  backupGptEntriesCrcValid?: boolean;
+  backupGptRecoveredCount?: number;
+  rawBackupGptBytes?: Uint8Array;
+  backupTailStartLba?: number;
+  totalMediaSectors?: number;
+  conflictGroupCount?: number;
+  overlappingPairCount?: number;
   partitions: RecoveredPartitionArtifact[];
   rawHeaderTableBytes: Uint8Array;
   scannedOffsetsCount: number;
+}
+
+export interface PartitionScanOptions {
+  depth?: ScanDepthMode;
+  includeBackupGpt?: boolean;
+  includeMultiFsSuperblocks?: boolean;
+  includeFullDiskScan?: boolean;
+  badSectorRanges?: Array<{ startLba: number; endLba: number }>;
 }
 
 export interface RealCloneRecoveryResult {
@@ -161,6 +271,7 @@ export interface RecoveryProgressInfo {
   totalUnits?: number;
   foundCount?: number;
   partialFiles?: RecoveredFileArtifact[];
+  partialPartitions?: RecoveredPartitionArtifact[];
 }
 
 export type RecoveryProgressCallback = (info: RecoveryProgressInfo) => void;
@@ -255,12 +366,25 @@ export async function readFaultTolerantRange(
   target: RawMediaTarget,
   byteOffset: number,
   length: number,
-  badSectorRanges?: Array<{ startLba: number; endLba: number }>
-): Promise<{ bytes: Uint8Array; zeroPaddedSectors: number }> {
+  badSectorRanges?: Array<{ startLba: number; endLba: number }>,
+  faultOptions: {
+    maxRetries?: number;
+    fileBaseOffset?: number;
+  } = {}
+): Promise<{
+  bytes: Uint8Array;
+  zeroPaddedSectors: number;
+  totalRetries: number;
+  damagedSectors: DamagedSectorEntry[];
+}> {
   const safeOffset = Math.max(0, Math.floor(byteOffset));
   const safeLen = Math.max(0, Math.floor(length));
-  if (safeLen === 0) return { bytes: new Uint8Array(0), zeroPaddedSectors: 0 };
+  if (safeLen === 0) {
+    return { bytes: new Uint8Array(0), zeroPaddedSectors: 0, totalRetries: 0, damagedSectors: [] };
+  }
 
+  const maxRetries = Math.max(1, faultOptions.maxRetries ?? 3);
+  const fileBaseOffset = faultOptions.fileBaseOffset ?? 0;
   const secSize = getMediaSectorSize(target);
   const startLba = Math.floor(safeOffset / secSize);
   const endLba = Math.floor((safeOffset + safeLen - 1) / secSize);
@@ -272,38 +396,91 @@ export async function readFaultTolerantRange(
   if (!hasBadOverlap) {
     const bulk = await readMediaByteRange(target, safeOffset, safeLen);
     if (bulk.length === safeLen) {
-      return { bytes: bulk, zeroPaddedSectors: 0 };
+      return { bytes: bulk, zeroPaddedSectors: 0, totalRetries: 0, damagedSectors: [] };
     }
     if (target.kind === 'local_file' || target.kind === 'hex_buffer') {
-      // End of image file reached; return available bytes without flagging bad sector unless physical short read
-      return { bytes: bulk, zeroPaddedSectors: 0 };
+      return { bytes: bulk, zeroPaddedSectors: 0, totalRetries: 0, damagedSectors: [] };
     }
   }
 
-  // Sector-by-sector fault-tolerant read with 0x00 zero-padding for unreadable or bad sectors
+  // Binary subdivision + Sector-by-sector multi-retry read with 0x00 zero-padding for failed sectors
   const totalSectors = endLba - startLba + 1;
   const intraSkip = safeOffset % secSize;
   const out = new Uint8Array(totalSectors * secSize);
   let zeroPaddedSectors = 0;
+  let totalRetries = 0;
+  const damagedSectors: DamagedSectorEntry[] = [];
 
-  for (let sIdx = 0; sIdx < totalSectors; sIdx++) {
-    const lba = startLba + sIdx;
-    const isKnownBad = Boolean(
-      badSectorRanges && badSectorRanges.some(br => lba >= br.startLba && lba <= br.endLba)
+  const blockSectors = 8;
+  for (let bStart = 0; bStart < totalSectors; bStart += blockSectors) {
+    const bCount = Math.min(blockSectors, totalSectors - bStart);
+    const bLbaStart = startLba + bStart;
+    const bLbaEnd = bLbaStart + bCount - 1;
+    const blockHasBad = Boolean(
+      badSectorRanges && badSectorRanges.some(br => bLbaStart <= br.endLba && bLbaEnd >= br.startLba)
     );
-    const destOff = sIdx * secSize;
-    if (isKnownBad) {
-      // Fill damaged sector cleanly with 0x00
-      zeroPaddedSectors++;
-      continue;
+
+    if (!blockHasBad && bCount > 1) {
+      const subBuf = await readMediaByteRange(target, bLbaStart * secSize, bCount * secSize);
+      if (subBuf.length === bCount * secSize) {
+        out.set(subBuf, bStart * secSize);
+        continue;
+      }
     }
-    const secBytes = await readMediaByteRange(target, lba * secSize, secSize);
-    if (secBytes.length === 0) {
-      zeroPaddedSectors++;
-    } else {
-      out.set(secBytes.subarray(0, Math.min(secBytes.length, secSize)), destOff);
-      if (secBytes.length < secSize) {
+
+    for (let sOff = 0; sOff < bCount; sOff++) {
+      const sIdx = bStart + sOff;
+      const lba = startLba + sIdx;
+      const destOff = sIdx * secSize;
+      const isKnownBad = Boolean(
+        badSectorRanges && badSectorRanges.some(br => lba >= br.startLba && lba <= br.endLba)
+      );
+
+      let attempts = 0;
+      let recovered = false;
+      let secBytes = new Uint8Array(0);
+
+      for (let r = 0; r < maxRetries; r++) {
+        attempts++;
+        if (r > 0) {
+          totalRetries++;
+          await yieldToUi();
+        }
+        secBytes = await readMediaByteRange(target, lba * secSize, secSize);
+        if (secBytes.length === secSize) {
+          if (!isKnownBad || secBytes.some(b => b !== 0)) {
+            recovered = true;
+            break;
+          }
+        }
+      }
+
+      if (recovered) {
+        out.set(secBytes, destOff);
+        if (isKnownBad || attempts > 1) {
+          damagedSectors.push({
+            lba,
+            byteOffsetInFile: fileBaseOffset + Math.max(0, sIdx * secSize - intraSkip),
+            lengthBytes: secSize,
+            attempts,
+            recoveredOnRetry: true,
+            zeroPadded: false
+          });
+        }
+      } else {
+        if (secBytes.length > 0 && !isKnownBad) {
+          out.set(secBytes.subarray(0, Math.min(secBytes.length, secSize)), destOff);
+        }
+        // Remaining bytes in sector stay cleanly zeroed (0x00)
         zeroPaddedSectors++;
+        damagedSectors.push({
+          lba,
+          byteOffsetInFile: fileBaseOffset + Math.max(0, sIdx * secSize - intraSkip),
+          lengthBytes: secSize,
+          attempts,
+          recoveredOnRetry: false,
+          zeroPadded: true
+        });
       }
     }
   }
@@ -311,7 +488,91 @@ export async function readFaultTolerantRange(
   const endSlice = Math.min(out.length, intraSkip + safeLen);
   return {
     bytes: out.slice(intraSkip, endSlice),
-    zeroPaddedSectors
+    zeroPaddedSectors,
+    totalRetries,
+    damagedSectors
+  };
+}
+
+export async function streamByteSpansFaultTolerant(
+  target: RawMediaTarget,
+  spans: Array<{ byteOffset: number; byteLength: number }>,
+  totalRequestedBytes: number,
+  badSectorRanges: Array<{ startLba: number; endLba: number }> | undefined,
+  onChunk: (chunk: Uint8Array) => Promise<void> | void,
+  options: {
+    signal?: AbortSignal;
+    maxRetries?: number;
+    chunkBytes?: number;
+    onProgress?: (writtenBytes: number, totalBytes: number) => void;
+  } = {}
+): Promise<StreamingExtractionResult> {
+  const secSize = getMediaSectorSize(target);
+  const chunkCap = Math.max(256 * 1024, options.chunkBytes ?? 2 * 1024 * 1024);
+  const maxRetries = Math.max(1, options.maxRetries ?? 3);
+
+  let bytesWritten = 0;
+  let totalRetries = 0;
+  let zeroPaddedSectors = 0;
+  const damagedSectors: DamagedSectorEntry[] = [];
+  let aborted = false;
+
+  for (const sp of spans) {
+    if (options.signal?.aborted || bytesWritten >= totalRequestedBytes) {
+      aborted = Boolean(options.signal?.aborted);
+      break;
+    }
+    let spanOff = 0;
+    const spanTarget = Math.min(sp.byteLength, totalRequestedBytes - bytesWritten);
+    while (spanOff < spanTarget) {
+      if (options.signal?.aborted) {
+        aborted = true;
+        break;
+      }
+      const take = Math.min(chunkCap, spanTarget - spanOff);
+      const ft = await readFaultTolerantRange(
+        target,
+        sp.byteOffset + spanOff,
+        take,
+        badSectorRanges,
+        { maxRetries, fileBaseOffset: bytesWritten }
+      );
+      totalRetries += ft.totalRetries;
+      zeroPaddedSectors += ft.zeroPaddedSectors;
+      for (const ds of ft.damagedSectors) {
+        if (damagedSectors.length < 512) damagedSectors.push(ds);
+      }
+      if (ft.bytes.length === 0) break;
+      await onChunk(ft.bytes);
+      bytesWritten += ft.bytes.length;
+      spanOff += ft.bytes.length;
+      options.onProgress?.(bytesWritten, totalRequestedBytes);
+      await yieldToUi();
+    }
+  }
+
+  const totalSectorsChecked = Math.max(1, Math.ceil(totalRequestedBytes / secSize));
+  const zeroPaddedBytes = zeroPaddedSectors * secSize;
+  const intactRatePct =
+    totalRequestedBytes > 0
+      ? Number(
+          Math.max(0, Math.min(100, ((totalRequestedBytes - zeroPaddedBytes) / totalRequestedBytes) * 100)).toFixed(2)
+        )
+      : 100;
+
+  return {
+    bytesWritten,
+    aborted,
+    damageReport: {
+      totalBytesRequested: totalRequestedBytes,
+      totalBytesRead: bytesWritten,
+      totalSectorsChecked,
+      totalRetries,
+      zeroPaddedSectors,
+      zeroPaddedBytes,
+      intactRatePct,
+      damagedSectors
+    }
   };
 }
 
@@ -1061,164 +1322,579 @@ export async function scanLostPartitionsReal(
   target: RawMediaTarget,
   onLog?: (msg: string) => void,
   onProgress?: RecoveryProgressCallback,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  pauseController?: ScanPauseController,
+  options?: PartitionScanOptions
 ): Promise<RealPartitionRecoveryResult> {
   const sectorSize = getMediaSectorSize(target);
   const totalBytes = getMediaTotalBytes(target);
-  const totalSectors = Math.floor(totalBytes / sectorSize);
+  const totalSectors = Math.max(1, Math.floor(totalBytes / sectorSize));
+  const depth: ScanDepthMode = options?.depth || 'deep';
+  const includeBackupGpt = options?.includeBackupGpt !== false;
+  const includeMultiFsSuperblocks = options?.includeMultiFsSuperblocks !== false;
+  const includeFullDiskScan = options?.includeFullDiskScan !== false;
+  const badRanges = options?.badSectorRanges;
 
   onProgress?.({
-    percent: 5,
+    percent: 4,
     statusText: `LBA 0..33 MBR/GPT 헤더 판독 중 (${34 * sectorSize} B)...`
   });
-  onLog?.(`[Partition Engine] Reading LBA 0..33 (${34 * sectorSize} bytes, sectorSize=${sectorSize}B)...`);
-  const headerBytes = await readMediaByteRange(target, 0, 34 * sectorSize);
+  onLog?.(`[Partition Engine] Reading LBA 0..33 (${34 * sectorSize} bytes, sectorSize=${sectorSize}B, depth=${depth})...`);
+  const hdrRead = await readFaultTolerantRange(target, 0, 34 * sectorSize, badRanges, {
+    maxRetries: 3
+  });
+  const headerBytes = hdrRead.bytes;
   if (headerBytes.length < 512) {
     throw new Error('대상 미디어에서 LBA 0 (최소 512B) 섹터를 읽을 수 없습니다.');
   }
 
   onProgress?.({
-    percent: 15,
-    statusText: 'MBR / GPT 파티션 테이블 CRC 및 엔트리 파싱 중...'
+    percent: 12,
+    statusText: 'MBR / Primary GPT 헤더·엔트리 배열 CRC32 검증 중...'
   });
   const inspection: ForensicsPartitionInspection = await runForensicsPartitionInspection(
     Array.from(headerBytes),
     sectorSize
   );
   const parsed = inspection.parsed;
+  const gptHeaderCrcValid = parsed.gptHeaderCrcValid;
+  const gptEntriesCrcValid = inspection.gptEntriesCrcValid ?? parsed.gptEntriesCrcValid;
 
   onLog?.(
-    `[Partition Engine] Detected scheme: ${parsed.scheme}, MBR 0x55AA=${parsed.mbrSignatureValid}, Primary Entries=${parsed.entries.length}`
+    `[Partition Engine] Primary Scheme=${parsed.scheme}, MBR 0x55AA=${parsed.mbrSignatureValid}, Primary Entries=${parsed.entries.length}${
+      parsed.scheme === 'GPT'
+        ? `, HeaderCRC=${gptHeaderCrcValid ? 'OK' : 'BAD'}, EntriesCRC=${gptEntriesCrcValid === false ? 'BAD' : 'OK'}`
+        : ''
+    }`
   );
 
+  // Inspect Tail 34 Sectors for Backup GPT Header + Entry Array (+ NTFS Tail Backup VBR)
   let backupGptVerified = false;
-  if (parsed.gptBackupLba && parsed.gptBackupLba > 0 && (parsed.gptBackupLba + 1) * sectorSize <= totalBytes) {
+  let backupGptHeaderCrcValid: boolean | undefined;
+  let backupGptEntriesCrcValid: boolean | undefined;
+  let backupGptRecoveredCount = 0;
+  let rawBackupGptBytes: Uint8Array | undefined;
+  let backupTailStartLba: number | undefined;
+  let backupGptEntries: PartitionEntryRecord[] = [];
+  let resolvedDiskGuid = parsed.gptDiskGuid;
+
+  if (includeBackupGpt && totalSectors > 68) {
+    backupTailStartLba = Math.max(34, totalSectors - 34);
+    const tailLen = (totalSectors - backupTailStartLba) * sectorSize;
     onProgress?.({
-      percent: 22,
-      statusText: `Backup GPT 헤더 (LBA #${parsed.gptBackupLba.toLocaleString()}) 검증 중...`
+      percent: 18,
+      statusText: `디스크 말단 Backup GPT 영역 (LBA #${backupTailStartLba.toLocaleString()}~#${(totalSectors - 1).toLocaleString()}) 검증 중...`
     });
-    const backupBytes = await readMediaByteRange(target, parsed.gptBackupLba * sectorSize, sectorSize);
-    if (backupBytes.length >= 8) {
-      const sig = String.fromCharCode(...backupBytes.slice(0, 8));
-      backupGptVerified = sig === 'EFI PART';
-      onLog?.(`[Partition Engine] Backup GPT LBA #${parsed.gptBackupLba.toLocaleString()}: ${backupGptVerified ? 'VALID EFI PART' : 'Invalid/Missing'}`);
+    const tailRead = await readFaultTolerantRange(
+      target,
+      backupTailStartLba * sectorSize,
+      tailLen,
+      badRanges,
+      { maxRetries: 3 }
+    );
+    rawBackupGptBytes = tailRead.bytes;
+    const backupParsed = parseBackupGptFromTailBytes(
+      rawBackupGptBytes,
+      backupTailStartLba,
+      sectorSize,
+      totalSectors
+    );
+    if (backupParsed && backupParsed.found) {
+      backupGptVerified = true;
+      backupGptHeaderCrcValid = backupParsed.headerCrcValid;
+      backupGptEntriesCrcValid = backupParsed.entriesCrcValid;
+      backupGptEntries = backupParsed.entries;
+      if (!resolvedDiskGuid || resolvedDiskGuid === '00000000-0000-0000-0000-000000000000') {
+        resolvedDiskGuid = backupParsed.diskGuid;
+      }
+      onLog?.(
+        `[Backup GPT] Tail LBA #${backupParsed.headerLba.toLocaleString()} detected: HeaderCRC=${backupParsed.headerCrcValid ? 'OK' : 'BAD'}, EntriesCRC=${backupParsed.entriesCrcValid ? 'OK' : 'BAD'}, Entries=${backupParsed.entries.length}`
+      );
+    } else if (parsed.gptBackupLba && parsed.gptBackupLba > 0 && parsed.gptBackupLba < totalSectors && parsed.gptBackupLba < backupTailStartLba) {
+      const altTailStart = Math.max(34, parsed.gptBackupLba - 32);
+      const altRead = await readFaultTolerantRange(
+        target,
+        altTailStart * sectorSize,
+        Math.min(34 * sectorSize, (totalSectors - altTailStart) * sectorSize),
+        badRanges,
+        { maxRetries: 2 }
+      );
+      const altBackupParsed = parseBackupGptFromTailBytes(altRead.bytes, altTailStart, sectorSize, totalSectors);
+      if (altBackupParsed?.found) {
+        backupGptVerified = true;
+        backupGptHeaderCrcValid = altBackupParsed.headerCrcValid;
+        backupGptEntriesCrcValid = altBackupParsed.entriesCrcValid;
+        backupGptEntries = altBackupParsed.entries;
+        onLog?.(
+          `[Backup GPT] Alternate LBA #${altBackupParsed.headerLba.toLocaleString()} verified (${altBackupParsed.entries.length} entries).`
+        );
+      }
     }
   }
 
-  const partitions: RecoveredPartitionArtifact[] = [];
+  const rawCandidates: RecoveredPartitionArtifact[] = [];
   const knownStartLbas = new Set<number>();
+  const skipProbingSpans: Array<{ startLba: number; endLba: number }> = [];
 
-  for (let eIdx = 0; eIdx < parsed.entries.length; eIdx++) {
-    if (signal?.aborted) break;
-    const entry = parsed.entries[eIdx];
-    knownStartLbas.add(entry.startLba);
+  const verifyStartAndRoot = async (
+    startLba: number,
+    estSectors: number,
+    fallbackLabel: string
+  ): Promise<{
+    vbrValid: boolean;
+    backupVbrVerified: boolean;
+    superblockVerified: boolean;
+    fsRootVerified: boolean;
+    fsLabel: string;
+    volumeLabel?: string;
+    detectedSectors?: number;
+    headerBytes?: Uint8Array;
+  }> => {
     let vbrValid = false;
-    let fsLabel = entry.typeName;
-    let vbrBytes: Uint8Array | undefined;
+    let backupVbrVerified = false;
+    let superblockVerified = false;
+    let fsRootVerified = false;
+    let fsLabel = fallbackLabel;
+    let volumeLabel: string | undefined;
+    let detectedSectors: number | undefined;
+    let headerBuf: Uint8Array | undefined;
 
-    onProgress?.({
-      percent: 25 + Math.round(((eIdx + 1) / Math.max(1, parsed.entries.length)) * 15),
-      statusText: `파티션 #${entry.index} VBR (LBA #${entry.startLba.toLocaleString()}) 검증 중...`
-    });
+    if (startLba > 0 && (startLba + 1) * sectorSize <= totalBytes) {
+      const probeLen = Math.min(Math.max(4096, sectorSize * 8), totalBytes - startLba * sectorSize);
+      const rd = await readFaultTolerantRange(target, startLba * sectorSize, probeLen, badRanges, {
+        maxRetries: 2
+      });
+      headerBuf = rd.bytes.subarray(0, Math.min(rd.bytes.length, 4096));
 
-    if (entry.startLba > 0 && (entry.startLba + 1) * sectorSize <= totalBytes) {
-      vbrBytes = await readMediaByteRange(target, entry.startLba * sectorSize, sectorSize);
-      const vbr = detectVbrBootInfo(Array.from(vbrBytes));
-      if (vbr) {
-        vbrValid = vbr.signatureValid;
-        fsLabel = `${vbr.filesystem} (${entry.typeName})`;
+      const extSig = includeMultiFsSuperblocks
+        ? detectExtendedSuperblockInfo(rd.bytes, sectorSize, totalSectors)
+        : null;
+      const basicVbr = detectVbrBootInfo(Array.from(rd.bytes.subarray(0, 512)));
+
+      if (extSig) {
+        fsLabel = `${extSig.filesystem} (${fallbackLabel})`;
+        volumeLabel = extSig.volumeLabel;
+        detectedSectors = extSig.estimatedSectors;
+        if (extSig.filesystem === 'NTFS' || extSig.filesystem === 'FAT32' || extSig.filesystem === 'exFAT') {
+          vbrValid = extSig.signatureValid;
+        } else {
+          superblockVerified = extSig.signatureValid;
+        }
+
+        // Check Backup VBR or Root Metadata for higher axis score
+        if (extSig.filesystem === 'NTFS' && rd.bytes.length >= 512) {
+          const mftLcn = readU64Le(rd.bytes, 0x30);
+          const spc = rd.bytes[13] || 8;
+          if (mftLcn > 0 && mftLcn < extSig.estimatedSectors) {
+            const mftOff = (startLba + mftLcn * spc) * sectorSize;
+            if (mftOff + 512 <= totalBytes) {
+              const mftHead = await readMediaByteRange(target, mftOff, 512);
+              if (mftHead.length >= 4 && String.fromCharCode(...mftHead.slice(0, 4)) === 'FILE') {
+                fsRootVerified = true;
+              }
+            }
+          }
+          const backupNtfsLba = startLba + extSig.estimatedSectors;
+          if (backupNtfsLba < totalSectors) {
+            const bSec = await readMediaByteRange(target, backupNtfsLba * sectorSize, 512);
+            const bv = detectVbrBootInfo(Array.from(bSec));
+            if (bv?.filesystem === 'NTFS' && bv.signatureValid) backupVbrVerified = true;
+          }
+        } else if (extSig.filesystem === 'FAT32') {
+          const backupSec = readU16Le(rd.bytes, 50) || 6;
+          if ((startLba + backupSec + 1) * sectorSize <= totalBytes) {
+            const bSec = await readMediaByteRange(target, (startLba + backupSec) * sectorSize, 512);
+            const bv = detectVbrBootInfo(Array.from(bSec));
+            if (bv?.filesystem === 'FAT32' && bv.signatureValid) backupVbrVerified = true;
+          }
+          fsRootVerified = true;
+        } else if (extSig.filesystem === 'exFAT') {
+          if ((startLba + 12 + 1) * sectorSize <= totalBytes) {
+            const bSec = await readMediaByteRange(target, (startLba + 12) * sectorSize, 512);
+            const bv = detectVbrBootInfo(Array.from(bSec));
+            if (bv?.filesystem === 'exFAT' && bv.signatureValid) backupVbrVerified = true;
+          }
+          fsRootVerified = true;
+        } else {
+          fsRootVerified = true;
+        }
+      } else if (basicVbr) {
+        vbrValid = basicVbr.signatureValid;
+        fsLabel = `${basicVbr.filesystem} (${fallbackLabel})`;
+      } else if (includeMultiFsSuperblocks && (startLba * sectorSize + 0x10200) <= totalBytes) {
+        const btrfsBytes = await readMediaByteRange(target, startLba * sectorSize + 0x10000, 512);
+        const btrfs = detectBtrfsSuperblockAt64K(btrfsBytes, sectorSize, totalSectors);
+        if (btrfs) {
+          superblockVerified = true;
+          fsRootVerified = true;
+          fsLabel = `Btrfs (${fallbackLabel})`;
+          volumeLabel = btrfs.volumeLabel;
+          detectedSectors = btrfs.estimatedSectors;
+        }
       }
     }
 
+    return {
+      vbrValid,
+      backupVbrVerified,
+      superblockVerified,
+      fsRootVerified,
+      fsLabel,
+      volumeLabel,
+      detectedSectors: detectedSectors || estSectors,
+      headerBytes: headerBuf
+    };
+  };
+
+  // Process Primary Table Entries (MBR or Primary GPT)
+  for (let eIdx = 0; eIdx < parsed.entries.length; eIdx++) {
+    if (pauseController && !(await pauseController.waitIfPaused(signal))) break;
+    if (signal?.aborted) break;
+    const entry = parsed.entries[eIdx];
+    knownStartLbas.add(entry.startLba);
+
+    onProgress?.({
+      percent: 22 + Math.round(((eIdx + 1) / Math.max(1, parsed.entries.length)) * 10),
+      statusText: `파티션 #${entry.index} VBR·슈퍼블록 (LBA #${entry.startLba.toLocaleString()}) 검증 중...`
+    });
+
+    const verified = await verifyStartAndRoot(entry.startLba, entry.sectorCount, entry.typeName);
     const bytesSize = entry.sectorCount * sectorSize;
-    partitions.push({
+    rawCandidates.push({
+      id: `prim-${entry.startLba}-${entry.index}`,
       index: entry.index,
       scheme: entry.scheme === 'GPT' ? 'GPT' : 'MBR',
       typeName: entry.typeName,
-      filesystem: fsLabel,
+      typeCodeOrGuid: entry.typeCodeOrGuid,
+      partitionGuid: entry.partitionGuid,
+      volumeLabel: verified.volumeLabel || entry.name,
+      filesystem: verified.fsLabel,
       startLba: entry.startLba,
       endLba: entry.endLba,
       sectorCount: entry.sectorCount,
       sizeGb: entry.sizeGb,
       sizeFormatted: formatByteSize(bytesSize),
       is4kAligned: entry.is4kAligned,
-      vbrValid,
-      status: vbrValid ? 'Partition + VBR Intact' : 'Table Entry Valid',
-      headerBytes: vbrBytes
+      vbrValid: verified.vbrValid,
+      backupVbrVerified: verified.backupVbrVerified,
+      superblockVerified: verified.superblockVerified,
+      fsRootVerified: verified.fsRootVerified,
+      discoverySources: [entry.scheme === 'GPT' ? 'Primary GPT' : 'MBR'],
+      status:
+        verified.vbrValid || verified.superblockVerified
+          ? 'Partition + Boot/Superblock Intact'
+          : 'Table Entry Valid',
+      headerBytes: verified.headerBytes
     });
-  }
 
-  // Probe common boundary LBAs + coarse stride up to 64MB for orphaned/unlinked VBRs
-  const candidateLbas = new Set<number>([0, 63, 128, 2048, 4096, 32768, 65536, 131072, 264192]);
-  const maxProbeLba = Math.min(totalSectors - 1, Math.floor((64 * 1024 * 1024) / sectorSize));
-  for (let lba = 2048; lba <= maxProbeLba; lba += 2048) {
-    candidateLbas.add(lba);
-  }
-
-  const candidateList = Array.from(candidateLbas);
-  let scannedOffsets = 0;
-  for (let cIdx = 0; cIdx < candidateList.length; cIdx++) {
-    if (signal?.aborted) break;
-    const candLba = candidateList[cIdx];
-    if (knownStartLbas.has(candLba) || (candLba + 1) * sectorSize > totalBytes) continue;
-    const sec = await readMediaByteRange(target, candLba * sectorSize, sectorSize);
-    scannedOffsets++;
-    if (scannedOffsets % 4 === 0 || cIdx === candidateList.length - 1) {
-      const pct = 42 + Math.round(((cIdx + 1) / Math.max(1, candidateList.length)) * 56);
-      onProgress?.({
-        percent: Math.min(99, pct),
-        statusText: `미연결 VBR 오프셋 탐색 중: LBA #${candLba.toLocaleString()} (${scannedOffsets}/${candidateList.length})`,
-        processedUnits: scannedOffsets,
-        totalUnits: candidateList.length,
-        foundCount: partitions.length
-      });
-      await yieldToUi();
+    if ((verified.vbrValid || verified.superblockVerified) && entry.sectorCount > 4096) {
+      skipProbingSpans.push({ startLba: entry.startLba + 128, endLba: Math.max(entry.startLba + 128, entry.endLba - 128) });
     }
-    if (sec.length < 512) continue;
-    const vbr = detectVbrBootInfo(Array.from(sec));
-    if (vbr && vbr.signatureValid) {
-      let estSectors = Math.max(1, totalSectors - candLba);
-      if (vbr.filesystem === 'NTFS') {
-        const ntfsTotalSec = readU64Le(sec, 0x28);
-        if (ntfsTotalSec > 0 && ntfsTotalSec <= totalSectors) estSectors = ntfsTotalSec;
-      } else if (vbr.filesystem === 'FAT32') {
-        const fatTotalSec = readU32Le(sec, 32) || readU16Le(sec, 19);
-        if (fatTotalSec > 0 && fatTotalSec <= totalSectors) estSectors = fatTotalSec;
+  }
+
+  // Merge Backup GPT Entries (and highlight entries recovered from Backup GPT when Primary was wiped/damaged)
+  for (let bIdx = 0; bIdx < backupGptEntries.length; bIdx++) {
+    if (pauseController && !(await pauseController.waitIfPaused(signal))) break;
+    if (signal?.aborted) break;
+    const entry = backupGptEntries[bIdx];
+    const wasInPrimary = knownStartLbas.has(entry.startLba);
+    if (!wasInPrimary) {
+      backupGptRecoveredCount++;
+      knownStartLbas.add(entry.startLba);
+    }
+
+    const verified = await verifyStartAndRoot(entry.startLba, entry.sectorCount, entry.typeName);
+    const bytesSize = entry.sectorCount * sectorSize;
+    rawCandidates.push({
+      id: `bakgpt-${entry.startLba}-${entry.index}`,
+      index: entry.index,
+      scheme: 'GPT',
+      typeName: entry.typeName,
+      typeCodeOrGuid: entry.typeCodeOrGuid,
+      partitionGuid: entry.partitionGuid,
+      volumeLabel: verified.volumeLabel || entry.name,
+      filesystem: verified.fsLabel,
+      startLba: entry.startLba,
+      endLba: entry.endLba,
+      sectorCount: entry.sectorCount,
+      sizeGb: entry.sizeGb,
+      sizeFormatted: formatByteSize(bytesSize),
+      is4kAligned: entry.is4kAligned,
+      vbrValid: verified.vbrValid,
+      backupVbrVerified: verified.backupVbrVerified,
+      superblockVerified: verified.superblockVerified,
+      fsRootVerified: verified.fsRootVerified,
+      recoveredFromBackupGpt: !wasInPrimary,
+      discoverySources: ['Backup GPT'],
+      status: !wasInPrimary ? 'Recovered from Backup GPT' : 'Backup GPT Verified',
+      headerBytes: verified.headerBytes
+    });
+
+    if ((verified.vbrValid || verified.superblockVerified) && entry.sectorCount > 4096) {
+      skipProbingSpans.push({ startLba: entry.startLba + 128, endLba: Math.max(entry.startLba + 128, entry.endLba - 128) });
+    }
+  }
+
+  if (backupGptRecoveredCount > 0) {
+    onLog?.(
+      `[Backup GPT Recovery] Restored ${backupGptRecoveredCount} missing/damaged partition entry(s) from tail Backup GPT!`
+    );
+  }
+
+  // Probe Tail Sectors for Orphaned NTFS Backup Boot Sectors (Recovers NTFS partitions even if Start VBR was wiped!)
+  if (includeBackupGpt && totalSectors > 256) {
+    const ntfsTailProbeStart = Math.max(34, totalSectors - Math.min(4096, Math.floor(totalSectors / 2)));
+    const ntfsTailCandidates = [totalSectors - 1, totalSectors - 34, totalSectors - 35];
+    for (const tailLba of ntfsTailCandidates) {
+      if (tailLba < ntfsTailProbeStart || (tailLba + 1) * sectorSize > totalBytes) continue;
+      const tailSec = await readMediaByteRange(target, tailLba * sectorSize, sectorSize);
+      const tailVbr = detectVbrBootInfo(Array.from(tailSec));
+      if (tailVbr && tailVbr.filesystem === 'NTFS' && tailVbr.signatureValid) {
+        const ntfsTotalSec = readU64Le(tailSec, 0x28);
+        if (ntfsTotalSec > 32 && ntfsTotalSec < totalSectors) {
+          const candStart = Math.max(1, tailLba - ntfsTotalSec);
+          if (!knownStartLbas.has(candStart)) {
+            knownStartLbas.add(candStart);
+            rawCandidates.push({
+              id: `ntfs-bak-${candStart}`,
+              index: rawCandidates.length + 1,
+              scheme: 'VBR_ORPHAN',
+              typeName: 'NTFS (via Tail Backup VBR)',
+              filesystem: 'NTFS',
+              startLba: candStart,
+              endLba: candStart + ntfsTotalSec - 1,
+              sectorCount: ntfsTotalSec,
+              sizeGb: Number(((ntfsTotalSec * sectorSize) / (1024 * 1024 * 1024)).toFixed(3)),
+              sizeFormatted: formatByteSize(ntfsTotalSec * sectorSize),
+              is4kAligned: (candStart * sectorSize) % 4096 === 0,
+              vbrValid: false,
+              backupVbrVerified: true,
+              discoverySources: ['Backup VBR'],
+              status: 'NTFS Recovered via Tail Backup Boot Sector',
+              headerBytes: tailSec
+            });
+            onLog?.(
+              `[NTFS Backup VBR] Located NTFS backup boot sector at LBA #${tailLba.toLocaleString()} -> inferred Start LBA #${candStart.toLocaleString()}`
+            );
+          }
+        }
       }
-      partitions.push({
-        index: partitions.length + 1,
-        scheme: 'VBR_ORPHAN',
-        typeName: `Orphan ${vbr.filesystem} Volume`,
-        filesystem: vbr.filesystem,
-        startLba: candLba,
-        endLba: candLba + estSectors - 1,
-        sectorCount: estSectors,
-        sizeGb: Number(((estSectors * sectorSize) / (1024 * 1024 * 1024)).toFixed(3)),
-        sizeFormatted: formatByteSize(estSectors * sectorSize),
-        is4kAligned: (candLba * sectorSize) % 4096 === 0,
-        vbrValid: true,
-        status: 'Lost Partition VBR Discovered',
-        headerBytes: sec
-      });
-      onLog?.(`[Orphan VBR Found] ${vbr.filesystem} Boot Record at LBA #${candLba.toLocaleString()} (${formatByteSize(estSectors * sectorSize)})`);
+    }
+  }
+
+  // Full-Disk Stride VBR + Multi-FS Superblock Discovery
+  let scannedOffsets = 0;
+  if (includeFullDiskScan && (!pauseController || !pauseController.isPartialFinishRequested()) && !signal?.aborted) {
+    const candidateLbas = new Set<number>([
+      34, 63, 128, 2048, 4096, 32768, 65536, 131072, 264192, 524288, 1048576
+    ]);
+
+    const mb256Sectors = Math.floor((256 * 1024 * 1024) / sectorSize);
+    const fineStepSectors = depth === 'full' ? 128 : 2048; // 64KB in full/forensic, 1MB in standard/deep
+    const fineZoneLimit = Math.min(
+      totalSectors - 2,
+      depth === 'standard'
+        ? Math.floor((128 * 1024 * 1024) / sectorSize)
+        : Math.floor((512 * 1024 * 1024) / sectorSize)
+    );
+
+    for (let lba = fineStepSectors; lba <= fineZoneLimit; lba += fineStepSectors) {
+      candidateLbas.add(lba);
+    }
+
+    // Extend across the entire remainder of the disk with 1MB-aligned adaptive stride
+    if (totalSectors - 2 > fineZoneLimit) {
+      const maxRemainingProbes = depth === 'full' ? 2400 : depth === 'deep' ? 1200 : 512;
+      const remainSpan = totalSectors - 2 - fineZoneLimit;
+      const alignBlock = Math.max(2048, Math.floor((1024 * 1024) / sectorSize));
+      const rawStep = Math.ceil(remainSpan / maxRemainingProbes);
+      const alignedStep = Math.max(alignBlock, Math.ceil(rawStep / alignBlock) * alignBlock);
+      for (let lba = fineZoneLimit + alignedStep; lba < totalSectors - 2; lba += alignedStep) {
+        candidateLbas.add(lba);
+      }
+      // Also probe last 128MB at 1MB stride for trailing recovery/data partitions
+      const tailZoneStart = Math.max(fineZoneLimit, totalSectors - Math.floor(mb256Sectors / 2));
+      for (let lba = tailZoneStart; lba < totalSectors - 34; lba += alignBlock) {
+        candidateLbas.add(lba);
+      }
+    }
+
+    const candidateList = Array.from(candidateLbas)
+      .filter(lba => lba > 0 && (lba + 1) * sectorSize < totalBytes)
+      .sort((a, b) => a - b);
+
+    const probeReadBytes = includeMultiFsSuperblocks ? Math.max(4096, sectorSize) : sectorSize;
+    let smartSkipUntilLba = -1;
+
+    for (let cIdx = 0; cIdx < candidateList.length; cIdx++) {
+      if (pauseController && !(await pauseController.waitIfPaused(signal))) break;
+      if (pauseController?.isPartialFinishRequested() || signal?.aborted) break;
+
+      const candLba = candidateList[cIdx];
+      if (candLba < smartSkipUntilLba) continue;
+      if (knownStartLbas.has(candLba)) continue;
+
+      // Skip probing deep inside verified intact partitions unless in full mode
+      if (depth !== 'full' && skipProbingSpans.some(sp => candLba >= sp.startLba && candLba <= sp.endLba)) {
+        continue;
+      }
+
+      const safeProbeLen = Math.min(probeReadBytes, totalBytes - candLba * sectorSize);
+      const sec = await readMediaByteRange(target, candLba * sectorSize, safeProbeLen);
+      scannedOffsets++;
+
+      if (scannedOffsets % 8 === 0 || cIdx === candidateList.length - 1) {
+        const pct = 34 + Math.round(((cIdx + 1) / Math.max(1, candidateList.length)) * 60);
+        const partialEnriched = enrichPartitionsWithGradingAndConflicts(rawCandidates, totalSectors, {
+          primaryGptHeaderValid: gptHeaderCrcValid,
+          primaryGptEntriesValid: gptEntriesCrcValid,
+          backupGptHeaderValid: backupGptHeaderCrcValid,
+          backupGptEntriesValid: backupGptEntriesCrcValid,
+          mbrSigValid: parsed.mbrSignatureValid
+        });
+        onProgress?.({
+          percent: Math.min(95, pct),
+          statusText: `전체 디스크 VBR·슈퍼블록 탐색 중: LBA #${candLba.toLocaleString()} (${scannedOffsets}/${candidateList.length})`,
+          processedUnits: scannedOffsets,
+          totalUnits: candidateList.length,
+          foundCount: partialEnriched.partitions.length,
+          partialPartitions: partialEnriched.partitions
+        });
+        await yieldToUi();
+      }
+
+      if (sec.length < 512) continue;
+
+      let extSig = includeMultiFsSuperblocks
+        ? detectExtendedSuperblockInfo(sec, sectorSize, totalSectors)
+        : null;
+      if (!extSig) {
+        const basicVbr = detectVbrBootInfo(Array.from(sec.subarray(0, 512)));
+        if (basicVbr && basicVbr.signatureValid) {
+          let estSec = Math.max(1, totalSectors - candLba);
+          if (basicVbr.filesystem === 'NTFS') {
+            const nt = readU64Le(sec, 0x28);
+            if (nt > 0 && nt <= totalSectors) estSec = nt;
+          } else if (basicVbr.filesystem === 'FAT32') {
+            const ft = readU32Le(sec, 32) || readU16Le(sec, 19);
+            if (ft > 0 && ft <= totalSectors) estSec = ft;
+          }
+          extSig = {
+            filesystem: basicVbr.filesystem as any,
+            estimatedSectors: estSec,
+            blockOrClusterBytes: basicVbr.clusterSizeBytes,
+            signatureValid: true,
+            detailNote: `${basicVbr.filesystem} VBR`
+          };
+        }
+      }
+
+      // In full mode, also probe +64KiB for Btrfs superblock
+      if (!extSig && includeMultiFsSuperblocks && depth === 'full' && candLba * sectorSize + 0x10200 <= totalBytes) {
+        const btrfsSec = await readMediaByteRange(target, candLba * sectorSize + 0x10000, 512);
+        extSig = detectBtrfsSuperblockAt64K(btrfsSec, sectorSize, totalSectors);
+      }
+
+      if (extSig && extSig.signatureValid) {
+        const isVbrFs = extSig.filesystem === 'NTFS' || extSig.filesystem === 'FAT32' || extSig.filesystem === 'exFAT';
+        const estSectors = Math.max(1, Math.min(totalSectors - candLba, extSig.estimatedSectors));
+        const candEndLba = candLba + estSectors - 1;
+        let backupVbrOk = false;
+
+        if (extSig.filesystem === 'NTFS' && candLba + estSectors < totalSectors) {
+          const bSec = await readMediaByteRange(target, (candLba + estSectors) * sectorSize, 512);
+          const bv = detectVbrBootInfo(Array.from(bSec));
+          if (bv?.filesystem === 'NTFS' && bv.signatureValid) backupVbrOk = true;
+        } else if (extSig.filesystem === 'FAT32' && (candLba + 7) * sectorSize <= totalBytes) {
+          const bSec = await readMediaByteRange(target, (candLba + 6) * sectorSize, 512);
+          const bv = detectVbrBootInfo(Array.from(bSec));
+          if (bv?.filesystem === 'FAT32' && bv.signatureValid) backupVbrOk = true;
+        }
+
+        knownStartLbas.add(candLba);
+        rawCandidates.push({
+          id: `orphan-${extSig.filesystem.toLowerCase()}-${candLba}`,
+          index: rawCandidates.length + 1,
+          scheme: 'VBR_ORPHAN',
+          typeName: `Orphan ${extSig.filesystem} Volume`,
+          filesystem: extSig.filesystem,
+          volumeLabel: extSig.volumeLabel,
+          startLba: candLba,
+          endLba: candEndLba,
+          sectorCount: estSectors,
+          sizeGb: Number(((estSectors * sectorSize) / (1024 * 1024 * 1024)).toFixed(3)),
+          sizeFormatted: formatByteSize(estSectors * sectorSize),
+          is4kAligned: (candLba * sectorSize) % 4096 === 0,
+          vbrValid: isVbrFs,
+          backupVbrVerified: backupVbrOk,
+          superblockVerified: !isVbrFs,
+          fsRootVerified: !isVbrFs || backupVbrOk,
+          discoverySources: [isVbrFs ? 'Orphan VBR' : 'Superblock'],
+          status: isVbrFs ? 'Lost Partition VBR Discovered' : `${extSig.filesystem} Superblock Discovered`,
+          headerBytes: sec
+        });
+
+        onLog?.(
+          `[Discovered Volume] ${extSig.detailNote} at LBA #${candLba.toLocaleString()}~#${candEndLba.toLocaleString()} (${formatByteSize(estSectors * sectorSize)})`
+        );
+
+        // Smart-jump past verified intact volume body in non-full scans
+        if (depth !== 'full' && estSectors > 4096) {
+          smartSkipUntilLba = Math.max(smartSkipUntilLba, candEndLba - 64);
+        }
+      }
     }
   }
 
   onProgress?.({
+    percent: 97,
+    statusText: '파티션 신뢰도 등급(A~F) 산출 및 LBA 중첩 충돌 분석 중...'
+  });
+
+  const enriched = enrichPartitionsWithGradingAndConflicts(rawCandidates, totalSectors, {
+    primaryGptHeaderValid: gptHeaderCrcValid,
+    primaryGptEntriesValid: gptEntriesCrcValid,
+    backupGptHeaderValid: backupGptHeaderCrcValid,
+    backupGptEntriesValid: backupGptEntriesCrcValid,
+    mbrSigValid: parsed.mbrSignatureValid
+  });
+
+  if (enriched.overlappingPairCount > 0) {
+    onLog?.(
+      `[Conflict Solver] Detected ${enriched.overlappingPairCount} overlapping LBA pair(s) across ${enriched.conflictGroupCount} partition(s). Optimal non-overlapping set marked.`
+    );
+  }
+
+  onProgress?.({
     percent: 100,
-    statusText: `파티션 테이블 & VBR 탐색 완료 (${partitions.length}개 파티션 식별)`,
+    statusText: `파티션 정밀 탐색 완료 (${enriched.partitions.length}개 식별${enriched.conflictGroupCount > 0 ? ` · 중첩 ${enriched.conflictGroupCount}건 분석` : ''})`,
     processedUnits: scannedOffsets + 34,
     totalUnits: scannedOffsets + 34,
-    foundCount: partitions.length
+    foundCount: enriched.partitions.length,
+    partialPartitions: enriched.partitions
   });
 
   return {
     scheme: parsed.scheme,
     sectorSize,
     mbrSignatureValid: parsed.mbrSignatureValid,
-    gptHeaderCrcValid: parsed.gptHeaderCrcValid,
+    gptHeaderCrcValid,
+    gptEntriesCrcValid,
+    gptStoredHeaderCrc32: inspection.storedHeaderCrc32 ?? parsed.gptStoredHeaderCrc32,
+    gptComputedHeaderCrc32: inspection.computedHeaderCrc32 ?? parsed.gptComputedHeaderCrc32,
+    gptStoredEntriesCrc32: inspection.storedEntriesCrc32 ?? parsed.gptStoredEntriesCrc32,
+    gptComputedEntriesCrc32: inspection.computedEntriesCrc32 ?? parsed.gptComputedEntriesCrc32,
+    gptDiskGuid: resolvedDiskGuid,
     backupGptVerified,
-    partitions,
+    backupGptHeaderCrcValid,
+    backupGptEntriesCrcValid,
+    backupGptRecoveredCount,
+    rawBackupGptBytes,
+    backupTailStartLba,
+    totalMediaSectors: totalSectors,
+    conflictGroupCount: enriched.conflictGroupCount,
+    overlappingPairCount: enriched.overlappingPairCount,
+    partitions: enriched.partitions,
     rawHeaderTableBytes: headerBytes,
     scannedOffsetsCount: scannedOffsets + 34
   };
@@ -1249,6 +1925,63 @@ function findSequence(haystack: Uint8Array, needle: number[], fromIdx: number, m
     if (ok) return i;
   }
   return -1;
+}
+
+function estimateJpegEnd(buf: Uint8Array, start: number, maxLen: number): { length: number; footerVerified: boolean } {
+  const limit = Math.min(buf.length, start + maxLen);
+  let pos = start + 2;
+  let sawSos = false;
+
+  // Walk structured JPEG APP/DQT/DHT/SOF markers so nested EXIF APP1 thumbnails (FF D8..FF D9) are skipped cleanly
+  while (pos + 2 <= limit) {
+    if (buf[pos] !== 0xff) {
+      if (sawSos) {
+        pos++;
+        continue;
+      }
+      break;
+    }
+    const marker = buf[pos + 1];
+    if (marker === 0x00 || (marker >= 0xd0 && marker <= 0xd8) || marker === 0x01) {
+      pos += 2;
+      continue;
+    }
+    if (marker === 0xd9) {
+      return { length: pos + 2 - start, footerVerified: true };
+    }
+    if (marker === 0xff) {
+      pos++;
+      continue;
+    }
+    if (pos + 4 > limit) break;
+    const segLen = (buf[pos + 2] << 8) | buf[pos + 3];
+    if (segLen < 2 || pos + 2 + segLen > limit) break;
+    if (marker === 0xda) {
+      sawSos = true;
+      pos += 2 + segLen;
+      // Scan entropy-coded scan data until next standalone marker (ignoring FF 00 byte-stuffing & RSTn)
+      while (pos + 1 < limit) {
+        if (buf[pos] === 0xff) {
+          const next = buf[pos + 1];
+          if (next === 0x00 || (next >= 0xd0 && next <= 0xd7) || next === 0xff) {
+            pos += next === 0xff ? 1 : 2;
+            continue;
+          }
+          if (next === 0xd9) {
+            return { length: pos + 2 - start, footerVerified: true };
+          }
+          break;
+        }
+        pos++;
+      }
+      continue;
+    }
+    pos += 2 + segLen;
+  }
+
+  const eoi = findSequence(buf, [0xff, 0xd9], start + 4, limit - 2);
+  if (eoi > start) return { length: eoi + 2 - start, footerVerified: true };
+  return { length: Math.min(256 * 1024, limit - start), footerVerified: false };
 }
 
 function estimatePngEnd(buf: Uint8Array, start: number, maxLen: number): { length: number; footerVerified: boolean } {
@@ -1309,6 +2042,7 @@ export async function scanSignatureCarvingReal(
     lbaStart?: number;
     lbaEnd?: number;
     badSectorRanges?: Array<{ startLba: number; endLba: number }>;
+    pauseController?: ScanPauseController;
     onLog?: (msg: string) => void;
     onProgress?: RecoveryProgressCallback;
     signal?: AbortSignal;
@@ -1352,6 +2086,10 @@ export async function scanSignatureCarvingReal(
   });
 
   while (cursor < maxScanBytes && found.length < maxFiles) {
+    if (options.pauseController && !(await options.pauseController.waitIfPaused(options.signal))) {
+      options.onLog?.('[Signature Carver] 사용자 요청으로 스캔이 중단되었습니다.');
+      break;
+    }
     if (options.signal?.aborted) {
       options.onLog?.('[Signature Carver] 사용자 요청으로 스캔이 중단되었습니다.');
       break;
@@ -1371,11 +2109,10 @@ export async function scanSignatureCarvingReal(
       const b2 = buf[i + 2];
       const b3 = buf[i + 3];
 
-      // JPEG: FF D8 FF (E0/E1/E2/DB/EE)
+      // JPEG: FF D8 FF (E0/E1/E2/DB/EE) with structured marker walker (skips nested EXIF thumbnails)
       if (b0 === 0xff && b1 === 0xd8 && b2 === 0xff && (b3 === 0xe0 || b3 === 0xe1 || b3 === 0xe2 || b3 === 0xdb || b3 === 0xee)) {
-        const eoi = findSequence(buf, [0xff, 0xd9], i + 4, Math.min(buf.length - 2, i + maxObjectSpan));
-        const len = eoi > i ? eoi + 2 - i : Math.min(256 * 1024, buf.length - i);
-        match = { ext: 'jpg', sigName: 'JPEG Image', absOffset: cursor + i, payloadLength: len, footerVerified: eoi > i };
+        const jpgRes = estimateJpegEnd(buf, i, maxObjectSpan);
+        match = { ext: 'jpg', sigName: 'JPEG Image', absOffset: cursor + i, payloadLength: jpgRes.length, footerVerified: jpgRes.footerVerified };
       }
       // PNG: 89 50 4E 47 0D 0A 1A 0A
       else if (b0 === 0x89 && b1 === 0x50 && b2 === 0x4e && b3 === 0x47 && buf[i + 4] === 0x0d && buf[i + 5] === 0x0a) {
@@ -1580,9 +2317,18 @@ export async function scanSignatureCarvingReal(
             validationNote: validation.note,
             zeroPaddedSectors: overlapSectors,
             extractPayload: async () => {
-              const ft = await readFaultTolerantRange(target, absOff, capLen, options.badSectorRanges);
+              const ft = await readFaultTolerantRange(target, absOff, Math.min(capLen, 64 * 1024 * 1024), options.badSectorRanges);
               return ft.bytes;
-            }
+            },
+            streamExtractPayload: (onChunk, streamOpts) =>
+              streamByteSpansFaultTolerant(
+                target,
+                [{ byteOffset: absOff, byteLength: capLen }],
+                capLen,
+                options.badSectorRanges,
+                onChunk,
+                streamOpts
+              )
           });
         }
         const rawStep = Math.max(512, Math.min(match.payloadLength, 4096));
@@ -1765,6 +2511,7 @@ export async function scanDeletedFilesReal(
     lbaStart?: number;
     lbaEnd?: number;
     badSectorRanges?: Array<{ startLba: number; endLba: number }>;
+    pauseController?: ScanPauseController;
     onLog?: (msg: string) => void;
     onProgress?: RecoveryProgressCallback;
     signal?: AbortSignal;
@@ -1785,6 +2532,7 @@ export async function scanDeletedFilesReal(
   const includeJournal = options.includeJournalAnalysis !== false;
   const includeCarve = options.includeUnallocatedCarving ?? depth !== 'standard';
   const recovered: RecoveredFileArtifact[] = [];
+  const recycleBinIMap = new Map<string, RecycleBinIMetadata>();
   let totalEntriesScanned = 0;
   let detectedFs = 'Raw / Signature Scan';
 
@@ -1923,27 +2671,47 @@ export async function scanDeletedFilesReal(
               journalSource: mapNativeJournalSource(na.journalFlags, na.fsKind),
               isOrphanPath: Boolean((na.journalFlags ?? 0) & 0x38),
               clusterRanges: ranges,
-              extractPayload: async () => {
-                const viaReport = await readArtifactReportViaDeepRecoverDllNative({
-                  targetPath: physPath,
-                  artifact: nativeArtifactCopy
-                });
-                if (viaReport && viaReport.bytes.length > 0) return viaReport.bytes;
-                const viaDll = await readArtifactBytesViaDeepRecoverDllNative({
-                  targetPath: physPath,
-                  artifact: nativeArtifactCopy
-                });
-                if (viaDll && viaDll.length > 0) return viaDll;
-                const ft = await readFaultTolerantRange(
-                  target,
-                  na.offsetBytes,
-                  Math.min(na.sizeBytes, 64 * 1024 * 1024),
-                  options.badSectorRanges
-                );
-                return ft.bytes;
-              }
-            });
+                extractPayload: async () => {
+                  const viaReport = await readArtifactReportViaDeepRecoverDllNative({
+                    targetPath: physPath,
+                    artifact: nativeArtifactCopy
+                  });
+                  if (viaReport && viaReport.bytes.length > 0) return viaReport.bytes;
+                  const viaDll = await readArtifactBytesViaDeepRecoverDllNative({
+                    targetPath: physPath,
+                    artifact: nativeArtifactCopy
+                  });
+                  if (viaDll && viaDll.length > 0) return viaDll;
+                  const ft = await readFaultTolerantRange(
+                    target,
+                    na.offsetBytes,
+                    Math.min(na.sizeBytes, 64 * 1024 * 1024),
+                    options.badSectorRanges
+                  );
+                  return ft.bytes;
+                },
+                streamExtractPayload: (onChunk, streamOpts) => {
+                  const spans =
+                    nativeArtifactCopy.runs && nativeArtifactCopy.runs.length > 0
+                      ? nativeArtifactCopy.runs.map(r => ({
+                          byteOffset: (nativeArtifactCopy.partitionStartLba + r.lcnStart * clusSectors) * bps,
+                          byteLength: r.clusterCount * clusSectors * bps
+                        }))
+                      : [{ byteOffset: nativeArtifactCopy.offsetBytes, byteLength: nativeArtifactCopy.sizeBytes }];
+                  return streamByteSpansFaultTolerant(
+                    target,
+                    spans,
+                    nativeArtifactCopy.sizeBytes,
+                    options.badSectorRanges,
+                    onChunk,
+                    streamOpts
+                  );
+                }
+              });
           }
+
+          const correlatedNative = await correlateWindowsRecycleBinArtifacts(recovered, recycleBinIMap, options.onLog);
+          const finalNative = deduplicateRecoveredArtifacts(correlatedNative, options.onLog);
 
           const fsLabel =
             nativeRes.artifacts.some(a => a.fsKind === 1)
@@ -1956,17 +2724,18 @@ export async function scanDeletedFilesReal(
               ? 'exFAT'
               : 'Native Multi-FS';
           options.onLog?.(
-            `[DeepRecover DLL] Completed native scan: ${nativeRes.scannedUnits.toLocaleString()} entries, ${recovered.length} artifact(s) ready.`
+            `[DeepRecover DLL] Completed native scan: ${nativeRes.scannedUnits.toLocaleString()} entries, ${finalNative.length} artifact(s) ready.`
           );
-          emitProgressWithLiveFiles(
-            100,
-            `네이티브 C++ DLL 삭제 파일 분석 완료 (${nativeRes.scannedUnits.toLocaleString()}개 엔트리 · ${recovered.length}건 식별)`,
-            nativeRes.scannedUnits,
-            nativeRes.scannedUnits,
-            true
-          );
+          options.onProgress?.({
+            percent: 100,
+            statusText: `네이티브 C++ DLL 삭제 파일 분석 완료 (${nativeRes.scannedUnits.toLocaleString()}개 엔트리 · ${finalNative.length}건 식별)`,
+            processedUnits: nativeRes.scannedUnits,
+            totalUnits: nativeRes.scannedUnits,
+            foundCount: finalNative.length,
+            partialFiles: finalNative
+          });
           return {
-            files: recovered,
+            files: finalNative,
             totalEntriesScanned: nativeRes.scannedUnits,
             detectedFilesystem: fsLabel
           };
@@ -1995,7 +2764,8 @@ export async function scanDeletedFilesReal(
         foundCount: recovered.length
       });
     },
-    options.signal
+    options.signal,
+    options.pauseController
   ).catch(() => null);
 
   let candidatePartitions: Array<{ startLba: number; endLba: number; name: string }> =
@@ -2012,6 +2782,7 @@ export async function scanDeletedFilesReal(
   }
 
   for (let pIdx = 0; pIdx < candidatePartitions.length; pIdx++) {
+    if (options.pauseController && !(await options.pauseController.waitIfPaused(options.signal))) break;
     if (options.signal?.aborted) break;
     const part = candidatePartitions[pIdx];
     if ((part.startLba + 1) * sectorSize > totalBytes) continue;
@@ -2189,6 +2960,7 @@ export async function scanDeletedFilesReal(
 
           const maxInodesScan = Math.min(inodesCount, groupCount * inodesPerGroup);
           for (let grp = 0; grp < groupCount && !options.signal?.aborted; grp++) {
+            if (options.pauseController && !(await options.pauseController.waitIfPaused(options.signal))) break;
             const dOff = grp * descSize;
             if (dOff + descSize > bgdBytes.length) break;
             const itLo = readU32Le(bgdBytes, dOff + 0x08);
@@ -2394,6 +3166,8 @@ export async function scanDeletedFilesReal(
               journalSource: rec.inJournal ? 'ext4+JBD2' : 'ext4',
               isOrphanPath: !meta || meta.isSlack,
               clusterRanges,
+              isFragmented: rec.runs.length > 1,
+              fragmentCount: rec.runs.length,
               extractPayload: async () => {
                 const out = new Uint8Array(safeSize);
                 let written = 0;
@@ -2407,7 +3181,19 @@ export async function scanDeletedFilesReal(
                   written += copyLen;
                 }
                 return out.subarray(0, written);
-              }
+              },
+              streamExtractPayload: (onChunk, streamOpts) =>
+                streamByteSpansFaultTolerant(
+                  target,
+                  rec.runs.map(r => ({
+                    byteOffset: part.startLba * sectorSize + r.lcnStart * blockSize,
+                    byteLength: r.clusterCount * blockSize
+                  })),
+                  rec.sizeBytes,
+                  options.badSectorRanges,
+                  onChunk,
+                  streamOpts
+                )
             });
           }
           emitProgressWithLiveFiles(
@@ -2473,6 +3259,7 @@ export async function scanDeletedFilesReal(
         let runCursor = 0;
         const batchChunkCap = 256 * 1024;
         while (runCursor < runTotalBytes && ntfsScanned < maxRecordsToScan && !options.signal?.aborted) {
+          if (options.pauseController && !(await options.pauseController.waitIfPaused(options.signal))) break;
           const sliceLen = Math.min(batchChunkCap, runTotalBytes - runCursor);
           const batchBytes = await readMediaByteRange(target, runByteOffset + runCursor, sliceLen);
           if (batchBytes.length < safeRecSize) break;
@@ -2489,6 +3276,19 @@ export async function scanDeletedFilesReal(
                 parent: rec.parentRecordNumber,
                 inUse: rec.inUse
               });
+              // Capture Windows $Recycle.Bin $Ixxxxxx metadata files (even if active while $R is deleted, or vice versa)
+              const rbKey = extractRecycleBinKey(rec.fileName);
+              if (rbKey.kind === 'I' && rbKey.key && !recycleBinIMap.has(rbKey.key) && rec.fileSizeBytes >= 28 && rec.fileSizeBytes <= 8192) {
+                let iBytes = rec.isResidentData && rec.residentPayload ? rec.residentPayload : new Uint8Array(0);
+                if (iBytes.length === 0 && rec.dataRuns.length > 0) {
+                  const iOff = part.startLba * sectorSize + rec.dataRuns[0].lcnStart * clusterBytes;
+                  iBytes = await readMediaByteRange(target, iOff, Math.min(4096, rec.fileSizeBytes));
+                }
+                if (iBytes.length >= 28) {
+                  const parsedI = parseRecycleBinIMetadata(iBytes, rec.fileName);
+                  if (parsedI) recycleBinIMap.set(rbKey.key, parsedI);
+                }
+              }
             }
             if (rec.i30RootEntries) {
               for (const ie of rec.i30RootEntries) {
@@ -2522,7 +3322,7 @@ export async function scanDeletedFilesReal(
               !rec.inUse &&
               !rec.isDirectory &&
               (rec.fileName || rec.dataRuns.length > 0 || rec.isResidentData) &&
-              (!rec.fileName || !rec.fileName.startsWith('$')) &&
+              (!rec.fileName || !rec.fileName.startsWith('$') || extractRecycleBinKey(rec.fileName).kind === 'R') &&
               rec.fileSizeBytes > 0
             ) {
               deletedCandidates.push(rec);
@@ -2845,6 +3645,8 @@ export async function scanDeletedFilesReal(
           journalSource: journalParts.join('+'),
           isOrphanPath: pathRes.isOrphan,
           clusterRanges,
+          isFragmented: rec.dataRuns.length > 1,
+          fragmentCount: rec.dataRuns.length,
           extractPayload: async () => {
             if (rec.isResidentData && rec.residentPayload) return rec.residentPayload;
             if (rec.dataRuns.length === 0) return new Uint8Array(0);
@@ -2860,6 +3662,37 @@ export async function scanDeletedFilesReal(
               written += copyLen;
             }
             return out.subarray(0, written);
+          },
+          streamExtractPayload: async (onChunk, streamOpts) => {
+            if (rec.isResidentData && rec.residentPayload) {
+              await onChunk(rec.residentPayload);
+              streamOpts?.onProgress?.(rec.residentPayload.length, rec.residentPayload.length);
+              return {
+                bytesWritten: rec.residentPayload.length,
+                aborted: false,
+                damageReport: {
+                  totalBytesRequested: rec.residentPayload.length,
+                  totalBytesRead: rec.residentPayload.length,
+                  totalSectorsChecked: 1,
+                  totalRetries: 0,
+                  zeroPaddedSectors: 0,
+                  zeroPaddedBytes: 0,
+                  intactRatePct: 100,
+                  damagedSectors: []
+                }
+              };
+            }
+            return streamByteSpansFaultTolerant(
+              target,
+              rec.dataRuns.map(run => ({
+                byteOffset: part.startLba * sectorSize + run.lcnStart * clusterBytes,
+                byteLength: run.clusterCount * clusterBytes
+              })),
+              rec.fileSizeBytes,
+              options.badSectorRanges,
+              onChunk,
+              streamOpts
+            );
           }
         });
         emitProgressWithLiveFiles(
@@ -2990,6 +3823,7 @@ export async function scanDeletedFilesReal(
       const visitedDirs = new Set<number>();
 
       while (dirQueue.length > 0 && visitedDirs.size < maxDirQueueCap && !options.signal?.aborted) {
+        if (options.pauseController && !(await options.pauseController.waitIfPaused(options.signal))) break;
         const dir = dirQueue.shift()!;
         if (dir.cluster < 2 || visitedDirs.has(dir.cluster)) continue;
         visitedDirs.add(dir.cluster);
@@ -3185,7 +4019,45 @@ export async function scanDeletedFilesReal(
           journalSource: 'FAT32',
           isOrphanPath: pf.fromDeletedDir,
           clusterRanges,
-          extractPayload: async () => extractFat32FilePayload(pf.firstCluster, pf.fileSize)
+          extractPayload: async () => extractFat32FilePayload(pf.firstCluster, pf.fileSize),
+          streamExtractPayload: async (onChunk, streamOpts) => {
+            const neededClusters = Math.max(1, Math.ceil(pf.fileSize / clusterBytes));
+            const chain: number[] = [];
+            const seen = new Set<number>();
+            let cur = pf.firstCluster;
+            while (cur >= 2 && cur < 0x0ffffff8 && !seen.has(cur) && chain.length < neededClusters) {
+              seen.add(cur);
+              chain.push(cur);
+              const next = await readFat32Next(cur);
+              if (next === 0 || next < 2) {
+                for (let k = 1; chain.length < neededClusters; k++) chain.push(pf.firstCluster + k);
+                break;
+              }
+              cur = next;
+            }
+            if (chain.length === 0) {
+              for (let k = 0; k < neededClusters; k++) chain.push(pf.firstCluster + k);
+            }
+            // Merge contiguous FAT32 clusters into byte spans for fast streaming
+            const spans: Array<{ byteOffset: number; byteLength: number }> = [];
+            for (const c of chain) {
+              const off = (part.startLba + fatHeapStartSec + (c - 2) * spc) * bps;
+              const prev = spans[spans.length - 1];
+              if (prev && prev.byteOffset + prev.byteLength === off) {
+                prev.byteLength += clusterBytes;
+              } else {
+                spans.push({ byteOffset: off, byteLength: clusterBytes });
+              }
+            }
+            return streamByteSpansFaultTolerant(
+              target,
+              spans,
+              pf.fileSize,
+              options.badSectorRanges,
+              onChunk,
+              streamOpts
+            );
+          }
         });
       }
       emitProgressWithLiveFiles(82, `FAT32 분석 완료 (${pendingFat.length}건 식별)`, totalEntriesScanned, totalEntriesScanned, true);
@@ -3274,6 +4146,7 @@ export async function scanDeletedFilesReal(
       const visitedDirs = new Set<number>();
 
       while (dirQueue.length > 0 && visitedDirs.size < maxDirQueueCap && !options.signal?.aborted) {
+        if (options.pauseController && !(await options.pauseController.waitIfPaused(options.signal))) break;
         const dir = dirQueue.shift()!;
         if (dir.cluster < 2 || visitedDirs.has(dir.cluster)) continue;
         visitedDirs.add(dir.cluster);
@@ -3452,7 +4325,48 @@ export async function scanDeletedFilesReal(
           journalSource: 'exFAT',
           isOrphanPath: pe.fromDeletedDir,
           clusterRanges,
-          extractPayload: async () => extractExfatFilePayload(pe.firstCluster, pe.streamDataLen, pe.noFatChain)
+          extractPayload: async () => extractExfatFilePayload(pe.firstCluster, pe.streamDataLen, pe.noFatChain),
+          streamExtractPayload: async (onChunk, streamOpts) => {
+            const neededClusters = Math.max(1, Math.ceil(pe.streamDataLen / clusterBytes));
+            const spans: Array<{ byteOffset: number; byteLength: number }> = [];
+            if (pe.noFatChain) {
+              spans.push({
+                byteOffset: (part.startLba + clusterHeapSec + (pe.firstCluster - 2) * spc) * bps,
+                byteLength: neededClusters * clusterBytes
+              });
+            } else {
+              const chain: number[] = [];
+              const seen = new Set<number>();
+              let cur = pe.firstCluster;
+              while (cur >= 2 && cur < 0xfffffff8 && !seen.has(cur) && chain.length < neededClusters) {
+                seen.add(cur);
+                chain.push(cur);
+                const next = await readExfatNext(cur);
+                if (next === 0 || next < 2) {
+                  for (let k = 1; chain.length < neededClusters; k++) chain.push(pe.firstCluster + k);
+                  break;
+                }
+                cur = next;
+              }
+              for (const c of chain) {
+                const off = (part.startLba + clusterHeapSec + (c - 2) * spc) * bps;
+                const prev = spans[spans.length - 1];
+                if (prev && prev.byteOffset + prev.byteLength === off) {
+                  prev.byteLength += clusterBytes;
+                } else {
+                  spans.push({ byteOffset: off, byteLength: clusterBytes });
+                }
+              }
+            }
+            return streamByteSpansFaultTolerant(
+              target,
+              spans,
+              pe.streamDataLen,
+              options.badSectorRanges,
+              onChunk,
+              streamOpts
+            );
+          }
         });
       }
       emitProgressWithLiveFiles(82, `exFAT 분석 완료 (${pendingEx.length}건 식별)`, totalEntriesScanned, totalEntriesScanned, true);
@@ -3475,6 +4389,7 @@ export async function scanDeletedFilesReal(
       lbaStart: lbaBoundStart > 0 ? lbaBoundStart : undefined,
       lbaEnd: lbaBoundEnd > 0 ? lbaBoundEnd : undefined,
       badSectorRanges: options.badSectorRanges,
+      pauseController: options.pauseController,
       onLog: options.onLog,
       onProgress: p => {
         if (p.partialFiles && p.partialFiles.length > 0) {
@@ -3548,16 +4463,21 @@ export async function scanDeletedFilesReal(
     }
   }
 
-  emitProgressWithLiveFiles(
-    100,
-    `삭제 파일 분석 완료 (${totalEntriesScanned.toLocaleString()}개 엔트리 검사 · ${recovered.length}건 추출 준비)`,
-    totalEntriesScanned,
-    totalEntriesScanned,
-    true
-  );
+  // Post-scan Correlation: $Recycle.Bin ($I/$R) restoration, deduplication, and 4-axis A-F Recoverability Grading
+  const recycleCorrelated = await correlateWindowsRecycleBinArtifacts(recovered, recycleBinIMap, options.onLog);
+  const finalRecovered = deduplicateRecoveredArtifacts(recycleCorrelated, options.onLog);
+
+  options.onProgress?.({
+    percent: 100,
+    statusText: `삭제 파일 분석 완료 (${totalEntriesScanned.toLocaleString()}개 엔트리 검사 · ${finalRecovered.length}건 추출 준비)`,
+    processedUnits: totalEntriesScanned,
+    totalUnits: totalEntriesScanned,
+    foundCount: finalRecovered.length,
+    partialFiles: finalRecovered
+  });
 
   return {
-    files: recovered,
+    files: finalRecovered,
     totalEntriesScanned,
     detectedFilesystem: detectedFs
   };
@@ -4610,3 +5530,63 @@ export async function applyPatchToMountedOrLocalImage(
     message: `오프셋 0x${byteOffset.toString(16).toUpperCase()} (${wr.bytesWritten} B) 패치 및 Read-Back CRC32 검증 완료`
   };
 }
+
+export async function applyMultiSegmentPatchToMountedOrLocalImage(
+  target: RawMediaTarget,
+  segments: Array<{ label: string; byteOffset: number; payload: Uint8Array }>
+): Promise<MountedPatchOutcome> {
+  if (segments.length === 0) {
+    throw new Error('적용할 파티션 테이블 패치 세그먼트가 없습니다.');
+  }
+
+  let driveId: string | null = null;
+  if (target.kind === 'tauri_drive' && isBrowserMountedDrive(target.drive)) {
+    driveId = target.drive.id;
+  } else if (target.kind === 'local_file') {
+    const mounted = await mountBrowserImageFile(target.file, {
+      sectorSize: target.sectorSize,
+      persistToOpfs: false
+    });
+    driveId = mounted.id;
+  }
+
+  if (!driveId || !getMountedBrowserImageEntry(driveId)) {
+    throw new Error('마운트된 브라우저 디스크 이미지(.img/.dd) 또는 로컬 이미지 파일을 선택해야 멀티 세그먼트 패치를 적용할 수 있습니다.');
+  }
+
+  let totalWritten = 0;
+  let lastCrcHex = '0x00000000';
+  for (const seg of segments) {
+    if (seg.payload.length === 0) continue;
+    const wr = await writeMountedBrowserImageRange(driveId, seg.byteOffset, seg.payload);
+    if (!wr.ok || wr.bytesWritten === 0) {
+      throw new Error(`[${seg.label}] 오프셋 0x${seg.byteOffset.toString(16).toUpperCase()} 쓰기 실패`);
+    }
+    const readBack = await readMountedBrowserImageRange(driveId, seg.byteOffset, wr.bytesWritten);
+    const expectedCrc = computeCrc32Ieee(seg.payload.subarray(0, wr.bytesWritten));
+    const actualCrc = computeCrc32Ieee(readBack.subarray(0, wr.bytesWritten));
+    if (expectedCrc !== actualCrc) {
+      throw new Error(
+        `[${seg.label}] Read-Back CRC32 불일치 (기대 0x${expectedCrc.toString(16)}, 실제 0x${actualCrc.toString(16)})`
+      );
+    }
+    lastCrcHex = `0x${actualCrc.toString(16).toUpperCase().padStart(8, '0')}`;
+    totalWritten += wr.bytesWritten;
+  }
+
+  const exported = await exportMountedBrowserImageBlob(driveId);
+  if (!exported) {
+    throw new Error('수정된 디스크 이미지(.img)를 내보낼 수 없습니다.');
+  }
+
+  return {
+    ok: true,
+    patchedDriveId: driveId,
+    crc32Hex: lastCrcHex,
+    blob: exported.blob,
+    fileName: exported.fileName,
+    bytesWritten: totalWritten,
+    message: `${segments.length}개 파티션 테이블 세그먼트 (${totalWritten.toLocaleString()} B) 안전 패치 및 Read-Back CRC32 검증 완료`
+  };
+}
+

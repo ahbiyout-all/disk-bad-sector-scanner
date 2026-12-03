@@ -485,6 +485,14 @@ export interface ParsedPartitionTable {
   protectiveMbrDetected: boolean;
   gptHeaderSignature?: string;
   gptHeaderCrcValid?: boolean;
+  gptEntriesCrcValid?: boolean;
+  gptStoredHeaderCrc32?: number;
+  gptComputedHeaderCrc32?: number;
+  gptStoredEntriesCrc32?: number;
+  gptComputedEntriesCrc32?: number;
+  gptPartitionEntryLba?: number;
+  gptNumEntries?: number;
+  gptEntrySize?: number;
   gptDiskGuid?: string;
   gptPrimaryLba?: number;
   gptBackupLba?: number;

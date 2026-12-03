@@ -5,7 +5,7 @@
 - **소속**: [CISNet](https://www.cisnet.co.kr)
 - **공식 기술 블로그**: [ahbiyoutvibe.blogspot.com](https://ahbiyoutvibe.blogspot.com/)
 - **라이선스**: Apache-2.0
-- **버전**: v4.6.0 (최신 감사 패치: v4.6.5)
+- **버전**: v4.6.0 (최신 감사 패치: v4.6.6)
 
 ---
 
@@ -41,6 +41,7 @@ Disk Bad Sector Scanner는 고성능 하드웨어 표면 정밀 진단 시스템
 | **11. MSVC `C3861` 빌드 수정 및 v4.6.2 심층 자기성찰 감사 패치 (v4.6.2)** | `DiskSentinelEngine.cpp`의 `<math.h>`/`<cmath>` 누락으로 인한 MSVC `C3861 ('pow', 'fmax')` 실패, USB Hub IOCTL 비정렬 역참조 UB, `main.rs`의 `DEVPKEY_PciDevice_*` PID `10`/`11` 교차 오류, `ERROR_HANDLE_EOF` 시 `CloseHandle` 누락, `extent_count` 미검증 버퍼 오프셋 접근, NTFS 정션/심볼릭 링크 순환 탐색, PowerShell 알림 보간 | `<math.h>`+`<cmath>` 추가 및 USB Hub `memcpy` 교체, PCIe PID `10(Width)/11(Speed)` 교정 및 부모 DevNode `0..6` 확장, `ERROR_HANDLE_EOF` `CloseHandle`·`rp_buf` 경계 클램핑, `symlink_metadata` + 방문 `HashSet` 차단, 환경 변수 전달 + `CREATE_NO_WINDOW` 격리 적용 |
 | **12. Penta-DLL 전수 감사 & Rust/TS 수리 패리티 보정 (v4.6.3)** | `Forensics` 512B 미만 입력에서 92B GPT 헤더 CRC32(LBA1) 검증 누락, `Predictive` 1시간 미만 초단기 샘플(`spanDays < 1/24`)의 OLS 일 기울기 과대 외삽(C++·Rust·TS 불일치), `Recovery` UTF-8 다중바이트(한글·일본어 등) 로그의 바이너리 오분류 및 `targetLba == 0` 시 `$MFT` 상주 오탐(Rust 미러·TS 포함), `NativeCore` 1차 읽기 실패(`ERROR_CRC`) 후 비정렬 재할당 버퍼 정렬 보증 및 `Rust` 미러 포렌식/카빙 패리티 격차 | `Forensics`에 `bufLen >= 92` GPT CRC32 직접 검증 추가, `Predictive`/`main.rs`/`predictiveAnalyticsBridge.ts` 전 계층 `< 1h` 기울기 0 가드 통일, `Recovery`/`main.rs`/`recoveryDllBridge.ts`에 2/3/4바이트 UTF-8 유효 시퀀스 인쇄율 가산 및 `targetLba > 0 && != UINT64_MAX` 가드 적용, `NativeCore` USB 토폴로지·Slicing-by-8·지연 DMA 정렬 경계 하드닝 |
 | **13. 전 스택 심층 감사·Win32/IPC 경계 하드닝 & Cobalt Blue 테마 일원화 (v4.6.4)** | C# 런처 비로컬 Origin 허용 가능성·512B 고정 섹터 가정·LBA 곱셈 64비트 경계, Rust 미러 `DS_GetDriveDetails` 미초기화 필드 및 SMART/NVMe health/온도 폴백 격차, Tauri `fsutil`/`defrag` 콘솔 노출·`sha256_file_streaming` 심볼릭 링크 추적·FFI `u32` 길이 캐스트 경계, UI 스캔 비교 1→2건 자동 선택 잠금·과거 기록 배드섹터 보고서 LBA 복원 누락·폴더 LBA `DSI` 미연동·잔여 `indigo`/`purple` 색조 혼재 | `DiskSentinelLauncher.cs` `IsAllowedLocalOrigin`(403 차단)·`QueryHandleSectorSize`(4Kn 실측)·64비트 LBA 오버플로 가드·`integrityDllLoaded` 적용, Rust `DS_GetDriveDetails` 제로초기화 및 health/온도 폴백 C++ 동등화, `main.rs` `CREATE_NO_WINDOW`·`symlink_metadata` 리파스 스킵·`u32::try_from` FFI 길이 검증, `HistoryAndComparison` 자동 선택 해제·`FolderLbaIntegrityPanel` `DSI` 실연동·Watchdog 중복 스캔 가드·`resolveBadBlocksForRecord` 및 전 UI **Slate + Cobalt Blue** 테마 통일 |
+| **14. 외장 장치 프리징 해소 · 복구 안전 가드 · 마법사 타이머/Null/중복 덮어쓰기 감사 수정 (v4.6.6)** | 외장 USB/SD/MMC 연결·재검색 시 동기 Tauri 프로브 및 패스스루 지연으로 인한 UI 프리징, 동일 드라이브 복구 덮어쓰기 위험, `checkRecoveryDestSafetyNative` null 역참조 가능성 및 Tauri 폴더 저장 시 동일 파일명 덮어쓰기, 복구 마법사 `progressPct` 의존 ETA 타이머 리셋, 헤더 미사용 `onOpenCommandPalette` 및 중복 CTA | Tauri `spawn_blocking` 비동기화·Singleflight/TTL 캐시·`is_external_or_flash` 고속 스킵·온도 폴링 분리, `isOverwriteSafe` + Win32 `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` 이중 차단, `UserRecoveryWizardModal` null-safety·`usedRelPaths` 중복 회피·`scanStartTimeRef` 타이머 고정·동적 섹터 크기 적용·배경 클릭 가드, `Navbar` 단일 Primary CTA 및 KO/EN 통일 |
 
 ### 2.3 3대 순수 창작 알고리즘 및 Zero-Copy I/O 동작 원리
 
@@ -152,8 +153,20 @@ Disk Bad Sector Scanner는 고성능 하드웨어 표면 정밀 진단 시스템
 ### 3.11 OS 네이티브 Watchdog 규칙 엔진 (`src/utils/watchdogEngine.ts`, `src/components/TrayGuardianModal.tsx`)
 - 온도 임계 초과, 배드섹터 신규 발생, PCIe/USB 링크 다운그레이드, Bit-Rot 변조를 사용자 정의 규칙으로 상시 감시하고, Windows 네이티브 알림(`send_native_os_notification`) 및 웹 알림을 발송합니다.
 
-### 3.12 통합 커맨드 팔레트 & 다국어 UI (`src/components/CommandPaletteModal.tsx`, `src/utils/i18n.ts`)
-- `Ctrl+K` 단축키로 20여 개 모달·진단 도구·탭·드라이브 액션을 즉시 검색·실행하며 한국어(`ko`) / 영어(`en`) UI 언어 전환을 지원합니다.
+### 3.12 통합 커맨드 팔레트 & 다국어 UI (`src/components/CommandPaletteModal.tsx`, `src/utils/i18n.ts`, `src/components/Navbar.tsx`)
+- `Ctrl+K` 단축키로 모달·진단 도구·탭·드라이브 액션을 즉시 검색·실행하며 한국어(`ko`) / 영어(`en`) UI 언어 전환을 지원합니다. (상단 헤더의 명령 팔레트 검색 버튼은 제거되어 드라이브 선택, 이미지 마운트, 보고서/내보내기, 유틸리티 토글 및 단일 Primary CTA `장치 재검색` 구조로 정리되었습니다.)
+
+### 3.13 동일 드라이브 덮어쓰기 보호 엔진 (`src/utils/recoveryOverwriteGuard.ts`, `src/components/RecoveryWorkbench.tsx`)
+- `isOverwriteSafe(driveId, targetPath)` 및 `evaluateRecoveryOverwriteRisk` 유틸리티를 통해 현재 스캔 중이거나 복구 대상인 물리 디스크·파티션과 동일한 드라이브 경로로의 저장 시도를 즉시 탐지합니다.
+- Tauri 환경의 `check_recovery_dest_safety` (`IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS`)와 결합해 복구 작업 전 경고 모달을 표시하고 쓰기를 차단합니다.
+
+### 3.14 통합 복구 마법사·스캔 결과 문서(`.dsscan.json`) & 다중 FS 엔진 (`src/components/UserRecoveryWizardModal.tsx`, `src/utils/scanResultDocument.ts`, `src/utils/realRecoveryEngine.ts`)
+- 4변/4모서리 드래그 리사이즈, 단계 간 결과 보존, 경과시간/ETA/진행률 HUD를 지원하며 NTFS `$MFT`/`$I30`/`$UsnJrnl`/`$LogFile`, Linux `ext4`/JBD2, FAT32/exFAT 및 24+ 시그니처 카빙과 결함 허용 `0x00` 패딩 복구를 수행합니다.
+- `scanResultDocument.ts`로 스캔 결과를 `.dsscan.json` 문서로 직렬화·역직렬화해 추후 디스크 재스캔 없이 즉시 복구 작업을 이어갈 수 있습니다.
+
+### 3.15 표면 검사 서브탭 & 외장 저장장치 논블로킹 파이프라인 (`src/App.tsx`, `src-tauri/src/main.rs`)
+- 표면 검사 UI를 `실시간 검사 진행 및 텔레메트리` / `검사 설정 및 세부 옵션` 서브탭으로 분리해 실시간 진행 상태와 섹터 맵의 즉시 가시성을 확보했습니다.
+- 백엔드 드라이브 열거 및 텔레메트리 커맨드를 `spawn_blocking`·Singleflight·TTL 캐시·외장 버스 고속 스킵(`is_external_or_flash`)으로 전환해 외장 저장장치 인식 시 프리징을 제거했습니다.
 
 ---
 

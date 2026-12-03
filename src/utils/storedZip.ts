@@ -23,12 +23,20 @@ const ZIP_CRC32_TABLE: Uint32Array = (() => {
   return tbl;
 })();
 
-export function computeCrc32Ieee(bytes: Uint8Array): number {
-  let crc = 0xffffffff;
+export function updateCrc32Ieee(runningCrc: number, bytes: Uint8Array): number {
+  let crc = runningCrc >>> 0;
   for (let i = 0; i < bytes.length; i++) {
     crc = ZIP_CRC32_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
   }
-  return (~crc) >>> 0;
+  return crc >>> 0;
+}
+
+export function finalizeCrc32Ieee(runningCrc: number): number {
+  return (~runningCrc) >>> 0;
+}
+
+export function computeCrc32Ieee(bytes: Uint8Array): number {
+  return finalizeCrc32Ieee(updateCrc32Ieee(0xffffffff, bytes));
 }
 
 function sanitizeZipEntryName(rawName: string): string {

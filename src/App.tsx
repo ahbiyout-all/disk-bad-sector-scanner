@@ -2423,9 +2423,9 @@ export default function App() {
                   }`}
                 >
                   <Activity className="w-3.5 h-3.5" />
-                  <span>{en ? 'Live Progress & Telemetry' : '📊 실시간 검사 진행 및 텔레메트리'}</span>
+                  <span>{en ? 'Live Progress & Telemetry' : '실시간 검사 진행 및 텔레메트리'}</span>
                   {scanStatus === 'scanning' && (
-                    <span className="inline-block w-2 h-2 rounded-full bg-emerald-400 animate-ping" />
+                    <span className="inline-block w-2 h-2 rounded-full bg-emerald-400" />
                   )}
                 </button>
                 <button
@@ -2438,7 +2438,7 @@ export default function App() {
                   }`}
                 >
                   <SlidersHorizontal className="w-3.5 h-3.5" />
-                  <span>{en ? 'Scan Configuration & Options' : '⚙️ 검사 설정 및 세부 옵션'}</span>
+                  <span>{en ? 'Scan Configuration & Options' : '검사 설정 및 세부 옵션'}</span>
                 </button>
               </div>
               <div className="px-2.5 py-1 rounded bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-300">

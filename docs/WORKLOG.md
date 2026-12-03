@@ -1,5 +1,24 @@
 # Disk Bad Sector Scanner - Developer Work Log (작업 로그)
 
+### 2026-12-03 (v4.6.6 동일 드라이브 덮어쓰기 보호, 리사이즈 복구 마법사·스캔 문서(`.dsscan.json`), 외장 장치 프리징 개선, 헤더 정리 및 전수 감사 수정)
+- **동일 드라이브 덮어쓰기 보호 장치 구현 (`src/utils/recoveryOverwriteGuard.ts`, `RecoveryWorkbench.tsx`, `src-tauri/src/main.rs`)**:
+  - `isOverwriteSafe(driveId, targetPath)` 및 `evaluateRecoveryOverwriteRisk` 유틸리티를 구현해 현재 스캔 중이거나 복구 원본으로 선택된 물리 드라이브·파티션과 동일한 경로로의 복구 파일 저장 시 경고 모달을 띄우고 작업을 차단.
+  - Tauri 백엔드에서 Win32 `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS`로 대상 저장 경로의 실제 물리 디스크 번호를 역추적하는 `check_recovery_dest_safety`와 `write_recovered_file_to_dir` 쓰기 시점 2차 방어를 연동하고, 4대 복구 모달(`RecoveryWorkbench`, `BitCarvingRecoveryModal`, `SectorHexPartitionModal`, `LbaImageClonerModal`, `UserRecoveryWizardModal`) 전반에 일괄 적용.
+- **통합 복구 마법사 창 리사이즈 · 포터블 스캔 문서(`.dsscan.json`) · 단계 보존 · ETA HUD (`UserRecoveryWizardModal.tsx`, `src/utils/scanResultDocument.ts`)**:
+  - 4면·4모서리 드래그 크기 조절, 최대화 토글, `localStorage` 창 크기 저장을 추가하고 1~4단계 상단 인디케이터 클릭 이동 시 기존 스캔 결과·로그·선택 상태가 유실되지 않도록 보존 구조 정비.
+  - `serializeScanDocument`, `parseScanDocumentJson`, `hydrateArtifactsFromScanDocument`, `hydrateResultSummaryFromScanDocument`를 통해 스캔 결과를 `.dsscan.json` 문서(단일 2MB / 총 28MB 임베딩 + LBA Runlist 폴백)로 저장·재로드해 재스캔 없는 즉시 복구 워크플로우 완성.
+  - 스캔 진행률(`%`), 경과 시간(`Elapsed`), 남은 예상 시간(`ETA`), 처리 단위 및 실시간 발견 수 HUD 탑재.
+- **표면 검사 서브탭 직관화 · 다중 파일시스템 복구 엔진 확장 (`App.tsx`, `realRecoveryEngine.ts`)**:
+  - 표면 검사 탭을 `실시간 검사 진행 및 텔레메트리` / `검사 설정 및 세부 옵션` 서브탭으로 분리해 검사 실행 즉시 진행 현황과 섹터 맵이 화면 최상단에 노출되도록 개편.
+  - `realRecoveryEngine.ts`에 NTFS `$I30`, `ext4` 슈퍼블록/아이노드/익스텐트/JBD2 저널 복구, 24+ 시그니처 카빙, 배드섹터 `0x00` 패딩 복구 및 컨테이너 바이트 검증 기능 확장.
+- **외장 저장장치 인식 프리징 개선 (`src-tauri/src/main.rs`, `src/native/rust/src/lib.rs`, `App.tsx`)**:
+  - Tauri 하드웨어 프로브 커맨드를 `spawn_blocking` 비동기 실행으로 전환하고 Singleflight + TTL 드라이브 캐시를 도입해 UI 스레드 정지 제거.
+  - USB/SD/MMC 버스(`is_external_or_flash`)에서 고지연 SAT/NVMe 프로브를 신속 건너뛰도록 가드하고 온도 폴링 전용 경량 경로를 분리해 외장 HDD/USB 연결·재검색 시 프리징 현상 해소.
+- **헤더 UI 정리 & v4.6.6 자아성찰 심층 감사 오류 수정 (`Navbar.tsx`, `UserRecoveryWizardModal.tsx`, `BitCarvingRecoveryModal.tsx`, `SectorHexPartitionModal.tsx`, `App.tsx`)**:
+  - 상단 헤더에서 '명령 팔레트 검색' 버튼을 제거(`Ctrl+K` 유지), `Navbar` 미사용 `onOpenCommandPalette` prop 구조 분해 정리, `이미지 마운트`를 보조 아웃라인 버튼으로 정돈해 단일 Primary CTA(`장치 재검색`) 계층 및 전 버튼 KO/EN 다국어 일원화 완료.
+  - `UserRecoveryWizardModal.tsx`에서 `progressPct` 변경마다 경과/ETA 타이머가 초기화되던 `useEffect` 버그(`scanStartTimeRef` 분리)와 영문 ETA 로케일 누락 교정, Tauri 폴더 저장 시 `checkRecoveryDestSafetyNative` null 역참조 가능성 + 클라이언트 폴백 추가, `usedRelPaths` 기반 중복 파일명(`stem_N.ext`) 덮어쓰기 방지, 비트 카빙 동적 섹터 크기 적용 및 스캔/리사이즈 중 배경 클릭 오닫힘 차단.
+  - `BitCarvingRecoveryModal.tsx` / `SectorHexPartitionModal.tsx`의 `writeRecoveredFileToDirNative` IPC 호출에 `try/catch` 오류 배너 처리를 추가하고 `App.tsx` 표면 검사 서브탭의 중복 이모지·과도한 애니메이션을 정돈.
+
 ### 2026-11-23 (v4.6.4 전수 자아성찰 감사(Self-Reflection Deep Audit), Slate+Cobalt Blue UI 일원화 및 문서 정합성 정비)
 - **Win32 C# 런처(`src/native/DiskSentinelLauncher.cs`) CORS/Origin·4Kn 섹터·64비트 LBA 가드 강화**:
   - 로컬 HTTP 브릿지에 `IsAllowedLocalOrigin` 루프백 Origin 화이트리스트(`localhost` / `127.0.0.1` / `[::1]`) 검증을 도입해 비로컬 Origin 요청을 `403 forbidden_origin` + `Vary: Origin`으로 차단.
