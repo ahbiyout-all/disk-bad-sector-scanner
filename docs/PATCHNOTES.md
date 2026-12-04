@@ -4,6 +4,33 @@ All notable changes to this project will be documented in this file. This projec
 
 ---
 
+## [v4.6.7] - 2026-12-04
+### Added & Enhanced
+- **전문가 복구 마법사 — 삭제 파일 복구 고도화 (`src/utils/recoveryEnhancements.ts`, `UserRecoveryWizardModal.tsx`, `realRecoveryEngine.ts`, `src-tauri/src/main.rs`)**:
+  - **협력형 일시정지/재개 & 대용량 스트리밍 직접 추출**: `ScanPauseController`로 스캔 도중 일시정지·재개·부분 결과 즉시 완료를 지원하고, 2MB 이상 대용량 복구 파일을 메모리 적재 없이 `showSaveFilePicker` 또는 Tauri 청크 IPC(`writeRecoveryFileChunkToDirNative`)로 스트리밍 저장.
+  - **고급 필터·정규식·중복 제거 & `$Recycle.Bin` 상관 분석**: 파일명 정규식/Glob·크기 범위·삭제 시각 필터링 및 해시/경로 기반 중복 제거(`deduplicateRecoveredArtifacts`), Windows `$Recycle.Bin` `$I`/`$R` 메타데이터 상관 매칭과 고아 파일(`Orphan`)·단편화 Runlist 재조립 강화.
+  - **4축 복구 확률 점수(A~F) · 원클릭 안전 프리셋 · 다중 포맷 미리보기 & 결함 패딩 감사**: 파일시스템 메타데이터/클러스터 연속성/배드섹터 중첩도를 반영한 4축 A~F 복구 등급, 안전 프리셋(A~B 안전 파일/문서/미디어), ZIP Central Directory·EXIF·PDF·텍스트/헥스 미리보기, 배드섹터 구간 다중 재시도 후 `0x00` 패딩 및 손상 오프셋 상세 감사 로그 지원.
+- **파티션 복구 워크벤치 고도화 (`src/utils/partitionEnhancements.ts`, `PartitionRecoveryWorkbench.tsx`, `partitionParser.ts`)**:
+  - **전체 디스크 VBR/백업 GPT 탐색 & CRC32 자동 복원**: 전체 LBA 구간 VBR·백업 GPT(`TotalSectors-1`) 정밀 스캔, 손상된 GPT 헤더 및 파티션 배열의 IEEE 802.3 CRC32 자동 재계산·복원, `NTFS`·`ext4`·`exFAT`·`FAT32`·`XFS` 다중 슈퍼블록 탐지 및 탐지된 파티션 내부 파일 즉시 탐색(`onBrowseRecoveredPartition`) 연동.
+  - **최적 DP 충돌 해소 & 백업·Diff·롤백 안전 패치**: 가중 구간 최적 DP(`solveOptimalPartitionLayout`)로 중첩 후보의 최적 비충돌 배치를 자동 계산하고 LBA 시각화 바·A~F 신뢰도 등급을 제공하며, MBR/GPT 패치 전 LBA 원시 백업·바이트 Diff 검증 및 원클릭 롤백 지원.
+- **디스크 표면 검사 정밀도 체계 & 전면 100% 순차 검사 (`nativeDriveEngine.ts`, `drivePresets.ts`, `TelemetryPanel.tsx`, `LbaGraphView.tsx`, `SectorGrid.tsx`, `App.tsx`)**:
+  - **4단계 정밀 깊이 프로필 + `전면 100% 순차 (full_surface)`**: 기존의 고속 표본 샘플링(`표준 1점`, `정밀 3점 교차`, `초정밀 5점+CRC32`)과 구분되는 **Zero-Skip `전면 100% 순차`** 모드(`sweepFullBlockPrecision`, ~2MB 연속 윈도우로 LBA 0~끝까지 100% 실측) 신설. 1TB HDD 기준 실제 물리 읽기 시간(1시간+)과 일치하는 전수 검증 및 실시간 물리 커버리지(`%`)·예상 소요시간(`estimateSurfaceCoverageMetrics`) 표출.
+  - **다중 재검증 · CRC32 Bit-Rot 탐지 · 5단계 이진 드릴다운 & 20k 해상도**: 매체별/사용자 지정 지연 임계치, 이상 섹터 다중 재시도 판별(`confirmed` / `transient_spike` / `crc_mismatch`), Double-Read CRC32 검증, 5단계 이진 분할 LBA 핀포인트(`pinpointedLba`), 블록 온디맨드 정밀 재검사(`reprobeSingleBlockPrecision`), 최대 20,000 블록 그리드/`1x` 매크로 셀 집계, 정밀 LBA 범위 지정 및 MBR/GPT 경계 1클릭 자동 감지 탑재.
+
+### Fixed (Self-Reflection Deep Audit)
+- **`full_surface` 일시정지/중단 레이스 컨디션 & 단건 재검사 타겟 보완 (`nativeDriveEngine.ts`)**:
+  - 전면 100% 순차 스위프 도중 사용자가 일시정지 후 즉시 재개할 때 절반만 검사된 블록이 완료로 커밋되던 경쟁 상태를 `PrecisionBlockProbeResult.aborted` + `abortedMidBlock` 가드로 차단하고, 멀티포인트 루프 중단 가드 및 `reprobeSingleBlockPrecision` 시 기존 특정 LBA(`blk.pinpointedLba`) 우선 재검증 로직 추가.
+- **`%` 부분 범위 커버리지 모수 왜곡 & 단건 재검사 텔레메트리 동기화 (`App.tsx`, `reportGenerator.ts`)**:
+  - 부분 구간(`%`) 스캔 시 `precisionAggregate.targetSectors` 및 `createScanRecordFromSession`이 전체 디스크 섹터를 모수로 잡아 `coveragePercent`가 낮게 표시되던 문제를 선택 구간(`startBlock..endBlock`) 기준으로 교정하고, 온디맨드 블록 재검사 후 `sectorsSwept`·누적 텔레메트리 지표 즉시 재계산 및 배치 수복 중 Abort 감지 보완.
+- **포렌식/수복 핀포인트 LBA 라우팅 · JSX `0` 렌더링 & 완료/보고서 UI 현행화 (`SectorGrid.tsx`, `ScanCompletionSummaryModal.tsx`, `ReportModal.tsx`, `HelpGuideModal.tsx`)**:
+  - `SectorGrid`에서 `throughputMbSec === 0`일 때 화면에 `"0"`이 노출되던 falsy 조건을 교정하고, 비트 카빙/LBA 헥스 뷰어/영향 파일 추적/이미지 백업/S.M.A.R.T. 수복 버튼이 블록 시작점 대신 정밀 특정된 `pinpointedLba`를 우선 전달하도록 수정.
+  - `ScanCompletionSummaryModal` 미사용 `HardDrive` 임포트 제거 및 검사 정밀 깊이(`precisionLevel`)·커버리지(`%`)·지터/확정결함/CRC 불일치 통계를 완료 요약·보고서 모달과 도움말에 통합.
+- **일반 사용자 눈높이 쉬운 용어 정리 & 인앱 `쉬운 용어 사전` (`i18n.ts`, `HelpGuideModal.tsx`, `TelemetryPanel.tsx`, `SectorGrid.tsx`, `App.tsx`, `UserRecoveryWizardModal.tsx`, `ScanCompletionSummaryModal.tsx`, `ReportModal.tsx`, `SettingsWorkbench.tsx`)**:
+  - 사이드바, 텔레메트리 카드(`읽기 속도`, `경과/남은 시간`, `실제 검사 비율`, `속도 흔들림`, `일시 지연 제외`, `데이터 변조`), 표면 검사 설정, 섹터 지도 범례·검사 바, 완료 요약/공식 진단서 및 복구 마법사 시나리오에서 낯선 영문·저수준 용어를 쉬운 한국어로 순화하고, 꼭 필요한 기술 용어(`LBA`, `SMART`, `MBR/GPT`, `CRC32` 등)는 괄호와 툴팁으로 병기.
+  - 도움말(`HelpGuideModal.tsx`, `F1` 또는 `쉬운 용어 · 도움말` 바로가기) 첫 화면에 검색·분류 필터(`전체`·`표면 검사`·`디스크 건강`·`복구 · 파티션`)를 지원하는 **16개 항목 `쉬운 용어 사전`** 탭을 신설하여 일반 사용자도 의미와 대처 시점을 즉시 이해할 수 있도록 개선.
+
+---
+
 ## [v4.6.6] - 2026-12-03
 ### Added & Enhanced
 - **동일 드라이브 덮어쓰기 보호 장치 (`src/utils/recoveryOverwriteGuard.ts`, `RecoveryWorkbench.tsx`, `src-tauri/src/main.rs`)**:

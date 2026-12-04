@@ -1246,9 +1246,23 @@ export default function App() {
     let maxJitter = 0;
     let sectorsScanned = 0;
     let targetSectors = 0;
+    const totalB = blocks.length;
+    const hasTask = Boolean(activeTask);
+    const rangeLo = hasTask
+      ? Math.max(0, Math.min(totalB - 1, activeTask!.startBlock))
+      : lbaRangeMode === 'percent' && totalB > 0
+      ? Math.floor((Math.max(0, Math.min(95, rangeStartPct)) / 100) * (totalB - 1))
+      : 0;
+    const rangeHi = hasTask
+      ? Math.max(rangeLo, Math.min(totalB - 1, activeTask!.endBlock))
+      : lbaRangeMode === 'percent' && totalB > 0
+      ? Math.max(rangeLo, Math.floor((Math.max(1, Math.min(100, rangeEndPct)) / 100) * (totalB - 1)))
+      : totalB - 1;
     for (let i = 0; i < blocks.length; i++) {
       const b = blocks[i];
-      targetSectors += Math.max(1, b.endLba - b.lba + 1);
+      if (i >= rangeLo && i <= rangeHi) {
+        targetSectors += Math.max(1, b.endLba - b.lba + 1);
+      }
       if (b.status === 'unscanned') continue;
       subProbes += b.probeSampleCount ?? 1;
       sectorsScanned += b.sectorsSwept ?? Math.min(128, Math.max(1, b.endLba - b.lba + 1));
@@ -1271,7 +1285,7 @@ export default function App() {
       targetSectors,
       coveragePct
     };
-  }, [blocks]);
+  }, [blocks, activeTask, lbaRangeMode, rangeStartPct, rangeEndPct]);
 
   const telemetry: ScanTelemetry = {
     currentBlockIndex: activeBlockIndex >= 0 ? activeBlockIndex : 0,
@@ -1601,7 +1615,8 @@ export default function App() {
         finishedTask.blocks,
         finishedTask.elapsedSeconds,
         finishedTask.methodId,
-        finishedTask.precisionOptions?.precisionLevel
+        finishedTask.precisionOptions?.precisionLevel,
+        { startBlock: finishedTask.startBlock, endBlock: finishedTask.endBlock }
       );
       setScanRecords(prev => [newRecord, ...prev]);
       setCompletedSummaryRecord(newRecord);
@@ -1864,7 +1879,7 @@ export default function App() {
               });
             }
 
-            if (isCancelled) return;
+            if (isCancelled || abortedTaskIdsRef.current.has(task.id)) return;
             if (repairedIndices.length > 0) {
               handleRepairSectors(targetDrive.id, repairedIndices, repairedLatencies);
             }
@@ -2129,6 +2144,7 @@ export default function App() {
           pinpointedEndLba: result.pinpointedEndLba,
           pinpointNote: result.pinpointNote,
           crc32Hex: result.crc32Hex,
+          sectorsSwept: result.sectorsSwept ?? block.sectorsSwept,
           timestamp: Date.now()
         };
 
@@ -2138,14 +2154,38 @@ export default function App() {
               if (t.id !== activeTask.id) return t;
               const nextBlocks = t.blocks.map(b => (b.id === block.id ? patched : b));
               const nextBuckets = createEmptyResponseBuckets();
+              let nextSubProbes = 0;
+              let nextConfirmed = 0;
+              let nextTransient = 0;
+              let nextCrcMismatch = 0;
+              let nextMaxJitter = 0;
+              let nextSectorsScanned = 0;
               for (let i = 0; i < nextBlocks.length; i++) {
                 const nb = nextBlocks[i];
                 if (nb.status !== 'unscanned') {
                   const bk = classifyResponseBucket(nb.status, nb.responseTimeMs);
                   nextBuckets[bk] = nextBuckets[bk] + 1;
+                  nextSubProbes += nb.probeSampleCount ?? 1;
+                  nextSectorsScanned += nb.sectorsSwept ?? Math.min(128, Math.max(1, nb.endLba - nb.lba + 1));
+                  if (nb.anomalyVerdict === 'confirmed') nextConfirmed++;
+                  else if (nb.anomalyVerdict === 'transient_spike') nextTransient++;
+                  else if (nb.anomalyVerdict === 'crc_mismatch') nextCrcMismatch++;
+                  if (typeof nb.latencyJitterMs === 'number' && nb.latencyJitterMs > nextMaxJitter) {
+                    nextMaxJitter = nb.latencyJitterMs;
+                  }
                 }
               }
-              return { ...t, blocks: nextBlocks, buckets: nextBuckets };
+              return {
+                ...t,
+                blocks: nextBlocks,
+                buckets: nextBuckets,
+                subProbesExecuted: nextSubProbes,
+                confirmedAnomalyCount: nextConfirmed,
+                transientSpikeCount: nextTransient,
+                crcMismatchCount: nextCrcMismatch,
+                maxJitterMs: Number(nextMaxJitter.toFixed(2)),
+                sectorsScannedCount: nextSectorsScanned
+              };
             })
           );
         } else {
@@ -2444,7 +2484,10 @@ export default function App() {
     const effMode = activeTask ? activeTask.scanMode : scanMode;
     const effMethod = activeTask ? activeTask.methodId : selectedMethodId;
     const effPrecision = activeTask?.precisionOptions?.precisionLevel ?? surfacePrecisionOptions.precisionLevel;
-    const record = createScanRecordFromSession(activeDrive, effMode, blocks, elapsedSeconds, effMethod, effPrecision);
+    const effRange = activeTask
+      ? { startBlock: activeTask.startBlock, endBlock: activeTask.endBlock }
+      : undefined;
+    const record = createScanRecordFromSession(activeDrive, effMode, blocks, elapsedSeconds, effMethod, effPrecision, effRange);
     setActiveReportRecord(record);
   };
 
@@ -2457,7 +2500,10 @@ export default function App() {
       const effMode = activeTask ? activeTask.scanMode : scanMode;
       const effMethod = activeTask ? activeTask.methodId : selectedMethodId;
       const effPrecision = activeTask?.precisionOptions?.precisionLevel ?? surfacePrecisionOptions.precisionLevel;
-      const current = createScanRecordFromSession(activeDrive, effMode, blocks, elapsedSeconds, effMethod, effPrecision);
+      const effRange = activeTask
+        ? { startBlock: activeTask.startBlock, endBlock: activeTask.endBlock }
+        : undefined;
+      const current = createScanRecordFromSession(activeDrive, effMode, blocks, elapsedSeconds, effMethod, effPrecision, effRange);
       setExportTargetRecord(current);
     }
   };
@@ -2960,10 +3006,10 @@ export default function App() {
                   <div className="inline-flex border border-slate-200 dark:border-slate-700 rounded overflow-hidden">
                     {(
                       [
-                        { id: 'standard', label: en ? 'Std 1-Pt' : '표준 1점' },
-                        { id: 'multi_point', label: en ? 'Precision 3-Pt' : '정밀 3점' },
-                        { id: 'exhaustive_drill', label: en ? 'Drill 5-Pt+CRC' : '초정밀 5점+CRC' },
-                        { id: 'full_surface', label: en ? 'Full 100% Sweep' : '전면 100% 순차' }
+                        { id: 'standard', label: en ? 'Std 1-Pt' : '빠른 1점' },
+                        { id: 'multi_point', label: en ? 'Precision 3-Pt' : '꼼꼼 3점' },
+                        { id: 'exhaustive_drill', label: en ? 'Drill 5-Pt+CRC' : '정밀 5점+변조' },
+                        { id: 'full_surface', label: en ? 'Full 100% Sweep' : '전체 100% 정밀' }
                       ] as const
                     ).map(p => (
                       <button
@@ -2987,9 +3033,9 @@ export default function App() {
                   <div className="inline-flex border border-slate-200 dark:border-slate-700 rounded overflow-hidden">
                     {(
                       [
-                        { id: 'split', label: 'Graph + Map' },
-                        { id: 'graph', label: 'LBA Graph' },
-                        { id: 'map', label: 'Sector Map' }
+                        { id: 'split', label: en ? 'Graph + Map' : '그래프 + 지도' },
+                        { id: 'graph', label: en ? 'LBA Graph' : '속도 그래프' },
+                        { id: 'map', label: en ? 'Sector Map' : '섹터 지도' }
                       ] as const
                     ).map(v => (
                       <button
@@ -3100,22 +3146,22 @@ export default function App() {
                 <div className="flex items-center gap-2 flex-wrap font-mono tabular-nums">
                   <span className="font-sans font-semibold text-slate-700 dark:text-slate-300">요약:</span>
                   <span className={`font-bold ${badCount > 0 ? 'text-red-500' : 'text-emerald-500'}`}>
-                    {badCount} BAD
+                    불량 {badCount}
                   </span>
                   <span className="text-slate-300 dark:text-slate-700">|</span>
-                  <span className="text-amber-500 font-bold">{slowCount + criticalCount} 지연</span>
+                  <span className="text-amber-500 font-bold">느림 {slowCount + criticalCount}</span>
                   <span className="text-slate-300 dark:text-slate-700">|</span>
-                  <span className="text-emerald-500 font-bold">{goodCount + normalCount} 정상</span>
+                  <span className="text-emerald-500 font-bold">정상 {goodCount + normalCount}</span>
                   <span className="text-slate-300 dark:text-slate-700">|</span>
                   <span className="text-slate-500 dark:text-slate-400">
-                    서브 프로브 {(telemetry.subProbesExecuted ?? 0).toLocaleString()}회
+                    세부 점검 {(telemetry.subProbesExecuted ?? 0).toLocaleString()}회
                   </span>
                 </div>
                 <button
                   onClick={() => setActiveTab('logs')}
                   className="inline-flex items-center gap-1 font-bold text-blue-600 dark:text-blue-400 hover:text-blue-500 dark:hover:text-blue-300 cursor-pointer transition-colors"
                 >
-                  <span>오류 로그 보기</span>
+                  <span>오류 기록 보기</span>
                   <ArrowRight className="w-3.5 h-3.5" />
                 </button>
               </div>
@@ -3124,30 +3170,39 @@ export default function App() {
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
                 <div className="lg:col-span-8 space-y-3">
                   <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-5">
-                    <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800">
+                    <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800 gap-2 flex-wrap">
                       <div className="flex items-center gap-2">
                         <SlidersHorizontal className="w-5 h-5 text-blue-500" />
                         <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                          {en ? 'Surface Scan Configuration & Precision Engine' : '표면 검사 설정 및 정밀 프로빙 엔진 구성'}
+                          {en ? 'Surface Scan Configuration & Precision Engine' : '표면 검사 방법 및 정밀도 설정'}
                         </span>
                       </div>
-                      <button
-                        type="button"
-                        onClick={() => setSurfaceScanSubTab('progress')}
-                        className="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer"
-                      >
-                        {en ? 'View Live Progress →' : '실시간 진행 화면으로 돌아가기 →'}
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => openSettingsPanel('guide')}
+                          className="px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold cursor-pointer"
+                        >
+                          {en ? 'Glossary & Help' : '쉬운 용어 · 도움말'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setSurfaceScanSubTab('progress')}
+                          className="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer"
+                        >
+                          {en ? 'View Live Progress →' : '실시간 진행 화면으로 돌아가기 →'}
+                        </button>
+                      </div>
                     </div>
 
                     {/* 1. Precision Probing Depth Presets & Fine Controls */}
                     <div className="space-y-3">
                       <div className="flex items-center justify-between flex-wrap gap-2">
                         <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                          {en ? 'Surface Probing Precision Profile' : '표면 프로빙 정밀도 프로파일'}
+                          {en ? 'Surface Probing Precision Profile' : '검사 깊이 선택 (속도 vs 꼼꼼함)'}
                         </label>
                         <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                          적용 임계값: Slow {effectiveLatencyThresholds.slowMs}ms · Critical {effectiveLatencyThresholds.criticalMs}ms
+                          적용 기준: 느림 {effectiveLatencyThresholds.slowMs}ms · 심각 {effectiveLatencyThresholds.criticalMs}ms
                         </span>
                       </div>
                       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
@@ -3155,23 +3210,23 @@ export default function App() {
                           [
                             {
                               id: 'standard',
-                              title: '표준 1-Point 샘플링',
-                              sub: '블록 선두 64KB 고속 프로브 · 전체 상태 빠른 파악'
+                              title: '빠른 표본 검사 (1지점)',
+                              sub: '구역 앞쪽(64KB)만 빠르게 읽어 전체 상태를 신속 파악'
                             },
                             {
                               id: 'multi_point',
-                              title: '정밀 3-Point 샘플링',
-                              sub: '앞/중/끝 3점 교차 + 이상 시 재검증 + LBA 드릴다운'
+                              title: '꼼꼼 표본 검사 (3지점)',
+                              sub: '앞·중간·끝 3곳을 확인하고 느리면 자동 재검사'
                             },
                             {
                               id: 'exhaustive_drill',
-                              title: '초정밀 5-Point + CRC32',
-                              sub: '5점 프로브 + 3회 재시도 + 이중판독 Bit-Rot 검증'
+                              title: '초정밀 + 변조 확인 (5지점)',
+                              sub: '5곳 점검 + 3회 재확인 + 두 번 읽어 데이터 변조(CRC) 점검'
                             },
                             {
                               id: 'full_surface',
-                              title: '전면 100% 순차 스캔',
-                              sub: '누락 LBA 없이 100% 전 섹터 순차 판독 (1TB HDD 1~2시간)'
+                              title: '전체 100% 빠짐없이 검사',
+                              sub: '건너뛰는 구역 없이 처음~끝 전수 검사 (1TB HDD 1~2시간)'
                             }
                           ] as const
                         ).map(preset => {
@@ -3202,7 +3257,7 @@ export default function App() {
                         <div className="px-3 py-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-slate-700 dark:text-slate-300">
                             <span className="font-sans font-bold">
-                              {coverageEstimate.isFullSurface ? '전면 순차 커버리지' : '통계 샘플링 커버리지'}:
+                              {coverageEstimate.isFullSurface ? '전체 실제 검사 비율' : '표본 검사 비율'}:
                             </span>
                             <span className={coverageEstimate.isFullSurface ? 'text-blue-600 dark:text-blue-400 font-bold' : 'text-amber-600 dark:text-amber-400 font-bold'}>
                               {coverageEstimate.coveragePercent >= 1
@@ -3235,8 +3290,8 @@ export default function App() {
                         <div className="p-2.5 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 space-y-1.5">
                           <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
                             {surfacePrecisionOptions.precisionLevel === 'full_surface'
-                              ? '블록 내 프로브 (전면 100% 활성)'
-                              : '블록 내 프로브 포인트'}
+                              ? '구역당 확인 지점 (전체 100% 활성)'
+                              : '구역당 확인 지점 수'}
                           </div>
                           <div className="grid grid-cols-3 gap-1 font-mono">
                             {([1, 3, 5] as const).map(n => (
@@ -3257,14 +3312,14 @@ export default function App() {
                                     : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
                                 }`}
                               >
-                                {n}점
+                                {n}지점
                               </button>
                             ))}
                           </div>
                         </div>
 
                         <div className="p-2.5 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 space-y-1.5">
-                          <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400">이상 지연 다중 재검증</div>
+                          <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400">느린 구역 자동 재확인</div>
                           <div className="grid grid-cols-3 gap-1 font-mono">
                             {([0, 2, 3] as const).map(r => (
                               <button
@@ -3277,7 +3332,7 @@ export default function App() {
                                     : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
                                 }`}
                               >
-                                {r === 0 ? 'OFF' : `${r}회`}
+                                {r === 0 ? '끄기' : `${r}회`}
                               </button>
                             ))}
                           </div>
@@ -3285,8 +3340,8 @@ export default function App() {
 
                         <label className="p-2.5 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 flex items-center justify-between gap-2 cursor-pointer">
                           <div>
-                            <div className="text-[11px] font-bold text-slate-800 dark:text-slate-200">이진 LBA 드릴다운</div>
-                            <div className="text-[10px] text-slate-500 dark:text-slate-400">결함 섹터 정밀 역추적</div>
+                            <div className="text-[11px] font-bold text-slate-800 dark:text-slate-200">불량 위치 자동 좁히기</div>
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400">고장 시작 지점 정밀 추적</div>
                           </div>
                           <input
                             type="checkbox"
@@ -3300,8 +3355,8 @@ export default function App() {
 
                         <label className="p-2.5 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 flex items-center justify-between gap-2 cursor-pointer">
                           <div>
-                            <div className="text-[11px] font-bold text-slate-800 dark:text-slate-200">이중판독 CRC32</div>
-                            <div className="text-[10px] text-slate-500 dark:text-slate-400">Bit-Rot 일관성 교차 검증</div>
+                            <div className="text-[11px] font-bold text-slate-800 dark:text-slate-200">데이터 변조 이중 확인</div>
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400">두 번 읽어 숨은 손상(CRC) 점검</div>
                           </div>
                           <input
                             type="checkbox"
@@ -3317,7 +3372,7 @@ export default function App() {
                       {/* Latency Threshold Custom Overrides */}
                       <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs font-mono">
                         <label className="flex items-center justify-between p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
-                          <span className="text-slate-500 text-[10px] font-sans font-semibold">Slow 임계치 (ms)</span>
+                          <span className="text-slate-500 text-[10px] font-sans font-semibold">느림 판정 기준 (ms)</span>
                           <input
                             type="number"
                             min={2}
@@ -3335,7 +3390,7 @@ export default function App() {
                           />
                         </label>
                         <label className="flex items-center justify-between p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
-                          <span className="text-slate-500 text-[10px] font-sans font-semibold">Critical 임계치 (ms)</span>
+                          <span className="text-slate-500 text-[10px] font-sans font-semibold">심각 지연 기준 (ms)</span>
                           <input
                             type="number"
                             min={10}
@@ -3363,7 +3418,7 @@ export default function App() {
                           }
                           className="p-2 rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 font-sans text-[11px] font-semibold cursor-pointer"
                         >
-                          미디어 자동 임계값 복원
+                          장치별 기본 기준 되돌리기
                         </button>
                       </div>
                     </div>
@@ -3371,15 +3426,15 @@ export default function App() {
                     {/* 2. 4-Mode HDDScan Surface Test Selector */}
                     <div className="space-y-2 pt-3 border-t border-slate-200 dark:border-slate-800">
                       <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                        {en ? 'Surface Test Method (HDDScan Standard)' : '표면 검사 방식 (HDDScan 표준 4종 모드)'}
+                        {en ? 'Surface Test Method (HDDScan Standard)' : '검사 동작 방식 선택 (읽기·검증·쓰기)'}
                       </label>
                       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                         {(
                           [
-                            { id: 'verify', label: 'Verify', sub: 'IOCTL 검증' },
-                            { id: 'read', label: 'Read', sub: '순차 읽기' },
-                            { id: 'butterfly', label: 'Butterfly', sub: '외곽↔내곽 탐색' },
-                            { id: 'erase', label: 'Erase', sub: '안전 쓰기 검증' }
+                            { id: 'verify', label: '자체 검증 (Verify)', sub: '디스크 내부 오류 확인' },
+                            { id: 'read', label: '순차 읽기 (Read)', sub: '일반 읽기 속도·오류 확인' },
+                            { id: 'butterfly', label: '왕복 점검 (Butterfly)', sub: '바깥↔안쪽 헤드 동작 점검' },
+                            { id: 'erase', label: '안전 쓰기 (Erase)', sub: '빈 외장 디스크 쓰기 점검' }
                           ] as { id: SurfaceTestType; label: string; sub: string }[]
                         ).map(mode => {
                           const selected = selectedTestType === mode.id;
@@ -3407,7 +3462,7 @@ export default function App() {
                       <div className="space-y-2">
                         <div className="flex items-center justify-between gap-2">
                           <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                            {en ? 'Scan Target Range' : '검사 LBA 구간 타게팅'}
+                            {en ? 'Scan Target Range' : '검사할 범위 선택'}
                           </label>
                           <div className="inline-flex border border-slate-200 dark:border-slate-700 rounded overflow-hidden text-[10px]">
                             <button
@@ -3430,7 +3485,7 @@ export default function App() {
                                   : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400'
                               }`}
                             >
-                              정밀 LBA
+                              정확한 위치 (LBA)
                             </button>
                           </div>
                         </div>
@@ -3438,7 +3493,7 @@ export default function App() {
                         {lbaRangeMode === 'percent' ? (
                           <div className="grid grid-cols-2 gap-2 text-xs font-mono tabular-nums">
                             <label className="flex items-center justify-between p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
-                              <span className="text-slate-500 text-[10px]">Start %</span>
+                              <span className="text-slate-500 text-[10px]">시작 %</span>
                               <input
                                 type="number"
                                 min={0}
@@ -3454,7 +3509,7 @@ export default function App() {
                               />
                             </label>
                             <label className="flex items-center justify-between p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
-                              <span className="text-slate-500 text-[10px]">End %</span>
+                              <span className="text-slate-500 text-[10px]">종료 %</span>
                               <input
                                 type="number"
                                 min={5}
@@ -3474,7 +3529,7 @@ export default function App() {
                           <div className="space-y-2">
                             <div className="grid grid-cols-2 gap-2 text-xs font-mono tabular-nums">
                               <label className="flex items-center justify-between p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
-                                <span className="text-slate-500 text-[10px]">Start LBA</span>
+                                <span className="text-slate-500 text-[10px]">시작 위치(LBA)</span>
                                 <input
                                   type="number"
                                   min={0}
@@ -3490,7 +3545,7 @@ export default function App() {
                                 />
                               </label>
                               <label className="flex items-center justify-between p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
-                                <span className="text-slate-500 text-[10px]">End LBA</span>
+                                <span className="text-slate-500 text-[10px]">종료 위치(LBA)</span>
                                 <input
                                   type="number"
                                   min={customLbaStart}

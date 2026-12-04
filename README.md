@@ -1,4 +1,4 @@
-# Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기 v4.6.6)
+# Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기 v4.6.7)
 
 > **고성능 물리 스토리지 정밀 진단 · HDDScan 방식 4종 표면 검사 · D3 레이턴시 히스토그램 · 자동 수복 엔진**  
 > **Official Repository**: [https://github.com/AhBiYout-all/disk-bad-sector-scanner](https://github.com/AhBiYout-all/disk-bad-sector-scanner)  
@@ -44,6 +44,10 @@
   - `isOverwriteSafe` 및 Win32 `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` 이중 검증으로 스캔/원본 드라이브 동일 파티션 저장 차단.
   - 창 크기 자유 조절이 가능한 통합 복구 마법사, 단계 이동 결과 보존, 경과시간/ETA 진행 HUD 및 디스크 재스캔 없이 즉시 복구가 가능한 포터블 스캔 문서(`.dsscan.json`) 저장/불러오기 지원.
   - 비동기 `spawn_blocking`·드라이브 캐시·외장 버스 고속 스킵(`is_external_or_flash`)으로 외장 저장장치 인식 프리징 제거 및 표면 검사 진행/설정 서브탭·상단 헤더 계층 정리.
+- **삭제/파티션 복구 고도화 & 전면 100% 순차 표면 검사 엔진 (`v4.6.7`)**:
+  - **전문가 복구 마법사 고도화**: 스캔 일시정지/재개 및 대용량 스트리밍 직접 저장, 정규식·크기·삭제 시각 필터 및 중복 제거, `$Recycle.Bin` `$I/$R` 상관 매칭·고아/단편화 재조립, 4축 A~F 등급·안전 프리셋, 다중 포맷(ZIP CD/EXIF/PDF/텍스트) 미리보기, 배드섹터 `0x00` 패딩 손상 감사 지원.
+  - **파티션 복구 워크벤치 고도화**: 전체 VBR/백업 GPT 스캔, 손상 GPT CRC32 자동 복원, `NTFS`/`ext4`/`exFAT`/`FAT32`/`XFS` 슈퍼블록 탐지, 최적 DP 충돌 해소·LBA 바·A~F 등급, 원시 백업/Diff/안전 패치/롤백 및 파티션 내부 파일 즉시 탐색 연동.
+  - **표면 검사 정밀 깊이 & 전면 100% 순차 스위프**: 표본 샘플링(`표준/정밀/초정밀`)과 Zero-Skip **`전면 100% 순차`**(2MB 연속 윈도우 전수 검증, 실시간 커버리지 `%`·ETA 예측) 분리 제공, 이상 재검증·CRC32·5단계 이진 LBA 드릴다운(`pinpointedLba`)·온디맨드 재검사·20k 해상도/`1x` 매크로 셀·MBR/GPT 경계 1클릭 감지 탑재.
 
 ---
 

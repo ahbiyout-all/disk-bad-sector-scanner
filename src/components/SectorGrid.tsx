@@ -928,11 +928,11 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
         <div className="flex items-center gap-3 sm:gap-4 flex-wrap text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
           <div className="flex items-center gap-1.5">
             <span className="w-2 h-2 rounded-xs bg-emerald-500" />
-            <span>최적 (&lt;{Math.max(1, Math.min(20, Math.round(effectiveSlowMs * 0.25)))}ms)</span>
+            <span>매우 빠름 (&lt;{Math.max(1, Math.min(20, Math.round(effectiveSlowMs * 0.25)))}ms)</span>
           </div>
           <div className="flex items-center gap-1.5">
             <span className="w-2 h-2 rounded-xs bg-blue-500" />
-            <span>읽는 중 (I/O)</span>
+            <span>읽는 중</span>
           </div>
           <div className="flex items-center gap-1.5">
             <span className="w-2 h-2 rounded-xs bg-lime-500" />
@@ -940,7 +940,7 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
           </div>
           <div className="flex items-center gap-1.5">
             <span className="w-2 h-2 rounded-xs bg-amber-500" />
-            <span>지연 (&ge;{effectiveSlowMs}ms)</span>
+            <span>느림 (&ge;{effectiveSlowMs}ms)</span>
           </div>
           <div className="flex items-center gap-1.5">
             <span className="w-2 h-2 rounded-xs bg-orange-500" />
@@ -948,7 +948,7 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
           </div>
           <div className="flex items-center gap-1.5 text-red-500 dark:text-red-400 font-semibold">
             <span className="w-2 h-2 rounded-xs bg-red-500" />
-            <span>배드섹터 (Bad UNC)</span>
+            <span>불량(배드섹터)</span>
           </div>
           <div className="flex items-center gap-1.5">
             <span className="w-2 h-2 rounded-xs bg-slate-800 border border-slate-700" />
@@ -956,7 +956,7 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
           </div>
           <div className="flex items-center gap-1.5 text-cyan-600 dark:text-cyan-400 font-semibold">
             <span className="w-2 h-2 rounded-xs bg-cyan-400 ring-1 ring-cyan-300" />
-            <span>수복 큐</span>
+            <span>복구 대기열</span>
           </div>
         </div>
 
@@ -964,31 +964,31 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
         {inspectedBlock && inspectedBlock.status !== 'unscanned' ? (
           <div className="flex items-center gap-2 px-2.5 py-1.5 bg-slate-100 dark:bg-slate-950 rounded text-[11px] font-mono tabular-nums text-slate-800 dark:text-slate-200 border border-slate-200 dark:border-slate-800 flex-wrap">
             <Eye className="w-3 h-3 text-blue-500" />
-            <span>Block #{inspectedBlock.id}</span>
+            <span>구역 #{inspectedBlock.id}</span>
             {inspectedBlock.zoneTag && (
               <span className="px-1.5 py-0.2 rounded bg-blue-500/10 text-blue-500 border border-blue-500/20 text-[10px]">
                 {inspectedBlock.zoneTag}
               </span>
             )}
             <span className="text-slate-500">|</span>
-            <span>LBA: #{inspectedBlock.lba.toLocaleString()} ~ #{inspectedBlock.endLba.toLocaleString()}</span>
+            <span title="이 구역의 디스크 위치(LBA) 범위">위치(LBA): #{inspectedBlock.lba.toLocaleString()} ~ #{inspectedBlock.endLba.toLocaleString()}</span>
             {inspectedBlock.pinpointedLba !== undefined && (
               <>
                 <span className="text-slate-500">|</span>
                 <span className="text-rose-500 dark:text-rose-400 font-bold" title={inspectedBlock.pinpointNote}>
-                  드릴다운: #{inspectedBlock.pinpointedLba.toLocaleString()}~#{(inspectedBlock.pinpointedEndLba ?? inspectedBlock.pinpointedLba).toLocaleString()}
+                  정확한 위치: #{inspectedBlock.pinpointedLba.toLocaleString()}~#{(inspectedBlock.pinpointedEndLba ?? inspectedBlock.pinpointedLba).toLocaleString()}
                 </span>
               </>
             )}
             {(inspectedBlock.crc32Hex || inspectedBlock.checksum) && (
               <>
                 <span className="text-slate-500">|</span>
-                <span className="text-cyan-600 dark:text-cyan-400 font-bold">
-                  {inspectedBlock.crc32Hex ? `CRC32: ${inspectedBlock.crc32Hex}` : `IO: ${inspectedBlock.checksum}`}
+                <span className="text-cyan-600 dark:text-cyan-400 font-bold" title="읽은 데이터 고유 지문(CRC32)">
+                  {inspectedBlock.crc32Hex ? `검증값: ${inspectedBlock.crc32Hex}` : `읽기확인: ${inspectedBlock.checksum}`}
                 </span>
               </>
             )}
-            {inspectedBlock.throughputMbSec && inspectedBlock.throughputMbSec > 0 && (
+            {typeof inspectedBlock.throughputMbSec === 'number' && inspectedBlock.throughputMbSec > 0 && (
               <>
                 <span className="text-slate-500">|</span>
                 <span className="text-violet-600 dark:text-violet-400">{inspectedBlock.throughputMbSec} MB/s</span>
@@ -998,7 +998,7 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
               <>
                 <span className="text-slate-500">|</span>
                 <span className="text-slate-500 dark:text-slate-400">
-                  {inspectedBlock.probeSampleCount}점/{inspectedBlock.retryAttempts ?? 0}재시도
+                  {inspectedBlock.probeSampleCount}지점·{inspectedBlock.retryAttempts ?? 0}재확인
                 </span>
               </>
             )}
@@ -1007,7 +1007,7 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
               {inspectedBlock.status === 'bad' ? (
                 <span className="text-red-400 font-bold flex items-center gap-1">
                   <ShieldAlert className="w-3 h-3" />
-                  BAD ({inspectedBlock.errorCode || 'UNC'})
+                  불량 ({inspectedBlock.errorCode || '읽기실패'})
                 </span>
               ) : (
                 <span className={inspectedBlock.responseTimeMs >= effectiveSlowMs ? 'text-amber-400' : 'text-emerald-400'}>
@@ -1016,8 +1016,8 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
                     typeof inspectedBlock.latencyMaxMs === 'number' &&
                     inspectedBlock.latencyJitterMs !== undefined &&
                     inspectedBlock.latencyJitterMs > 0 && (
-                      <span className="text-[10px] text-slate-400 ml-1">
-                        ({inspectedBlock.latencyMinMs}~{inspectedBlock.latencyMaxMs} · ±{inspectedBlock.latencyJitterMs})
+                      <span className="text-[10px] text-slate-400 ml-1" title="응답 시간 최소~최대 및 흔들림">
+                        ({inspectedBlock.latencyMinMs}~{inspectedBlock.latencyMaxMs} · 흔들림 ±{inspectedBlock.latencyJitterMs})
                       </span>
                     )}
                 </span>
@@ -1031,10 +1031,10 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
                     : 'bg-emerald-500/20 text-emerald-400'
                 }`}>
                   {inspectedBlock.anomalyVerdict === 'crc_mismatch'
-                    ? 'CRC불일치'
+                    ? '데이터 변조'
                     : inspectedBlock.anomalyVerdict === 'confirmed'
-                    ? '확정결함'
-                    : '일시스파이크'}
+                    ? '확정 결함'
+                    : '일시 지연'}
                 </span>
               )}
             </span>
@@ -1045,10 +1045,10 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
                 disabled={isReprobingBlockId !== null}
                 onClick={() => onReprobeBlock(inspectedBlock)}
                 className="ml-1 px-1.5 py-0.2 rounded text-[10px] bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 text-white font-sans font-semibold transition-colors flex items-center gap-1 cursor-pointer whitespace-nowrap"
-                title="선택 블록에 대해 5점 다중 프로빙 + 3회 재시도 + CRC32 + 이진 LBA 드릴다운 즉시 실행"
+                title="선택 구역을 5지점 반복 + 3회 재확인 + 변조 검사 + 위치 좁히기로 즉시 다시 점검합니다"
               >
                 <Crosshair className="w-2.5 h-2.5" />
-                <span>{isReprobingBlockId === inspectedBlock.id ? '드릴다운 중...' : '정밀 재검사'}</span>
+                <span>{isReprobingBlockId === inspectedBlock.id ? '정밀 확인 중...' : '정밀 재검사'}</span>
               </button>
             )}
 
@@ -1057,7 +1057,7 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
               <button
                 onClick={() => focusOnBlockWithZoom(inspectedBlock, 4)}
                 className="ml-1 px-1.5 py-0.2 rounded text-[10px] bg-blue-600 hover:bg-blue-500 text-white font-sans font-semibold transition-colors flex items-center gap-1 cursor-pointer"
-                title="이 블록의 물리적 LBA 주변 영역을 4배율로 확대"
+                title="이 구역 주변을 4배로 확대해서 자세히 봅니다"
               >
                 <ZoomIn className="w-2.5 h-2.5" />
                 <span>영역 확대</span>
@@ -1074,17 +1074,17 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
                     ? 'bg-cyan-600 hover:bg-cyan-500 text-white'
                     : 'bg-slate-200 dark:bg-slate-800 hover:bg-cyan-600 hover:text-white text-slate-700 dark:text-slate-200'
                 }`}
-                title="이 블록을 다중 제로필 수복 큐에 추가하거나 제거합니다"
+                title="이 구역을 복구 대기열에 추가하거나 뺍니다"
               >
                 {queuedRepairSet.has(inspectedBlock.id) ? (
                   <>
                     <CheckSquare className="w-2.5 h-2.5" />
-                    <span>수복 큐 포함됨</span>
+                    <span>복구 대기열 포함</span>
                   </>
                 ) : (
                   <>
                     <Square className="w-2.5 h-2.5" />
-                    <span>수복 큐 추가</span>
+                    <span>복구 대기열 추가</span>
                   </>
                 )}
               </button>
@@ -1093,60 +1093,65 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
             {/* Direct Bit Carving Trigger for Bad Block */}
             {inspectedBlock.status === 'bad' && onTriggerBitCarving && (
               <button
-                onClick={() => onTriggerBitCarving(inspectedBlock.lba)}
+                onClick={() => onTriggerBitCarving(inspectedBlock.pinpointedLba ?? inspectedBlock.lba)}
                 className="ml-1 px-1.5 py-0.2 rounded text-[10px] bg-red-600 hover:bg-red-500 text-white font-sans font-bold transition-colors flex items-center gap-1 cursor-pointer shadow-xs"
-                title="이 배드섹터에 대해 휴리스틱 파일 시그니처 및 ECC 패리티 비트 카빙 수복 실행"
+                title="이 불량 위치에 남은 파일 조각을 직접 추출해 복구합니다"
               >
                 <Binary className="w-2.5 h-2.5" />
-                <span>비트 카빙 수복</span>
+                <span>파일 조각 추출</span>
               </button>
             )}
 
             {/* Direct Raw LBA Hex Inspector Trigger */}
             {onOpenHexInspector && (
               <button
-                onClick={() => onOpenHexInspector(inspectedBlock.lba)}
+                onClick={() => onOpenHexInspector(inspectedBlock.pinpointedLba ?? inspectedBlock.lba)}
                 className="ml-1 px-1.5 py-0.2 rounded text-[10px] bg-slate-800 hover:bg-slate-700 dark:bg-slate-700 dark:hover:bg-slate-600 text-white font-sans font-semibold transition-colors flex items-center gap-1 cursor-pointer"
-                title="이 블록 시작 LBA의 원시 바이트(Hex/ASCII)를 읽기 전용으로 검사"
+                title="이 구역의 원본 기록(16진수/문자)을 읽기 전용으로 확인합니다"
               >
                 <Binary className="w-2.5 h-2.5" />
-                <span>LBA 헥스 뷰어</span>
+                <span>원본 내용 보기</span>
               </button>
             )}
 
             {/* Direct Affected File Tracer Trigger */}
             {onTraceLbaFile && (
               <button
-                onClick={() => onTraceLbaFile(inspectedBlock.lba)}
+                onClick={() => onTraceLbaFile(inspectedBlock.pinpointedLba ?? inspectedBlock.lba)}
                 className="ml-1 px-1.5 py-0.2 rounded text-[10px] bg-amber-600 hover:bg-amber-500 text-white font-sans font-semibold transition-colors flex items-center gap-1 cursor-pointer"
-                title="이 LBA를 점유하는 NTFS/FAT32/exFAT 손상 영향 파일 추적"
+                title="이 위치가 어떤 파일에 속해 있는지 찾아냅니다"
               >
                 <FileSearch className="w-2.5 h-2.5" />
-                <span>영향 파일 추적</span>
+                <span>손상 파일 찾기</span>
               </button>
             )}
 
             {/* Direct ddrescue LBA Cloner Trigger */}
             {onCloneLbaRange && (
               <button
-                onClick={() => onCloneLbaRange({ startLba: inspectedBlock.lba, endLba: inspectedBlock.endLba })}
+                onClick={() =>
+                  onCloneLbaRange({
+                    startLba: inspectedBlock.pinpointedLba ?? inspectedBlock.lba,
+                    endLba: inspectedBlock.pinpointedEndLba ?? inspectedBlock.endLba
+                  })
+                }
                 className="ml-1 px-1.5 py-0.2 rounded text-[10px] bg-sky-600 hover:bg-sky-500 text-white font-sans font-semibold transition-colors flex items-center gap-1 cursor-pointer"
-                title="이 LBA 구간을 ddrescue 다중 패스 엔진으로 안전 이미지 백업"
+                title="이 구간을 안전한 이미지 파일(.img)로 우선 백업합니다"
               >
                 <HardDriveDownload className="w-2.5 h-2.5" />
-                <span>이미지 백업</span>
+                <span>안전 백업</span>
               </button>
             )}
 
             {/* Direct S.M.A.R.T. Remap Trigger for Bad/Slow Block */}
             {onOpenRemapForBlock && (inspectedBlock.status === 'bad' || inspectedBlock.status === 'critical' || inspectedBlock.status === 'slow') && (
               <button
-                onClick={() => onOpenRemapForBlock(inspectedBlock.id, inspectedBlock.lba)}
+                onClick={() => onOpenRemapForBlock(inspectedBlock.id, inspectedBlock.pinpointedLba ?? inspectedBlock.lba)}
                 className="ml-1 px-1.5 py-0.2 rounded text-[10px] bg-emerald-600 hover:bg-emerald-500 text-white font-sans font-semibold transition-colors flex items-center gap-1 cursor-pointer"
-                title="이 블록 LBA를 S.M.A.R.T. 섹터 재매핑(제로필) 도구로 즉시 열기"
+                title="이 불량 구역을 0으로 초기화해 복구(Zero-Fill) 도구를 엽니다"
               >
                 <Wrench className="w-2.5 h-2.5" />
-                <span>S.M.A.R.T. 수복</span>
+                <span>불량 칸 복구</span>
               </button>
             )}
           </div>
@@ -1154,7 +1159,7 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
         ) : (
           <div className="hidden lg:flex items-center gap-1 text-[11px] text-slate-400 dark:text-slate-500 font-mono">
             <Info className="w-3 h-3 text-slate-500" />
-            <span>블록에 마우스를 올리거나 클릭하면 물리 LBA 주소 및 정밀 진단 수치가 표시됩니다</span>
+            <span>네모 칸에 마우스를 올리거나 클릭하면 정확한 위치와 읽기 속도가 표시됩니다</span>
           </div>
         )}
       </div>

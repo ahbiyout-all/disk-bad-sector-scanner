@@ -1,7 +1,7 @@
 # Disk Bad Sector Scanner - Project Implementation Roadmap (ROADMAP.md)
 
 - **Application**: Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기)
-- **Current Version**: v4.6.0 (Audit Patch v4.6.6)
+- **Current Version**: v4.6.0 (Audit Patch v4.6.7)
 - **Author**: AhBiYout (GitHub: [AhBiYout-all](https://github.com/AhBiYout-all))
 - **Affiliation**: CISNet (https://www.cisnet.co.kr)
 - **Official Blog**: https://ahbiyoutvibe.blogspot.com/
@@ -416,6 +416,73 @@
 - **Acceptance Criteria**:
   - 상단 헤더 단일 Primary CTA 및 KO/EN 완전 지원, 마법사 타이머·폴더 저장 안전성 확보.
   - `tsc --noEmit` 및 `vite build` 오류 0건.
+- **Validation**:
+  - `npm run lint` & `npm run build`: PASS (0 errors)
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None
+
+---
+
+### [TASK-REC-16] Advanced Deleted File & Partition Recovery Workbench
+- **Description**: 삭제 파일 복구 고도화(일시정지/재개, 스트리밍 직접 저장, 정규식/중복 제거, `$Recycle.Bin` `$I/$R` 상관, 4축 A~F 등급/안전 프리셋, 다중 포맷 미리보기, 배드섹터 `0x00` 패딩 감사) 및 파티션 복구 고도화(전체 VBR/백업 GPT 스캔, GPT CRC32 자동 복원, NTFS/ext4/exFAT/FAT32/XFS 슈퍼블록, 최적 DP 충돌 해소·LBA 바·A~F 등급, 백업/Diff/롤백 안전 패치, 내부 파일 즉시 탐색).
+- **Priority**: P0
+- **Dependencies**: None
+- **Target Files**:
+  - `src/utils/recoveryEnhancements.ts`, `src/utils/partitionEnhancements.ts`, `src/utils/partitionParser.ts`, `src/utils/realRecoveryEngine.ts`
+  - `src/components/UserRecoveryWizardModal.tsx`, `src/components/PartitionRecoveryWorkbench.tsx`, `src-tauri/src/main.rs`
+- **Acceptance Criteria**:
+  - 일시정지/재개/스트리밍 추출, A~F 등급·프리셋, 다중 포맷 미리보기 및 `$Recycle.Bin`/고아 파일 복구 정상 작동.
+  - GPT CRC32 자동 복원, DP 최적 파티션 배치 및 백업/Diff/롤백 패치 후 내부 파일 탐색 연동 완료.
+- **Validation**:
+  - `npm run lint` & `npm run build`: PASS (0 errors)
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None
+
+---
+
+### [TASK-SCAN-17] High-Precision Surface Scan & Zero-Skip Full-Surface Sequential Sweep
+- **Description**: 고속 표본 샘플링(`표준/정밀/초정밀`)과 물리 전 영역 Zero-Skip 검증(`전면 100% 순차 full_surface`) 분리·통합, 매체별/커스텀 임계치, 이상 재검증·CRC32·5단계 이진 LBA 드릴다운, 20k 해상도/`1x` 매크로 셀, MBR/GPT 경계 지정 및 실시간 커버리지(`%`)/소요시간 예측기 구현.
+- **Priority**: P0
+- **Dependencies**: None
+- **Target Files**:
+  - `src/utils/nativeDriveEngine.ts`, `src/utils/drivePresets.ts`, `src/utils/scanCheckpoint.ts`, `src/utils/reportGenerator.ts`
+  - `src/components/TelemetryPanel.tsx`, `src/components/LbaGraphView.tsx`, `src/components/SectorGrid.tsx`, `src/App.tsx`, `src/types.ts`
+- **Acceptance Criteria**:
+  - `전면 100% 순차` 선택 시 LBA 0~끝까지 2MB 연속 윈도우로 100% 물리 커버리지 검증 및 현실적 ETA 산출.
+  - 이상 섹터 재검증·이진 드릴다운(`pinpointedLba`)·블록 온디맨드 정밀 재검사 정상 작동.
+- **Validation**:
+  - `npm run lint` & `npm run build`: PASS (0 errors)
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None
+
+---
+
+### [TASK-AUDIT-18] v4.6.7 Self-Reflection Deep Audit, Precision Scan Consistency & Docs Sync
+- **Description**: `full_surface` 일시정지/재개 절반 스위프 커밋 레이스 컨디션 차단(`aborted`), `%` 부분 구간 커버리지 모수 교정, 블록 단건 재검사 `pinpointedLba` 우선 프로빙 및 텔레메트리 동기화, `SectorGrid` falsy `0` 렌더 수정·핀포인트 LBA 라우팅, 완료/보고서/도움말 모달 정밀 지표 통합 및 `docs/`/`README.md` 일괄 업데이트.
+- **Priority**: P0
+- **Dependencies**: None
+- **Target Files**:
+  - `src/utils/nativeDriveEngine.ts`, `src/utils/reportGenerator.ts`, `src/App.tsx`
+  - `src/components/SectorGrid.tsx`, `src/components/ScanCompletionSummaryModal.tsx`, `src/components/ReportModal.tsx`, `src/components/HelpGuideModal.tsx`
+  - `docs/PATCHNOTES.md`, `docs/WORKLOG.md`, `docs/MODULES.md`, `docs/ROADMAP.md`, `docs/SECURITY_REPORT.md`, `README.md`
+- **Acceptance Criteria**:
+  - 일시정지/재개 레이스, 부분 범위 커버리지 왜곡, falsy `0` DOM 노출 0건 및 전 문서 최신 상태 동기화.
+- **Validation**:
+  - `npm run lint` & `npm run build`: PASS (0 errors)
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None
+
+---
+
+### [TASK-UX-19] Plain-Language Terminology Overhaul & In-App Glossary
+- **Description**: 사이드바·텔레메트리·표면 검사 설정·섹터 지도·완료 요약/공식 진단서·복구 마법사 전반의 난해한 영문/기술 용어를 일반 사용자 친화적 한국어로 순화(괄호/툴팁 병기)하고 `HelpGuideModal` 내 검색·카테고리 필터 지원 `쉬운 용어 사전`(16항목) 탭 신설.
+- **Priority**: P1
+- **Dependencies**: None
+- **Target Files**:
+  - `src/utils/i18n.ts`, `src/components/HelpGuideModal.tsx`, `src/components/TelemetryPanel.tsx`, `src/components/SectorGrid.tsx`, `src/components/ScanCompletionSummaryModal.tsx`, `src/components/ReportModal.tsx`, `src/components/UserRecoveryWizardModal.tsx`, `src/components/SettingsWorkbench.tsx`, `src/App.tsx`
+- **Acceptance Criteria**:
+  - 핵심 진단·복구 화면에서 비전문가가 직관적으로 의미를 이해할 수 있는 한국어 레이블 제공 및 영문(`en`) 로케일 무손상 유지.
+  - `쉬운 용어 사전` 탭에서 키워드 검색 및 카테고리 필터 즉시 동작.
 - **Validation**:
   - `npm run lint` & `npm run build`: PASS (0 errors)
 - **Current Status**: `VERIFIED`

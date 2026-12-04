@@ -1830,6 +1830,7 @@ export interface PrecisionBlockProbeResult extends HddScanBlockProbeResult {
   pinpointNote?: string;
   crc32Hex?: string;
   sectorsSwept?: number;
+  aborted?: boolean;
 }
 
 interface SubWindowProbeOutcome {
@@ -2325,6 +2326,7 @@ async function sweepFullBlockPrecision(
   let totalIoMs = 0;
   let sweptWindowsCount = 0;
   let sweptSectorsActual = 0;
+  let abortedMidBlock = false;
 
   const updateAggregate = (outcome: SubWindowProbeOutcome) => {
     sweptWindowsCount++;
@@ -2363,7 +2365,10 @@ async function sweepFullBlockPrecision(
         : null;
 
       for (let off = 0; off < subWindows.length; off += batchLimit) {
-        if (shouldAbort?.()) break;
+        if (shouldAbort?.()) {
+          abortedMidBlock = true;
+          break;
+        }
         const slice = subWindows.slice(off, off + batchLimit);
         const items = slice.map((w, idx) => ({
           blockId: off + idx,
@@ -2416,10 +2421,14 @@ async function sweepFullBlockPrecision(
         }
 
         for (const w of slice) {
-          if (shouldAbort?.()) break;
+          if (shouldAbort?.()) {
+            abortedMidBlock = true;
+            break;
+          }
           const outcome = await probeSubLbaWindow(drive, w.lba, w.sectorCount, testType, thresholds, false);
           updateAggregate(outcome);
         }
+        if (abortedMidBlock) break;
       }
     } else {
       worstOutcome = {
@@ -2438,7 +2447,10 @@ async function sweepFullBlockPrecision(
     const browserSliceSectors = imgSecBytes >= 4096 ? 512 : 4096; // 2 MB slice
     let bCursor = startLba;
     while (bCursor <= endLba) {
-      if (shouldAbort?.()) break;
+      if (shouldAbort?.()) {
+        abortedMidBlock = true;
+        break;
+      }
       const count = Math.min(browserSliceSectors, endLba - bCursor + 1);
       const t0 = performance.now();
       const bytes = await readMountedBrowserImageRange(drive.id, bCursor * imgSecBytes, count * imgSecBytes);
@@ -2569,7 +2581,8 @@ async function sweepFullBlockPrecision(
     pinpointedEndLba,
     pinpointNote,
     crc32Hex,
-    sectorsSwept: Math.max(1, sweptSectorsActual || totalBlockSectors)
+    sectorsSwept: Math.max(1, sweptSectorsActual || totalBlockSectors),
+    aborted: abortedMidBlock || Boolean(shouldAbort?.())
   };
 }
 
@@ -2631,6 +2644,7 @@ export async function executePrecisionBlockBatch(
         effectivePolicy,
         shouldAbort
       );
+      if (res.aborted) break;
       fullResults.push(res);
     }
     return fullResults;
@@ -2732,10 +2746,20 @@ export async function executePrecisionBlockBatch(
   // Multi-point (3-pt / 5-pt) & Browser Mounted / CRC-Verified Precision Probing
   const results: PrecisionBlockProbeResult[] = [];
   for (const blk of blocksToProbe) {
+    if (shouldAbort?.()) break;
     const sampleLbas = buildSampleLbasForBlock(blk, samplesPerBlock, chunkSectors);
+    if (
+      typeof blk.pinpointedLba === 'number' &&
+      blk.pinpointedLba >= blk.lba &&
+      blk.pinpointedLba <= blk.endLba &&
+      !sampleLbas.includes(blk.pinpointedLba)
+    ) {
+      sampleLbas.unshift(blk.pinpointedLba);
+    }
     const outcomes: SubWindowProbeOutcome[] = [];
 
     for (const sLba of sampleLbas) {
+      if (shouldAbort?.()) break;
       const outcome = await probeSubLbaWindow(
         drive,
         sLba,
@@ -2746,6 +2770,7 @@ export async function executePrecisionBlockBatch(
       );
       outcomes.push(outcome);
     }
+    if (outcomes.length === 0) break;
 
     let worstOutcome = outcomes[0];
     let minLat = Infinity;

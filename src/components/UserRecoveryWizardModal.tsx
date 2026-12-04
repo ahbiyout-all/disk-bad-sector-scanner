@@ -3290,64 +3290,64 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                   {[
                     {
                       id: 'deleted_files',
-                      title: en ? 'Deleted File Recovery (MFT / FAT32)' : '삭제 파일 복구 (NTFS $MFT · FAT32)',
+                      title: en ? 'Deleted File Recovery (MFT / FAT32)' : '삭제된 파일 되살리기 (휴지통 · MFT · FAT32)',
                       desc: en
                         ? 'Scan unlinked $MFT records & FAT32 0xE5 entries to extract recoverable files.'
-                        : '삭제된 NTFS $MFT 레코드와 FAT32 0xE5 엔트리를 직접 스캔해 원본 파일을 추출합니다.',
+                        : '실수로 지웠거나 휴지통을 비운 파일의 이름과 폴더 기록을 찾아 원본대로 복구합니다.',
                       icon: Trash2,
                       color: 'text-blue-500'
                     },
                     {
                       id: 'formatted_drive',
-                      title: en ? 'Formatted Media Signature Carver' : '포맷된 미디어 시그니처 딥 카빙',
+                      title: en ? 'Formatted Media Signature Carver' : '포맷·초기화된 드라이브 파일 찾기 (시그니처 복구)',
                       desc: en
                         ? 'Scan raw sectors/images for JPEG, PNG, PDF, ZIP, MP4, WAV, GIF headers & footers.'
-                        : '포맷된 디스크나 이미지에서 JPEG/PNG/PDF/ZIP/MP4 헤더·푸터를 찾아 직접 추출합니다.',
+                        : '빠른 포맷 등으로 목록이 지워진 디스크·USB에서 사진·문서·영상 파일을 직접 찾아 꺼냅니다.',
                       icon: HardDrive,
                       color: 'text-sky-500'
                     },
                     {
                       id: 'lost_partition',
-                      title: en ? 'Lost Partition & MBR/GPT Recovery' : '실종 파티션 및 MBR·GPT/슈퍼블록 복구',
+                      title: en ? 'Lost Partition & MBR/GPT Recovery' : '사라진 드라이브 · RAW 오류 복구 (파티션 · GPT)',
                       desc: en
                         ? 'Full-disk VBR & Backup GPT CRC recovery, multi-FS superblocks, LBA overlap solver & Diff patch.'
-                        : '전체 디스크 VBR·백업 GPT CRC32 복원, 다중 파일시스템 슈퍼블록 탐지 및 LBA 충돌·Diff 안전 패치.',
+                        : '갑자기 드라이브가 안 보이거나 포맷하라고 뜰 때 숨겨진 구역(파티션·MBR/GPT)을 찾아 복원합니다.',
                       icon: RotateCcw,
                       color: 'text-blue-600'
                     },
                     {
                       id: 'bad_sector_clone',
-                      title: en ? 'Bad Sector ddrescue Image Cloner' : '배드섹터 ddrescue 안전 이미징 & 맵 생성',
+                      title: en ? 'Bad Sector ddrescue Image Cloner' : '고장 직전 디스크 안전 통백업 (배드섹터 우회)',
                       desc: en
                         ? 'Probe & clone LBA ranges while building a coalesced .map.json recovery plan.'
-                        : 'LBA 범위를 판독해 .img 백업 슬라이스와 ddrescue 도메인 맵(.map.json)을 생성합니다.',
+                        : '읽기 오류가 나는 구간을 안전하게 건너뛰며 건강한 데이터부터 이미지(.img) 파일로 백업합니다.',
                       icon: Layers,
                       color: 'text-amber-500'
                     },
                     {
                       id: 'carving',
-                      title: en ? '16+ Signature Bit Carving (Expert)' : '16+ 시그니처 비트 카빙 (전문가)',
+                      title: en ? '16+ Signature Bit Carving (Expert)' : '손상 구역 파일 조각 정밀 추출 (고급)',
                       desc: en
                         ? 'Analyze raw LBA or hex bytes with Hamming bit-flip correction, entropy & CRC32.'
-                        : '원시 LBA 또는 헥스 스트림의 Hamming 비트 정정, Shannon 엔트로피, CRC32를 검증합니다.',
+                        : '특정 손상 위치나 원본 데이터 조각에서 파일 시작 패턴(시그니처)을 찾아 정밀 추출합니다.',
                       icon: FileSearch,
                       color: 'text-indigo-500'
                     },
                     {
                       id: 'mft',
-                      title: en ? 'NTFS $MFT Extent Tracer (Expert)' : 'NTFS $MFT LBA 파일 역추적',
+                      title: en ? 'NTFS $MFT Extent Tracer (Expert)' : '불량 위치(LBA)에 걸린 파일 찾기 (역추적)',
                       desc: en
                         ? 'Map a specific LBA to NTFS $MFT non-resident Data Runs and file hierarchy.'
-                        : '특정 손상 LBA가 어느 파일의 $MFT 데이터 런(LCN)에 속하는지 역추적합니다.',
+                        : '검사에서 발견된 불량 위치 번호에 정확히 어떤 내 파일이 들어 있는지 찾아냅니다.',
                       icon: FolderTree,
                       color: 'text-sky-600'
                     },
                     {
                       id: 'sanitize',
-                      title: en ? 'NIST SP 800-88 Wipe & Audit' : 'NIST SP 800-88 패턴 생성 및 잔존 감사',
+                      title: en ? 'NIST SP 800-88 Wipe & Audit' : '데이터 완전 영구 삭제 & 잔존 확인 (보안 삭제)',
                       desc: en
                         ? 'Generate deterministic NIST wipe pattern & audit residual bytes on media/LBA.'
-                        : 'Xoshiro256**/0x00 패턴을 생성하고 대상 LBA의 잔존 데이터 여부를 감사 리포트로 검증합니다.',
+                        : '중고 판매·폐기 전 복구 불가능하도록 안전 패턴을 생성하고 데이터가 남았는지 검증합니다.',
                       icon: Eraser,
                       color: 'text-emerald-500'
                     }
@@ -3840,7 +3840,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                   <div className="space-y-3">
                     <div>
                       <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                        {en ? 'Full-Disk Partition & Superblock Scan Depth' : '전체 디스크 파티션·슈퍼블록 탐색 깊이'}
+                        {en ? 'Full-Disk Partition & Superblock Scan Depth' : '사라진 드라이브(파티션) 찾는 깊이'}
                       </label>
                       <select
                         value={scanDepth}
@@ -3850,17 +3850,17 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                         <option value="standard">
                           {en
                             ? 'Fast Alignment Probe (LBA 0..33 + Tail Backup GPT + 1MB Coarse Stride)'
-                            : '빠른 정렬 탐색 (LBA 0..33 + 말단 백업 GPT + 1MB 주요 경계)'}
+                            : '빠른 기본 찾기 (앞·뒤 백업 목차 + 1MB 주요 경계 우선 탐색)'}
                         </option>
                         <option value="deep">
                           {en
                             ? 'Standard Full-Disk Scan (Full Media 1MB Stride + Smart Volume Jump)'
-                            : '표준 전 구간 스캔 (디스크 전체 1MB 스트라이드 + 볼륨 말단 검증)'}
+                            : '꼼꼼 전체 찾기 (디스크 처음부터 끝까지 1MB 간격 전체 탐색)'}
                         </option>
                         <option value="full">
                           {en
                             ? 'Forensic Exhaustive Scan (64KB Sector Stride + Btrfs +64KB Probe)'
-                            : '정밀 섹터 경계 스캔 (64KB 정밀 스트라이드 + Btrfs·손상 백업VBR)'}
+                            : '초정밀 샅샅이 찾기 (64KB 촘촘한 간격 + 손상 백업 흔적 탐색)'}
                         </option>
                       </select>
                     </div>
@@ -3876,12 +3876,12 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                           <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
                             {en
                               ? 'Backup GPT & Tail NTFS Boot Sector Recovery'
-                              : '디스크 말단 Backup GPT & NTFS 백업 VBR 복원'}
+                              : '디스크 끝 백업 목차(Backup GPT · VBR)에서 복원'}
                           </div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-400">
                             {en
                               ? 'Recovers entries from tail EFI PART arrays & NTFS end-of-volume boot sectors even if LBA 0..33 was wiped.'
-                              : 'LBA 0~33이 지워져도 디스크 끝 Backup GPT 배열과 NTFS 말단 백업 부트섹터로 시작 LBA를 복원합니다.'}
+                              : '앞부분 목차가 지워져도 디스크 맨 뒤에 남아 있는 백업 목차로 드라이브 구역을 되살립니다.'}
                           </div>
                         </div>
                       </label>
@@ -3896,12 +3896,12 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                           <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
                             {en
                               ? 'Multi-OS Superblock Decoder (ext4 · XFS · Btrfs · APFS · HFS+)'
-                              : '다중 OS 슈퍼블록 탐지 (ext4 · XFS · Btrfs · APFS · HFS+)'}
+                              : 'Mac · 리눅스 · NAS 드라이브 형식도 함께 찾기'}
                           </div>
                           <div className="text-[11px] text-slate-500 dark:text-slate-400">
                             {en
                               ? 'Detects NTFS, FAT32, exFAT VBRs alongside Linux & macOS volume superblocks and grades each A–F.'
-                              : 'NTFS·FAT32·exFAT 외에도 Linux/macOS 슈퍼블록을 해석해 정확한 용량과 A~F 신뢰도 등급을 산출합니다.'}
+                              : '윈도우(NTFS/FAT32/exFAT)뿐 아니라 리눅스(ext4·XFS·Btrfs)·Mac 구역도 찾아 신뢰도 등급(A~F)을 매깁니다.'}
                           </div>
                         </div>
                       </label>

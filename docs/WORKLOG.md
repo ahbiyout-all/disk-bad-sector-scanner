@@ -1,5 +1,22 @@
 # Disk Bad Sector Scanner - Developer Work Log (작업 로그)
 
+### 2026-12-04 (v4.6.7 삭제 파일·파티션 복구 고도화, 표면 검사 정밀/전면 100% 순차 엔진, 자아성찰 심층 감사 수정 및 문서 현행화)
+- **전문가 복구 마법사 삭제 파일 복구 고도화 (`src/utils/recoveryEnhancements.ts`, `UserRecoveryWizardModal.tsx`, `realRecoveryEngine.ts`, `src-tauri/src/main.rs`)**:
+  - `ScanPauseController` 기반 스캔 일시정지/재개/부분 결과 유지 완료 및 2MB 이상 대용량 복구 파일의 스트리밍 직접 추출(`showSaveFilePicker` / `writeRecoveryFileChunkToDirNative`) 구현.
+  - 정규식·크기·삭제 시각 필터, `deduplicateRecoveredArtifacts` 중복 제거, `$Recycle.Bin` `$I/$R` 메타데이터 파싱·원본 경로 상관 매칭, 고아 파일(`Orphan`)·단편화 재조립, 4축 A~F 복구 확률 등급·원클릭 안전 프리셋, ZIP Central Directory/EXIF/PDF/텍스트/헥스 미리보기, 배드섹터 `0x00` 패딩 및 손상 상세 감사 로그 통합.
+- **파티션 복구 워크벤치 고도화 (`src/utils/partitionEnhancements.ts`, `PartitionRecoveryWorkbench.tsx`, `partitionParser.ts`)**:
+  - 전체 디스크 VBR·백업 GPT 정밀 스캔, 손상 GPT 헤더/배열 IEEE 802.3 CRC32 자동 복원, `NTFS`/`ext4`/`exFAT`/`FAT32`/`XFS` 다중 슈퍼블록 탐색, 가중 구간 최적 DP(`solveOptimalPartitionLayout`)·LBA 충돌 바·A~F 등급 평가, 패치 전 원시 섹터 백업·바이트 Diff·안전 패치·원클릭 롤백, 발견 파티션 내부 파일 즉시 탐색(`onBrowseRecoveredPartition`) 연동.
+- **디스크 표면 검사 정밀화 및 전면 100% 순차 검사 신설 (`nativeDriveEngine.ts`, `drivePresets.ts`, `TelemetryPanel.tsx`, `LbaGraphView.tsx`, `SectorGrid.tsx`, `scanCheckpoint.ts`, `App.tsx`)**:
+  - 기존 고속 샘플링 모드(`standard` 1점, `multi_point` 3점, `exhaustive_drill` 5점+CRC32) 대비 왜 일반 HDD 1TB 검사가 빠르게 끝나는지 규명하고, 2MB 연속 윈도우로 LBA 0~끝까지 단 하나의 섹터도 건너뛰지 않는 **`full_surface` (`전면 100% 순차`)** 스위프(`sweepFullBlockPrecision`) 및 실시간 물리 커버리지(`%`)·예상 소요시간(`estimateSurfaceCoverageMetrics`) HUD 도입.
+  - 매체별·사용자 지정 지연 임계치, 이상 섹터 다중 재검증(`confirmed`/`transient_spike`/`crc_mismatch`), Double-Read CRC32 검증, 5단계 이진 LBA 드릴다운(`pinpointedLba`), 블록 온디맨드 정밀 재검사(`reprobeSingleBlockPrecision`), 최대 20,000 블록 해상도/`1x` 매크로 셀 집계, 정밀 LBA 범위 + MBR/GPT 경계 1클릭 감지 구현.
+- **자아성찰 심층 감사(Self-Reflection & Deep Audit) 오류 수정 (`nativeDriveEngine.ts`, `App.tsx`, `reportGenerator.ts`, `SectorGrid.tsx`, `ScanCompletionSummaryModal.tsx`, `ReportModal.tsx`, `HelpGuideModal.tsx`)**:
+  - `sweepFullBlockPrecision` / `executePrecisionBlockBatch`의 일시정지·재개 시 절반 스위프 블록 커밋 레이스 컨디션을 `aborted` 플래그 가드로 차단하고, 블록 재검사 시 `pinpointedLba` 우선 프로빙 추가.
+  - `%` 부분 구간 스캔 시 `precisionAggregate.targetSectors` 및 `createScanRecordFromSession`의 커버리지 모수를 선택 범위(`startBlock..endBlock`)로 보정하고, 단건 재검사 후 `sectorsSwept`·누적 텔레메트리 카운터 재계산 및 배치 수복 중 Abort 감지 강화.
+  - `SectorGrid.tsx` JSX falsy `0` 렌더링 버그 수정 및 포렌식/수복 액션의 `pinpointedLba` 라우팅 적용, `ScanCompletionSummaryModal.tsx` 미사용 임포트(`HardDrive`) 제거 및 완료 요약·정밀 보고서(`ReportModal.tsx`)·도움말(`HelpGuideModal.tsx`)에 정밀 깊이/물리 커버리지/지터·결함 판정 지표 통합.
+- **일반 사용자 맞춤 쉬운 용어 정리 및 인앱 용어 사전 신설 (`i18n.ts`, `HelpGuideModal.tsx`, `TelemetryPanel.tsx`, `SectorGrid.tsx`, `App.tsx`, `UserRecoveryWizardModal.tsx`, `ScanCompletionSummaryModal.tsx`, `ReportModal.tsx`, `SettingsWorkbench.tsx`)**:
+  - 어려운 전문 약어/영문 혼합 라벨(`LBA`, `Jitter`, `Transient Spike`, `CRC32`, `Zero-Skip`, `Binary Drilldown`, `Superblock` 등)을 일상적인 한국어(`위치(LBA)`, `속도 흔들림`, `일시 지연 제외`, `데이터 변조`, `전체 100% 빠짐없이`, `불량 위치 자동 좁히기`)로 정비하고 괄호·마우스 툴팁으로 보조 설명 제공.
+  - `HelpGuideModal.tsx`에 검색 및 4개 카테고리 필터를 갖춘 **16개 항목 `쉬운 용어 사전`** 기본 탭을 추가하고, 표면 검사 헤더에 `쉬운 용어 · 도움말` 원클릭 바로가기를 배치.
+
 ### 2026-12-03 (v4.6.6 동일 드라이브 덮어쓰기 보호, 리사이즈 복구 마법사·스캔 문서(`.dsscan.json`), 외장 장치 프리징 개선, 헤더 정리 및 전수 감사 수정)
 - **동일 드라이브 덮어쓰기 보호 장치 구현 (`src/utils/recoveryOverwriteGuard.ts`, `RecoveryWorkbench.tsx`, `src-tauri/src/main.rs`)**:
   - `isOverwriteSafe(driveId, targetPath)` 및 `evaluateRecoveryOverwriteRisk` 유틸리티를 구현해 현재 스캔 중이거나 복구 원본으로 선택된 물리 드라이브·파티션과 동일한 경로로의 복구 파일 저장 시 경고 모달을 띄우고 작업을 차단.

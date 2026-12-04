@@ -14,9 +14,150 @@ import {
   Terminal, 
   Info,
   CheckCircle2,
-  HardDrive
+  HardDrive,
+  Search
 } from 'lucide-react';
 import { PROJECT_INFO } from '../config/projectInfo';
+
+interface GlossaryItem {
+  term: string;
+  plainTitle: string;
+  category: 'scan' | 'smart' | 'recovery';
+  categoryLabel: string;
+  summary: string;
+  whenToCare: string;
+}
+
+const PLAIN_GLOSSARY_ITEMS: GlossaryItem[] = [
+  {
+    term: 'LBA (논리 블록 주소)',
+    plainTitle: '디스크 속 데이터 칸 번호',
+    category: 'scan',
+    categoryLabel: '표면 검사',
+    summary: '디스크 전체 저장 공간을 아주 작은 칸(보통 512B~4KB)으로 나누고 0번부터 차례로 붙인 주소입니다.',
+    whenToCare: '보고서나 경고 창에 뜬 손상 위치 번호(#123,456)를 확인하거나 해당 위치의 파일을 찾을 때 사용합니다.'
+  },
+  {
+    term: '섹터 (Sector) & 블록 (Block)',
+    plainTitle: '가장 작은 읽기 칸과 지도 한 칸',
+    category: 'scan',
+    categoryLabel: '표면 검사',
+    summary: '섹터는 디스크가 데이터를 읽고 쓰는 최소 단위이고, 화면의 색깔 사각형(블록)은 수천 개의 섹터를 한눈에 보기 좋게 묶어 보여 주는 구역입니다.',
+    whenToCare: '지도에서 주황·빨강 블록을 클릭하면 그 구역 안의 정확한 섹터 위치를 바로 확대해서 확인할 수 있습니다.'
+  },
+  {
+    term: '배드섹터 (Bad Sector / UNC)',
+    plainTitle: '읽지 못하는 고장 난 칸',
+    category: 'scan',
+    categoryLabel: '표면 검사',
+    summary: '저장된 내용을 끝내 읽어 내지 못하거나 데이터 오류가 복구되지 않는 손상 구역입니다.',
+    whenToCare: '1개라도 발견되면 즉시 중요 파일부터 다른 정상 드라이브에 백업한 뒤 교체 또는 복구를 진행해야 합니다.'
+  },
+  {
+    term: '응답 지연(ms) & 속도 흔들림(지터)',
+    plainTitle: '읽는 데 걸리는 시간과 들쭉날쭉함',
+    category: 'scan',
+    categoryLabel: '표면 검사',
+    summary: '데이터를 읽어 들이는 데 걸린 시간(1/1000초 단위)입니다. 같은 구역을 여러 번 읽었을 때 응답 시간이 들쭉날쭉 크게 튀면 노후나 간섭 신호일 수 있습니다.',
+    whenToCare: '아직 빨간 불량은 아니어도 노란·주황색(느림) 구역이 많이 보이면 곧 고장 날 징조이므로 미리 백업하는 것이 좋습니다.'
+  },
+  {
+    term: '실제 검사 비율 (커버리지 %)',
+    plainTitle: '전체 용량 중 실제로 읽어 본 비율',
+    category: 'scan',
+    categoryLabel: '표면 검사',
+    summary: '전체 디스크 용량 중 검사가 실제로 확인한 비중입니다. 빠른 표본 검사는 구역 일부만 뽑아 빠르게 훑고, 전체 100% 정밀 검사는 모든 칸을 빠짐없이 읽습니다.',
+    whenToCare: '1TB HDD 기준으로 100% 정밀 검사는 1시간 이상 걸리는 것이 정상입니다. 빠르게 끝내려면 1점·3점 표본 검사를 사용하세요.'
+  },
+  {
+    term: '불량 위치 자동 좁히기 (이진 탐색)',
+    plainTitle: '고장 칸을 반씩 좁혀 정확히 찾는 기능',
+    category: 'scan',
+    categoryLabel: '표면 검사',
+    summary: '큰 구역에서 지연이나 오류가 잡히면 범위를 반씩 쪼개어 다시 읽어, 실제 어느 칸(LBA)이 문제인지 정확히 짚어 내는 기능입니다.',
+    whenToCare: '느린 구역이 진짜 고장인지, 잠시 느려진 것인지 구분하고 정확한 손상 주소를 알고 싶을 때 켜 두세요.'
+  },
+  {
+    term: '일시 지연 제외 (스파이크 완화)',
+    plainTitle: '윈도우 작업 때문에 잠깐 느려진 것 걸러내기',
+    category: 'scan',
+    categoryLabel: '표면 검사',
+    summary: '백신 검사나 윈도우 업데이트 때문에 한순간 느려진 구역을 즉시 다시 읽어, 2회 이상 계속 느릴 때만 진짜 이상으로 판정합니다.',
+    whenToCare: '컴퓨터를 쓰면서 검사를 돌릴 때 잘못된 경고를 줄여 정확한 상태만 보고 싶다면 켜 두는 것이 좋습니다.'
+  },
+  {
+    term: '데이터 변조 확인 (CRC32 / 비트 부패)',
+    plainTitle: '같은 내용을 두 번 읽어 값이 달라지는지 검사',
+    category: 'scan',
+    categoryLabel: '표면 검사',
+    summary: '같은 위치를 두 번 연속 읽어 고유 숫자 지문(체크섬)이 서로 다르면, 겉으로 읽히더라도 데이터가 손상되거나 흔들리고 있음을 찾아냅니다.',
+    whenToCare: '오래 보관한 사진·문서 디스크가 멀쩡해 보이는데 파일이 깨질까 걱정될 때 활용하세요.'
+  },
+  {
+    term: 'Verify · Read · Butterfly · Erase',
+    plainTitle: '4가지 디스크 점검 방식',
+    category: 'scan',
+    categoryLabel: '표면 검사',
+    summary: 'Verify는 디스크 자체 검증, Read는 실제 데이터 읽기 속도 측정, Butterfly는 디스크 안쪽·바깥쪽을 오가는 기계적 움직임 점검, Erase는 빈 디스크를 안전하게 초기화·확인하는 모드입니다.',
+    whenToCare: '평소에는 읽기(Read)나 자체 검증(Verify)을 쓰고, 쓰기(Erase)는 데이터가 지워져도 되는 보조 디스크에서만 사용하세요.'
+  },
+  {
+    term: 'S.M.A.R.T. 자가진단 건강표',
+    plainTitle: '디스크가 스스로 기록하는 건강검진표',
+    category: 'smart',
+    categoryLabel: '디스크 건강',
+    summary: '디스크 내부 칩이 온도, 사용 시간, 재할당된 불량 칸 수, 읽기 오류 횟수 등을 평생 기록해 두는 표준 건강 지표입니다.',
+    whenToCare: '경고 또는 위험 표시가 뜨거나 "치환된 섹터(Reallocated)" 숫자가 계속 늘어나면 교체 시기가 다가온 것입니다.'
+  },
+  {
+    term: '치환 섹터 / 예비 공간 (Spare Area)',
+    plainTitle: '고장 난 칸 대신 쓰는 여분의 예비 칸',
+    category: 'smart',
+    categoryLabel: '디스크 건강',
+    summary: '디스크 내부에는 수리용 예비 칸이 숨겨져 있습니다. 물리적 불량이 생기면 펌웨어가 자동으로 예비 칸으로 연결을 바꿔 데이터를 보호합니다.',
+    whenToCare: '예비 칸이 바닥나기 시작하면 디스크 속도가 급격히 떨어지고 데이터 손실 위험이 매우 커집니다.'
+  },
+  {
+    term: '제로필 복구 (Zero-Fill · 0으로 덮어쓰기)',
+    plainTitle: '꼬인 오류를 0으로 밀어 정상 칸으로 되돌리기',
+    category: 'smart',
+    categoryLabel: '디스크 건강',
+    summary: '갑작스러운 정전 등으로 내용과 오류 검사값이 어긋난 "논리적 불량 칸"에 숫자 0을 새로 써서 정상 상태로 되살리거나 예비 칸으로 격리합니다.',
+    whenToCare: '복구할 중요한 파일을 모두 먼저 꺼낸 뒤에 실행하세요. 해당 위치의 기존 데이터는 지워집니다.'
+  },
+  {
+    term: '파티션 테이블 (MBR / GPT) · VBR · 슈퍼블록',
+    plainTitle: '드라이브 구역과 폴더 위치를 적어 둔 목차',
+    category: 'recovery',
+    categoryLabel: '복구 · 파티션',
+    summary: 'C:·D: 드라이브가 어디서 시작하고 끝나는지(MBR/GPT), 어떤 방식(NTFS·exFAT·ext4 등)으로 파일이 저장되었는지 기록한 핵심 목차 정보입니다.',
+    whenToCare: '갑자기 드라이브가 사라지거나 "포맷해야 사용할 수 있습니다(RAW)" 오류가 뜰 때 이 목차를 찾아 복구합니다.'
+  },
+  {
+    term: '$MFT & 휴지통 ($Recycle.Bin)',
+    plainTitle: '윈도우 파일 이름표와 삭제 대기 기록',
+    category: 'recovery',
+    categoryLabel: '복구 · 파티션',
+    summary: '$MFT는 Windows(NTFS)가 모든 파일의 이름·크기·저장 위치를 적어 둔 거대한 출석부이며, 휴지통 정보에는 삭제 전 원래 폴더 경로가 남습니다.',
+    whenToCare: '파일을 실수로 지웠거나 휴지통을 비운 뒤 원래 이름과 폴더 그대로 살리고 싶을 때 핵심 단서가 됩니다.'
+  },
+  {
+    term: '시그니처 딥 카빙 (Bit Carving)',
+    plainTitle: '이름표가 사라져도 파일 머리말로 직접 건져 내기',
+    category: 'recovery',
+    categoryLabel: '복구 · 파티션',
+    summary: '포맷 등으로 파일 이름표가 완전히 지워졌을 때도 사진(JPG/PNG)·PDF·영상(MP4) 고유의 시작 패턴을 찾아 파일 조각을 직접 추출합니다.',
+    whenToCare: '빠른 포맷 이후 일반 삭제 복구에서 파일이 보이지 않을 때 마지막 정밀 구조 수단으로 사용합니다.'
+  },
+  {
+    term: '동일 드라이브 덮어쓰기 차단 (안전 가드)',
+    plainTitle: '복구 중인 원본 디스크가 망가지지 않게 막는 보호막',
+    category: 'recovery',
+    categoryLabel: '복구 · 파티션',
+    summary: '지워진 파일을 같은 디스크에 곧바로 저장하면 아직 남은 다른 삭제 파일 위를 덮어써 영영 못 찾게 되므로, 반드시 다른 드라이브에 저장하도록 보호합니다.',
+    whenToCare: '복구 저장 위치는 항상 문제 디스크가 아닌 별도의 외장 하드나 다른 정상 드라이브로 지정하세요.'
+  }
+];
 
 export interface HelpGuideModalProps {
   isOpen: boolean;
@@ -39,9 +180,24 @@ export const HelpGuideModal: React.FC<HelpGuideModalProps> = ({
   onOpenUpdateModal,
   onOpenAboutModal
 }) => {
-  const [activeGuideTab, setActiveGuideTab] = useState<'methods' | 'sectors' | 'repair' | 'shortcuts'>('methods');
+  const [activeGuideTab, setActiveGuideTab] = useState<'methods' | 'sectors' | 'repair' | 'glossary' | 'shortcuts'>('glossary');
+  const [glossarySearch, setGlossarySearch] = useState('');
+  const [glossaryCategory, setGlossaryCategory] = useState<'all' | 'scan' | 'smart' | 'recovery'>('all');
 
   if (!isOpen) return null;
+
+  const normalizedGlossaryQuery = glossarySearch.trim().toLowerCase();
+  const filteredGlossary = PLAIN_GLOSSARY_ITEMS.filter(item => {
+    const matchesCat = glossaryCategory === 'all' || item.category === glossaryCategory;
+    if (!matchesCat) return false;
+    if (!normalizedGlossaryQuery) return true;
+    return (
+      item.term.toLowerCase().includes(normalizedGlossaryQuery) ||
+      item.plainTitle.toLowerCase().includes(normalizedGlossaryQuery) ||
+      item.summary.toLowerCase().includes(normalizedGlossaryQuery) ||
+      item.whenToCare.toLowerCase().includes(normalizedGlossaryQuery)
+    );
+  });
 
   return (
     <div className={isInline ? 'w-full font-sans' : 'fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/75 backdrop-blur-xs animate-in fade-in duration-200'}>
@@ -64,7 +220,7 @@ export const HelpGuideModal: React.FC<HelpGuideModalProps> = ({
                 </span>
               </h2>
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                표면 검사 알고리즘, 섹터 지연 기준, 배드섹터 수복 원리 및 단축키 안내
+                어려운 용어 풀이, 검사 방식 비교, 섹터 색상 의미 및 단축키 안내
               </p>
             </div>
           </div>
@@ -82,6 +238,17 @@ export const HelpGuideModal: React.FC<HelpGuideModalProps> = ({
 
         {/* Sub-tab Navigation */}
         <div className="flex border-b border-slate-200 dark:border-slate-800 px-5 bg-slate-50/50 dark:bg-slate-950/30 gap-4 text-xs font-bold overflow-x-auto no-scrollbar">
+          <button
+            onClick={() => setActiveGuideTab('glossary')}
+            className={`py-3 border-b-2 transition-colors cursor-pointer flex items-center gap-1.5 shrink-0 ${
+              activeGuideTab === 'glossary'
+                ? 'border-blue-600 text-blue-600 dark:text-blue-400'
+                : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            <BookOpen className="w-3.5 h-3.5" />
+            <span>쉬운 용어 사전</span>
+          </button>
           <button
             onClick={() => setActiveGuideTab('methods')}
             className={`py-3 border-b-2 transition-colors cursor-pointer flex items-center gap-1.5 shrink-0 ${
@@ -102,7 +269,7 @@ export const HelpGuideModal: React.FC<HelpGuideModalProps> = ({
             }`}
           >
             <AlertTriangle className="w-3.5 h-3.5" />
-            <span>섹터 상태 & 지연 기준</span>
+            <span>섹터 색상 & 느림 기준</span>
           </button>
           <button
             onClick={() => setActiveGuideTab('repair')}
@@ -113,7 +280,7 @@ export const HelpGuideModal: React.FC<HelpGuideModalProps> = ({
             }`}
           >
             <Binary className="w-3.5 h-3.5" />
-            <span>배드섹터 수복 원리</span>
+            <span>고장 원리 & 복구 방법</span>
           </button>
           <button
             onClick={() => setActiveGuideTab('shortcuts')}
@@ -131,57 +298,147 @@ export const HelpGuideModal: React.FC<HelpGuideModalProps> = ({
         {/* Modal Body */}
         <div className={isInline ? 'p-4 sm:p-5 space-y-4 text-xs' : 'flex-1 overflow-y-auto p-5 space-y-4 text-xs'}>
 
+          {/* TAB 0: Plain-Language Glossary */}
+          {activeGuideTab === 'glossary' && (
+            <div className="space-y-3">
+              <div className="p-3.5 rounded-xl border border-blue-500/20 bg-blue-50/50 dark:bg-blue-950/20 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="font-bold text-sm text-blue-700 dark:text-blue-300 flex items-center gap-1.5">
+                    <BookOpen className="w-4 h-4" />
+                    <span>처음 쓰시는 분을 위한 쉬운 용어 사전</span>
+                  </h3>
+                  <span className="text-[11px] font-semibold text-blue-600 dark:text-blue-400">
+                    총 {filteredGlossary.length}개 용어
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                  화면이나 진단서에서 낯선 단어가 보이면 아래에서 검색해 보세요. 전문 용어가 실제로 무엇을 뜻하고 언제 확인해야 하는지 쉽게 풀어 썼습니다.
+                </p>
+
+                <div className="flex flex-col sm:flex-row gap-2 pt-1">
+                  <div className="relative flex-1">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={glossarySearch}
+                      onChange={e => setGlossarySearch(e.target.value)}
+                      placeholder="궁금한 단어 검색 (예: LBA, 배드섹터, 커버리지, 파티션, SMART...)"
+                      className="w-full pl-8 pr-3 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-800 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                  <div className="flex items-center gap-1 flex-wrap">
+                    {([
+                      { id: 'all', label: '전체' },
+                      { id: 'scan', label: '표면 검사' },
+                      { id: 'smart', label: '디스크 건강' },
+                      { id: 'recovery', label: '복구 · 파티션' }
+                    ] as const).map(cat => (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        onClick={() => setGlossaryCategory(cat.id)}
+                        className={`px-2.5 py-1.5 rounded-md text-[11px] font-semibold border transition-colors cursor-pointer ${
+                          glossaryCategory === cat.id
+                            ? 'bg-blue-600 text-white border-blue-600'
+                            : 'bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        {cat.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {filteredGlossary.length === 0 ? (
+                <div className="p-6 text-center rounded-lg border border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                  검색어와 일치하는 용어가 없습니다. 다른 단어로 검색하거나 &lsquo;전체&rsquo;를 눌러 보세요.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  {filteredGlossary.map(item => (
+                    <div
+                      key={item.term}
+                      className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-1.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div>
+                          <div className="font-bold text-slate-900 dark:text-slate-100 text-xs">
+                            {item.plainTitle}
+                          </div>
+                          <div className="text-[10px] font-mono text-blue-600 dark:text-blue-400 mt-0.5">
+                            {item.term}
+                          </div>
+                        </div>
+                        <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-300 text-[10px] font-semibold shrink-0">
+                          {item.categoryLabel}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
+                        {item.summary}
+                      </p>
+                      <div className="text-[11px] text-emerald-700 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/70 dark:border-emerald-900/50 rounded px-2 py-1 leading-relaxed">
+                        <span className="font-bold">언제 확인하나요? </span>
+                        {item.whenToCare}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* TAB 1: Inspection Methods Guide */}
           {activeGuideTab === 'methods' && (
             <div className="space-y-3">
               <div className="p-3.5 rounded-xl border border-blue-500/20 bg-blue-50/50 dark:bg-blue-950/20 space-y-1.5">
                 <h3 className="font-bold text-sm text-blue-700 dark:text-blue-300 flex items-center gap-1.5">
                   <Layers className="w-4 h-4" />
-                  <span>스토리지 유형별 권장 검사 알고리즘</span>
+                  <span>디스크 종류에 맞는 검사 방식 고르기</span>
                 </h3>
                 <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                  스토리지 미디어의 물리적 구조(HDD의 플래터 헤드, SSD의 낸드 플래시 블록 및 FTL 계층)에 맞는 최적의 검사 알고리즘을 선택해야 정확한 결함 측정이 가능합니다.
+                  회전하는 일반 하드디스크(HDD)와 반도체 디스크(SSD)는 작동 원리가 다르므로, 목적에 맞는 검사 깊이와 방식을 선택하면 빠르고 정확하게 이상을 찾아낼 수 있습니다.
                 </p>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-1">
                   <div className="font-bold text-slate-900 dark:text-slate-100 flex items-center justify-between">
-                    <span>1. 순차 전수 검사 (Sequential)</span>
+                    <span>1. 순차 검사 (표본 vs 전체 100% 정밀)</span>
                     <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-blue-100 dark:bg-blue-950 text-blue-600 dark:text-blue-400">HDD / SSD 권장</span>
                   </div>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                    LBA 0번부터 마지막 섹터까지 물리적 순서대로 블록을 순회하며 읽기 타임아웃과 전송 대역폭을 측정합니다. 전 영역에 걸친 배드섹터 전수 검출에 적합합니다.
+                    <strong>빠른·꼼꼼·초정밀 표본</strong>은 구역마다 1~5지점을 뽑아 신속하게 이상 징후를 찾고, <strong>전체 100% 빠짐없이 검사</strong>는 처음부터 끝까지 2MB 단위로 한 칸도 건너뛰지 않고 모두 읽습니다(1TB HDD 기준 1시간 이상 소요).
                   </p>
                 </div>
 
                 <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-1">
                   <div className="font-bold text-slate-900 dark:text-slate-100 flex items-center justify-between">
-                    <span>2. 빠른 간이 검사 (Quick Sample)</span>
-                    <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-600">초고속 (수초 내)</span>
+                    <span>2. 빠른 간이 점검 (Quick Sample)</span>
+                    <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-600">초고속 (수초~수분)</span>
                   </div>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                    전체 블록 중 균일 간격의 샘플 섹터만을 고속 검사하여 드라이브의 전반적인 상태를 단시간에 진단합니다. 대용량 드라이브의 신속 점검에 유용합니다.
+                    전체 디스크를 일정한 간격으로 띄엄띄엄 읽어 큰 고장이 없는지 빠르게 확인합니다. 중고 디스크 간단 테스트나 대용량 드라이브 1차 점검에 좋습니다.
                   </p>
                 </div>
 
                 <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-1">
                   <div className="font-bold text-slate-900 dark:text-slate-100 flex items-center justify-between">
-                    <span>3. 버터플라이 지터 탐색 (Butterfly)</span>
-                    <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-sky-100 dark:bg-sky-950 text-sky-600 dark:text-sky-400">헤드 액추에이터</span>
+                    <span>3. 왕복 움직임 점검 (Butterfly)</span>
+                    <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-sky-100 dark:bg-sky-950 text-sky-600 dark:text-sky-400">HDD 기계장치</span>
                   </div>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                    디스크의 안쪽 트랙과 바깥쪽 트랙을 교차 이동하며 헤드 시크 타임(Seek Time)과 액추에이터 모터의 물리적 흔들림(Jitter)을 집중 점검합니다.
+                    디스크의 앞부분과 끝부분을 번갈아 오가며 읽기 부품의 이동 시간(시크 타임)과 속도가 심하게 흔들리지 않는지 집중적으로 확인합니다.
                   </p>
                 </div>
 
                 <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-1">
                   <div className="font-bold text-slate-900 dark:text-slate-100 flex items-center justify-between">
-                    <span>4. 하드웨어 Verify &amp; 안전 Erase (Win32 IOCTL)</span>
-                    <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-600">Tauri 전용</span>
+                    <span>4. 자체 검증(Verify) & 안전 초기화(Erase)</span>
+                    <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-emerald-100 dark:bg-emerald-950 text-emerald-600">PC 직접 모드</span>
                   </div>
                   <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                    Tauri 데스크톱 관리자 권한에서 Win32 <code className="font-mono">IOCTL_DISK_VERIFY</code>로 호스트 전송 없는 물리 표면 ECC 검증을 수행하며, 비시스템(외장/보조) 디스크에 한해 안전 가드 하의 LBA Erase 쓰기를 지원합니다.
+                    관리자 권한의 PC 직접 검사 모드에서 디스크 내부 오류 검사 기능(<code className="font-mono">Verify</code>)으로 표면을 점검하며, 보조·외장 디스크에 한해 안전 보호막 아래 초기화 쓰기를 지원합니다.
                   </p>
                 </div>
               </div>
@@ -194,10 +451,10 @@ export const HelpGuideModal: React.FC<HelpGuideModalProps> = ({
               <div className="p-3.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-800/40 space-y-2">
                 <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
                   <AlertTriangle className="w-4 h-4 text-amber-500" />
-                  <span>블록 그리드 색상 및 레이턴시(응답시간) 판정 기준</span>
+                  <span>섹터 지도 색상 및 읽는 속도(응답시간) 기준</span>
                 </h3>
                 <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                  섹터 읽기 요청 후 응답이 반환되기까지의 지연 시간(ms)을 기준으로 블록의 물리적 건전성을 5단계로 분류합니다.
+                  데이터를 요청했을 때 응답이 돌아오기까지 걸린 시간(ms = 1/1000초)을 기준으로 각 구역의 건강 상태를 5단계 색으로 표시합니다.
                 </p>
               </div>
 
@@ -206,11 +463,11 @@ export const HelpGuideModal: React.FC<HelpGuideModalProps> = ({
                   <div className="w-4 h-4 rounded bg-emerald-500 shrink-0 shadow-xs" />
                   <div className="flex-1">
                     <div className="font-bold text-slate-900 dark:text-slate-100 flex items-center justify-between">
-                      <span>정상 섹터 (Good)</span>
+                      <span>매우 빠름 (최상)</span>
                       <span className="font-mono text-emerald-600 font-bold">&lt; 3.0ms</span>
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      정상 속도로 I/O가 처리되며 플래터나 낸드 셀에 아무런 물리적 손상이 없습니다.
+                      막힘 없이 아주 빠르게 읽히는 건강한 구역입니다.
                     </p>
                   </div>
                 </div>
@@ -219,11 +476,11 @@ export const HelpGuideModal: React.FC<HelpGuideModalProps> = ({
                   <div className="w-4 h-4 rounded bg-lime-500 shrink-0 shadow-xs" />
                   <div className="flex-1">
                     <div className="font-bold text-slate-900 dark:text-slate-100 flex items-center justify-between">
-                      <span>양호 섹터 (Normal)</span>
+                      <span>정상 (양호)</span>
                       <span className="font-mono text-lime-600 font-bold">3.0ms ~ 15.0ms</span>
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      컨트롤러 캐시 미스 또는 약간의 대기 지연이 있으나 완벽히 정상 작동하는 상태입니다.
+                      일반적인 디스크 읽기 속도 범위이며 문제없이 정상 작동 중입니다.
                     </p>
                   </div>
                 </div>
@@ -232,11 +489,11 @@ export const HelpGuideModal: React.FC<HelpGuideModalProps> = ({
                   <div className="w-4 h-4 rounded bg-amber-500 shrink-0 shadow-xs" />
                   <div className="flex-1">
                     <div className="font-bold text-slate-900 dark:text-slate-100 flex items-center justify-between">
-                      <span>응답 지연 주의 (Slow)</span>
+                      <span>느림 · 주의 (지연 시작)</span>
                       <span className="font-mono text-amber-600 font-bold">15.0ms ~ 50.0ms</span>
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      내부 ECC 재시도가 발생하고 있는 구간으로 방치 시 향후 배드섹터로 전이될 가능성이 높습니다.
+                      디스크가 데이터를 읽기 위해 내부에서 여러 번 다시 시도하는 구간입니다. 방치하면 앞으로 고장 칸(배드섹터)으로 바뀔 수 있습니다.
                     </p>
                   </div>
                 </div>
@@ -245,11 +502,11 @@ export const HelpGuideModal: React.FC<HelpGuideModalProps> = ({
                   <div className="w-4 h-4 rounded bg-orange-500 shrink-0 shadow-xs" />
                   <div className="flex-1">
                     <div className="font-bold text-slate-900 dark:text-slate-100 flex items-center justify-between">
-                      <span>치명적 지연 (Critical Latency)</span>
+                      <span>매우 느림 · 위험 (심각 지연)</span>
                       <span className="font-mono text-orange-600 font-bold">50.0ms ~ 250.0ms</span>
                     </div>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      하드웨어 레벨의 심각한 재시도 지연이 발생 중이며 운영체제 프리징의 원인이 됩니다.
+                      읽기 지연이 심각해 컴퓨터가 잠깐씩 멈추거나 버벅거리는(프리징) 원인이 됩니다. 빠른 백업을 권장합니다.
                     </p>
                   </div>
                 </div>
@@ -258,11 +515,11 @@ export const HelpGuideModal: React.FC<HelpGuideModalProps> = ({
                   <div className="w-4 h-4 rounded bg-red-600 shrink-0 animate-pulse shadow-xs" />
                   <div className="flex-1">
                     <div className="font-bold text-red-600 dark:text-red-400 flex items-center justify-between">
-                      <span>배드섹터 (Bad Sector / Uncorrectable)</span>
-                      <span className="font-mono text-red-600 font-bold">I/O Timeout / CRC / UNC</span>
+                      <span>불량 구역 (배드섹터)</span>
+                      <span className="font-mono text-red-600 font-bold">읽기 실패 / 오류(UNC)</span>
                     </div>
                     <p className="text-[11px] text-slate-600 dark:text-slate-400">
-                      데이터를 읽을 수 없거나 체크섬 복구가 불가능한 영구 결함 섹터입니다. 즉각적인 백업 및 수복 조치가 요구됩니다.
+                      데이터를 끝내 읽어 내지 못하거나 손상된 칸입니다. 즉시 중요 파일을 다른 디스크에 옮긴 뒤 복구·교체를 진행하세요.
                     </p>
                   </div>
                 </div>
@@ -276,10 +533,10 @@ export const HelpGuideModal: React.FC<HelpGuideModalProps> = ({
               <div className="p-3.5 rounded-xl border border-blue-500/20 bg-blue-50/50 dark:bg-blue-950/20 space-y-1.5">
                 <h3 className="font-bold text-sm text-blue-700 dark:text-blue-300 flex items-center gap-1.5">
                   <Binary className="w-4 h-4" />
-                  <span>논리 배드섹터 vs 물리 배드섹터 및 수복 기법</span>
+                  <span>일시 오류(논리 불량) vs 실제 손상(물리 불량)</span>
                 </h3>
                 <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                  배드섹터는 원인에 따라 소프트웨어적(논리적) 오류와 하드웨어적(물리적) 결함으로 나뉘며 적절한 해결 절차가 다릅니다.
+                  고장 칸(배드섹터)은 단순 기록 꼬임(논리적 오류)인지, 부품 자체가 닳거나 긁힌 것(물리적 손상)인지에 따라 대처 방법이 다릅니다.
                 </p>
               </div>
 
@@ -287,30 +544,30 @@ export const HelpGuideModal: React.FC<HelpGuideModalProps> = ({
                 <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-1.5">
                   <div className="font-bold text-blue-600 dark:text-blue-400 flex items-center gap-1.5">
                     <CheckCircle2 className="w-4 h-4" />
-                    <span>1. 논리 배드섹터 (Logical Bad Sector) & Zero-Fill Remap</span>
+                    <span>1. 기록 꼬임(논리 배드섹터) & 0으로 덮어쓰기(Zero-Fill)</span>
                   </div>
                   <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                    갑작스러운 정전, 시스템 비정상 종료 등으로 인해 섹터의 데이터와 ECC 체크섬이 불일치하여 발생합니다. 물리적 플래터/낸드 셀은 손상되지 않았으므로, <strong>S.M.A.R.T. Zero-Fill (0x00 완전 덮어쓰기)</strong>를 수행하면 새로운 ECC가 생성되며 정상 섹터로 즉시 완벽 복원됩니다.
+                    갑작스러운 정전이나 강제 종료 때문에 저장 내용과 오류 검사 코드(ECC)가 서로 맞지 않을 때 생깁니다. 부품 자체는 멀쩡하므로, 해당 칸을 <strong>0으로 깔끔하게 덮어쓰기(Zero-Fill)</strong> 하면 정상 칸으로 되돌릴 수 있습니다. (단, 그 칸의 기존 데이터는 지워집니다.)
                   </p>
                 </div>
 
                 <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-1.5">
                   <div className="font-bold text-red-600 dark:text-red-400 flex items-center gap-1.5">
                     <AlertTriangle className="w-4 h-4" />
-                    <span>2. 물리 배드섹터 (Physical Hard Bad Sector) & 예비 영역 치환</span>
+                    <span>2. 실제 손상(물리 배드섹터) & 예비 공간 자동 교체</span>
                   </div>
                   <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                    헤드 충돌(Head Crash), 자성체 박리, 낸드 셀의 절연막 절연 파괴로 인한 영구적인 손상입니다. 디스크 펌웨어는 결함 섹터를 숨겨진 <strong>예비 영역(Spare Area)</strong>으로 재할당(Reallocated Event)하여 더 이상 해당 주소에 접근하지 않도록 격리합니다. 예비 영역이 고갈되면 즉시 새 드라이브로 교체해야 합니다.
+                    충격·노후로 저장 표면이 실제 손상된 경우입니다. 디스크 내부 프로그램이 고장 난 칸을 숨겨진 <strong>예비 공간(Spare Area)</strong>으로 바꿔 연결해 보호합니다. 자가진단 건강표(SMART)에서 예비 공간이 바닥나면 반드시 새 디스크로 교체하세요.
                   </p>
                 </div>
 
                 <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-1.5">
                   <div className="font-bold text-blue-600 dark:text-blue-400 flex items-center gap-1.5">
                     <Binary className="w-4 h-4" />
-                    <span>3. 휴리스틱 비트 카빙 (Bit Carving Recovery)</span>
+                    <span>3. 파일 조각 정밀 추출 (비트 카빙)</span>
                   </div>
                   <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                    파일 시스템 인덱스가 유실된 손상 섹터에서도 매직 바이트(Magic Bytes: PNG, JPEG, PDF, ZIP 등)를 휴리스틱 패턴 매칭하여 파일의 시작 지점을 특정하고 데이터를 안전한 외부 공간으로 복원 추출하는 고급 기능입니다.
+                    폴더 목록이 망가졌더라도 사진(JPG·PNG), 문서(PDF), 압축(ZIP) 등 파일 고유의 시작 표시(시그니처)를 직접 찾아내 안전한 다른 드라이브로 꺼내는 기능입니다.
                   </p>
                 </div>
               </div>

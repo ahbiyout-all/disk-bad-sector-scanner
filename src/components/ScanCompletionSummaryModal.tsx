@@ -4,7 +4,6 @@ import {
   ShieldCheck, 
   ShieldAlert, 
   X, 
-  HardDrive, 
   Clock, 
   Activity, 
   FileText, 
@@ -52,10 +51,10 @@ export const ScanCompletionSummaryModal: React.FC<ScanCompletionSummaryModalProp
             </div>
             <div>
               <div className="text-[10px] font-mono uppercase tracking-wider text-white/80">
-                Disk Bad Sector Scanner Scan Completed
+                검사 완료 요약
               </div>
               <h2 className="text-base font-bold tracking-tight">
-                {hasBadSectors ? '배드섹터 검출 경고' : '디스크 표면 검사 정상 완료'}
+                {hasBadSectors ? '불량 구역(배드섹터) 발견 경고' : '디스크 표면 검사 정상 완료'}
               </h2>
             </div>
           </div>
@@ -85,13 +84,13 @@ export const ScanCompletionSummaryModal: React.FC<ScanCompletionSummaryModalProp
             <div className="space-y-1">
               <div className="font-bold text-sm">
                 {hasBadSectors 
-                  ? `총 ${record.badCount}개의 배드섹터 / 손상 블록이 발견되었습니다.` 
-                  : '검사한 모든 섹터와 블록이 정상 상태(Good)입니다.'}
+                  ? `총 ${record.badCount}개의 읽지 못하는 불량 구역(배드섹터)이 발견되었습니다.` 
+                  : '검사한 모든 디스크 구역이 정상 상태입니다.'}
               </div>
               <p className="text-[11px] opacity-90 leading-relaxed">
                 {hasBadSectors 
-                  ? '데이터 손실 방지를 위해 즉시 중요 파일을 백업하시고 S.M.A.R.T. 제로필 수복을 진행하거나 전문 진단을 수행하세요.' 
-                  : '현재 디스크의 저장 매체 무결성과 I/O 응답 속도에 이상이 없습니다.'}
+                  ? '데이터를 잃지 않도록 즉시 중요한 파일부터 다른 드라이브에 백업하신 뒤 복구 도구를 이용해 보세요.' 
+                  : '현재 디스크의 저장 상태와 읽기 응답 속도에 특별한 이상이 없습니다.'}
               </p>
             </div>
           </div>
@@ -99,16 +98,29 @@ export const ScanCompletionSummaryModal: React.FC<ScanCompletionSummaryModalProp
           {/* Quick Metrics Grid */}
           <div className="grid grid-cols-2 gap-2.5 font-mono text-[11px] tabular-nums">
             <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 space-y-0.5">
-              <div className="text-slate-400 text-[10px]">대상 드라이브</div>
+              <div className="text-slate-400 text-[10px]">검사한 디스크</div>
               <div className="font-bold text-slate-800 dark:text-slate-200 truncate" title={record.driveModel}>
                 {record.driveModel}
               </div>
             </div>
 
             <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 space-y-0.5">
-              <div className="text-slate-400 text-[10px]">검사 모드</div>
+              <div className="text-slate-400 text-[10px]">검사 방식 · 실제 검사 비율</div>
               <div className="font-bold text-slate-800 dark:text-slate-200">
-                {record.scanMode === 'full' ? '전체 정밀 표면 검사 (Full)' : '고속 샘플링 검사 (Quick)'}
+                {record.precisionLevel === 'full_surface'
+                  ? '전체 100% 빠짐없이'
+                  : record.precisionLevel === 'exhaustive_drill'
+                  ? '초정밀 5점+변조확인'
+                  : record.precisionLevel === 'multi_point'
+                  ? '꼼꼼 3점 표본 검사'
+                  : record.scanMode === 'full'
+                  ? '빠른 1점 표본 검사'
+                  : '초고속 간이 검사'}
+                {typeof record.coveragePercent === 'number' && (
+                  <span className="ml-1.5 text-[10px] text-cyan-600 dark:text-cyan-400">
+                    ({record.coveragePercent >= 99.9 ? '100%' : `${record.coveragePercent}%`} 확인)
+                  </span>
+                )}
               </div>
             </div>
 
@@ -145,7 +157,7 @@ export const ScanCompletionSummaryModal: React.FC<ScanCompletionSummaryModalProp
               className="w-full sm:flex-1 py-2 px-4 rounded-md bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
             >
               <FileText className="w-4 h-4" />
-              <span>정밀 검사 보고서 보기</span>
+              <span>상세 진단서 보기</span>
             </button>
 
             {hasBadSectors && onOpenRepair && (
@@ -157,7 +169,7 @@ export const ScanCompletionSummaryModal: React.FC<ScanCompletionSummaryModalProp
                 className="w-full sm:flex-1 py-2 px-4 rounded-md bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <Wrench className="w-4 h-4" />
-                <span>배드섹터 수복 센터</span>
+                <span>불량 구역 복구 열기</span>
               </button>
             )}
 

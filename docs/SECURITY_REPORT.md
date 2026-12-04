@@ -32,6 +32,10 @@ This document specifies the protocols used to ensure that no confidential data, 
   - `recoveryOverwriteGuard.ts` (`isOverwriteSafe`) and Win32 `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` (`check_recovery_dest_safety`, `write_recovered_file_to_dir`) enforce dual-layer validation blocking recovery writes onto active/scanning source partitions or physical disks.
   - `UserRecoveryWizardModal.tsx` null-guards `checkRecoveryDestSafetyNative` with client-side fallback, applies path-segment sanitization (`sanitizeExportSegment`) and `usedRelPaths` deduplication across both Tauri native folder export and browser exports, and guards backdrop dismissal during active scans.
   - `BitCarvingRecoveryModal.tsx` and `SectorHexPartitionModal.tsx` wrap native Tauri file write invocations in structured error handling to prevent unhandled promise rejections on blocked or denied paths.
+- **v4.6.7 Recovery Streaming, Partition Safe Patching & Surface-Scan Integrity Audit**:
+  - `writeRecoveryFileChunkToDirNative` streams chunked recovery payloads through validated destination paths while preserving same-drive overwrite guards (`check_recovery_dest_safety`).
+  - `PartitionRecoveryWorkbench.tsx` and `partitionEnhancements.ts` enforce mandatory raw-LBA backup (`LBA 0..33` + Backup GPT), byte-level Diff preview verification, and one-click rollback before applying any MBR/GPT partition table patch.
+  - `nativeDriveEngine.ts` and `App.tsx` guard `full_surface` pause/abort transitions (`abortedMidBlock`) so partially swept blocks cannot commit as 100% verified, and route `SectorGrid` forensic/repair actions to exact `pinpointedLba` addresses with strict numeric/bounds checks.
 
 5. **Security Scan Checklist**:
    - [x] No personal API keys or OAuth tokens in code.
@@ -43,3 +47,4 @@ This document specifies the protocols used to ensure that no confidential data, 
    - [x] Kernel retrieval-pointer reads and FFI buffer lengths bounds-checked; file handles closed on all paths.
    - [x] Directory traversal and file hashing guard against symlink/junction loops; CSV export fields sanitized against formula prefix injection.
    - [x] Same-drive overwrite protection blocks recovery output onto scanning or source physical disks/partitions at both UI and Rust/Win32 layers.
+   - [x] Partition table recovery requires pre-patch raw LBA backup and Diff verification with rollback support; full-surface scans reject partial aborted blocks on resume.

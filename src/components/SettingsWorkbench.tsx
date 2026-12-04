@@ -95,12 +95,12 @@ export const SettingsWorkbench: React.FC<SettingsWorkbenchProps> = ({
     },
     {
       id: 'dlldocs',
-      label: en ? 'Native DLL Specs' : 'DLL 기술 명세',
+      label: en ? 'Native DLL Specs' : 'PC 엔진 정보 (고급)',
       icon: <Cpu className="w-3.5 h-3.5 shrink-0" />
     },
     {
       id: 'guide',
-      label: en ? 'User Guide' : '도움말',
+      label: en ? 'User Guide' : '쉬운 용어 사전 · 도움말',
       icon: <HelpCircle className="w-3.5 h-3.5 shrink-0" />
     },
     {

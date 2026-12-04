@@ -52,8 +52,8 @@ export const ReportModal: React.FC<ReportModalProps> = ({
         <div className="flex items-center justify-between px-3.5 py-2.5 border-b border-slate-200 dark:border-slate-800 print:hidden bg-slate-50 dark:bg-slate-900">
           <div className="flex items-center gap-2">
             <HardDrive className="w-4 h-4 text-blue-500" />
-            <h2 className="text-xs font-bold uppercase tracking-wider text-slate-900 dark:text-slate-100">
-              Disk Surface Integrity Diagnostic Report
+            <h2 className="text-xs font-bold tracking-wider text-slate-900 dark:text-slate-100">
+              디스크 표면 검사 공식 진단서
             </h2>
           </div>
 
@@ -150,13 +150,26 @@ export const ReportModal: React.FC<ReportModalProps> = ({
               <span className="font-mono text-xs">{record.driveSerial}</span>
             </div>
             <div>
-              <span className="text-slate-400 block text-[10px] uppercase font-semibold">용량 / 방식</span>
-              <span className="text-xs">{record.driveCapacityGb} GB ({record.scanMode === 'quick' ? '빠른 표면 검사' : '전수 정밀 검사'})</span>
+              <span className="text-slate-400 block text-[10px] uppercase font-semibold">용량 / 검사 정밀도</span>
+              <span className="text-xs">
+                {record.driveCapacityGb} GB ({
+                  record.precisionLevel === 'full_surface'
+                    ? '전체 100% 정밀'
+                    : record.precisionLevel === 'exhaustive_drill'
+                    ? '초정밀 5점+변조확인'
+                    : record.precisionLevel === 'multi_point'
+                    ? '꼼꼼 3점 표본'
+                    : record.scanMode === 'quick'
+                    ? '초고속 간이'
+                    : '빠른 1점 표본'
+                }
+                {typeof record.coveragePercent === 'number' ? ` · 실제 검사 ${record.coveragePercent >= 99.9 ? '100%' : `${record.coveragePercent}%`}` : ''})
+              </span>
             </div>
             <div>
-              <span className="text-slate-400 block text-[10px] uppercase font-semibold">적용된 맞춤 알고리즘</span>
+              <span className="text-slate-400 block text-[10px] uppercase font-semibold">적용된 맞춤 검사 방식</span>
               <span className="font-semibold text-blue-600 dark:text-blue-400 text-xs truncate block" title={record.scanMethodName || '표준 검사'}>
-                {record.scanMethodName || '매체 맞춤 정밀 검사'}
+                {record.scanMethodName || '디스크 맞춤형 검사'}
               </span>
             </div>
           </div>
@@ -166,7 +179,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({
             <div className="p-3 rounded-lg bg-blue-50/70 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/80 text-xs">
               <div className="font-bold text-blue-900 dark:text-blue-300 flex items-center gap-1.5 mb-1">
                 <ShieldCheck className="w-4 h-4 text-blue-500" />
-                저장 매체별 맞춤형 진단 소견 (Storage Tailored Analysis)
+                디스크 종류별 맞춤 진단 의견
               </div>
               <p className="text-slate-700 dark:text-slate-200 leading-relaxed text-xs">
                 {record.mediaSpecificDiagnosis}
@@ -204,34 +217,48 @@ export const ReportModal: React.FC<ReportModalProps> = ({
 
           {/* Sector Count Breakdown Stats */}
           <div>
-            <h3 className="text-xs font-bold uppercase tracking-wider mb-2 text-slate-800 dark:text-slate-200">
-              Response Latency Distribution
+            <h3 className="text-xs font-bold tracking-wider mb-2 text-slate-800 dark:text-slate-200">
+              구역별 읽기 속도 분포
             </h3>
             <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs text-center font-mono">
               <div className="p-2 rounded bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-500/30">
-                <div className="text-[10px] text-emerald-600 dark:text-emerald-400 mb-0.5">정상 (&lt;10ms)</div>
+                <div className="text-[10px] text-emerald-600 dark:text-emerald-400 mb-0.5">매우 빠름 (&lt;10ms)</div>
                 <div className="text-xs font-bold text-emerald-700 dark:text-emerald-200">{record.goodCount.toLocaleString()}</div>
               </div>
               <div className="p-2 rounded bg-lime-50 dark:bg-lime-950/20 border border-lime-200 dark:border-lime-500/30">
-                <div className="text-[10px] text-lime-600 dark:text-lime-400 mb-0.5">양호 (&lt;50ms)</div>
+                <div className="text-[10px] text-lime-600 dark:text-lime-400 mb-0.5">정상 (&lt;50ms)</div>
                 <div className="text-xs font-bold text-lime-700 dark:text-lime-200">{record.normalCount.toLocaleString()}</div>
               </div>
               <div className="p-2 rounded bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-500/30">
-                <div className="text-[10px] text-amber-600 dark:text-amber-400 mb-0.5">지연 (&lt;150ms)</div>
+                <div className="text-[10px] text-amber-600 dark:text-amber-400 mb-0.5">느림 (&lt;150ms)</div>
                 <div className="text-xs font-bold text-amber-700 dark:text-amber-200">{record.slowCount.toLocaleString()}</div>
               </div>
               <div className="p-2 rounded bg-orange-50 dark:bg-orange-950/20 border border-orange-200 dark:border-orange-500/30">
-                <div className="text-[10px] text-orange-600 dark:text-orange-400 mb-0.5">심각 (&lt;500ms)</div>
+                <div className="text-[10px] text-orange-600 dark:text-orange-400 mb-0.5">매우 느림 (&lt;500ms)</div>
                 <div className="text-xs font-bold text-orange-700 dark:text-orange-200">{record.criticalCount.toLocaleString()}</div>
               </div>
               <div className="p-2 rounded bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-500/40">
-                <div className="text-[10px] text-red-600 dark:text-red-400 font-bold mb-0.5">배드 (Error)</div>
+                <div className="text-[10px] text-red-600 dark:text-red-400 font-bold mb-0.5">불량 (배드섹터)</div>
                 <div className="text-xs font-bold text-red-700 dark:text-red-300">{record.badCount.toLocaleString()}</div>
               </div>
             </div>
-            <div className="flex items-center justify-between mt-1.5 text-[11px] text-slate-500 font-mono">
-              <span>평균 응답 지연: {record.avgLatencyMs} ms</span>
-              <span>최대 응답 지연: {record.maxLatencyMs} ms</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 mt-1.5 text-[11px] text-slate-500 font-mono">
+              <span>평균 응답 시간: {record.avgLatencyMs} ms</span>
+              <span>최대 응답 시간: {record.maxLatencyMs} ms</span>
+              {typeof record.maxJitterMs === 'number' && record.maxJitterMs > 0 && (
+                <span>속도 흔들림: ±{record.maxJitterMs} ms</span>
+              )}
+              {typeof record.sectorsScannedCount === 'number' && record.sectorsScannedCount > 0 && (
+                <span>
+                  실제 검사한 섹터: {record.sectorsScannedCount.toLocaleString()}
+                  {typeof record.coveragePercent === 'number' ? ` (${record.coveragePercent >= 99.9 ? '100%' : `${record.coveragePercent}%`})` : ''}
+                </span>
+              )}
+              {((record.confirmedAnomalyCount ?? 0) > 0 || (record.transientSpikeCount ?? 0) > 0 || (record.crcMismatchCount ?? 0) > 0) && (
+                <span className="text-amber-600 dark:text-amber-400">
+                  확정결함 {record.confirmedAnomalyCount ?? 0} · 일시지연 {record.transientSpikeCount ?? 0} · 데이터 변조(CRC) {record.crcMismatchCount ?? 0}
+                </span>
+              )}
             </div>
           </div>
 

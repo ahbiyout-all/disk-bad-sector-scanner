@@ -5,7 +5,7 @@
 - **소속**: [CISNet](https://www.cisnet.co.kr)
 - **공식 기술 블로그**: [ahbiyoutvibe.blogspot.com](https://ahbiyoutvibe.blogspot.com/)
 - **라이선스**: Apache-2.0
-- **버전**: v4.6.0 (최신 감사 패치: v4.6.6)
+- **버전**: v4.6.0 (최신 감사 패치: v4.6.7)
 
 ---
 
@@ -42,6 +42,7 @@ Disk Bad Sector Scanner는 고성능 하드웨어 표면 정밀 진단 시스템
 | **12. Penta-DLL 전수 감사 & Rust/TS 수리 패리티 보정 (v4.6.3)** | `Forensics` 512B 미만 입력에서 92B GPT 헤더 CRC32(LBA1) 검증 누락, `Predictive` 1시간 미만 초단기 샘플(`spanDays < 1/24`)의 OLS 일 기울기 과대 외삽(C++·Rust·TS 불일치), `Recovery` UTF-8 다중바이트(한글·일본어 등) 로그의 바이너리 오분류 및 `targetLba == 0` 시 `$MFT` 상주 오탐(Rust 미러·TS 포함), `NativeCore` 1차 읽기 실패(`ERROR_CRC`) 후 비정렬 재할당 버퍼 정렬 보증 및 `Rust` 미러 포렌식/카빙 패리티 격차 | `Forensics`에 `bufLen >= 92` GPT CRC32 직접 검증 추가, `Predictive`/`main.rs`/`predictiveAnalyticsBridge.ts` 전 계층 `< 1h` 기울기 0 가드 통일, `Recovery`/`main.rs`/`recoveryDllBridge.ts`에 2/3/4바이트 UTF-8 유효 시퀀스 인쇄율 가산 및 `targetLba > 0 && != UINT64_MAX` 가드 적용, `NativeCore` USB 토폴로지·Slicing-by-8·지연 DMA 정렬 경계 하드닝 |
 | **13. 전 스택 심층 감사·Win32/IPC 경계 하드닝 & Cobalt Blue 테마 일원화 (v4.6.4)** | C# 런처 비로컬 Origin 허용 가능성·512B 고정 섹터 가정·LBA 곱셈 64비트 경계, Rust 미러 `DS_GetDriveDetails` 미초기화 필드 및 SMART/NVMe health/온도 폴백 격차, Tauri `fsutil`/`defrag` 콘솔 노출·`sha256_file_streaming` 심볼릭 링크 추적·FFI `u32` 길이 캐스트 경계, UI 스캔 비교 1→2건 자동 선택 잠금·과거 기록 배드섹터 보고서 LBA 복원 누락·폴더 LBA `DSI` 미연동·잔여 `indigo`/`purple` 색조 혼재 | `DiskSentinelLauncher.cs` `IsAllowedLocalOrigin`(403 차단)·`QueryHandleSectorSize`(4Kn 실측)·64비트 LBA 오버플로 가드·`integrityDllLoaded` 적용, Rust `DS_GetDriveDetails` 제로초기화 및 health/온도 폴백 C++ 동등화, `main.rs` `CREATE_NO_WINDOW`·`symlink_metadata` 리파스 스킵·`u32::try_from` FFI 길이 검증, `HistoryAndComparison` 자동 선택 해제·`FolderLbaIntegrityPanel` `DSI` 실연동·Watchdog 중복 스캔 가드·`resolveBadBlocksForRecord` 및 전 UI **Slate + Cobalt Blue** 테마 통일 |
 | **14. 외장 장치 프리징 해소 · 복구 안전 가드 · 마법사 타이머/Null/중복 덮어쓰기 감사 수정 (v4.6.6)** | 외장 USB/SD/MMC 연결·재검색 시 동기 Tauri 프로브 및 패스스루 지연으로 인한 UI 프리징, 동일 드라이브 복구 덮어쓰기 위험, `checkRecoveryDestSafetyNative` null 역참조 가능성 및 Tauri 폴더 저장 시 동일 파일명 덮어쓰기, 복구 마법사 `progressPct` 의존 ETA 타이머 리셋, 헤더 미사용 `onOpenCommandPalette` 및 중복 CTA | Tauri `spawn_blocking` 비동기화·Singleflight/TTL 캐시·`is_external_or_flash` 고속 스킵·온도 폴링 분리, `isOverwriteSafe` + Win32 `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` 이중 차단, `UserRecoveryWizardModal` null-safety·`usedRelPaths` 중복 회피·`scanStartTimeRef` 타이머 고정·동적 섹터 크기 적용·배경 클릭 가드, `Navbar` 단일 Primary CTA 및 KO/EN 통일 |
+| **15. 삭제/파티션 복구 고도화 및 전면 100% 표면 검사 심층 감사 수정 (v4.6.7)** | `full_surface` 일시정지 후 즉시 재개 시 절반만 스위프된 블록 커밋 레이스 컨디션, `%` 부분 범위 검사 시 전체 디스크 모수로 인한 커버리지 `%` 왜곡, 블록 재검사 후 텔레메트리 누적치 미동기화 및 기존 `pinpointedLba` 미포함, `SectorGrid` falsy `0` 렌더 및 블록 시작점 LBA 전달 | `PrecisionBlockProbeResult.aborted` + `abortedMidBlock` 가드로 미완료 블록 커밋 차단, `precisionAggregate` 및 `createScanRecordFromSession` 구간 범위(`startBlock..endBlock`) 모수 정렬, 단건 재검사 `sectorsSwept`/누적 통계 재계산 및 `pinpointedLba` 우선 프로빙, `SectorGrid` `typeof === 'number'` 가드·핀포인트 LBA 라우팅 및 `ScanCompletionSummaryModal`/`ReportModal` 정밀 지표 통합 |
 
 ### 2.3 3대 순수 창작 알고리즘 및 Zero-Copy I/O 동작 원리
 
@@ -167,6 +168,14 @@ Disk Bad Sector Scanner는 고성능 하드웨어 표면 정밀 진단 시스템
 ### 3.15 표면 검사 서브탭 & 외장 저장장치 논블로킹 파이프라인 (`src/App.tsx`, `src-tauri/src/main.rs`)
 - 표면 검사 UI를 `실시간 검사 진행 및 텔레메트리` / `검사 설정 및 세부 옵션` 서브탭으로 분리해 실시간 진행 상태와 섹터 맵의 즉시 가시성을 확보했습니다.
 - 백엔드 드라이브 열거 및 텔레메트리 커맨드를 `spawn_blocking`·Singleflight·TTL 캐시·외장 버스 고속 스킵(`is_external_or_flash`)으로 전환해 외장 저장장치 인식 시 프리징을 제거했습니다.
+
+### 3.16 삭제 파일·파티션 복구 고도화 엔진 (`src/utils/recoveryEnhancements.ts`, `src/utils/partitionEnhancements.ts`, `src/components/PartitionRecoveryWorkbench.tsx`)
+- `recoveryEnhancements.ts`: `ScanPauseController` 협력형 일시정지/재개/부분 완료, 스트리밍 직접 추출(`writeRecoveryFileChunkToDirNative`/`showSaveFilePicker`), 정규식·크기·시각 필터 및 중복 제거, `$Recycle.Bin` `$I/$R` 상관 분석, 4축 A~F 복구 확률 등급·안전 프리셋, 다중 포맷(ZIP CD/EXIF/PDF/텍스트) 미리보기 및 `0x00` 손상 패딩 감사.
+- `partitionEnhancements.ts` & `PartitionRecoveryWorkbench.tsx`: 전체 디스크 VBR·백업 GPT 스캔, 손상 GPT 헤더·배열 IEEE 802.3 CRC32 자동 복원, `NTFS`/`ext4`/`exFAT`/`FAT32`/`XFS` 슈퍼블록 탐지, 가중 구간 최적 DP(`solveOptimalPartitionLayout`)·LBA 충돌 바·A~F 등급 산정, 원시 LBA 백업/Diff/안전 패치/롤백 및 파티션 내부 파일 즉시 탐색 연동을 제공합니다.
+
+### 3.17 정밀 표면 검사 & 전면 100% 순차 스위프 엔진 (`src/utils/nativeDriveEngine.ts`, `src/utils/drivePresets.ts`, `src/components/LbaGraphView.tsx`, `src/components/SectorGrid.tsx`)
+- `표준 1점`·`정밀 3점 교차`·`초정밀 5점+CRC32` 표본 샘플링과 Zero-Skip **`전면 100% 순차 (full_surface)`** 연속 스위프(2MB 윈도우)를 제공하며, 실제 물리 판독 커버리지(`%`) 및 예상 소요시간(`estimateSurfaceCoverageMetrics`)을 실시간 산출합니다.
+- 매체별/사용자 지정 지연 임계치, 이상 섹터 다중 재시도(`confirmed`/`transient_spike`/`crc_mismatch`), Double-Read CRC32 검증, 5단계 이진 분할 LBA 드릴다운(`pinpointedLba`), 블록 온디맨드 정밀 재검사, 최대 20,000 블록 해상도/`1x` 매크로 셀 집계 및 정밀 LBA·MBR/GPT 파티션 경계 지정을 지원합니다.
 
 ---
 

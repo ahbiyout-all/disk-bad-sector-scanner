@@ -8,7 +8,8 @@ export function createScanRecordFromSession(
   blocks: SectorBlock[],
   durationSeconds: number,
   methodId?: SpecializedScanMethodId,
-  precisionLevel?: SurfaceScanPrecisionLevel
+  precisionLevel?: SurfaceScanPrecisionLevel,
+  targetBlockRange?: { startBlock: number; endBlock: number }
 ): SavedScanRecord {
   const scannedBlocks = blocks.filter(b => b.status !== 'unscanned');
   const goodCount = blocks.filter(b => b.status === 'good').length;
@@ -33,8 +34,15 @@ export function createScanRecordFromSession(
   let maxJitterMs = 0;
   let sectorsScannedCount = 0;
   let targetSectorsCount = 0;
-  for (let i = 0; i < blocks.length; i++) {
+  const rangeStart = targetBlockRange
+    ? Math.max(0, Math.min(blocks.length - 1, targetBlockRange.startBlock))
+    : 0;
+  const rangeEnd = targetBlockRange
+    ? Math.max(rangeStart, Math.min(blocks.length - 1, targetBlockRange.endBlock))
+    : blocks.length - 1;
+  for (let i = rangeStart; i <= rangeEnd && i < blocks.length; i++) {
     const b = blocks[i];
+    if (!b) continue;
     targetSectorsCount += Math.max(1, b.endLba - b.lba + 1);
   }
   for (let i = 0; i < scannedBlocks.length; i++) {

@@ -206,8 +206,8 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
               ({telemetry.currentBlockIndex.toLocaleString()} / {telemetry.totalBlocks.toLocaleString()} 블록)
             </span>
           </div>
-          <div className="font-mono text-slate-500 dark:text-slate-400 text-xs">
-            Current LBA: #{telemetry.currentLba.toLocaleString()}
+          <div className="font-mono text-slate-500 dark:text-slate-400 text-xs" title="현재 검사 중인 디스크 내부 위치 번호(LBA)">
+            현재 검사 위치(LBA): #{telemetry.currentLba.toLocaleString()}
           </div>
         </div>
 
@@ -223,9 +223,9 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
 
       {/* High Density Telemetry Metric Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-2.5 mt-3 tabular-nums">
-        <div className="bg-slate-50 dark:bg-slate-950/80 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800">
-          <div className="text-[10px] uppercase font-semibold text-slate-500 dark:text-slate-400 mb-0.5 flex items-center justify-between">
-            <span>Scan Speed</span>
+        <div className="bg-slate-50 dark:bg-slate-950/80 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800" title="초당 디스크 데이터를 읽어들이는 속도">
+          <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-0.5 flex items-center justify-between">
+            <span>읽기 속도</span>
             <Gauge className="w-3 h-3 text-blue-400" />
           </div>
           <div className="text-sm sm:text-base font-semibold font-mono text-emerald-600 dark:text-emerald-400">
@@ -233,9 +233,9 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
           </div>
         </div>
 
-        <div className="bg-slate-50 dark:bg-slate-950/80 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800">
-          <div className="text-[10px] uppercase font-semibold text-slate-500 dark:text-slate-400 mb-0.5 flex items-center justify-between">
-            <span>Elapsed / ETA</span>
+        <div className="bg-slate-50 dark:bg-slate-950/80 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800" title="지금까지 걸린 시간과 완료까지 남은 예상 시간">
+          <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-0.5 flex items-center justify-between">
+            <span>경과 / 남은 시간</span>
             <Clock className="w-3 h-3 text-slate-400" />
           </div>
           <div className="text-sm font-semibold font-mono text-slate-900 dark:text-slate-100">
@@ -244,9 +244,9 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
           </div>
         </div>
 
-        <div className="bg-slate-50 dark:bg-slate-950/80 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800">
-          <div className="text-[10px] uppercase font-semibold text-slate-500 dark:text-slate-400 mb-0.5 flex items-center justify-between">
-            <span>Healthy (&lt;{Math.max(1, Math.min(20, Math.round((telemetry.effectiveSlowThresholdMs ?? 150) * 0.25)))}ms)</span>
+        <div className="bg-slate-50 dark:bg-slate-950/80 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800" title="지연 없이 매우 빠르게 응답한 건강한 구역 수">
+          <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-0.5 flex items-center justify-between">
+            <span>매우 빠름 (&lt;{Math.max(1, Math.min(20, Math.round((telemetry.effectiveSlowThresholdMs ?? 150) * 0.25)))}ms)</span>
             <span className="w-1.5 h-1.5 rounded-xs bg-emerald-500" />
           </div>
           <div className="text-sm sm:text-base font-semibold font-mono text-emerald-600 dark:text-emerald-400">
@@ -254,9 +254,9 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
           </div>
         </div>
 
-        <div className="bg-slate-50 dark:bg-slate-950/80 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800">
-          <div className="text-[10px] uppercase font-semibold text-slate-500 dark:text-slate-400 mb-0.5 flex items-center justify-between">
-            <span>Normal (&lt;{telemetry.effectiveSlowThresholdMs ?? 150}ms)</span>
+        <div className="bg-slate-50 dark:bg-slate-950/80 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800" title="정상 범위 내 응답 속도를 보인 구역 수">
+          <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-0.5 flex items-center justify-between">
+            <span>정상 (&lt;{telemetry.effectiveSlowThresholdMs ?? 150}ms)</span>
             <span className="w-1.5 h-1.5 rounded-xs bg-lime-500" />
           </div>
           <div className="text-sm sm:text-base font-semibold font-mono text-lime-600 dark:text-lime-400">
@@ -264,9 +264,9 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
           </div>
         </div>
 
-        <div className="bg-slate-50 dark:bg-slate-950/80 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800">
-          <div className="text-[10px] uppercase font-semibold text-slate-500 dark:text-slate-400 mb-0.5 flex items-center justify-between">
-            <span>Delayed (&ge;{telemetry.effectiveSlowThresholdMs ?? 150}ms)</span>
+        <div className="bg-slate-50 dark:bg-slate-950/80 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800" title="읽는 데 평소보다 오래 걸려 노화·오류 징후가 의심되는 구역 수">
+          <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-0.5 flex items-center justify-between">
+            <span>느림 · 지연 (&ge;{telemetry.effectiveSlowThresholdMs ?? 150}ms)</span>
             <span className="w-1.5 h-1.5 rounded-xs bg-amber-500" />
           </div>
           <div className="text-sm sm:text-base font-semibold font-mono text-amber-600 dark:text-amber-400">
@@ -278,9 +278,9 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
           telemetry.badCount > 0
             ? 'bg-red-950/30 border-red-500/30 text-red-400'
             : 'bg-slate-50 dark:bg-slate-950/80 border-slate-200 dark:border-slate-800'
-        }`}>
-          <div className="text-[10px] uppercase font-semibold text-slate-500 dark:text-slate-400 mb-0.5 flex items-center justify-between">
-            <span>Bad Blocks</span>
+        }`} title="읽기/검증에 실패한 불량 구역(배드섹터) 수">
+          <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-0.5 flex items-center justify-between">
+            <span>불량 (배드)</span>
             <span className={`w-1.5 h-1.5 rounded-xs ${telemetry.badCount > 0 ? 'bg-red-500' : 'bg-slate-500'}`} />
           </div>
           <div className={`text-sm sm:text-base font-semibold font-mono ${telemetry.badCount > 0 ? 'text-red-400' : 'text-slate-400'}`}>
@@ -293,18 +293,18 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
       <div className="mt-2 px-3 py-1.5 rounded border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/60 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
           <span className="font-sans font-semibold text-slate-700 dark:text-slate-300">
-            정밀도:{' '}
+            검사 방식:{' '}
             {telemetry.precisionLevel === 'full_surface'
-              ? '전면 100% 순차'
+              ? '전체 100% 빠짐없이'
               : telemetry.precisionLevel === 'exhaustive_drill'
-              ? '초정밀 5점+CRC'
+              ? '초정밀 5점+변조확인'
               : telemetry.precisionLevel === 'standard'
-              ? '표준 1점'
-              : '정밀 3점 교차'}
+              ? '빠른 1점 표본'
+              : '꼼꼼 3점 표본'}
           </span>
           <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-          <span>
-            물리 커버리지{' '}
+          <span title="전체 검사 대상 용량 중 실제로 데이터를 읽어 확인한 비율">
+            실제 검사 비율{' '}
             <b className="text-slate-900 dark:text-slate-100">
               {(telemetry.coveragePercent ?? 0) >= 1
                 ? `${(telemetry.coveragePercent ?? 0).toFixed(1)}%`
@@ -312,21 +312,21 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
             </b>
           </span>
           <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-          <span>서브 프로브 <b className="text-slate-900 dark:text-slate-100">{(telemetry.subProbesExecuted ?? 0).toLocaleString()}회</b></span>
+          <span title="구역 내부에서 세부 위치를 나눠 읽은 총 점검 횟수">세부 점검 <b className="text-slate-900 dark:text-slate-100">{(telemetry.subProbesExecuted ?? 0).toLocaleString()}회</b></span>
           <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-          <span>최대 지터 <b className="text-slate-900 dark:text-slate-100">{(telemetry.maxJitterMs ?? 0).toFixed(2)}ms</b></span>
+          <span title="같은 구역 내 응답 속도가 들쭉날쭉 흔들린 최대 편차(지터)">속도 흔들림 <b className="text-slate-900 dark:text-slate-100">{(telemetry.maxJitterMs ?? 0).toFixed(2)}ms</b></span>
         </div>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-          <span>
-            확정 이상 <b className={(telemetry.confirmedAnomalyCount ?? 0) > 0 ? 'text-amber-500' : 'text-slate-700 dark:text-slate-300'}>{telemetry.confirmedAnomalyCount ?? 0}</b>
+          <span title="재확인 결과 실제로 반복 느리거나 오류가 확인된 구역 수">
+            확정 결함 <b className={(telemetry.confirmedAnomalyCount ?? 0) > 0 ? 'text-amber-500' : 'text-slate-700 dark:text-slate-300'}>{telemetry.confirmedAnomalyCount ?? 0}</b>
           </span>
           <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-          <span>
-            일시 스파이크 완화 <b className="text-emerald-600 dark:text-emerald-400">{telemetry.transientSpikeCount ?? 0}</b>
+          <span title="일시적 PC 버벅임으로 판별되어 정상 처리된 구역 수">
+            일시 지연 제외 <b className="text-emerald-600 dark:text-emerald-400">{telemetry.transientSpikeCount ?? 0}</b>
           </span>
           <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
-          <span>
-            CRC32 불일치 <b className={(telemetry.crcMismatchCount ?? 0) > 0 ? 'text-red-500' : 'text-slate-700 dark:text-slate-300'}>{telemetry.crcMismatchCount ?? 0}</b>
+          <span title="같은 위치를 두 번 읽었을 때 데이터가 달라진 숨은 손상(CRC32 불일치) 수">
+            데이터 변조(CRC) <b className={(telemetry.crcMismatchCount ?? 0) > 0 ? 'text-red-500' : 'text-slate-700 dark:text-slate-300'}>{telemetry.crcMismatchCount ?? 0}</b>
           </span>
         </div>
       </div>
@@ -483,7 +483,7 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
                   ? 'bg-blue-500/20 text-blue-400 border border-blue-500/30'
                   : 'bg-cyan-500/20 text-cyan-400 border border-cyan-500/30'
               }`}>
-                {vitals.isMechanicalHdd ? 'Spindle Motor' : 'Solid State'}
+                {vitals.isMechanicalHdd ? '회전 디스크 (HDD)' : '반도체 디스크 (SSD)'}
               </span>
             </div>
 
@@ -508,46 +508,46 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
             {drive.type === 'NVMe' ? (
               <>
                 <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-cyan-100 dark:bg-cyan-950/80 text-cyan-700 dark:text-cyan-400 border border-cyan-500/30">
-                  NVMe Log 02h
+                  NVMe 상태 기록
                 </span>
                 <span className="text-[11px] text-slate-700 dark:text-slate-300 font-medium">
                   {nvmeTelemetry ? (
                     <>
-                      가용 예비영역: <b className="font-mono text-emerald-600 dark:text-emerald-400">{nvmeTelemetry.availableSpare !== null ? `${nvmeTelemetry.availableSpare}%` : 'N/A'}</b> &nbsp;|&nbsp;
-                      수명 마모율: <b className="font-mono text-blue-600 dark:text-blue-400">{nvmeTelemetry.percentageUsed !== null ? `${nvmeTelemetry.percentageUsed}%` : 'N/A'}</b> &nbsp;|&nbsp;
-                      누적 쓰기(TBW): <b className="font-mono text-amber-600 dark:text-amber-400">{nvmeTelemetry.dataUnitsWrittenTb !== null ? `${nvmeTelemetry.dataUnitsWrittenTb.toFixed(1)} TB` : 'N/A'}</b>
+                      남은 예비 공간: <b className="font-mono text-emerald-600 dark:text-emerald-400">{nvmeTelemetry.availableSpare !== null ? `${nvmeTelemetry.availableSpare}%` : 'N/A'}</b> &nbsp;|&nbsp;
+                      수명 사용률: <b className="font-mono text-blue-600 dark:text-blue-400">{nvmeTelemetry.percentageUsed !== null ? `${nvmeTelemetry.percentageUsed}%` : 'N/A'}</b> &nbsp;|&nbsp;
+                      누적 쓰기량: <b className="font-mono text-amber-600 dark:text-amber-400">{nvmeTelemetry.dataUnitsWrittenTb !== null ? `${nvmeTelemetry.dataUnitsWrittenTb.toFixed(1)} TB` : 'N/A'}</b>
                     </>
                   ) : (
-                    <>NVMe Log Page 02h 커널 데이터 미수신 (Windows 관리자 권한 데스크톱 환경 필요)</>
+                    <>NVMe 상세 상태 정보 미수신 (Windows 관리자 권한 데스크톱 앱 실행 필요)</>
                   )}
                 </span>
               </>
             ) : drive.type === 'HDD' || drive.type === 'EXTERNAL_HDD' ? (
               <>
                 <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-sky-100 dark:bg-sky-950/80 text-sky-700 dark:text-sky-400 border border-sky-500/30">
-                  ATA S.M.A.R.T. Log
+                  디스크 자가진단 (SMART)
                 </span>
                 <span className="text-[11px] text-slate-700 dark:text-slate-300 font-medium">
-                  스핀들 엔진: <b className="font-mono text-emerald-600 dark:text-emerald-400">{drive.hardwareSpecs?.rotationalSpeedRpm ? `${drive.hardwareSpecs.rotationalSpeedRpm.toLocaleString()} RPM` : 'N/A'}</b> &nbsp;|&nbsp;
-                  치환 섹터(05h): <b className="font-mono text-blue-600 dark:text-blue-400">{drive.smartAttributes.find(a => a.id === 5)?.raw || 'N/A'}</b> &nbsp;|&nbsp;
+                  회전 속도: <b className="font-mono text-emerald-600 dark:text-emerald-400">{drive.hardwareSpecs?.rotationalSpeedRpm ? `${drive.hardwareSpecs.rotationalSpeedRpm.toLocaleString()} RPM` : 'N/A'}</b> &nbsp;|&nbsp;
+                  예비 공간 교체 수: <b className="font-mono text-blue-600 dark:text-blue-400">{drive.smartAttributes.find(a => a.id === 5)?.raw || 'N/A'}</b> &nbsp;|&nbsp;
                   총 사용시간: <b className="font-mono text-amber-600 dark:text-amber-400">{drive.powerOnHours !== null ? `${drive.powerOnHours.toLocaleString()} 시간` : 'N/A'}</b>
                 </span>
               </>
             ) : drive.type === 'SSD' || drive.type === 'EXTERNAL_SSD' ? (
               <>
                 <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-teal-100 dark:bg-teal-950/80 text-teal-700 dark:text-teal-400 border border-teal-500/30">
-                  {isTauri ? 'SATA AHCI / IOCTL' : 'SATA / NAND Flash'}
+                  {isTauri ? 'SATA 직접 연결' : 'SATA SSD'}
                 </span>
                 <span className="text-[11px] text-slate-700 dark:text-slate-300 font-medium">
-                  플래시 잔여/마모: <b className="font-mono text-emerald-600 dark:text-emerald-400">
+                  메모리 수명/마모: <b className="font-mono text-emerald-600 dark:text-emerald-400">
                     {drive.smartAttributes.find(a => a.id === 231 || a.id === 177 || a.id === 173 || a.id === 233)?.raw ||
                       (drive.hardwareSpecs?.percentageUsed !== null && drive.hardwareSpecs?.percentageUsed !== undefined ? `${drive.hardwareSpecs.percentageUsed}%` : 'N/A')}
                   </b> &nbsp;|&nbsp;
-                  예비 셀 잔여율: <b className="font-mono text-blue-600 dark:text-blue-400">
+                  남은 예비 공간: <b className="font-mono text-blue-600 dark:text-blue-400">
                     {drive.smartAttributes.find(a => a.id === 232 || a.id === 170)?.raw ||
                       (drive.hardwareSpecs?.availableSparePercent !== null && drive.hardwareSpecs?.availableSparePercent !== undefined ? `${drive.hardwareSpecs.availableSparePercent}%` : 'N/A')}
                   </b> &nbsp;|&nbsp;
-                  전원 인가 횟수: <b className="font-mono text-amber-600 dark:text-amber-400">
+                  전원 켠 횟수: <b className="font-mono text-amber-600 dark:text-amber-400">
                     {drive.smartAttributes.find(a => a.id === 12)?.raw ||
                       (drive.hardwareSpecs?.powerCycles !== null && drive.hardwareSpecs?.powerCycles !== undefined ? `${drive.hardwareSpecs.powerCycles}회` : 'N/A')}
                   </b>
@@ -556,20 +556,20 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
             ) : (
               <>
                 <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-blue-100 dark:bg-blue-950/80 text-blue-700 dark:text-blue-400 border border-blue-500/30 whitespace-nowrap shrink-0">
-                  {usbTopo ? `${generationIdToLabel(usbTopo.generation)} · ${usbTopo.transport}` : 'USB (Win32 PnP 프로브 미수신)'}
+                  {usbTopo ? `${generationIdToLabel(usbTopo.generation)} · ${usbTopo.transport}` : 'USB 연결 (상세 규격 미수신)'}
                 </span>
                 <span className="text-[11px] text-slate-700 dark:text-slate-300 font-medium">
-                  브릿지: <b className="font-mono text-blue-600 dark:text-blue-400">{usbTopo?.bridgeChipset || drive.bridgeChipset || 'N/A'}</b> &nbsp;|&nbsp;
+                  변환 칩셋: <b className="font-mono text-blue-600 dark:text-blue-400">{usbTopo?.bridgeChipset || drive.bridgeChipset || 'N/A'}</b> &nbsp;|&nbsp;
                   {activeUsbPolicy ? (
                     <>
-                      청크: <b className="font-mono tabular-nums text-emerald-600 dark:text-emerald-400">{activeUsbPolicy.chunkKb}KB</b> &nbsp;|&nbsp;
-                      판정: <b className="font-mono tabular-nums text-amber-600 dark:text-amber-400">{activeUsbPolicy.slowThresholdMs}/{activeUsbPolicy.criticalThresholdMs}ms</b> &nbsp;|&nbsp;
-                      쿨다운: <b className="font-mono tabular-nums text-slate-600 dark:text-slate-300">{activeUsbPolicy.cooldownEveryNBlocks > 0 ? `${activeUsbPolicy.cooldownEveryNBlocks}블록/${activeUsbPolicy.cooldownMs}ms` : '없음'}</b>
+                      읽기 단위: <b className="font-mono tabular-nums text-emerald-600 dark:text-emerald-400">{activeUsbPolicy.chunkKb}KB</b> &nbsp;|&nbsp;
+                      지연 기준: <b className="font-mono tabular-nums text-amber-600 dark:text-amber-400">{activeUsbPolicy.slowThresholdMs}/{activeUsbPolicy.criticalThresholdMs}ms</b> &nbsp;|&nbsp;
+                      과열 휴식: <b className="font-mono tabular-nums text-slate-600 dark:text-slate-300">{activeUsbPolicy.cooldownEveryNBlocks > 0 ? `${activeUsbPolicy.cooldownEveryNBlocks}구역마다 ${activeUsbPolicy.cooldownMs}ms` : '없음'}</b>
                     </>
                   ) : (
                     <>
-                      프로토콜: <b className="font-mono text-emerald-600 dark:text-emerald-400">{drive.usbProtocol || 'N/A'}</b> &nbsp;|&nbsp;
-                      포맷: <b className="font-mono text-amber-600 dark:text-amber-400">{drive.fileSystem || 'N/A'}</b>
+                      연결 방식: <b className="font-mono text-emerald-600 dark:text-emerald-400">{drive.usbProtocol || 'N/A'}</b> &nbsp;|&nbsp;
+                      파일 형식: <b className="font-mono text-amber-600 dark:text-amber-400">{drive.fileSystem || 'N/A'}</b>
                     </>
                   )}
                 </span>
@@ -592,7 +592,7 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
             <span className={`w-1.5 h-1.5 rounded-full ${isTauri || isBrowserImg ? 'bg-emerald-500' : 'bg-slate-400'}`}></span>
             <span className="font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1 whitespace-nowrap">
               <ShieldCheck className="w-3 h-3 text-emerald-500" />
-              {isTauri ? 'Tauri Win32 Direct IOCTL' : isBrowserImg ? 'Browser OPFS / Image Block I/O' : 'Tauri IPC 대기 중'}
+              {isTauri ? 'PC 직접 검사 모드' : isBrowserImg ? '이미지 파일 검사 모드' : 'PC 앱 연결 대기 중'}
             </span>
           </div>
         </div>
