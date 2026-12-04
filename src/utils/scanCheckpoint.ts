@@ -40,34 +40,58 @@ function writeAllCheckpoints(map: Record<string, SurfaceScanCheckpoint>): void {
   try {
     safeStorage.setItem(CHECKPOINT_STORAGE_KEY, JSON.stringify(map));
   } catch {
-    // Ignore quota errors cleanly
+    // Evict older checkpoints if quota is tight
+    const entries = Object.entries(map).sort((a, b) => b[1].savedAt - a[1].savedAt);
+    if (entries.length > 1) {
+      try {
+        safeStorage.setItem(CHECKPOINT_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries.slice(0, 1))));
+      } catch {
+        // Ignore quota errors cleanly
+      }
+    }
   }
 }
 
 export function buildCheckpointFromTask(task: DiagnosticTask, driveSerial = ''): SurfaceScanCheckpoint {
   const scannedBlocks: SurfaceScanCheckpointBlockPatch[] = [];
+  const compactMode = task.blocks.length > 5000;
   for (let i = 0; i < task.blocks.length; i++) {
     const b = task.blocks[i];
     if (b.status !== 'unscanned') {
-      scannedBlocks.push({
-        id: b.id,
-        status: b.status,
-        responseTimeMs: b.responseTimeMs,
-        throughputMbSec: b.throughputMbSec,
-        errorCode: b.errorCode,
-        latencyMinMs: b.latencyMinMs,
-        latencyMaxMs: b.latencyMaxMs,
-        latencyJitterMs: b.latencyJitterMs,
-        probeSampleCount: b.probeSampleCount,
-        retryAttempts: b.retryAttempts,
-        anomalyVerdict: b.anomalyVerdict,
-        pinpointedLba: b.pinpointedLba,
-        pinpointedEndLba: b.pinpointedEndLba,
-        pinpointNote: b.pinpointNote,
-        crc32Hex: b.crc32Hex,
-        zoneTag: b.zoneTag,
-        sectorsSwept: b.sectorsSwept
-      });
+      const isAnomalous =
+        b.status === 'slow' ||
+        b.status === 'critical' ||
+        b.status === 'bad' ||
+        b.anomalyVerdict === 'crc_mismatch' ||
+        b.anomalyVerdict === 'confirmed';
+      if (compactMode && !isAnomalous) {
+        scannedBlocks.push({
+          id: b.id,
+          status: b.status,
+          responseTimeMs: b.responseTimeMs,
+          sectorsSwept: b.sectorsSwept
+        });
+      } else {
+        scannedBlocks.push({
+          id: b.id,
+          status: b.status,
+          responseTimeMs: b.responseTimeMs,
+          throughputMbSec: b.throughputMbSec,
+          errorCode: b.errorCode,
+          latencyMinMs: b.latencyMinMs,
+          latencyMaxMs: b.latencyMaxMs,
+          latencyJitterMs: b.latencyJitterMs,
+          probeSampleCount: b.probeSampleCount,
+          retryAttempts: b.retryAttempts,
+          anomalyVerdict: b.anomalyVerdict,
+          pinpointedLba: b.pinpointedLba,
+          pinpointedEndLba: b.pinpointedEndLba,
+          pinpointNote: b.pinpointNote,
+          crc32Hex: b.crc32Hex,
+          zoneTag: b.zoneTag,
+          sectorsSwept: b.sectorsSwept
+        });
+      }
     }
   }
 

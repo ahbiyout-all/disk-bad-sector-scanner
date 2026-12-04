@@ -16,6 +16,9 @@
 - **일반 사용자 맞춤 쉬운 용어 정리 및 인앱 용어 사전 신설 (`i18n.ts`, `HelpGuideModal.tsx`, `TelemetryPanel.tsx`, `SectorGrid.tsx`, `App.tsx`, `UserRecoveryWizardModal.tsx`, `ScanCompletionSummaryModal.tsx`, `ReportModal.tsx`, `SettingsWorkbench.tsx`)**:
   - 어려운 전문 약어/영문 혼합 라벨(`LBA`, `Jitter`, `Transient Spike`, `CRC32`, `Zero-Skip`, `Binary Drilldown`, `Superblock` 등)을 일상적인 한국어(`위치(LBA)`, `속도 흔들림`, `일시 지연 제외`, `데이터 변조`, `전체 100% 빠짐없이`, `불량 위치 자동 좁히기`)로 정비하고 괄호·마우스 툴팁으로 보조 설명 제공.
   - `HelpGuideModal.tsx`에 검색 및 4개 카테고리 필터를 갖춘 **16개 항목 `쉬운 용어 사전`** 기본 탭을 추가하고, 표면 검사 헤더에 `쉬운 용어 · 도움말` 원클릭 바로가기를 배치.
+- **검사 깊이 연동 디스크 표면 LBA 지도 셀 확장(1k ~ 50k) & 1x 1:1 HiDPI 캔버스 (`SectorGrid.tsx`, `drivePresets.ts`, `scanCheckpoint.ts`, `App.tsx`, `types.ts`)**:
+  - `standard`(1,000) · `multi_point`(5,000) · `exhaustive_drill`(20,000) · `full_surface`(50,000) 자동 연동(`autoSyncResolution`), `1k~50k` 수동 선택 및 `정밀도 자동 연동` 토글 구현.
+  - `SectorGrid` 1x 뷰에서 매크로 셀 묶음 축약을 폐기하고 1,000셀 초과 구간 전체를 HiDPI `<canvas>`로 1:1 직접 렌더링(O(1) 포인터 매핑, 호버 플로팅 툴팁, 클릭/Ctrl/Shift 다중 선택, 더블클릭 4x 확대, 미니맵 DOM 마커 상한 쓰로틀링, 5k+ 체크포인트 경량 직렬화 및 localStorage 쿼터 가드 추가).
 
 ### 2026-12-03 (v4.6.6 동일 드라이브 덮어쓰기 보호, 리사이즈 복구 마법사·스캔 문서(`.dsscan.json`), 외장 장치 프리징 개선, 헤더 정리 및 전수 감사 수정)
 - **동일 드라이브 덮어쓰기 보호 장치 구현 (`src/utils/recoveryOverwriteGuard.ts`, `RecoveryWorkbench.tsx`, `src-tauri/src/main.rs`)**:

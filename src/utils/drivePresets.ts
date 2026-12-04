@@ -1,6 +1,19 @@
-import { DiskDrive, SectorBlock } from '../types';
+import { DiskDrive, SectorBlock, SurfaceScanPrecisionLevel } from '../types';
 
 export const TOTAL_SCAN_BLOCKS = 1000;
+
+export const SURFACE_RESOLUTION_OPTIONS = [1000, 2500, 5000, 10000, 20000, 50000] as const;
+
+export const PRECISION_BLOCK_COUNT_MAP: Record<SurfaceScanPrecisionLevel, number> = {
+  standard: 1000,
+  multi_point: 5000,
+  exhaustive_drill: 20000,
+  full_surface: 50000
+};
+
+export function resolveRecommendedBlockCount(level: SurfaceScanPrecisionLevel): number {
+  return PRECISION_BLOCK_COUNT_MAP[level] ?? 5000;
+}
 
 export function generateBlocksForDrive(
   drive: DiskDrive,

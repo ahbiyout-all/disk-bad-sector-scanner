@@ -29,7 +29,11 @@ import {
   SurfaceScanPrecisionLevel,
   PartitionEntryRecord
 } from './types';
-import { generateBlocksForDrive, TOTAL_SCAN_BLOCKS } from './utils/drivePresets';
+import {
+  generateBlocksForDrive,
+  SURFACE_RESOLUTION_OPTIONS,
+  resolveRecommendedBlockCount
+} from './utils/drivePresets';
 import { soundManager } from './utils/audio';
 import { createScanRecordFromSession } from './utils/reportGenerator';
 import {
@@ -158,13 +162,6 @@ export default function App() {
   });
   const [locale, setLocale] = useState<AppLocale>(() => loadSavedLocale());
   const en = locale === 'en';
-  const [scanBlockCount, setScanBlockCount] = useState<number>(() => {
-    const saved = Number(safeStorage.getItem('disk_scanner_block_count'));
-    return [250, 500, 1000, 2500, 5000, 10000, 20000].includes(saved) ? saved : 1000;
-  });
-  useEffect(() => {
-    safeStorage.setItem('disk_scanner_block_count', String(scanBlockCount));
-  }, [scanBlockCount]);
 
   // Surface Scan Precision Options (persisted)
   const [surfacePrecisionOptions, setSurfacePrecisionOptions] = useState<SurfacePrecisionOptions>(() => {
@@ -190,7 +187,21 @@ export default function App() {
   const surfacePrecisionRef = useRef<SurfacePrecisionOptions>(surfacePrecisionOptions);
   surfacePrecisionRef.current = surfacePrecisionOptions;
 
+  const [scanBlockCount, setScanBlockCount] = useState<number>(() => {
+    if (surfacePrecisionOptions.autoSyncResolution !== false) {
+      return resolveRecommendedBlockCount(surfacePrecisionOptions.precisionLevel);
+    }
+    const saved = Number(safeStorage.getItem('disk_scanner_block_count'));
+    return (SURFACE_RESOLUTION_OPTIONS as readonly number[]).includes(saved)
+      ? saved
+      : resolveRecommendedBlockCount(surfacePrecisionOptions.precisionLevel);
+  });
+  useEffect(() => {
+    safeStorage.setItem('disk_scanner_block_count', String(scanBlockCount));
+  }, [scanBlockCount]);
+
   const applyPrecisionPreset = useCallback((level: SurfaceScanPrecisionLevel) => {
+    const autoSync = surfacePrecisionRef.current.autoSyncResolution !== false;
     setSurfacePrecisionOptions(prev => {
       if (level === 'standard') {
         return {
@@ -231,6 +242,9 @@ export default function App() {
         enableCrcStabilityCheck: false
       };
     });
+    if (autoSync) {
+      setScanBlockCount(resolveRecommendedBlockCount(level));
+    }
   }, []);
   const handleChangeLocale = useCallback((nextLocale: AppLocale) => {
     setLocale(nextLocale);
@@ -1673,14 +1687,15 @@ export default function App() {
             : scanSpeedMultiplier >= 4
             ? 8
             : 4;
+        const highDensityBoost = task.blocks.length >= 20000 ? 3 : task.blocks.length >= 5000 ? 2 : 1;
         const batchSize =
           task.testType === 'erase' || taskPrecision.precisionLevel === 'full_surface'
             ? 1
             : taskPrecision.precisionLevel === 'exhaustive_drill'
-            ? Math.min(4, baseBatchSize)
+            ? Math.min(12, Math.max(2, Math.min(4, baseBatchSize) * highDensityBoost))
             : taskPrecision.precisionLevel === 'multi_point'
-            ? Math.min(6, baseBatchSize)
-            : baseBatchSize;
+            ? Math.min(18, Math.max(4, Math.min(6, baseBatchSize) * highDensityBoost))
+            : Math.min(32, baseBatchSize * highDensityBoost);
 
         const batchStartStep = task.completedSteps;
         const batchSteps = task.stepSequence.slice(
@@ -3006,10 +3021,10 @@ export default function App() {
                   <div className="inline-flex border border-slate-200 dark:border-slate-700 rounded overflow-hidden">
                     {(
                       [
-                        { id: 'standard', label: en ? 'Std 1-Pt' : '빠른 1점' },
-                        { id: 'multi_point', label: en ? 'Precision 3-Pt' : '꼼꼼 3점' },
-                        { id: 'exhaustive_drill', label: en ? 'Drill 5-Pt+CRC' : '정밀 5점+변조' },
-                        { id: 'full_surface', label: en ? 'Full 100% Sweep' : '전체 100% 정밀' }
+                        { id: 'standard', label: en ? 'Std 1-Pt · 1k' : '빠른 1점 · 1k' },
+                        { id: 'multi_point', label: en ? 'Precision 3-Pt · 5k' : '꼼꼼 3점 · 5k' },
+                        { id: 'exhaustive_drill', label: en ? 'Drill 5-Pt+CRC · 20k' : '정밀 5점 · 20k' },
+                        { id: 'full_surface', label: en ? 'Full 100% · 50k' : '전체 100% · 50k' }
                       ] as const
                     ).map(p => (
                       <button
@@ -3017,6 +3032,7 @@ export default function App() {
                         type="button"
                         disabled={scanStatus === 'scanning'}
                         onClick={() => applyPrecisionPreset(p.id)}
+                        title={`선택 시 LBA 지도 셀 ${resolveRecommendedBlockCount(p.id).toLocaleString()}개${surfacePrecisionOptions.autoSyncResolution !== false ? ' 자동 적용' : ''}`}
                         className={`px-2 py-0.5 text-[10px] font-semibold cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50 ${
                           surfacePrecisionOptions.precisionLevel === p.id
                             ? p.id === 'full_surface'
@@ -3210,22 +3226,22 @@ export default function App() {
                           [
                             {
                               id: 'standard',
-                              title: '빠른 표본 검사 (1지점)',
+                              title: '빠른 표본 검사 (1지점 · 1,000셀)',
                               sub: '구역 앞쪽(64KB)만 빠르게 읽어 전체 상태를 신속 파악'
                             },
                             {
                               id: 'multi_point',
-                              title: '꼼꼼 표본 검사 (3지점)',
+                              title: '꼼꼼 표본 검사 (3지점 · 5,000셀)',
                               sub: '앞·중간·끝 3곳을 확인하고 느리면 자동 재검사'
                             },
                             {
                               id: 'exhaustive_drill',
-                              title: '초정밀 + 변조 확인 (5지점)',
+                              title: '초정밀 + 변조 확인 (5지점 · 20,000셀)',
                               sub: '5곳 점검 + 3회 재확인 + 두 번 읽어 데이터 변조(CRC) 점검'
                             },
                             {
                               id: 'full_surface',
-                              title: '전체 100% 빠짐없이 검사',
+                              title: '전체 100% 빠짐없이 (50,000셀)',
                               sub: '건너뛰는 구역 없이 처음~끝 전수 검사 (1TB HDD 1~2시간)'
                             }
                           ] as const
@@ -3603,26 +3619,62 @@ export default function App() {
                       </div>
 
                       <div className="space-y-2">
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center justify-between gap-2 flex-wrap">
                           <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                            {en ? 'Resolution Unit (Blocks)' : '검사 해상도 단위 (최대 20k 블록)'}
+                            {en ? 'LBA Map Cell Density (1k – 50k Cells)' : 'LBA 지도 셀 갯수 (최대 50k 직접 표시)'}
                           </label>
-                          {blocks.length > 0 && (
-                            <span className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                              블록당 ~{Math.max(1, (blocks[0].endLba - blocks[0].lba + 1)).toLocaleString()} 섹터
-                            </span>
-                          )}
+                          <div className="flex items-center gap-2">
+                            {blocks.length > 0 && (
+                              <span className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                                셀당 ~{Math.max(1, (blocks[0].endLba - blocks[0].lba + 1)).toLocaleString()} 섹터
+                              </span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextSync = !(surfacePrecisionOptions.autoSyncResolution !== false);
+                                setSurfacePrecisionOptions(prev => ({
+                                  ...prev,
+                                  autoSyncResolution: nextSync
+                                }));
+                                if (nextSync) {
+                                  setScanBlockCount(resolveRecommendedBlockCount(surfacePrecisionOptions.precisionLevel));
+                                }
+                              }}
+                              aria-pressed={surfacePrecisionOptions.autoSyncResolution !== false}
+                              className={`px-2 py-0.5 rounded text-[10px] font-semibold border transition-colors cursor-pointer whitespace-nowrap ${
+                                surfacePrecisionOptions.autoSyncResolution !== false
+                                  ? 'bg-emerald-600 border-emerald-600 text-white'
+                                  : 'bg-white dark:bg-slate-900 border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                              }`}
+                              title="검사 깊이를 바꿀 때 LBA 지도 셀 갯수를 자동으로 함께 조정합니다"
+                            >
+                              {en
+                                ? surfacePrecisionOptions.autoSyncResolution !== false
+                                  ? 'Auto Sync ON'
+                                  : 'Manual Pin'
+                                : surfacePrecisionOptions.autoSyncResolution !== false
+                                ? '정밀도 자동 연동'
+                                : '수동 고정'}
+                            </button>
+                          </div>
                         </div>
-                        <div className="grid grid-cols-7 gap-1">
-                          {[250, 500, 1000, 2500, 5000, 10000, 20000].map(cnt => (
+                        <div className="grid grid-cols-6 gap-1">
+                          {SURFACE_RESOLUTION_OPTIONS.map(cnt => (
                             <button
                               key={cnt}
                               type="button"
-                              onClick={() => setScanBlockCount(cnt)}
+                              onClick={() => {
+                                setSurfacePrecisionOptions(prev => ({
+                                  ...prev,
+                                  autoSyncResolution: false
+                                }));
+                                setScanBlockCount(cnt);
+                              }}
                               className={`py-2 rounded text-xs font-mono font-bold transition-colors cursor-pointer border ${
                                 scanBlockCount === cnt
                                   ? 'bg-blue-600 border-blue-600 text-white'
-                                  : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+                                  : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
                               }`}
                             >
                               {cnt >= 1000 ? `${cnt / 1000}k` : cnt}

@@ -350,57 +350,57 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
     }
   }, [selectedBlock, blockIndexById, zoomLevel]);
 
-  // Compute active visible window based on zoom level and viewCenterIndex
-  const { visibleBlocks, windowStartIdx, windowEndIdx, windowSize, isMacroAggregated, macroGroupSize } = useMemo(() => {
+  const useDirectCanvas = zoomLevel === 1 && blocks.length > 1000;
+  const canvasWrapRef = useRef<HTMLDivElement>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [canvasContainerWidth, setCanvasContainerWidth] = useState<number>(920);
+  const [canvasHoverPointer, setCanvasHoverPointer] = useState<{ x: number; y: number } | null>(null);
+
+  useEffect(() => {
+    if (!useDirectCanvas) return;
+    const el = canvasWrapRef.current;
+    if (!el) return;
+    const updateWidth = () => {
+      const next = Math.floor(el.clientWidth);
+      if (next > 0) setCanvasContainerWidth(next);
+    };
+    updateWidth();
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(() => updateWidth());
+      ro.observe(el);
+      return () => ro.disconnect();
+    }
+    window.addEventListener('resize', updateWidth);
+    return () => window.removeEventListener('resize', updateWidth);
+  }, [useDirectCanvas]);
+
+  const canvasLayout = useMemo(() => {
+    const n = blocks.length;
+    const w = Math.max(280, canvasContainerWidth);
+    if (n <= 0) {
+      return { cols: 1, rows: 1, pitch: 8, cellSize: 7, width: w, height: 220 };
+    }
+    const targetHeight = n >= 40000 ? 370 : n >= 15000 ? 330 : n >= 4000 ? 285 : 240;
+    const rawPitch = Math.sqrt((w * targetHeight) / n);
+    const clampedPitch = Math.max(2.0, Math.min(18, rawPitch));
+    const cols = Math.max(12, Math.floor(w / clampedPitch));
+    const pitch = w / cols;
+    const gap = pitch >= 7 ? 1.2 : pitch >= 4 ? 0.75 : pitch >= 2.6 ? 0.45 : 0.25;
+    const cellSize = Math.max(1.25, pitch - gap);
+    const rows = Math.ceil(n / cols);
+    const height = Math.max(180, Math.ceil(rows * pitch));
+    return { cols, rows, pitch, cellSize, width: w, height };
+  }, [blocks.length, canvasContainerWidth]);
+
+  // Compute active visible window based on zoom level and viewCenterIndex (1:1 direct at 1x)
+  const { visibleBlocks, windowStartIdx, windowEndIdx, windowSize } = useMemo(() => {
     const total = blocks.length;
     if (zoomLevel === 1) {
-      if (total > 4000) {
-        const targetCells = 2000;
-        const groupSize = Math.ceil(total / targetCells);
-        const severityRank: Record<SectorBlock['status'], number> = {
-          unscanned: 0,
-          good: 1,
-          normal: 2,
-          slow: 3,
-          critical: 4,
-          bad: 5
-        };
-        const aggregated: SectorBlock[] = [];
-        for (let g = 0; g < total; g += groupSize) {
-          const sliceEnd = Math.min(total - 1, g + groupSize - 1);
-          let worst = blocks[g];
-          for (let j = g + 1; j <= sliceEnd; j++) {
-            const candidate = blocks[j];
-            if (severityRank[candidate.status] > severityRank[worst.status]) {
-              worst = candidate;
-            } else if (
-              candidate.status === worst.status &&
-              candidate.responseTimeMs > worst.responseTimeMs
-            ) {
-              worst = candidate;
-            }
-          }
-          aggregated.push({
-            ...worst,
-            endLba: blocks[sliceEnd].endLba
-          });
-        }
-        return {
-          visibleBlocks: aggregated,
-          windowStartIdx: 0,
-          windowEndIdx: total - 1,
-          windowSize: total,
-          isMacroAggregated: true,
-          macroGroupSize: groupSize
-        };
-      }
       return {
         visibleBlocks: blocks,
         windowStartIdx: 0,
-        windowEndIdx: total - 1,
-        windowSize: total,
-        isMacroAggregated: false,
-        macroGroupSize: 1
+        windowEndIdx: Math.max(0, total - 1),
+        windowSize: total
       };
     }
 
@@ -420,11 +420,153 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
       visibleBlocks: blocks.slice(start, end + 1),
       windowStartIdx: start,
       windowEndIdx: end,
-      windowSize: size,
-      isMacroAggregated: false,
-      macroGroupSize: 1
+      windowSize: size
     };
   }, [blocks, zoomLevel, viewCenterIndex]);
+
+  // Draw all cells 1:1 onto HiDPI canvas when zoomLevel === 1 && blocks.length > 1000
+  useEffect(() => {
+    if (!useDirectCanvas) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d', { alpha: false });
+    if (!ctx) return;
+
+    const rafId = window.requestAnimationFrame(() => {
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
+      const { cols, pitch, cellSize, width, height } = canvasLayout;
+      const targetPixelW = Math.max(1, Math.floor(width * dpr));
+      const targetPixelH = Math.max(1, Math.floor(height * dpr));
+      if (canvas.width !== targetPixelW || canvas.height !== targetPixelH) {
+        canvas.width = targetPixelW;
+        canvas.height = targetPixelH;
+      }
+
+      ctx.save();
+      ctx.scale(dpr, dpr);
+      ctx.fillStyle = '#020617';
+      ctx.fillRect(0, 0, width, height);
+
+      const hasFilter = highlightFilter !== 'all';
+      const total = blocks.length;
+
+      for (let i = 0; i < total; i++) {
+        const blk = blocks[i];
+        const col = i % cols;
+        const row = Math.floor(i / cols);
+        const x = col * pitch;
+        const y = row * pitch;
+        const isQueued = queuedRepairSet.has(blk.id);
+
+        let dimmed = false;
+        if (hasFilter && !isQueued) {
+          if (highlightFilter === 'bad' && blk.status !== 'bad') {
+            dimmed = true;
+          } else if (
+            highlightFilter === 'slow' &&
+            blk.status !== 'slow' &&
+            blk.status !== 'critical' &&
+            blk.status !== 'bad'
+          ) {
+            dimmed = true;
+          }
+        }
+
+        if (i === activeBlockIndex) {
+          ctx.fillStyle = '#3b82f6';
+        } else if (blk.status === 'good') {
+          ctx.fillStyle = dimmed ? '#063d2d' : '#10b981';
+        } else if (blk.status === 'normal') {
+          ctx.fillStyle = dimmed ? '#2b450c' : '#84cc16';
+        } else if (blk.status === 'slow') {
+          ctx.fillStyle = dimmed ? '#4d3205' : '#f59e0b';
+        } else if (blk.status === 'critical') {
+          ctx.fillStyle = dimmed ? '#522508' : '#f97316';
+        } else if (blk.status === 'bad') {
+          ctx.fillStyle = '#ef4444';
+        } else {
+          ctx.fillStyle = dimmed ? '#0b1120' : '#1e293b';
+        }
+
+        ctx.fillRect(x, y, cellSize, cellSize);
+      }
+
+      // Overlay queued repair markers cleanly
+      if (queuedRepairBlockIds.length > 0) {
+        ctx.strokeStyle = '#22d3ee';
+        ctx.lineWidth = Math.max(1, Math.min(1.6, cellSize * 0.28));
+        for (let q = 0; q < queuedRepairBlockIds.length; q++) {
+          const qIdx = blockIndexById.get(queuedRepairBlockIds[q]);
+          if (qIdx === undefined || qIdx < 0 || qIdx >= total) continue;
+          const qCol = qIdx % cols;
+          const qRow = Math.floor(qIdx / cols);
+          ctx.strokeRect(qCol * pitch + 0.25, qRow * pitch + 0.25, Math.max(1, cellSize - 0.5), Math.max(1, cellSize - 0.5));
+        }
+      }
+
+      // Active scan head emphasis reticle
+      if (activeBlockIndex >= 0 && activeBlockIndex < total) {
+        const aCol = activeBlockIndex % cols;
+        const aRow = Math.floor(activeBlockIndex / cols);
+        ctx.strokeStyle = '#93c5fd';
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(aCol * pitch - 0.5, aRow * pitch - 0.5, cellSize + 1, cellSize + 1);
+      }
+
+      // Selected cell highlight
+      if (selectedBlock) {
+        const sIdx = blockIndexById.get(selectedBlock.id);
+        if (sIdx !== undefined && sIdx >= 0 && sIdx < total) {
+          const sCol = sIdx % cols;
+          const sRow = Math.floor(sIdx / cols);
+          ctx.strokeStyle = '#ffffff';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(sCol * pitch - 0.5, sRow * pitch - 0.5, cellSize + 1, cellSize + 1);
+        }
+      }
+
+      // Hovered cell reticle
+      if (hoveredBlock) {
+        const hIdx = blockIndexById.get(hoveredBlock.id);
+        if (hIdx !== undefined && hIdx >= 0 && hIdx < total) {
+          const hCol = hIdx % cols;
+          const hRow = Math.floor(hIdx / cols);
+          ctx.strokeStyle = '#f8fafc';
+          ctx.lineWidth = 1.5;
+          ctx.strokeRect(hCol * pitch - 0.5, hRow * pitch - 0.5, cellSize + 1, cellSize + 1);
+        }
+      }
+
+      ctx.restore();
+    });
+
+    return () => window.cancelAnimationFrame(rafId);
+  }, [
+    useDirectCanvas,
+    canvasLayout,
+    blocks,
+    highlightFilter,
+    activeBlockIndex,
+    selectedBlock,
+    hoveredBlock,
+    queuedRepairSet,
+    queuedRepairBlockIds,
+    blockIndexById
+  ]);
+
+  const getBlockIndexFromCanvasEvent = (e: React.MouseEvent<HTMLCanvasElement>): number | null => {
+    const canvas = canvasRef.current;
+    if (!canvas || blocks.length === 0) return null;
+    const rect = canvas.getBoundingClientRect();
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    if (x < 0 || y < 0 || x >= rect.width || y >= rect.height) return null;
+    const col = Math.floor(x / canvasLayout.pitch);
+    const row = Math.floor(y / canvasLayout.pitch);
+    if (col < 0 || col >= canvasLayout.cols || row < 0) return null;
+    const idx = row * canvasLayout.cols + col;
+    return idx >= 0 && idx < blocks.length ? idx : null;
+  };
 
   // Panning handlers
   const handlePan = (direction: 'left' | 'right') => {
@@ -485,9 +627,9 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
               </span>
             </h2>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
-              총 {blocks.length.toLocaleString()}개 블록 중{' '}
-              {isMacroAggregated
-                ? `${visibleBlocks.length.toLocaleString()}개 매크로 셀(${macroGroupSize}블록 묶음·최악 상태 표시)`
+              총 {blocks.length.toLocaleString()}개 셀 중{' '}
+              {useDirectCanvas
+                ? `${blocks.length.toLocaleString()}개 모두 1:1 직접 표시 중 (고밀도 캔버스 · 더블클릭 4x 확대)`
                 : `${visibleBlocks.length.toLocaleString()}개 표시 중`}
               {visibleBlocks.length > 0
                 ? ` · LBA 범위: #${visibleBlocks[0].lba.toLocaleString()} ~ #${visibleBlocks[visibleBlocks.length - 1].endLba.toLocaleString()}`
@@ -748,31 +890,35 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
               style={{ width: `${blocks.length > 0 ? Math.min(100, (activeBlockIndex / Math.max(1, blocks.length)) * 100) : 0}%` }}
             />
 
-            {/* Individual Bad Sector Red Indicator Dots on Mini-Map */}
-            {badEntries.map(({ block: b, index: bIdx }) => {
-              const leftPct = (bIdx / Math.max(1, blocks.length)) * 100;
-              return (
-                <div
-                  key={`minimap-bad-${b.id}`}
-                  className="absolute top-0 bottom-0 w-1 bg-red-500 shadow-[0_0_6px_rgba(239,68,68,1)] z-10"
-                  style={{ left: `${leftPct}%` }}
-                />
-              );
-            })}
+            {/* Individual Bad Sector Red Indicator Dots on Mini-Map (throttled for >300 markers) */}
+            {badEntries
+              .filter((_, i) => badEntries.length <= 300 || i % Math.ceil(badEntries.length / 300) === 0)
+              .map(({ block: b, index: bIdx }) => {
+                const leftPct = (bIdx / Math.max(1, blocks.length)) * 100;
+                return (
+                  <div
+                    key={`minimap-bad-${b.id}`}
+                    className="absolute top-0 bottom-0 w-1 bg-red-500 shadow-[0_0_6px_rgba(239,68,68,1)] z-10"
+                    style={{ left: `${leftPct}%` }}
+                  />
+                );
+              })}
 
             {/* Queued Non-Contiguous Repair Block Cyan Markers on Mini-Map */}
-            {queuedRepairBlockIds.map(qId => {
-              const qIdx = blockIndexById.get(qId);
-              if (qIdx === undefined) return null;
-              const leftPct = (qIdx / Math.max(1, blocks.length)) * 100;
-              return (
-                <div
-                  key={`minimap-queue-${qId}`}
-                  className="absolute top-0 h-2 w-1 bg-cyan-300 z-25"
-                  style={{ left: `${leftPct}%` }}
-                />
-              );
-            })}
+            {queuedRepairBlockIds
+              .filter((_, i) => queuedRepairBlockIds.length <= 300 || i % Math.ceil(queuedRepairBlockIds.length / 300) === 0)
+              .map(qId => {
+                const qIdx = blockIndexById.get(qId);
+                if (qIdx === undefined) return null;
+                const leftPct = (qIdx / Math.max(1, blocks.length)) * 100;
+                return (
+                  <div
+                    key={`minimap-queue-${qId}`}
+                    className="absolute top-0 h-2 w-1 bg-cyan-300 z-25"
+                    style={{ left: `${leftPct}%` }}
+                  />
+                );
+              })}
 
             {/* Active Head Position Marker */}
             {activeBlockIndex >= 0 && activeBlockIndex < blocks.length && (
@@ -869,57 +1015,114 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
 
       {/* 5. Grid Canvas / Dynamic Zoom Visualizer */}
       <div className="relative bg-slate-950 rounded-lg border border-slate-800/90 p-2 sm:p-2.5 select-none overflow-hidden min-h-[220px]">
-        {/* CSS Dynamic Responsive Grid of Sectors */}
-        <div
-          className={`grid ${
-            zoomLevel === 1
-              ? 'gap-[2px] sm:gap-[2.5px]'
-              : zoomLevel === 2
-              ? 'gap-[3px] sm:gap-[3.5px]'
-              : zoomLevel === 4
-              ? 'gap-1.5 sm:gap-2'
-              : 'gap-2 sm:gap-2.5'
-          }`}
-          style={{
-            gridTemplateColumns:
-              zoomLevel === 1
-                ? 'repeat(auto-fill, minmax(13px, 1fr))'
-                : zoomLevel === 2
-                ? 'repeat(auto-fill, minmax(22px, 1fr))'
-                : zoomLevel === 4
-                ? 'repeat(auto-fill, minmax(46px, 1fr))'
-                : 'repeat(auto-fill, minmax(78px, 1fr))'
-          }}
-        >
-          {visibleBlocks.map((block, localIdx) => {
-            const actualIndex = isMacroAggregated
-              ? localIdx * macroGroupSize
-              : windowStartIdx + localIdx;
-            const isActiveTile = isMacroAggregated
-              ? activeBlockIndex >= actualIndex && activeBlockIndex < actualIndex + macroGroupSize
-              : actualIndex === activeBlockIndex;
-            return (
-              <SectorTile
-                key={`${block.id}-${localIdx}`}
-                block={block}
-                isActive={isActiveTile}
-                isSelected={selectedBlock?.id === block.id}
-                isQueuedForRepair={queuedRepairSet.has(block.id)}
-                isBulkSelectMode={isBulkSelectMode}
-                zoomLevel={zoomLevel}
-                highlightFilter={highlightFilter}
-                onHoverBlock={handleHoverBlock}
-                onTileClick={(clickedBlk, ev) => {
-                  if (isMacroAggregated) {
-                    focusOnBlockWithZoom(clickedBlk, 4);
-                    return;
-                  }
-                  handleTileClick(clickedBlk, ev);
+        {useDirectCanvas ? (
+          <div ref={canvasWrapRef} className="relative w-full">
+            <canvas
+              ref={canvasRef}
+              style={{
+                width: `${canvasLayout.width}px`,
+                height: `${canvasLayout.height}px`
+              }}
+              className="block rounded-xs cursor-crosshair"
+              onMouseMove={e => {
+                const idx = getBlockIndexFromCanvasEvent(e);
+                if (idx === null) {
+                  if (hoveredBlock) setHoveredBlock(null);
+                  setCanvasHoverPointer(null);
+                  return;
+                }
+                const blk = blocks[idx];
+                if (!hoveredBlock || hoveredBlock.id !== blk.id) {
+                  setHoveredBlock(blk);
+                }
+                const rect = e.currentTarget.getBoundingClientRect();
+                setCanvasHoverPointer({
+                  x: e.clientX - rect.left,
+                  y: e.clientY - rect.top
+                });
+              }}
+              onMouseLeave={() => {
+                setHoveredBlock(null);
+                setCanvasHoverPointer(null);
+              }}
+              onClick={e => {
+                const idx = getBlockIndexFromCanvasEvent(e);
+                if (idx !== null) {
+                  handleTileClick(blocks[idx], e as unknown as React.MouseEvent<HTMLDivElement>);
+                }
+              }}
+              onDoubleClick={e => {
+                const idx = getBlockIndexFromCanvasEvent(e);
+                if (idx !== null) {
+                  focusOnBlockWithZoom(blocks[idx], 4);
+                }
+              }}
+            />
+
+            {hoveredBlock && canvasHoverPointer && (
+              <div
+                className="pointer-events-none absolute z-30 px-2 py-1 rounded bg-slate-900/95 border border-slate-700 text-[10px] font-mono tabular-nums text-slate-100 shadow-lg whitespace-nowrap"
+                style={{
+                  left: `${Math.min(Math.max(8, canvasHoverPointer.x + 12), Math.max(8, canvasLayout.width - 230))}px`,
+                  top: `${Math.max(8, canvasHoverPointer.y - 36)}px`
                 }}
-              />
-            );
-          })}
-        </div>
+              >
+                <span className="font-bold text-blue-300">#{hoveredBlock.id}</span>
+                <span className="text-slate-400 mx-1">·</span>
+                <span>LBA #{hoveredBlock.lba.toLocaleString()}</span>
+                <span className="text-slate-400 mx-1">·</span>
+                <span className={hoveredBlock.status === 'bad' ? 'text-red-400 font-bold' : 'text-emerald-300'}>
+                  {hoveredBlock.status === 'bad'
+                    ? '불량'
+                    : hoveredBlock.responseTimeMs > 0
+                    ? `${hoveredBlock.responseTimeMs}ms`
+                    : '대기'}
+                </span>
+              </div>
+            )}
+          </div>
+        ) : (
+          <div
+            className={`grid ${
+              zoomLevel === 1
+                ? 'gap-[2px] sm:gap-[2.5px]'
+                : zoomLevel === 2
+                ? 'gap-[3px] sm:gap-[3.5px]'
+                : zoomLevel === 4
+                ? 'gap-1.5 sm:gap-2'
+                : 'gap-2 sm:gap-2.5'
+            }`}
+            style={{
+              gridTemplateColumns:
+                zoomLevel === 1
+                  ? 'repeat(auto-fill, minmax(13px, 1fr))'
+                  : zoomLevel === 2
+                  ? 'repeat(auto-fill, minmax(22px, 1fr))'
+                  : zoomLevel === 4
+                  ? 'repeat(auto-fill, minmax(46px, 1fr))'
+                  : 'repeat(auto-fill, minmax(78px, 1fr))'
+            }}
+          >
+            {visibleBlocks.map((block, localIdx) => {
+              const actualIndex = windowStartIdx + localIdx;
+              const isActiveTile = actualIndex === activeBlockIndex;
+              return (
+                <SectorTile
+                  key={`${block.id}-${localIdx}`}
+                  block={block}
+                  isActive={isActiveTile}
+                  isSelected={selectedBlock?.id === block.id}
+                  isQueuedForRepair={queuedRepairSet.has(block.id)}
+                  isBulkSelectMode={isBulkSelectMode}
+                  zoomLevel={zoomLevel}
+                  highlightFilter={highlightFilter}
+                  onHoverBlock={handleHoverBlock}
+                  onTileClick={(clickedBlk, ev) => handleTileClick(clickedBlk, ev)}
+                />
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* 6. Sector Legend & Live Inspector Bar */}

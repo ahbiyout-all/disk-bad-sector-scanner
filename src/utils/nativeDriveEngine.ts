@@ -1746,7 +1746,8 @@ export const DEFAULT_SURFACE_PRECISION_OPTIONS: SurfacePrecisionOptions = {
   subSamplesPerBlock: 3,
   anomalyReVerifyRetries: 2,
   enableBinaryDrilldown: true,
-  enableCrcStabilityCheck: false
+  enableCrcStabilityCheck: false,
+  autoSyncResolution: true
 };
 
 export interface EffectiveLatencyThresholds {

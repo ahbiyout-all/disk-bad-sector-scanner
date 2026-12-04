@@ -28,6 +28,9 @@ All notable changes to this project will be documented in this file. This projec
 - **일반 사용자 눈높이 쉬운 용어 정리 & 인앱 `쉬운 용어 사전` (`i18n.ts`, `HelpGuideModal.tsx`, `TelemetryPanel.tsx`, `SectorGrid.tsx`, `App.tsx`, `UserRecoveryWizardModal.tsx`, `ScanCompletionSummaryModal.tsx`, `ReportModal.tsx`, `SettingsWorkbench.tsx`)**:
   - 사이드바, 텔레메트리 카드(`읽기 속도`, `경과/남은 시간`, `실제 검사 비율`, `속도 흔들림`, `일시 지연 제외`, `데이터 변조`), 표면 검사 설정, 섹터 지도 범례·검사 바, 완료 요약/공식 진단서 및 복구 마법사 시나리오에서 낯선 영문·저수준 용어를 쉬운 한국어로 순화하고, 꼭 필요한 기술 용어(`LBA`, `SMART`, `MBR/GPT`, `CRC32` 등)는 괄호와 툴팁으로 병기.
   - 도움말(`HelpGuideModal.tsx`, `F1` 또는 `쉬운 용어 · 도움말` 바로가기) 첫 화면에 검색·분류 필터(`전체`·`표면 검사`·`디스크 건강`·`복구 · 파티션`)를 지원하는 **16개 항목 `쉬운 용어 사전`** 탭을 신설하여 일반 사용자도 의미와 대처 시점을 즉시 이해할 수 있도록 개선.
+- **검사 깊이 연동 LBA 지도 셀 갯수 자동 확장(1,000 ~ 50,000셀) & 1배율 고밀도 캔버스 직접 렌더링 (`SectorGrid.tsx`, `drivePresets.ts`, `scanCheckpoint.ts`, `App.tsx`, `types.ts`)**:
+  - 검사 깊이(`빠른 1점` **1,000셀** · `꼼꼼 3점` **5,000셀** · `초정밀 5점+변조` **20,000셀** · `전체 100%` **50,000셀**) 선택 시 `resolveRecommendedBlockCount`로 LBA 지도 셀 갯수가 자동 연동 확장되며, 필요 시 `1k / 2.5k / 5k / 10k / 20k / 50k` 수동 고정 및 `정밀도 자동 연동` 토글 지원.
+  - 기존 1배율(`1x`)에서 4,000개 초과 블록을 2,000개 매크로 셀로 묶어 합치던 축약을 제거하고, 1,000셀 초과 시 HiDPI `<canvas>` 기반 **1:1 전수 셀 직접 렌더링**(O(1) 호버/클릭/다중 선택/`Shift` 범위 선택/더블클릭 `4x` 확대, 미니맵 마커 쓰로틀링, 5,000셀 초과 체크포인트 경량 직렬화 포함) 적용.
 
 ---
 

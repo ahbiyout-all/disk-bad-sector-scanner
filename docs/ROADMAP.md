@@ -487,3 +487,19 @@
   - `npm run lint` & `npm run build`: PASS (0 errors)
 - **Current Status**: `VERIFIED`
 - **Remaining Blockers**: None
+
+---
+
+### [TASK-MAP-20] Precision-Scaled LBA Surface Map (1,000 – 50,000 Direct Cells)
+- **Description**: 검사 정밀 깊이(`빠른 1점` 1k · `꼼꼼 3점` 5k · `초정밀 5점` 20k · `전체 100%` 50k)에 맞춰 LBA 지도 셀 갯수를 자동 확장하고(`정밀도 자동 연동` + `1k~50k` 수동 오버라이드), 1배율 전체 화면에서도 매크로 묶음 없이 최대 50,000개 모든 셀을 HiDPI `<canvas>`로 1:1 직접 렌더링.
+- **Priority**: P0
+- **Dependencies**: None
+- **Target Files**:
+  - `src/components/SectorGrid.tsx`, `src/utils/drivePresets.ts`, `src/utils/scanCheckpoint.ts`, `src/utils/nativeDriveEngine.ts`, `src/App.tsx`, `src/types.ts`
+- **Acceptance Criteria**:
+  - 정밀도 깊이 전환 시 LBA 지도 셀 수(1,000→5,000→20,000→50,000) 즉시 연동 및 1x 캔버스에서 모든 셀 1:1 표시·호버·선택·다중 수복 큐·4x 더블클릭 확대 정상 작동.
+  - `npm run lint` & `npm run build` 오류 0건.
+- **Validation**:
+  - `npm run lint` & `npm run build`: PASS (0 errors)
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None

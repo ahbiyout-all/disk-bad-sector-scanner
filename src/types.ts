@@ -73,6 +73,7 @@ export interface SurfacePrecisionOptions {
   anomalyReVerifyRetries: 0 | 2 | 3;
   enableBinaryDrilldown: boolean;
   enableCrcStabilityCheck: boolean;
+  autoSyncResolution?: boolean;
   slowThresholdOverrideMs?: number;
   criticalThresholdOverrideMs?: number;
   customLbaStart?: number;
