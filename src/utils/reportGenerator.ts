@@ -1,5 +1,6 @@
 import { DiskDrive, SavedScanRecord, SectorBlock, SpecializedScanMethodId, SurfaceScanPrecisionLevel } from '../types';
 import { SCAN_METHOD_DEFINITIONS, generateMediaSpecificDiagnosis } from './scanProfiles';
+import { PROJECT_INFO } from '../config/projectInfo';
 import { jsPDF } from 'jspdf';
 
 export function createScanRecordFromSession(
@@ -285,7 +286,7 @@ export async function exportPdfReport(record: SavedScanRecord, badBlocks: Sector
 
   ctx.fillStyle = '#94A3B8';
   ctx.font = '13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
-  ctx.fillText('엔진: Disk Bad Sector Scanner v4.6.0 Native Core | CISNet (AhBiYout)', 50, 115);
+  ctx.fillText(`엔진: Disk Bad Sector Scanner ${PROJECT_INFO.version} Native Core | CISNet (AhBiYout)`, 50, 115);
 
   // Certificate ID badge in header
   ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';

@@ -4,6 +4,25 @@ All notable changes to this project will be documented in this file. This projec
 
 ---
 
+## [v4.6.8] - 2026-12-05
+### Added & Enhanced
+- **50,000셀 LBA 지도 마우스 휠 확대(Zoom) 및 2D 드래그 이동(Pan) 지원 (`SectorGrid.tsx`)**:
+  - 비수동(Non-Passive) 네이티브 `wheel` 리스너를 통해 페이지 스크롤 간섭 없이 **마우스 커서가 가리키는 LBA 셀을 기준으로 다단계 연속 확대/축소**를 수행하며, 400셀 초과 확대 구간도 고밀도 HiDPI `<canvas>`로 60fps 렌더링 후 400셀 이하 진입 시 상세 DOM 타일 카드로 매끄럽게 전환.
+  - 확대 상태에서 **캔버스·그리드 2D 드래그 이동(Pan)**(5px 이동 임계치로 클릭·다중 선택과 오작동 분리) 및 상단 LBA 네비게이터 **미니맵 클릭·드래그 스크러빙**, 동적 확대 프리셋(`1x ~ 200x`)·`-/+` 스텝 버튼을 함께 제공.
+- **전 계층 버전 동기화 및 CI 검증 강화 (`package.json`, `projectInfo.ts`, `tauri.conf.json`, `Cargo.toml`, `setup.iss`, `build.bat`, `ci.yml`)**:
+  - 웹/프론트엔드(`package.json`, `projectInfo.ts`, `reportGenerator.ts`, `DiskHardwareDetailsModal.tsx`), Tauri/Rust(`tauri.conf.json`, `src-tauri/Cargo.toml`, `src/native/rust/*`), Win32 C#/C++ 런처, Inno Setup(`setup.iss`) 및 패키징 스크립트 버전을 `v4.6.8`로 일괄 통합하고 CI(`ci.yml`) 교차 버전 검증 항목을 확대.
+
+### Fixed (Self-Reflection Deep Audit)
+- **LBA 지도 줌/드래그 경계·재조정 및 DOM 키 최적화 (`SectorGrid.tsx`)**:
+  - 검사 깊이 전환으로 전체 셀 갯수가 줄어들 때 `viewCenterIndex`가 이전 범위를 벗어나지 않도록 클램핑하고, 캔버스→DOM 전환 시 잔여 호버 툴팁(`canvasHoverPointer`) 초기화, 창 포커스 이탈(`blur`) 시 드래그 상태 고착 방지, `SectorTile` 키를 `block.id`로 고정해 드래그 이동 중 불필요한 DOM 언마운트 제거.
+- **스토리지 쿼터 초과 시 체크포인트 Eviction 미작동 수정 (`safeStorage.ts`, `scanCheckpoint.ts`)**:
+  - `safeStorage.setItem`이 `QuotaExceededError`를 삼켜 `writeAllCheckpoints`의 이전 체크포인트 정리(`catch`) 블록이 실행되지 않던 결함을 boolean 반환값 기반으로 교정하여 50k 다중 드라이브 체크포인트 저장 안정성 확보.
+- **정규식 ReDoS · JSON 프로토타입 오염 · Tauri 복구 경로 심볼릭 링크 탈출 방어 (`recoveryEnhancements.ts`, `scanResultDocument.ts`, `dataMigration.ts`, `src-tauri/src/main.rs`)**:
+  - `compileArtifactSearchMatcher` 정규식 패턴 길이 상한(160자) 및 중첩 수량자 차단을 추가하고, `.dsscan.json`/마이그레이션 JSON 파싱 시 `__proto__`/`constructor`/`prototype` 키 제거 및 아티팩트 메타데이터 검증 적용.
+  - Tauri `write_recovered_file_to_dir` / `write_recovered_file_chunk_to_dir`에 Windows 예약 장치명(`CON`, `NUL`, `COM1..9`, `LPT1..9`) 무해화 및 `canonicalize` 기반 대상 폴더 내부 엄격 격리(`resolve_confined_recovery_dest`) 적용.
+
+---
+
 ## [v4.6.7] - 2026-12-04
 ### Added & Enhanced
 - **전문가 복구 마법사 — 삭제 파일 복구 고도화 (`src/utils/recoveryEnhancements.ts`, `UserRecoveryWizardModal.tsx`, `realRecoveryEngine.ts`, `src-tauri/src/main.rs`)**:
@@ -30,7 +49,10 @@ All notable changes to this project will be documented in this file. This projec
   - 도움말(`HelpGuideModal.tsx`, `F1` 또는 `쉬운 용어 · 도움말` 바로가기) 첫 화면에 검색·분류 필터(`전체`·`표면 검사`·`디스크 건강`·`복구 · 파티션`)를 지원하는 **16개 항목 `쉬운 용어 사전`** 탭을 신설하여 일반 사용자도 의미와 대처 시점을 즉시 이해할 수 있도록 개선.
 - **검사 깊이 연동 LBA 지도 셀 갯수 자동 확장(1,000 ~ 50,000셀) & 1배율 고밀도 캔버스 직접 렌더링 (`SectorGrid.tsx`, `drivePresets.ts`, `scanCheckpoint.ts`, `App.tsx`, `types.ts`)**:
   - 검사 깊이(`빠른 1점` **1,000셀** · `꼼꼼 3점` **5,000셀** · `초정밀 5점+변조` **20,000셀** · `전체 100%` **50,000셀**) 선택 시 `resolveRecommendedBlockCount`로 LBA 지도 셀 갯수가 자동 연동 확장되며, 필요 시 `1k / 2.5k / 5k / 10k / 20k / 50k` 수동 고정 및 `정밀도 자동 연동` 토글 지원.
-  - 기존 1배율(`1x`)에서 4,000개 초과 블록을 2,000개 매크로 셀로 묶어 합치던 축약을 제거하고, 1,000셀 초과 시 HiDPI `<canvas>` 기반 **1:1 전수 셀 직접 렌더링**(O(1) 호버/클릭/다중 선택/`Shift` 범위 선택/더블클릭 `4x` 확대, 미니맵 마커 쓰로틀링, 5,000셀 초과 체크포인트 경량 직렬화 포함) 적용.
+  - 기존 1배율(`1x`)에서 4,000개 초과 블록을 2,000개 매크로 셀로 묶어 합치던 축약을 제거하고, 1,000셀 초과 시 HiDPI `<canvas>` 기반 **1:1 전수 셀 직접 렌더링**(O(1) 호버/클릭/다중 선택/`Shift` 범위 선택/더블클릭 확대, 미니맵 마커 쓰로틀링, 5,000셀 초과 체크포인트 경량 직렬화 포함) 적용.
+- **50,000셀 LBA 지도 마우스 휠 확대(Zoom) 및 2D 드래그 이동(Pan) 지원 (`SectorGrid.tsx`)**:
+  - 비수동(Non-Passive) 네이티브 `wheel` 리스너를 통해 페이지 스크롤 간섭 없이 **마우스 커서가 가리키는 LBA 셀을 기준으로 다단계 연속 확대/축소**를 수행하며, 400셀 초과 확대 구간도 고밀도 HiDPI `<canvas>`로 60fps 렌더링 후 400셀 이하 진입 시 상세 DOM 타일 카드로 매끄럽게 전환.
+  - 확대 상태에서 **캔버스·그리드 2D 드래그 이동(Pan)**(5px 이동 임계치로 클릭·다중 선택과 오작동 분리) 및 상단 LBA 네비게이터 **미니맵 클릭·드래그 스크러빙**, 동적 확대 프리셋(`1x ~ 200x`)·`-/+` 스텝 버튼을 함께 제공.
 
 ---
 

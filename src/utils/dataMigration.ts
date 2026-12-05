@@ -180,7 +180,12 @@ function normalizeScanRecord(item: unknown): SavedScanRecord | null {
 export function parseAndValidateMigrationJson(rawText: string): MigrationValidationResult {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(rawText);
+    parsed = JSON.parse(rawText, (key, value) => {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+        return undefined;
+      }
+      return value;
+    });
   } catch {
     return {
       valid: false,

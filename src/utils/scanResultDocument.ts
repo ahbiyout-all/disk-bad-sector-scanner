@@ -366,11 +366,16 @@ export async function serializeScanDocument(
 export function parseScanDocumentJson(jsonText: string): SavedRecoveryScanDocument {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(jsonText);
+    parsed = JSON.parse(jsonText, (key, value) => {
+      if (key === '__proto__' || key === 'constructor' || key === 'prototype') {
+        return undefined;
+      }
+      return value;
+    });
   } catch {
     throw new Error('올바른 JSON 형식의 디스크 스캔 결과 문서가 아닙니다.');
   }
-  if (!parsed || typeof parsed !== 'object') {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('스캔 결과 문서 구조가 손상되었거나 비어 있습니다.');
   }
   const doc = parsed as Partial<SavedRecoveryScanDocument>;
@@ -382,6 +387,16 @@ export function parseScanDocumentJson(jsonText: string): SavedRecoveryScanDocume
   if (!Array.isArray(doc.artifacts) || !doc.activeScenario) {
     throw new Error('스캔 결과 문서에 아티팩트 목록 또는 시나리오 메타데이터가 누락되었습니다.');
   }
+  doc.artifacts = doc.artifacts.filter(
+    (item): item is SavedRecoveryScanDocument['artifacts'][number] =>
+      Boolean(item) &&
+      typeof item === 'object' &&
+      typeof item.id === 'string' &&
+      typeof item.name === 'string' &&
+      typeof item.sizeBytes === 'number' &&
+      Number.isFinite(item.sizeBytes) &&
+      item.sizeBytes >= 0
+  );
   return doc as SavedRecoveryScanDocument;
 }
 

@@ -518,6 +518,21 @@ export function compileArtifactSearchMatcher(
     pattern = `^.*\\.${trimmed.slice(2).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`;
   }
 
+  if (pattern.length > 160) {
+    return {
+      matcher: null,
+      error: '정규식 패턴은 160자 이하로 입력해 주세요.'
+    };
+  }
+
+  // Reject nested-quantifier patterns that can cause catastrophic backtracking
+  if (/(\([^)]*[+*][^)]*\)|\[[^\]]*\])[+*?{]/.test(pattern) || /\\[1-9][+*?{]/.test(pattern)) {
+    return {
+      matcher: null,
+      error: '성능 저하를 유발할 수 있는 중첩 반복 정규식은 사용할 수 없습니다.'
+    };
+  }
+
   try {
     const re = new RegExp(pattern, 'i');
     return {

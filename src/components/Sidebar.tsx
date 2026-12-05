@@ -7,7 +7,6 @@ import {
   ChevronLeft,
   ChevronRight,
   Cpu,
-  FolderLock,
   GitCompare,
   HardDrive,
   LayoutGrid,
@@ -95,12 +94,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
           rightText: isScanning ? 'RUN' : undefined,
           rightTone: 'cobalt',
           activeDot: isScanning
-        },
-        {
-          id: 'integrity',
-          label: t(locale, 'tab.integrity'),
-          shortcut: '7',
-          icon: <FolderLock className="w-4 h-4 shrink-0" />
         }
       ]
     },
@@ -145,13 +138,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {
           id: 'recovery',
           label: t(locale, 'tab.recovery'),
-          shortcut: '8',
+          shortcut: '7',
           icon: <Wrench className="w-4 h-4 shrink-0" />
         },
         {
           id: 'tools',
           label: t(locale, 'tab.tools'),
-          shortcut: '9',
+          shortcut: '8',
           icon: <Cpu className="w-4 h-4 shrink-0" />
         }
       ]

@@ -77,8 +77,6 @@ export const Navbar: React.FC<NavbarProps> = ({
         return t(locale, 'tab.scan');
       case 'logs':
         return t(locale, 'tab.logs');
-      case 'integrity':
-        return t(locale, 'tab.integrity');
       case 'health':
         return t(locale, 'tab.health');
       case 'smart':

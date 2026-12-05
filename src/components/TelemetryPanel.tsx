@@ -26,6 +26,7 @@ interface TelemetryPanelProps {
   onOpenReport: () => void;
   onExportResults?: () => void;
   activeUsbPolicy?: UsbSurfaceScanPolicy;
+  sectionMode?: 'all' | 'controls_only' | 'hardware_only';
 }
 
 export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
@@ -42,7 +43,8 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
   onReset,
   onOpenReport,
   onExportResults,
-  activeUsbPolicy
+  activeUsbPolicy,
+  sectionMode = 'all'
 }) => {
   const formatTime = (totalSeconds: number) => {
     if (isNaN(totalSeconds) || totalSeconds < 0 || totalSeconds === Infinity) return '--:--';
@@ -69,10 +71,17 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
   const tempPercent = vitals.temperatureC !== null ? Math.min(100, (vitals.temperatureC / 70) * 100) : 0;
   const powerPercent = vitals.powerWatts !== null ? Math.min(100, (vitals.powerWatts / 12) * 100) : 0;
 
+  const showControls = sectionMode === 'all' || sectionMode === 'controls_only';
+  const showHardware = sectionMode === 'all' || sectionMode === 'hardware_only';
+
   return (
-    <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-3 sm:p-4 shadow-xs transition-colors">
+    <div className={`bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg shadow-xs transition-colors ${
+      sectionMode === 'controls_only' ? 'p-2.5 sm:p-3' : 'p-3 sm:p-4'
+    }`}>
+      {showControls && (
+      <>
       {/* Top Controls Row */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 pb-2.5 border-b border-slate-200 dark:border-slate-800">
         {/* Playback Buttons */}
         <div className="flex items-center gap-2 flex-wrap">
           {isIdle && (
@@ -330,9 +339,12 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
           </span>
         </div>
       </div>
+      </>
+      )}
 
       {/* Real-time Hardware Status Monitoring Section */}
-      <div className="mt-3.5 pt-3 border-t border-slate-200 dark:border-slate-800">
+      {showHardware && (
+      <div className={showControls ? 'mt-3.5 pt-3 border-t border-slate-200 dark:border-slate-800' : ''}>
         <div className="flex items-center justify-between mb-2">
           <div className="flex items-center gap-1.5">
             <Activity className="w-3.5 h-3.5 text-blue-500" />
@@ -597,6 +609,7 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
           </div>
         </div>
       </div>
+      )}
     </div>
   );
 };

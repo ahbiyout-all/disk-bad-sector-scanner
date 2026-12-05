@@ -1,5 +1,17 @@
 # Disk Bad Sector Scanner - Developer Work Log (작업 로그)
 
+### 2026-12-05 (v4.6.8 자아성찰 심층 감사 · 오류/보안 수정 · 전 계층 버전 동기화 및 문서 일괄 현행화)
+- **LBA 지도 줌/팬 상태 정합성 및 DOM 재사용 최적화 (`SectorGrid.tsx`)**:
+  - 해상도 축소(`50k → 1k`) 시 `viewCenterIndex`가 범위를 이탈하지 않도록 클램핑 가드를 추가하고, 캔버스↔DOM 전환 시 잔존 호버 툴팁(`canvasHoverPointer`)을 즉시 정리.
+  - 드래그 중 창 포커스 이탈(`blur`) 시 커서 고착을 방지하고, `SectorTile` React `key`를 `${block.id}-${localIdx}`에서 `block.id`로 교체해 팬 이동 중 불필요한 노드 재생성 제거.
+- **체크포인트 스토리지 쿼터 회수 데드코드 수정 (`safeStorage.ts`, `scanCheckpoint.ts`)**:
+  - `safeStorage.setItem`이 `localStorage` 기록 성공 여부를 `boolean`으로 반환하도록 개선해 `writeAllCheckpoints`가 쿼터 초과 시 실제로 구형 체크포인트를 정리하도록 수정.
+- **보안·입력 경계 심층 하드닝 (`recoveryEnhancements.ts`, `scanResultDocument.ts`, `dataMigration.ts`, `src-tauri/src/main.rs`)**:
+  - `compileArtifactSearchMatcher`에 160자 길이 제한 및 중첩 반복 정규식(ReDoS) 차단 추가, `.dsscan.json` 및 마이그레이션 JSON 파서에 프로토타입 오염 키(`__proto__`, `constructor`, `prototype`) 필터 및 아티팩트 필드 경계 검증 적용.
+  - Tauri `resolve_confined_recovery_dest`로 Windows 예약 장치 파일명(`CON`, `PRN`, `AUX`, `NUL`, `COM1..9`, `LPT1..9`) 무해화 및 `canonicalize` 기반 기준 폴더 탈출 차단 적용.
+- **전 계층 버전(`4.6.8`) 통합 관리 & CI 교차 검증 확대**:
+  - `package.json`, `src/config/projectInfo.ts`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, `src/native/rust/Cargo.toml`, `src/native/rust/src/main.rs`, `src/native/DiskSentinelLauncher.cs`, `src/native/DiskSentinelLauncher.cpp`, `setup.iss`, `build.bat`, `scripts/package-cross-platform.mjs`, `.github/workflows/*`, `reportGenerator.ts`, `DiskHardwareDetailsModal.tsx`, `README.md`, `docs/*`를 모두 `4.6.8`로 동기화하고 `ci.yml`에 전 매니페스트 버전 교차 검증 추가.
+
 ### 2026-12-04 (v4.6.7 삭제 파일·파티션 복구 고도화, 표면 검사 정밀/전면 100% 순차 엔진, 자아성찰 심층 감사 수정 및 문서 현행화)
 - **전문가 복구 마법사 삭제 파일 복구 고도화 (`src/utils/recoveryEnhancements.ts`, `UserRecoveryWizardModal.tsx`, `realRecoveryEngine.ts`, `src-tauri/src/main.rs`)**:
   - `ScanPauseController` 기반 스캔 일시정지/재개/부분 결과 유지 완료 및 2MB 이상 대용량 복구 파일의 스트리밍 직접 추출(`showSaveFilePicker` / `writeRecoveryFileChunkToDirNative`) 구현.
@@ -18,7 +30,10 @@
   - `HelpGuideModal.tsx`에 검색 및 4개 카테고리 필터를 갖춘 **16개 항목 `쉬운 용어 사전`** 기본 탭을 추가하고, 표면 검사 헤더에 `쉬운 용어 · 도움말` 원클릭 바로가기를 배치.
 - **검사 깊이 연동 디스크 표면 LBA 지도 셀 확장(1k ~ 50k) & 1x 1:1 HiDPI 캔버스 (`SectorGrid.tsx`, `drivePresets.ts`, `scanCheckpoint.ts`, `App.tsx`, `types.ts`)**:
   - `standard`(1,000) · `multi_point`(5,000) · `exhaustive_drill`(20,000) · `full_surface`(50,000) 자동 연동(`autoSyncResolution`), `1k~50k` 수동 선택 및 `정밀도 자동 연동` 토글 구현.
-  - `SectorGrid` 1x 뷰에서 매크로 셀 묶음 축약을 폐기하고 1,000셀 초과 구간 전체를 HiDPI `<canvas>`로 1:1 직접 렌더링(O(1) 포인터 매핑, 호버 플로팅 툴팁, 클릭/Ctrl/Shift 다중 선택, 더블클릭 4x 확대, 미니맵 DOM 마커 상한 쓰로틀링, 5k+ 체크포인트 경량 직렬화 및 localStorage 쿼터 가드 추가).
+  - `SectorGrid` 1x 뷰에서 매크로 셀 묶음 축약을 폐기하고 1,000셀 초과 구간 전체를 HiDPI `<canvas>`로 1:1 직접 렌더링(O(1) 포인터 매핑, 호버 플로팅 툴팁, 클릭/Ctrl/Shift 다중 선택, 더블클릭 정밀 확대, 미니맵 DOM 마커 상한 쓰로틀링, 5k+ 체크포인트 경량 직렬화 및 localStorage 쿼터 가드 추가).
+- **50,000셀 LBA 지도 마우스 휠 확대(Zoom) · 2D 드래그 이동(Pan) 구현 (`SectorGrid.tsx`)**:
+  - `gridViewportRef`에 `{ passive: false }` 네이티브 `wheel` 이벤트를 연결해 커서가 놓인 LBA 블록 비율(`fractionInWindow`)을 고정한 채 다단계 연속 확대/축소를 수행하고(`1x` 최하단 하향 스크롤 시 일반 페이지 스크롤 허용), 400셀 초과 확대 윈도우도 HiDPI `<canvas>`로 렌더링해 끊김 없는 탐색 지원.
+  - `mousedown`/`mousemove`/`mouseup` 5px 드래그 임계치와 `suppressNextClickRef`를 결합해 기존 블록 선택·다중 수복 큐 선택을 해치지 않는 2D 캔버스/타일 드래그 팬, 상단 LBA 미니맵 드래그 스크러빙, 동적 배율 프리셋 및 `ZoomOut`/`ZoomIn` 스텝 제어 추가.
 
 ### 2026-12-03 (v4.6.6 동일 드라이브 덮어쓰기 보호, 리사이즈 복구 마법사·스캔 문서(`.dsscan.json`), 외장 장치 프리징 개선, 헤더 정리 및 전수 감사 수정)
 - **동일 드라이브 덮어쓰기 보호 장치 구현 (`src/utils/recoveryOverwriteGuard.ts`, `RecoveryWorkbench.tsx`, `src-tauri/src/main.rs`)**:

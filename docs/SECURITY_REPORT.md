@@ -37,6 +37,11 @@ This document specifies the protocols used to ensure that no confidential data, 
   - `PartitionRecoveryWorkbench.tsx` and `partitionEnhancements.ts` enforce mandatory raw-LBA backup (`LBA 0..33` + Backup GPT), byte-level Diff preview verification, and one-click rollback before applying any MBR/GPT partition table patch.
   - `nativeDriveEngine.ts` and `App.tsx` guard `full_surface` pause/abort transitions (`abortedMidBlock`) so partially swept blocks cannot commit as 100% verified, and route `SectorGrid` forensic/repair actions to exact `pinpointedLba` addresses with strict numeric/bounds checks.
 
+- **v4.6.8 Deep Audit: Path Confinement, ReDoS Guard, Safe JSON Parsing & Version Sync**:
+  - `src-tauri/src/main.rs` (`resolve_confined_recovery_dest`) sanitizes Windows reserved DOS device filenames (`CON`, `PRN`, `AUX`, `NUL`, `COM1..9`, `LPT1..9`) and trailing dots/spaces, and verifies via `std::fs::canonicalize` that resolved recovery destinations stay strictly confined inside the target directory.
+  - `recoveryEnhancements.ts` bounds regex search pattern length (`<= 160`) and rejects nested-quantifier backtracking patterns; `scanResultDocument.ts` and `dataMigration.ts` strip `__proto__`/`constructor`/`prototype` keys during JSON parsing and validate artifact metadata fields.
+  - `ci.yml` enforces cross-manifest version parity (`package.json`, `tauri.conf.json`, `Cargo.toml`, `projectInfo.ts`, `setup.iss`) alongside automated email/secret checks.
+
 5. **Security Scan Checklist**:
    - [x] No personal API keys or OAuth tokens in code.
    - [x] No personal email addresses exposed across source, docs, or workflows.
@@ -45,6 +50,7 @@ This document specifies the protocols used to ensure that no confidential data, 
    - [x] Native OS notifications and Win32 helper commands isolated from command-string interpolation and console popups.
    - [x] Local HTTP native bridge restricted to loopback Origin callers.
    - [x] Kernel retrieval-pointer reads and FFI buffer lengths bounds-checked; file handles closed on all paths.
-   - [x] Directory traversal and file hashing guard against symlink/junction loops; CSV export fields sanitized against formula prefix injection.
+   - [x] Directory traversal and file hashing guard against symlink/junction loops; recovery directory writes canonical-confined and CSV export fields sanitized against formula prefix injection.
    - [x] Same-drive overwrite protection blocks recovery output onto scanning or source physical disks/partitions at both UI and Rust/Win32 layers.
    - [x] Partition table recovery requires pre-patch raw LBA backup and Diff verification with rollback support; full-surface scans reject partial aborted blocks on resume.
+   - [x] Regex filters guard against nested quantifiers and imported JSON documents strip prototype-pollution keys.

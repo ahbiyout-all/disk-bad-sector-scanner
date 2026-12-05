@@ -5,7 +5,7 @@
 - **소속**: [CISNet](https://www.cisnet.co.kr)
 - **공식 기술 블로그**: [ahbiyoutvibe.blogspot.com](https://ahbiyoutvibe.blogspot.com/)
 - **라이선스**: Apache-2.0
-- **버전**: v4.6.0 (최신 감사 패치: v4.6.7)
+- **버전**: v4.6.8 (최신 감사 및 버전 동기화 완료)
 
 ---
 
@@ -43,6 +43,7 @@ Disk Bad Sector Scanner는 고성능 하드웨어 표면 정밀 진단 시스템
 | **13. 전 스택 심층 감사·Win32/IPC 경계 하드닝 & Cobalt Blue 테마 일원화 (v4.6.4)** | C# 런처 비로컬 Origin 허용 가능성·512B 고정 섹터 가정·LBA 곱셈 64비트 경계, Rust 미러 `DS_GetDriveDetails` 미초기화 필드 및 SMART/NVMe health/온도 폴백 격차, Tauri `fsutil`/`defrag` 콘솔 노출·`sha256_file_streaming` 심볼릭 링크 추적·FFI `u32` 길이 캐스트 경계, UI 스캔 비교 1→2건 자동 선택 잠금·과거 기록 배드섹터 보고서 LBA 복원 누락·폴더 LBA `DSI` 미연동·잔여 `indigo`/`purple` 색조 혼재 | `DiskSentinelLauncher.cs` `IsAllowedLocalOrigin`(403 차단)·`QueryHandleSectorSize`(4Kn 실측)·64비트 LBA 오버플로 가드·`integrityDllLoaded` 적용, Rust `DS_GetDriveDetails` 제로초기화 및 health/온도 폴백 C++ 동등화, `main.rs` `CREATE_NO_WINDOW`·`symlink_metadata` 리파스 스킵·`u32::try_from` FFI 길이 검증, `HistoryAndComparison` 자동 선택 해제·`FolderLbaIntegrityPanel` `DSI` 실연동·Watchdog 중복 스캔 가드·`resolveBadBlocksForRecord` 및 전 UI **Slate + Cobalt Blue** 테마 통일 |
 | **14. 외장 장치 프리징 해소 · 복구 안전 가드 · 마법사 타이머/Null/중복 덮어쓰기 감사 수정 (v4.6.6)** | 외장 USB/SD/MMC 연결·재검색 시 동기 Tauri 프로브 및 패스스루 지연으로 인한 UI 프리징, 동일 드라이브 복구 덮어쓰기 위험, `checkRecoveryDestSafetyNative` null 역참조 가능성 및 Tauri 폴더 저장 시 동일 파일명 덮어쓰기, 복구 마법사 `progressPct` 의존 ETA 타이머 리셋, 헤더 미사용 `onOpenCommandPalette` 및 중복 CTA | Tauri `spawn_blocking` 비동기화·Singleflight/TTL 캐시·`is_external_or_flash` 고속 스킵·온도 폴링 분리, `isOverwriteSafe` + Win32 `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` 이중 차단, `UserRecoveryWizardModal` null-safety·`usedRelPaths` 중복 회피·`scanStartTimeRef` 타이머 고정·동적 섹터 크기 적용·배경 클릭 가드, `Navbar` 단일 Primary CTA 및 KO/EN 통일 |
 | **15. 삭제/파티션 복구 고도화 및 전면 100% 표면 검사 심층 감사 수정 (v4.6.7)** | `full_surface` 일시정지 후 즉시 재개 시 절반만 스위프된 블록 커밋 레이스 컨디션, `%` 부분 범위 검사 시 전체 디스크 모수로 인한 커버리지 `%` 왜곡, 블록 재검사 후 텔레메트리 누적치 미동기화 및 기존 `pinpointedLba` 미포함, `SectorGrid` falsy `0` 렌더 및 블록 시작점 LBA 전달 | `PrecisionBlockProbeResult.aborted` + `abortedMidBlock` 가드로 미완료 블록 커밋 차단, `precisionAggregate` 및 `createScanRecordFromSession` 구간 범위(`startBlock..endBlock`) 모수 정렬, 단건 재검사 `sectorsSwept`/누적 통계 재계산 및 `pinpointedLba` 우선 프로빙, `SectorGrid` `typeof === 'number'` 가드·핀포인트 LBA 라우팅 및 `ScanCompletionSummaryModal`/`ReportModal` 정밀 지표 통합 |
+| **16. 50k LBA 지도 휠·드래그 팬, 스토리지·ReDoS/경로 격리 & 버전 동기화 (v4.6.8)** | 4k→1k 해상도 축소 시 `viewCenterIndex` 범위 이탈·DOM 타일 키 재생성·`blur` 패닝 고착, `safeStorage.setItem` 예외 삼킴으로 인한 `writeAllCheckpoints` 쿼터 Eviction 데드코드, 정규식 ReDoS·JSON 프로토타입 키·Tauri 복구 폴더 Windows 예약명/심볼릭 링크 탈출 위험, `package.json`·Tauri·Cargo·런처·인스톨러 버전(`4.6.0` vs `4.6.7`) 불일치 | `SectorGrid` 비수동 커서 휠 확대·2D 팬·`blur`/경계 클램핑·`block.id` 키 최적화, `safeStorage.setItem` boolean 반환 기반 체크포인트 회수 복구, 정규식 길이/중첩 제한·안전 JSON `reviver`·Tauri `resolve_confined_recovery_dest`(`canonicalize` 격리+예약명 무해화), 전 계층 **`v4.6.8`** 동기화 및 `ci.yml` 교차 검증 강화 |
 
 ### 2.3 3대 순수 창작 알고리즘 및 Zero-Copy I/O 동작 원리
 

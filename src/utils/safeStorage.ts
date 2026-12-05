@@ -21,15 +21,18 @@ class SafeStorageWrapper {
     return this.memStore[key] !== undefined ? this.memStore[key] : null;
   }
 
-  public setItem(key: string, value: string): void {
+  public setItem(key: string, value: string): boolean {
     this.memStore[key] = value;
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
         window.localStorage.setItem(key, value);
+        return true;
       }
     } catch {
       // Memory store used safely
+      return false;
     }
+    return false;
   }
 
   public removeItem(key: string): void {

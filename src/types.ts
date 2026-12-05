@@ -4,7 +4,6 @@ export type MainAppTab =
   | 'fleet'
   | 'scan'
   | 'logs'
-  | 'integrity'
   | 'health'
   | 'smart'
   | 'history'
@@ -12,7 +11,14 @@ export type MainAppTab =
   | 'tools'
   | 'settings';
 
-export type RecoveryToolTab = 'hex' | 'carving' | 'tracer' | 'remap' | 'cloner' | 'sanitize';
+export type RecoveryToolTab =
+  | 'hex'
+  | 'carving'
+  | 'tracer'
+  | 'remap'
+  | 'cloner'
+  | 'sanitize'
+  | 'integrity';
 
 export type HardwareToolTab =
   | 'specs'

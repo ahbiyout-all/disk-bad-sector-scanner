@@ -24,6 +24,7 @@ import {
   Cpu,
   Eraser,
   FileSearch,
+  FolderLock,
   FolderOpen,
   HardDrive,
   HelpCircle,
@@ -42,6 +43,9 @@ import { LbaFileTracerModal } from './LbaFileTracerModal';
 import { SmartRemapModal } from './SmartRemapModal';
 import { LbaImageClonerModal } from './LbaImageClonerModal';
 import { SanitizeTrimModal } from './SanitizeTrimModal';
+import { FolderLbaIntegrityPanel } from './FolderLbaIntegrityPanel';
+import { loadWatchRoots } from '../utils/lbaIntegrityStore';
+import { queryIntegrityEngineStatus } from '../utils/integrityDllBridge';
 import {
   getDriveIndexFromId,
   isTauriDesktopRuntime,
@@ -75,6 +79,7 @@ export interface RecoveryWorkbenchProps {
   blocks: SectorBlock[];
   errorLogs: ErrorLogItem[];
   scanRecords: SavedScanRecord[];
+  badLbaHistory?: number[];
   locale: AppLocale;
   hexInspectorTargetLba: number;
   bitCarvingTargetLba: number;
@@ -90,6 +95,8 @@ export interface RecoveryWorkbenchProps {
   ) => void;
   onOpenHexInspector: (lba: number) => void;
   onOpenLbaCloner: (range: { startLba: number; endLba: number }) => void;
+  onOpenFileTracer?: (lba: number) => void;
+  onNotifyIntegrityAlert?: (title: string, body: string, severity: 'warning' | 'critical') => void;
   onRefreshHardware: () => Promise<void> | void;
   onRescanDrives: () => Promise<void>;
   isRescanning?: boolean;
@@ -376,6 +383,49 @@ const RECOVERY_SCENARIO_GUIDES_JSON: Record<RecoveryToolTab, RecoveryScenarioGui
         actionHintEn: 'Review read-back audit report.'
       }
     ]
+  },
+  integrity: {
+    scenarioId: 'integrity',
+    nameKo: '보관 폴더 손상(Bit-Rot) · 물리 위치 점검',
+    nameEn: 'Archive Folder Bit-Rot & Physical LBA Check',
+    steps: [
+      {
+        step: 1,
+        titleKo: '보관용 폴더 선택',
+        titleEn: 'Add Archive Folder',
+        descriptionKo: '수정이 자주 일어나지 않는 사진 원본·백업 아카이브 등 보관용 폴더를 등록합니다. (작업 폴더 등록 시 수정으로 인해 해시 불일치가 발생할 수 있습니다.)',
+        descriptionEn: 'Register static folders (photos, cold backups). Active working folders trigger expected hash diffs on edits.',
+        actionHintKo: '아래 [폴더 추가] 또는 [파일 추가]로 보관 자료를 지정하세요.',
+        actionHintEn: 'Use Add Folder or Add Files below to select archival paths.'
+      },
+      {
+        step: 2,
+        titleKo: '기준 지문(SHA-256) 및 LBA 저장',
+        titleEn: 'Save SHA-256 & LBA Baseline',
+        descriptionKo: '각 파일의 초기 SHA-256 지문과 물리 디스크상의 LBA 저장 구간을 기준값으로 기록합니다.',
+        descriptionEn: 'Record initial SHA-256 digest baselines and physical disk LBA extent spans.',
+        actionHintKo: '등록 직후 자동으로 초기 기준값이 저장됩니다.',
+        actionHintEn: 'Initial baselines are saved automatically upon registration.'
+      },
+      {
+        step: 3,
+        titleKo: '조용한 손상(Bit-Rot) · 결함 겹침 대조',
+        titleEn: 'Compare Bit-Rot & Bad LBA',
+        descriptionKo: '표면 검사에서 발견된 불량/지연 섹터 구간과 파일 저장 위치가 겹치는지, 또는 비트 손상이 생겼는지 대조합니다.',
+        descriptionEn: 'Cross-check file extents against scanned bad/slow LBAs and verify SHA-256 digests.',
+        actionHintKo: '[손상 여부 지금 점검] 버튼을 눌러 상태를 확인하세요.',
+        actionHintEn: 'Click Check Integrity Now to inspect current status.'
+      },
+      {
+        step: 4,
+        titleKo: '위험 파일 즉시 백업 · 추적',
+        titleEn: 'Trace & Clone At-Risk Files',
+        descriptionKo: '배드섹터 침범이나 손상 의심이 표시된 파일은 ddrescue 클로닝·파일 추적으로 즉시 안전 복사합니다.',
+        descriptionEn: 'Use ddrescue Clone or File Tracer actions on flagged files to back them up safely.',
+        actionHintKo: '표 우측의 [ddrescue] / [Trace] 버튼으로 즉시 연계하세요.',
+        actionHintEn: 'Use ddrescue or Trace cross-links in the table.'
+      }
+    ]
   }
 };
 
@@ -388,6 +438,7 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
   blocks,
   errorLogs,
   scanRecords,
+  badLbaHistory = [],
   locale,
   hexInspectorTargetLba,
   bitCarvingTargetLba,
@@ -399,6 +450,8 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
   onRepairSectors,
   onOpenHexInspector,
   onOpenLbaCloner,
+  onOpenFileTracer,
+  onNotifyIntegrityAlert,
   onRefreshHardware,
   onRescanDrives,
   isRescanning = false,
@@ -627,6 +680,27 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
     try {
       const tauriReady = isTauriDesktopRuntime();
 
+      if (activeTool === 'integrity') {
+        const [engineSt, roots] = await Promise.all([queryIntegrityEngineStatus(), Promise.resolve(loadWatchRoots())]);
+        if (roots.length === 0) {
+          setAutoRunStatus('info');
+          setAutoRunMessage(
+            en
+              ? `Step 1 ready (${engineSt?.nativeDllLoaded ? 'Native DSI DLL' : 'Web Crypto Parity'}): No archival folders registered yet. Add a cold backup or photo folder below.`
+              : `1단계 확인 완료 (${engineSt?.nativeDllLoaded ? '네이티브 DSI 엔진' : 'Web Crypto 엔진'}): 아직 등록된 보관 폴더가 없습니다. 아래 [폴더 추가]로 수정이 적은 보관 폴더를 등록하세요.`
+          );
+        } else {
+          setAutoRunStatus('success');
+          setAutoRunMessage(
+            en
+              ? `Step 1 complete: ${roots.length} archival path(s) registered. Proceed to Step 2/3 to run SHA-256 & LBA overlap checks.`
+              : `1단계 완료: 등록된 보관 경로 ${roots.length}건 확인. 2·3단계로 이동해 [손상 여부 지금 점검]을 실행할 수 있습니다.`
+          );
+          setCurrentStep(3);
+        }
+        return;
+      }
+
       if (activeTool === 'remap') {
         const defectiveIds = blocks
           .filter(b => b.status === 'bad' || b.status === 'critical' || b.status === 'slow')
@@ -817,6 +891,11 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
       id: 'sanitize',
       label: en ? 'Sanitize & TRIM' : 'Sanitize & TRIM',
       icon: <Eraser className="w-3.5 h-3.5 shrink-0" />
+    },
+    {
+      id: 'integrity',
+      label: t(locale, 'tab.integrity'),
+      icon: <FolderLock className="w-3.5 h-3.5 shrink-0" />
     }
   ];
 
@@ -876,7 +955,8 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
         </div>
       </div>
 
-      {/* Same-Drive / Same-Partition Overwrite Protection Guard */}
+      {/* Same-Drive / Same-Partition Overwrite Protection Guard (not applicable to read-only archive check) */}
+      {activeTool !== 'integrity' && (
       <section
         aria-label={en ? 'Same-Drive Overwrite Protection Guard' : '동일 드라이브 덮어쓰기 보호 장치'}
         className={`rounded-md border p-3.5 transition-colors ${
@@ -980,6 +1060,7 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
           </div>
         </div>
       </section>
+      )}
 
       {/* Structured JSON Scenario Guide & Stepper UI Banner with Auto Wizard Button */}
       <div className="bg-white dark:bg-[#0F172A] border border-blue-600/30 rounded-md shadow-xs overflow-hidden">
@@ -1141,8 +1222,27 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
         )}
       </div>
 
-      {/* Drive-Required Guardrail or Active Inline Tool */}
-      {!activeDrive ? (
+      {/* Archive Bit-Rot Check (available even without an active drive selected) or Drive-Required Recovery Tools */}
+      {activeTool === 'integrity' ? (
+        <FolderLbaIntegrityPanel
+          drives={drives}
+          activeDrive={activeDrive}
+          sectorBlocks={blocks}
+          errorLogs={errorLogs}
+          badLbaHistory={badLbaHistory}
+          locale={locale}
+          onNotifyIntegrityAlert={onNotifyIntegrityAlert}
+          onOpenHexInspector={onOpenHexInspector}
+          onOpenLbaCloner={onOpenLbaCloner}
+          onOpenFileTracer={lba => {
+            if (onOpenFileTracer) {
+              onOpenFileTracer(lba);
+            } else {
+              onSelectTool('tracer');
+            }
+          }}
+        />
+      ) : !activeDrive ? (
         <section className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-md p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-start gap-3">
             <div className="w-9 h-9 rounded-md border border-amber-500/30 bg-amber-500/10 text-amber-500 flex items-center justify-center shrink-0">

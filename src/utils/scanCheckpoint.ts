@@ -37,18 +37,14 @@ function readAllCheckpoints(): Record<string, SurfaceScanCheckpoint> {
 }
 
 function writeAllCheckpoints(map: Record<string, SurfaceScanCheckpoint>): void {
-  try {
-    safeStorage.setItem(CHECKPOINT_STORAGE_KEY, JSON.stringify(map));
-  } catch {
-    // Evict older checkpoints if quota is tight
-    const entries = Object.entries(map).sort((a, b) => b[1].savedAt - a[1].savedAt);
-    if (entries.length > 1) {
-      try {
-        safeStorage.setItem(CHECKPOINT_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries.slice(0, 1))));
-      } catch {
-        // Ignore quota errors cleanly
-      }
-    }
+  const serialized = JSON.stringify(map);
+  if (safeStorage.setItem(CHECKPOINT_STORAGE_KEY, serialized)) {
+    return;
+  }
+  // Evict older checkpoints if browser storage quota is tight
+  const entries = Object.entries(map).sort((a, b) => b[1].savedAt - a[1].savedAt);
+  if (entries.length > 1) {
+    safeStorage.setItem(CHECKPOINT_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries.slice(0, 1))));
   }
 }
 

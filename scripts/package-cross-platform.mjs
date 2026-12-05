@@ -21,8 +21,8 @@ const args = process.argv.slice(2);
 const pkgPath = path.join(rootDir, 'package.json');
 const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf-8'));
 
-const rawVersion = args[0] || pkg.version || '4.6.0';
-const cleanVersion = rawVersion.replace(/^v/, '').trim() || pkg.version || '4.6.0';
+const rawVersion = args[0] || pkg.version || '4.6.8';
+const cleanVersion = rawVersion.replace(/^v/, '').trim() || pkg.version || '4.6.8';
 const versionTag = `v${cleanVersion}`;
 
 console.log(`\n========================================================`);

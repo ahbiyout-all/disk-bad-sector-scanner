@@ -1,4 +1,4 @@
-# Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기 v4.6.7)
+# Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기 v4.6.8)
 
 > **고성능 물리 스토리지 정밀 진단 · HDDScan 방식 4종 표면 검사 · D3 레이턴시 히스토그램 · 자동 수복 엔진**  
 > **Official Repository**: [https://github.com/AhBiYout-all/disk-bad-sector-scanner](https://github.com/AhBiYout-all/disk-bad-sector-scanner)  
@@ -47,7 +47,11 @@
 - **삭제/파티션 복구 고도화 & 전면 100% 순차 표면 검사 엔진 (`v4.6.7`)**:
   - **전문가 복구 마법사 고도화**: 스캔 일시정지/재개 및 대용량 스트리밍 직접 저장, 정규식·크기·삭제 시각 필터 및 중복 제거, `$Recycle.Bin` `$I/$R` 상관 매칭·고아/단편화 재조립, 4축 A~F 등급·안전 프리셋, 다중 포맷(ZIP CD/EXIF/PDF/텍스트) 미리보기, 배드섹터 `0x00` 패딩 손상 감사 지원.
   - **파티션 복구 워크벤치 고도화**: 전체 VBR/백업 GPT 스캔, 손상 GPT CRC32 자동 복원, `NTFS`/`ext4`/`exFAT`/`FAT32`/`XFS` 슈퍼블록 탐지, 최적 DP 충돌 해소·LBA 바·A~F 등급, 원시 백업/Diff/안전 패치/롤백 및 파티션 내부 파일 즉시 탐색 연동.
-  - **표면 검사 정밀 깊이 & 전면 100% 순차 스위프**: 표본 샘플링(`표준/정밀/초정밀`)과 Zero-Skip **`전면 100% 순차`**(2MB 연속 윈도우 전수 검증, 실시간 커버리지 `%`·ETA 예측) 분리 제공, 이상 재검증·CRC32·5단계 이진 LBA 드릴다운(`pinpointedLba`)·온디맨드 재검사·20k 해상도/`1x` 매크로 셀·MBR/GPT 경계 1클릭 감지 탑재.
+  - **표면 검사 정밀 깊이 & 전면 100% 순차 스위프**: 표본 샘플링(`표준/정밀/초정밀`)과 Zero-Skip **`전면 100% 순차`**(2MB 연속 윈도우 전수 검증, 실시간 커버리지 `%`·ETA 예측) 분리 제공, 이상 재검증·CRC32·5단계 이진 LBA 드릴다운(`pinpointedLba`)·온디맨드 재검사·1k~50k 해상도·MBR/GPT 경계 1클릭 감지 탑재.
+- **50,000셀 고밀도 LBA 지도(Zoom/Pan), 쉬운 용어 사전 & v4.6.8 심층 감사 (`v4.6.8`)**:
+  - 검사 깊이에 맞춰 LBA 지도 셀을 `1,000 ~ 50,000셀`로 자동 확장하고 1배율 전체 보기에서도 HiDPI `<canvas>`로 1:1 직접 렌더링.
+  - 마우스 휠로 커서 위치 LBA 구간을 연속 확대/축소하고 확대 상태에서 2D 드래그 이동(Pan) 및 상단 미니맵 드래그 스크러빙 지원.
+  - 일반 사용자 눈높이에 맞춘 쉬운 한국어 용어 정비 및 검색·분류 필터를 지원하는 **16개 항목 `쉬운 용어 사전`** 탑재, 전 계층 버전(`4.6.8`) 및 보안·안정성 경계 일괄 동기화.
 
 ---
 
@@ -88,7 +92,7 @@
 - **Node.js**: **v22 LTS / v24 권장** (Node.js 20 EOL 공식 지원 종료 대응)
 - **npm**: v10.0.0 이상
 - **Windows OS**: Windows 10 / 11 (네이티브 런처 컴파일 시 .NET Framework 4.0+ `csc.exe` 내장)
-- *(인스톨러 컴파일 시)* **Inno Setup 6**: `setup.iss`를 통해 `Output\DiskBadSectorScanner_Setup_v4.6.0.exe` 생성
+- *(인스톨러 컴파일 시)* **Inno Setup 6**: `setup.iss`를 통해 `Output\DiskBadSectorScanner_Setup_v4.6.8.exe` 생성
 
 ### 2. 의존성 설치 및 검증
 ```bash
@@ -99,11 +103,11 @@ npm run build
 
 ### 3. Windows 원클릭 인스톨러 빌드 파이프라인 (`build.bat`)
 프로젝트 루트에서 `build.bat`을 실행하면 다음 단계가 전자동으로 실행됩니다:
-1. `package.json`에서 최신 버전(`4.6.0`) 동적 파싱 및 Node.js 점검
+1. `package.json`에서 최신 버전(`4.6.8`) 동적 파싱 및 Node.js 점검
 2. `npm run lint` TypeScript 정적 타입 검증 & `npm run build`
 3. 네이티브 엔진 6종(`DiskSentinelNativeCore.dll`, `DiskSentinelForensics.dll`, `DiskSentinelPredictive.dll`, `DiskSentinelRecovery.dll`, `DiskSentinelDeepRecover.dll`, `DiskSentinelIntegrity.dll`) 및 데스크톱 실행 파일(`DiskBadSectorScanner.exe`) 컴파일
 4. `package-cross-platform.mjs`로 불필요한 문서·포터블 파일·임시 파일 제거 감사 및 Unpacked 스테이징 검증
-5. `ISCC.exe /DAppVersion=%APP_VERSION% setup.iss` 컴파일 → **`Output\DiskBadSectorScanner_Setup_v4.6.0.exe`** 단일 공식 인스톨러 생성
+5. `ISCC.exe /DAppVersion=%APP_VERSION% setup.iss` 컴파일 → **`Output\DiskBadSectorScanner_Setup_v4.6.8.exe`** 단일 공식 인스톨러 생성
 
 > **GitHub Actions 릴리스 정책**: GitHub Releases에는 **Tauri v2 데스크톱 앱(`DiskBadSectorScanner.exe`, NSIS/MSI 설치 파일)**만 생성·첨부하며, CI 워크플로우가 6종 순수 창작 DLL(`NativeCore`, `Forensics`, `Predictive`, `Recovery`, `DeepRecover`, `Integrity`)을 MSVC x64로 함께 컴파일해 `bundle.resources`에 포함·스테이징합니다.
 

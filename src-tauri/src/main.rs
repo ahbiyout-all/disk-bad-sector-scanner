@@ -9903,6 +9903,107 @@ fn check_recovery_dest_safety(
     })
 }
 
+fn resolve_confined_recovery_dest(
+    dir_path: &str,
+    file_name: &str,
+    relative_subpath: Option<String>,
+) -> Result<std::path::PathBuf, String> {
+    let base_trimmed = dir_path.trim();
+    if base_trimmed.is_empty() {
+        return Err("복구 대상 폴더 경로가 비어 있습니다.".to_string());
+    }
+
+    let sanitize_seg = |seg: &str| -> String {
+        let mut s: String = seg
+            .chars()
+            .filter(|c| !c.is_control())
+            .map(|c| {
+                if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                    '_'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        while s.ends_with('.') || s.ends_with(' ') {
+            s.pop();
+        }
+        s = s.trim().to_string();
+        let stem = s.split('.').next().unwrap_or("").to_ascii_uppercase();
+        let is_reserved_win_dev = matches!(
+            stem.as_str(),
+            "CON"
+                | "PRN"
+                | "AUX"
+                | "NUL"
+                | "COM1"
+                | "COM2"
+                | "COM3"
+                | "COM4"
+                | "COM5"
+                | "COM6"
+                | "COM7"
+                | "COM8"
+                | "COM9"
+                | "LPT1"
+                | "LPT2"
+                | "LPT3"
+                | "LPT4"
+                | "LPT5"
+                | "LPT6"
+                | "LPT7"
+                | "LPT8"
+                | "LPT9"
+        );
+        if is_reserved_win_dev && !s.is_empty() {
+            format!("_{}", s)
+        } else {
+            s
+        }
+    };
+
+    let safe_name = sanitize_seg(file_name);
+    let final_name = if safe_name.is_empty() || safe_name == "." || safe_name == ".." {
+        format!(
+            "recovered_{}.bin",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs())
+                .unwrap_or(0)
+        )
+    } else {
+        safe_name
+    };
+
+    let base_path = std::path::PathBuf::from(base_trimmed);
+    std::fs::create_dir_all(&base_path).map_err(|e| format!("복구 기본 폴더 생성 실패: {}", e))?;
+    let canon_base = std::fs::canonicalize(&base_path)
+        .map_err(|e| format!("복구 기본 폴더 경로 확인 실패: {}", e))?;
+
+    let mut dest = canon_base.clone();
+    if let Some(sub) = relative_subpath {
+        for raw_seg in sub.split(|c| c == '/' || c == '\\') {
+            let trimmed = raw_seg.trim();
+            if trimmed.is_empty() || trimmed == "." || trimmed == ".." || trimmed.contains(':') {
+                continue;
+            }
+            let cleaned = sanitize_seg(trimmed);
+            if !cleaned.is_empty() && cleaned != "." && cleaned != ".." {
+                dest.push(cleaned);
+            }
+        }
+    }
+
+    std::fs::create_dir_all(&dest).map_err(|e| format!("복구 폴더 생성 실패: {}", e))?;
+    let canon_parent = std::fs::canonicalize(&dest)
+        .map_err(|e| format!("복구 대상 폴더 검증 실패: {}", e))?;
+    if !canon_parent.starts_with(&canon_base) {
+        return Err("보안 차단: 복구 저장 경로가 지정된 대상 폴더 외부를 가리키고 있습니다.".to_string());
+    }
+
+    Ok(canon_parent.join(final_name))
+}
+
 #[tauri::command]
 fn write_recovered_file_to_dir(
     dir_path: String,
@@ -9918,40 +10019,7 @@ fn write_recovered_file_to_dir(
         }
     }
 
-    let sanitize_seg = |seg: &str| -> String {
-        seg.chars()
-            .filter(|c| !c.is_control())
-            .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
-            .collect::<String>()
-            .trim()
-            .to_string()
-    };
-
-    let safe_name = sanitize_seg(&file_name);
-    let final_name = if safe_name.is_empty() || safe_name == "." || safe_name == ".." {
-        format!("recovered_{}.bin", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0))
-    } else {
-        safe_name
-    };
-
-    let mut dest = std::path::PathBuf::from(&dir_path);
-    if let Some(sub) = relative_subpath {
-        for raw_seg in sub.split(|c| c == '/' || c == '\\') {
-            let trimmed = raw_seg.trim();
-            if trimmed.is_empty() || trimmed == "." || trimmed == ".." || trimmed.contains(':') {
-                continue;
-            }
-            let cleaned = sanitize_seg(trimmed);
-            if !cleaned.is_empty() && cleaned != "." && cleaned != ".." {
-                dest.push(cleaned);
-            }
-        }
-    }
-    dest.push(final_name);
-
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("복구 폴더 생성 실패: {}", e))?;
-    }
+    let dest = resolve_confined_recovery_dest(&dir_path, &file_name, relative_subpath)?;
     std::fs::write(&dest, &bytes).map_err(|e| format!("파일 기록 실패: {}", e))?;
     Ok(dest.to_string_lossy().to_string())
 }
@@ -9973,40 +10041,7 @@ fn write_recovered_file_chunk_to_dir(
         }
     }
 
-    let sanitize_seg = |seg: &str| -> String {
-        seg.chars()
-            .filter(|c| !c.is_control())
-            .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
-            .collect::<String>()
-            .trim()
-            .to_string()
-    };
-
-    let safe_name = sanitize_seg(&file_name);
-    let final_name = if safe_name.is_empty() || safe_name == "." || safe_name == ".." {
-        format!("recovered_{}.bin", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0))
-    } else {
-        safe_name
-    };
-
-    let mut dest = std::path::PathBuf::from(&dir_path);
-    if let Some(sub) = relative_subpath {
-        for raw_seg in sub.split(|c| c == '/' || c == '\\') {
-            let trimmed = raw_seg.trim();
-            if trimmed.is_empty() || trimmed == "." || trimmed == ".." || trimmed.contains(':') {
-                continue;
-            }
-            let cleaned = sanitize_seg(trimmed);
-            if !cleaned.is_empty() && cleaned != "." && cleaned != ".." {
-                dest.push(cleaned);
-            }
-        }
-    }
-    dest.push(final_name);
-
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent).map_err(|e| format!("복구 폴더 생성 실패: {}", e))?;
-    }
+    let dest = resolve_confined_recovery_dest(&dir_path, &file_name, relative_subpath)?;
 
     let mut file = if append {
         std::fs::OpenOptions::new()

@@ -1,7 +1,7 @@
 # Disk Bad Sector Scanner - Project Implementation Roadmap (ROADMAP.md)
 
 - **Application**: Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기)
-- **Current Version**: v4.6.0 (Audit Patch v4.6.7)
+- **Current Version**: v4.6.8 (Deep Audit & Version Sync)
 - **Author**: AhBiYout (GitHub: [AhBiYout-all](https://github.com/AhBiYout-all))
 - **Affiliation**: CISNet (https://www.cisnet.co.kr)
 - **Official Blog**: https://ahbiyoutvibe.blogspot.com/
@@ -503,3 +503,37 @@
   - `npm run lint` & `npm run build`: PASS (0 errors)
 - **Current Status**: `VERIFIED`
 - **Remaining Blockers**: None
+
+---
+
+### [TASK-MAP-21] Cursor-Anchored Mouse Wheel Zoom & 2D Drag-to-Pan on 50,000-Cell LBA Map
+- **Description**: 최대 50,000셀까지 확장된 LBA 지도에서 마우스 커서 위치를 기준으로 한 비수동(`passive: false`) 마우스 휠 다단계 연속 확대/축소, 확대 구간 HiDPI 캔버스↔DOM 카드 자동 전환, 5px 임계치 기반 2D 드래그 영역 이동(Pan) 및 LBA 미니맵 드래그 스크러빙 구현.
+- **Priority**: P0
+- **Dependencies**: `[TASK-MAP-20]`
+- **Target Files**:
+  - `src/components/SectorGrid.tsx`
+- **Acceptance Criteria**:
+  - 마우스 휠 조작 시 페이지 스크롤 간섭 없이 커서가 가리키는 LBA 셀 위치 중심으로 확대/축소되고, 확대 시 마우스 드래그로 2D 영역 이동 가능(클릭·다중 선택과 충돌 없음).
+  - 미니맵 클릭 및 좌우 드래그로 50,000셀 전체 구간 즉시 탐색 가능.
+- **Validation**:
+  - `npm run lint` & `npm run build`: PASS (0 errors)
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None
+
+---
+
+### [TASK-AUDIT-22] v4.6.8 Self-Reflection Deep Audit, Security Confinement & Full Version Sync
+- **Description**: `SectorGrid` 해상도 축소 시 `viewCenterIndex` 클램핑/호버 툴팁 정리/`blur` 패닝 해제/타일 키 최적화, `safeStorage`/`scanCheckpoint` 쿼터 초과 데드코드 수정, 정규식 ReDoS·JSON 프로토타입 오염·Tauri 복구 폴더 Windows 예약명 및 심볼릭 링크 탈출 차단, 전 계층 버전(`4.6.8`) 및 CI 교차 검증·`docs/` 일괄 현행화.
+- **Priority**: P0
+- **Dependencies**: `[TASK-MAP-21]`
+- **Target Files**:
+  - `src/components/SectorGrid.tsx`, `src/utils/safeStorage.ts`, `src/utils/scanCheckpoint.ts`, `src/utils/recoveryEnhancements.ts`, `src/utils/scanResultDocument.ts`, `src/utils/dataMigration.ts`, `src/utils/reportGenerator.ts`, `src/components/DiskHardwareDetailsModal.tsx`, `src-tauri/src/main.rs`
+  - `package.json`, `src/config/projectInfo.ts`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, `src/native/rust/Cargo.toml`, `src/native/rust/src/main.rs`, `src/native/DiskSentinelLauncher.cs`, `src/native/DiskSentinelLauncher.cpp`, `setup.iss`, `build.bat`, `scripts/package-cross-platform.mjs`, `.github/workflows/ci.yml`, `.github/workflows/tauri-desktop.yml`, `README.md`, `docs/*`
+- **Acceptance Criteria**:
+  - 모든 매니페스트·네이티브 호스트·인스톨러·UI 보고서·문서가 단일 버전 `4.6.8`로 일치하고 `npm run lint` 및 `npm run build` 오류 0건 통과.
+- **Validation**:
+  - `npm run lint` & `npm run build`: PASS (0 errors)
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None
+
+

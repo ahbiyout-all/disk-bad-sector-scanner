@@ -50,7 +50,23 @@ jobs:
             if (tauriConf.version !== pkgVer) {
               throw new Error('Version mismatch: package.json=' + pkgVer + ', tauri.conf.json=' + tauriConf.version);
             }
-            console.log('Tauri manifest verified for v' + pkgVer);
+            const tauriCargo = fs.readFileSync('src-tauri/Cargo.toml', 'utf8');
+            if (!tauriCargo.includes('version = \"' + pkgVer + '\"')) {
+              throw new Error('Version mismatch in src-tauri/Cargo.toml (expected ' + pkgVer + ')');
+            }
+            const rustCargo = fs.readFileSync('src/native/rust/Cargo.toml', 'utf8');
+            if (!rustCargo.includes('version = \"' + pkgVer + '\"')) {
+              throw new Error('Version mismatch in src/native/rust/Cargo.toml (expected ' + pkgVer + ')');
+            }
+            const projInfo = fs.readFileSync('src/config/projectInfo.ts', 'utf8');
+            if (!projInfo.includes(\"versionNumber: '\" + pkgVer + \"'\")) {
+              throw new Error('Version mismatch in src/config/projectInfo.ts (expected ' + pkgVer + ')');
+            }
+            const iss = fs.readFileSync('setup.iss', 'utf8');
+            if (!iss.includes('#define AppVersion \"' + pkgVer + '\"')) {
+              throw new Error('Version mismatch in setup.iss (expected ' + pkgVer + ')');
+            }
+            console.log('All manifests & version definitions verified for v' + pkgVer);
           "
 
       - name: Audit No Personal Emails or Secrets Committed

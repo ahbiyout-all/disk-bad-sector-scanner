@@ -69,7 +69,6 @@ const ExportModal = React.lazy(() => import('./components/ExportModal').then(m =
 const UpdateModal = React.lazy(() => import('./components/UpdateModal').then(m => ({ default: m.UpdateModal })));
 const ScanCompletionSummaryModal = React.lazy(() => import('./components/ScanCompletionSummaryModal').then(m => ({ default: m.ScanCompletionSummaryModal })));
 const FleetOverviewDashboard = React.lazy(() => import('./components/FleetOverviewDashboard').then(m => ({ default: m.FleetOverviewDashboard })));
-const FolderLbaIntegrityPanel = React.lazy(() => import('./components/FolderLbaIntegrityPanel').then(m => ({ default: m.FolderLbaIntegrityPanel })));
 const CommandPaletteModal = React.lazy(() => import('./components/CommandPaletteModal').then(m => ({ default: m.CommandPaletteModal })));
 const RecoveryWorkbench = React.lazy(() => import('./components/RecoveryWorkbench').then(m => ({ default: m.RecoveryWorkbench })));
 const HardwareToolsWorkbench = React.lazy(() => import('./components/HardwareToolsWorkbench').then(m => ({ default: m.HardwareToolsWorkbench })));
@@ -150,7 +149,10 @@ import {
   Database,
   FolderOpen,
   Download,
-  Activity
+  Activity,
+  BarChart3,
+  Cpu,
+  Crosshair
 } from 'lucide-react';
 
 export default function App() {
@@ -389,7 +391,7 @@ export default function App() {
 
   // Active Primary Workspace / Telemetry / Workbench Tab
   const [activeTab, setActiveTab] = useState<MainAppTab>('scan');
-  const [surfaceScanSubTab, setSurfaceScanSubTab] = useState<'progress' | 'config'>('progress');
+  const [surfaceScanSubTab, setSurfaceScanSubTab] = useState<'map' | 'graph' | 'analytics' | 'hardware' | 'config'>('map');
   const [activeRecoveryTool, setActiveRecoveryTool] = useState<RecoveryToolTab>('hex');
   const [activeHardwareTool, setActiveHardwareTool] = useState<HardwareToolTab>('specs');
   const [activeSettingsPanel, setActiveSettingsPanel] = useState<SettingsPanelTab>('options');
@@ -444,7 +446,6 @@ export default function App() {
   const [detectedPartitions, setDetectedPartitions] = useState<PartitionEntryRecord[]>([]);
   const [isProbingPartitions, setIsProbingPartitions] = useState<boolean>(false);
   const [isReprobingBlockId, setIsReprobingBlockId] = useState<number | null>(null);
-  const [scanViewMode, setScanViewMode] = useState<'split' | 'graph' | 'map'>('split');
   const [activeBucketFilter, setActiveBucketFilter] = useState<BucketKey | null>(null);
 
   // Blank preview blocks for idle selected drive (before a task is started)
@@ -742,11 +743,14 @@ export default function App() {
       : activeTask.status
     : 'idle';
   const elapsedSeconds = activeTask ? activeTask.elapsedSeconds : 0;
+  const prevScanStatusRef = useRef<ScanTelemetry['status']>(scanStatus);
   useEffect(() => {
-    if (scanStatus === 'scanning') {
-      setSurfaceScanSubTab('progress');
+    const prevStatus = prevScanStatusRef.current;
+    prevScanStatusRef.current = scanStatus;
+    if (scanStatus === 'scanning' && prevStatus !== 'scanning' && surfaceScanSubTab === 'config') {
+      setSurfaceScanSubTab('map');
     }
-  }, [scanStatus]);
+  }, [scanStatus, surfaceScanSubTab]);
 
   // Non-contiguous Bulk Repair Queue Handlers
   const handleToggleRepairQueueBlock = useCallback((blockId: number) => {
@@ -2608,9 +2612,8 @@ export default function App() {
       if (e.key === '4') setActiveTab('health');
       if (e.key === '5') setActiveTab('smart');
       if (e.key === '6') setActiveTab('history');
-      if (e.key === '7') setActiveTab('integrity');
-      if (e.key === '8') setActiveTab('recovery');
-      if (e.key === '9') setActiveTab('tools');
+      if (e.key === '7') setActiveTab('recovery');
+      if (e.key === '8') setActiveTab('tools');
       if (e.key === '0') setActiveTab('settings');
     };
 
@@ -2627,10 +2630,10 @@ export default function App() {
       { id: 'tab-health', label: t(locale, 'tab.health'), description: en ? 'Health score & thermal chart' : '종합 건강도 및 발열 추이', category: 'navigation', shortcut: '4', keywords: ['temp', 'thermal', 'health'], execute: () => setActiveTab('health') },
       { id: 'tab-smart', label: t(locale, 'tab.smart'), description: en ? 'S.M.A.R.T. attributes & self-test' : 'S.M.A.R.T. 속성 및 자가진단', category: 'navigation', shortcut: '5', keywords: ['smart', 'attribute', 'nvme'], execute: () => setActiveTab('smart') },
       { id: 'tab-history', label: t(locale, 'tab.history'), description: en ? 'Scan history & SMART attribute diff' : '검사 기록 및 SMART 변화 대조', category: 'navigation', shortcut: '6', keywords: ['history', 'diff', 'compare'], execute: () => setActiveTab('history') },
-      { id: 'tab-integrity', label: t(locale, 'tab.integrity'), description: en ? 'Folder LBA mapping & SHA-256 bit-rot' : '중요 폴더 LBA 매핑 및 비트 부패 감시', category: 'navigation', shortcut: '7', keywords: ['integrity', 'sha256', 'bitrot', 'folder'], execute: () => setActiveTab('integrity') },
-      { id: 'tab-recovery', label: t(locale, 'tab.recovery'), description: en ? 'Hex, Carving, File Tracer, Remap, Cloner & Sanitize' : 'Hex, 카빙, 파일 추적, 리맵, ddrescue 클로닝', category: 'navigation', shortcut: '8', keywords: ['recovery', 'forensics', 'repair'], execute: () => setActiveTab('recovery') },
-      { id: 'tab-tools', label: t(locale, 'tab.tools'), description: en ? 'Hardware specs, benchmark, USB matrix & watchdog' : '하드웨어 스펙, 벤치마크, USB 매트릭스, 워치독', category: 'navigation', shortcut: '9', keywords: ['hardware', 'tools', 'watchdog'], execute: () => setActiveTab('tools') },
+      { id: 'tab-recovery', label: t(locale, 'tab.recovery'), description: en ? 'Hex, Carving, File Tracer, Remap, Cloner & Archive Check' : 'Hex, 카빙, 파일 추적, 리맵, 클로닝, 보관 폴더 손상 점검', category: 'navigation', shortcut: '7', keywords: ['recovery', 'forensics', 'repair', 'integrity'], execute: () => setActiveTab('recovery') },
+      { id: 'tab-tools', label: t(locale, 'tab.tools'), description: en ? 'Hardware specs, benchmark, USB matrix & watchdog' : '하드웨어 스펙, 벤치마크, USB 매트릭스, 워치독', category: 'navigation', shortcut: '8', keywords: ['hardware', 'tools', 'watchdog'], execute: () => setActiveTab('tools') },
       { id: 'tab-settings', label: t(locale, 'tab.settings'), description: en ? 'Preferences, SMART thresholds, DLL docs & help' : '환경설정, SMART 임계치, DLL 명세 및 도움말', category: 'navigation', shortcut: '0', keywords: ['settings', 'options', 'docs', 'help'], execute: () => setActiveTab('settings') },
+      { id: 'tool-integrity', label: t(locale, 'tab.integrity'), description: en ? 'Static archive SHA-256 bit-rot & bad LBA overlap check' : '사진·백업 등 보관용 폴더 손상(Bit-Rot) 및 배드섹터 중첩 점검', category: 'tools', keywords: ['integrity', 'sha256', 'bitrot', 'folder', 'archive', '보관', '손상'], execute: () => openRecoveryTool('integrity') },
       { id: 'tool-hw', label: en ? 'Hardware Architecture & Link Speed' : '하드웨어 상세 스펙 및 링크 속도', category: 'tools', keywords: ['pcie', 'sata', 'controller', 'identify'], disabled: !activeDrive, execute: () => openHardwareTool('specs') },
       { id: 'tool-features', label: en ? 'ATA/NVMe Hardware Features (AAM/APM)' : 'ATA/NVMe 기능 제어 (AAM/APM)', category: 'tools', keywords: ['aam', 'apm', 'cache'], disabled: !activeDrive, execute: () => openHardwareTool('features') },
       { id: 'tool-hex', label: en ? 'Raw LBA Hex & MBR/GPT Inspector' : 'LBA 헥스 뷰어 & MBR/GPT 파티션', category: 'tools', keywords: ['hex', 'mbr', 'gpt', 'sector'], disabled: !activeDrive, execute: () => openRecoveryTool('hex', { targetLba: selectedBlock?.lba ?? 0 }) },
@@ -2784,7 +2787,7 @@ export default function App() {
           />
 
           {/* Browser Empty State & Immediate Image Mount / Native Tauri Guide */}
-          {!['history', 'fleet', 'integrity', 'recovery', 'tools', 'settings'].includes(activeTab) && !activeDrive && (
+          {!['history', 'fleet', 'recovery', 'tools', 'settings'].includes(activeTab) && !activeDrive && (
             <section className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-md p-5 sm:p-7 space-y-5">
               {isInitialProbing ? (
                 <div className="py-10 flex flex-col items-center justify-center text-center space-y-2.5">
@@ -2911,214 +2914,210 @@ export default function App() {
           </section>
         )}
 
-        {/* Tab 1: Live Surface Scan View — Compact Instrument Console with Sub-Tabs prioritizing Live Progress */}
+        {/* Tab 1: Live Surface Scan View — Persistent Compact Controls + 5 Single-Screen Sub-Tabs */}
         {activeTab === 'scan' && activeDrive && (
-          <div className="w-full space-y-3">
-            {/* Sub-Tab Navigation Bar: Live Progress & Telemetry vs Configuration */}
-            <div className="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-lg p-2 shadow-xs">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <button
-                  type="button"
-                  onClick={() => setSurfaceScanSubTab('progress')}
-                  className={`px-3 py-1.5 rounded-md text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5 ${
-                    surfaceScanSubTab === 'progress'
-                      ? 'bg-blue-600 text-white shadow-xs'
-                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  <Activity className="w-3.5 h-3.5" />
-                  <span>{en ? 'Live Progress & Telemetry' : '실시간 검사 진행 및 텔레메트리'}</span>
-                  {scanStatus === 'scanning' && (
-                    <span className="inline-block w-2 h-2 rounded-full bg-emerald-400" />
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSurfaceScanSubTab('config')}
-                  className={`px-3 py-1.5 rounded-md text-xs font-bold transition-colors cursor-pointer flex items-center gap-1.5 ${
-                    surfaceScanSubTab === 'config'
-                      ? 'bg-blue-600 text-white shadow-xs'
-                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                  }`}
-                >
-                  <SlidersHorizontal className="w-3.5 h-3.5" />
-                  <span>{en ? 'Scan Configuration & Options' : '검사 설정 및 세부 옵션'}</span>
-                </button>
+          <div className="w-full space-y-2.5">
+            {/* Persistent Top Telemetry & Playback Controls Strip */}
+            <TelemetryPanel
+              drive={activeDrive}
+              telemetry={telemetry}
+              scanMode={scanMode}
+              onChangeScanMode={setScanMode}
+              scanSpeedMultiplier={scanSpeedMultiplier}
+              onChangeSpeedMultiplier={setScanSpeedMultiplier}
+              onStart={handleStartScan}
+              onPause={handlePauseScan}
+              onResume={handleResumeScan}
+              onStop={handleStopScan}
+              onReset={handleResetScan}
+              onOpenReport={handleOpenCurrentReport}
+              onExportResults={() => handleOpenExportModal()}
+              activeUsbPolicy={activeUsbPolicy}
+              sectionMode="controls_only"
+            />
+
+            {/* Resumable Scan Checkpoint Banner */}
+            {!activeTask && resumableCheckpoint && (
+              <div className="p-2.5 rounded-md border border-blue-500/40 bg-blue-50/70 dark:bg-blue-950/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                <div className="space-y-0.5">
+                  <div className="font-bold text-blue-800 dark:text-blue-200 flex items-center gap-1.5">
+                    <RotateCcw className="w-3.5 h-3.5 text-blue-500" />
+                    <span>{t(locale, 'checkpoint.found')}</span>
+                  </div>
+                  <div className="text-[11px] font-mono text-blue-700/80 dark:text-blue-300/80 tabular-nums">
+                    {resumableCheckpoint.testType.toUpperCase()} ({resumableCheckpoint.scanMode}) ·{' '}
+                    {Math.round((resumableCheckpoint.completedSteps / Math.max(1, resumableCheckpoint.totalSteps)) * 100)}% ({resumableCheckpoint.completedSteps}/{resumableCheckpoint.totalSteps}) ·{' '}
+                    {new Date(resumableCheckpoint.savedAt).toLocaleString()}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={handleResumeFromCheckpoint}
+                    className="px-3 py-1 rounded-md bg-blue-600 hover:bg-blue-500 text-white font-bold cursor-pointer whitespace-nowrap"
+                  >
+                    {t(locale, 'checkpoint.resume')}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDiscardCheckpoint}
+                    className="px-3 py-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold cursor-pointer whitespace-nowrap"
+                  >
+                    {t(locale, 'checkpoint.discard')}
+                  </button>
+                </div>
               </div>
-              <div className="px-2.5 py-1 rounded bg-slate-100 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-[11px] font-mono font-semibold text-slate-700 dark:text-slate-300">
-                {activeDrive.model} ({activeDrive.capacityGb !== null ? `${activeDrive.capacityGb}GB` : 'N/A'})
+            )}
+
+            {/* Sub-Tab Navigation Bar: Separates Map, Graph, Analytics, Hardware/Queue, and Config into Single-Screen Views */}
+            <div className="flex items-center justify-between gap-2 bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-lg p-1.5 shadow-xs overflow-x-auto">
+              <div className="flex items-center gap-1 shrink-0" role="tablist" aria-label={en ? 'Surface scan views' : '디스크 표면검사 세부 탭'}>
+                {(
+                  [
+                    {
+                      id: 'map',
+                      label: en ? 'LBA Sector Map' : 'LBA 섹터 지도',
+                      icon: <Crosshair className="w-3.5 h-3.5 shrink-0" />,
+                      meta: `${blocks.length >= 1000 ? `${Math.round(blocks.length / 1000)}k` : blocks.length}`
+                    },
+                    {
+                      id: 'graph',
+                      label: en ? 'Speed Graph & Buckets' : '속도 그래프 · 지연 구간',
+                      icon: <Activity className="w-3.5 h-3.5 shrink-0" />,
+                      meta: badCount > 0 ? `${badCount} BAD` : undefined
+                    },
+                    {
+                      id: 'analytics',
+                      label: en ? 'Histogram & Predictive' : '응답 통계 · 열화 예측',
+                      icon: <BarChart3 className="w-3.5 h-3.5 shrink-0" />
+                    },
+                    {
+                      id: 'hardware',
+                      label: en ? 'Hardware & Task Queue' : '하드웨어 상태 · 작업 큐',
+                      icon: <Cpu className="w-3.5 h-3.5 shrink-0" />,
+                      meta: tasks.length > 0 ? `${tasks.length}` : undefined
+                    },
+                    {
+                      id: 'config',
+                      label: en ? 'Scan Config & Method' : '검사 설정 · 방식',
+                      icon: <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                    }
+                  ] as const
+                ).map(tab => {
+                  const isActive = surfaceScanSubTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={isActive}
+                      onClick={() => setSurfaceScanSubTab(tab.id)}
+                      className={`px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                        isActive
+                          ? 'bg-blue-600 text-white shadow-xs'
+                          : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {tab.icon}
+                      <span>{tab.label}</span>
+                      {'meta' in tab && tab.meta && (
+                        <span
+                          className={`text-[10px] font-mono tabular-nums ${
+                            isActive ? 'text-blue-100' : 'text-slate-400 dark:text-slate-500'
+                          }`}
+                        >
+                          ({tab.meta})
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="hidden xl:flex items-center gap-2 pr-2 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
+                <span className="font-semibold text-slate-700 dark:text-slate-200 truncate max-w-[180px]">
+                  {activeDrive.model}
+                </span>
+                <span aria-hidden="true">·</span>
+                <span>{activeDrive.capacityGb !== null ? `${activeDrive.capacityGb}GB` : 'N/A'}</span>
+                <span aria-hidden="true">·</span>
+                <span className="uppercase">{selectedTestType}</span>
               </div>
             </div>
 
-            {surfaceScanSubTab === 'progress' ? (
-              <div className="space-y-3">
-                {/* Top Telemetry & Control Center (Immediate Visibility) */}
-                <TelemetryPanel
-                  drive={activeDrive}
-                  telemetry={telemetry}
-                  scanMode={scanMode}
-                  onChangeScanMode={setScanMode}
-                  scanSpeedMultiplier={scanSpeedMultiplier}
-                  onChangeSpeedMultiplier={setScanSpeedMultiplier}
-                  onStart={handleStartScan}
-                  onPause={handlePauseScan}
-                  onResume={handleResumeScan}
-                  onStop={handleStopScan}
-                  onReset={handleResetScan}
-                  onOpenReport={handleOpenCurrentReport}
-                  onExportResults={() => handleOpenExportModal()}
-                  activeUsbPolicy={activeUsbPolicy}
-                />
-
-                {/* Storage Media Tailored Inspection Method Selector */}
-                <ScanMethodSelector
-                  activeDrive={activeDrive}
-                  activeMethodId={selectedMethodId}
-                  onSelectMethod={setSelectedMethodId}
-                  isScanning={scanStatus === 'scanning'}
-                  blocks={blocks}
-                  onRepairSectors={handleRepairSectors}
-                  onOpenRemapModal={() => openRecoveryTool('remap')}
-                  activeUsbPolicy={activeUsbPolicy}
-                  isUsbPolicyManual={Boolean(usbPolicyOverrides[activeDrive.id])}
-                  onOpenUsbMatrix={() => openExternalDeviceModal('matrix')}
-                />
-
-              {/* Classic HDDScan 7-Bucket Latency Counter Bar */}
-              <ResponseBucketsBar
-                buckets={activeTask ? activeTask.buckets : createEmptyResponseBuckets()}
-                activeBucket={activeBucketFilter}
-                onSelectBucket={handleSelectBucket}
-              />
-
-              {/* Viewport Mode & Precision Quick Switcher Bar */}
-              <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-md text-[11px]">
-                <div className="flex items-center gap-2 flex-wrap font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                  <span className="font-bold text-slate-800 dark:text-slate-100">
-                    {activeTask ? activeTask.testType.toUpperCase() : selectedTestType.toUpperCase()}
-                  </span>
-                  <span className="text-slate-300 dark:text-slate-700">·</span>
-                  <span>
-                    {lbaRangeMode === 'lba'
-                      ? `LBA #${customLbaStart.toLocaleString()}~#${customLbaEnd.toLocaleString()}`
-                      : `${Math.max(0, Math.min(95, rangeStartPct))}~${Math.max(Math.max(0, Math.min(95, rangeStartPct)) + 1, Math.min(100, rangeEndPct))}%`}
-                  </span>
-                  <span className="text-slate-300 dark:text-slate-700">·</span>
-                  <span className="text-slate-500 dark:text-slate-400">
-                    임계 {effectiveLatencyThresholds.slowMs}/{effectiveLatencyThresholds.criticalMs}ms
-                  </span>
-                  {activeBucketFilter && (
-                    <>
-                      <span className="text-slate-300 dark:text-slate-700">·</span>
-                      <span className="text-blue-600 dark:text-blue-400 font-bold">
-                        {activeBucketFilter}
-                      </span>
-                    </>
-                  )}
-                </div>
-
-                <div className="flex items-center gap-2 flex-wrap">
-                  <div className="inline-flex border border-slate-200 dark:border-slate-700 rounded overflow-hidden">
-                    {(
-                      [
-                        { id: 'standard', label: en ? 'Std 1-Pt · 1k' : '빠른 1점 · 1k' },
-                        { id: 'multi_point', label: en ? 'Precision 3-Pt · 5k' : '꼼꼼 3점 · 5k' },
-                        { id: 'exhaustive_drill', label: en ? 'Drill 5-Pt+CRC · 20k' : '정밀 5점 · 20k' },
-                        { id: 'full_surface', label: en ? 'Full 100% · 50k' : '전체 100% · 50k' }
-                      ] as const
-                    ).map(p => (
-                      <button
-                        key={p.id}
-                        type="button"
-                        disabled={scanStatus === 'scanning'}
-                        onClick={() => applyPrecisionPreset(p.id)}
-                        title={`선택 시 LBA 지도 셀 ${resolveRecommendedBlockCount(p.id).toLocaleString()}개${surfacePrecisionOptions.autoSyncResolution !== false ? ' 자동 적용' : ''}`}
-                        className={`px-2 py-0.5 text-[10px] font-semibold cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50 ${
-                          surfacePrecisionOptions.precisionLevel === p.id
-                            ? p.id === 'full_surface'
-                              ? 'bg-blue-600 text-white'
-                              : 'bg-emerald-600 text-white'
-                            : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-                        }`}
-                      >
-                        {p.label}
-                      </button>
-                    ))}
+            {/* Sub-Tab 1: LBA Sector Map (Full Single-Screen Canvas / Tile Visualizer) */}
+            {surfaceScanSubTab === 'map' && (
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-md text-[11px]">
+                  <div className="flex items-center gap-2 flex-wrap font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                    <span className="font-bold text-slate-800 dark:text-slate-100">
+                      {activeTask ? activeTask.testType.toUpperCase() : selectedTestType.toUpperCase()}
+                    </span>
+                    <span className="text-slate-300 dark:text-slate-700">·</span>
+                    <span>
+                      {lbaRangeMode === 'lba'
+                        ? `LBA #${customLbaStart.toLocaleString()}~#${customLbaEnd.toLocaleString()}`
+                        : `${Math.max(0, Math.min(95, rangeStartPct))}~${Math.max(Math.max(0, Math.min(95, rangeStartPct)) + 1, Math.min(100, rangeEndPct))}%`}
+                    </span>
+                    <span className="text-slate-300 dark:text-slate-700">·</span>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      임계 {effectiveLatencyThresholds.slowMs}/{effectiveLatencyThresholds.criticalMs}ms
+                    </span>
+                    {activeBucketFilter && (
+                      <>
+                        <span className="text-slate-300 dark:text-slate-700">·</span>
+                        <button
+                          type="button"
+                          onClick={() => setActiveBucketFilter(null)}
+                          className="text-blue-600 dark:text-blue-400 font-bold hover:underline cursor-pointer"
+                          title="지연 구간 필터 해제"
+                        >
+                          필터: {activeBucketFilter} ✕
+                        </button>
+                      </>
+                    )}
                   </div>
 
-                  <div className="inline-flex border border-slate-200 dark:border-slate-700 rounded overflow-hidden">
-                    {(
-                      [
-                        { id: 'split', label: en ? 'Graph + Map' : '그래프 + 지도' },
-                        { id: 'graph', label: en ? 'LBA Graph' : '속도 그래프' },
-                        { id: 'map', label: en ? 'Sector Map' : '섹터 지도' }
-                      ] as const
-                    ).map(v => (
-                      <button
-                        key={v.id}
-                        type="button"
-                        onClick={() => setScanViewMode(v.id)}
-                        className={`px-2 py-0.5 text-[10px] font-semibold cursor-pointer whitespace-nowrap shrink-0 ${
-                          scanViewMode === v.id
-                            ? 'bg-blue-600 text-white'
-                            : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-                        }`}
-                      >
-                        {v.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
-
-              {/* Resumable Scan Checkpoint Banner */}
-              {!activeTask && resumableCheckpoint && (
-                <div className="p-3 rounded-md border border-blue-500/40 bg-blue-50/70 dark:bg-blue-950/30 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs">
-                  <div className="space-y-0.5">
-                    <div className="font-bold text-blue-800 dark:text-blue-200 flex items-center gap-1.5">
-                      <RotateCcw className="w-3.5 h-3.5 text-blue-500" />
-                      <span>{t(locale, 'checkpoint.found')}</span>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <div className="inline-flex border border-slate-200 dark:border-slate-700 rounded overflow-hidden">
+                      {(
+                        [
+                          { id: 'standard', label: en ? 'Std 1-Pt · 1k' : '빠른 1점 · 1k' },
+                          { id: 'multi_point', label: en ? 'Precision 3-Pt · 5k' : '꼼꼼 3점 · 5k' },
+                          { id: 'exhaustive_drill', label: en ? 'Drill 5-Pt+CRC · 20k' : '정밀 5점 · 20k' },
+                          { id: 'full_surface', label: en ? 'Full 100% · 50k' : '전체 100% · 50k' }
+                        ] as const
+                      ).map(p => (
+                        <button
+                          key={p.id}
+                          type="button"
+                          disabled={scanStatus === 'scanning'}
+                          onClick={() => applyPrecisionPreset(p.id)}
+                          title={`선택 시 LBA 지도 셀 ${resolveRecommendedBlockCount(p.id).toLocaleString()}개${surfacePrecisionOptions.autoSyncResolution !== false ? ' 자동 적용' : ''}`}
+                          className={`px-2 py-0.5 text-[10px] font-semibold cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                            surfacePrecisionOptions.precisionLevel === p.id
+                              ? p.id === 'full_surface'
+                                ? 'bg-blue-600 text-white'
+                                : 'bg-emerald-600 text-white'
+                              : 'bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      ))}
                     </div>
-                    <div className="text-[11px] font-mono text-blue-700/80 dark:text-blue-300/80 tabular-nums">
-                      {resumableCheckpoint.testType.toUpperCase()} ({resumableCheckpoint.scanMode}) ·{' '}
-                      {Math.round((resumableCheckpoint.completedSteps / Math.max(1, resumableCheckpoint.totalSteps)) * 100)}% ({resumableCheckpoint.completedSteps}/{resumableCheckpoint.totalSteps}) ·{' '}
-                      {new Date(resumableCheckpoint.savedAt).toLocaleString()}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
+
                     <button
                       type="button"
-                      onClick={handleResumeFromCheckpoint}
-                      className="px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-500 text-white font-bold cursor-pointer"
+                      onClick={() => setActiveTab('logs')}
+                      className="inline-flex items-center gap-1 text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer whitespace-nowrap shrink-0"
                     >
-                      {t(locale, 'checkpoint.resume')}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleDiscardCheckpoint}
-                      className="px-3 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold cursor-pointer"
-                    >
-                      {t(locale, 'checkpoint.discard')}
+                      <span>오류 기록</span>
+                      <ArrowRight className="w-3 h-3" />
                     </button>
                   </div>
                 </div>
-              )}
 
-              {/* Real-time LBA Latency / Throughput Oscilloscope */}
-              {(scanViewMode === 'split' || scanViewMode === 'graph') && (
-                <LbaGraphView
-                  trace={activeTask ? activeTask.lbaTrace : []}
-                  blocks={blocks}
-                  testType={activeTask ? activeTask.testType : selectedTestType}
-                  totalSectors={activeDrive.totalSectors || 0}
-                  slowThresholdMs={effectiveLatencyThresholds.slowMs}
-                  criticalThresholdMs={effectiveLatencyThresholds.criticalMs}
-                  onSelectBlock={b => setSelectedBlock(b)}
-                />
-              )}
-
-              {/* Interactive Sector Grid Visualizer */}
-              {(scanViewMode === 'split' || scanViewMode === 'map') && (
                 <SectorGrid
                   blocks={blocks}
                   activeBlockIndex={activeBlockIndex}
@@ -3142,77 +3141,187 @@ export default function App() {
                   effectiveSlowMs={effectiveLatencyThresholds.slowMs}
                   effectiveCriticalMs={effectiveLatencyThresholds.criticalMs}
                 />
-              )}
+              </div>
+            )}
 
-              {/* D3 Real-Time Read Speed & I/O Latency Histogram + Z-Score Predictive Analysis */}
+            {/* Sub-Tab 2: Real-Time Speed Graph & HDDScan 7-Bucket Latency Counters */}
+            {surfaceScanSubTab === 'graph' && (
+              <div className="space-y-2.5">
+                <ResponseBucketsBar
+                  buckets={activeTask ? activeTask.buckets : createEmptyResponseBuckets()}
+                  activeBucket={activeBucketFilter}
+                  onSelectBucket={handleSelectBucket}
+                />
+
+                <LbaGraphView
+                  trace={activeTask ? activeTask.lbaTrace : []}
+                  blocks={blocks}
+                  testType={activeTask ? activeTask.testType : selectedTestType}
+                  totalSectors={activeDrive.totalSectors || 0}
+                  slowThresholdMs={effectiveLatencyThresholds.slowMs}
+                  criticalThresholdMs={effectiveLatencyThresholds.criticalMs}
+                  onSelectBlock={b => {
+                    setSelectedBlock(b);
+                    setSurfaceScanSubTab('map');
+                  }}
+                />
+
+                <div className="p-2.5 rounded-md bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
+                  <div className="flex items-center gap-2 flex-wrap font-mono tabular-nums">
+                    <span className="font-sans font-semibold text-slate-700 dark:text-slate-300">요약:</span>
+                    <span className={`font-bold ${badCount > 0 ? 'text-red-500' : 'text-emerald-500'}`}>
+                      불량 {badCount}
+                    </span>
+                    <span className="text-slate-300 dark:text-slate-700">|</span>
+                    <span className="text-amber-500 font-bold">느림 {slowCount + criticalCount}</span>
+                    <span className="text-slate-300 dark:text-slate-700">|</span>
+                    <span className="text-emerald-500 font-bold">정상 {goodCount + normalCount}</span>
+                    <span className="text-slate-300 dark:text-slate-700">|</span>
+                    <span className="text-slate-500 dark:text-slate-400">
+                      세부 점검 {(telemetry.subProbesExecuted ?? 0).toLocaleString()}회
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setSurfaceScanSubTab('map')}
+                      className="inline-flex items-center gap-1 font-semibold text-slate-700 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer transition-colors"
+                    >
+                      <span>LBA 지도에서 보기</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setActiveTab('logs')}
+                      className="inline-flex items-center gap-1 font-bold text-blue-600 dark:text-blue-400 hover:text-blue-500 dark:hover:text-blue-300 cursor-pointer transition-colors"
+                    >
+                      <span>오류 기록 보기</span>
+                      <ArrowRight className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* Sub-Tab 3: D3 Latency Histogram & Z-Score Predictive Failure Analysis */}
+            {surfaceScanSubTab === 'analytics' && (
               <LatencyHistogramDashboard
                 blocks={blocks}
                 drive={activeDrive}
                 activeMethodId={selectedMethodId}
                 scanMode={scanMode}
                 isScanning={scanStatus === 'scanning'}
-                onSelectBlock={b => setSelectedBlock(b)}
-                onStartScan={handleStartScan}
+                onSelectBlock={b => {
+                  setSelectedBlock(b);
+                  setSurfaceScanSubTab('map');
+                }}
+                onStartScan={() => {
+                  setSurfaceScanSubTab('map');
+                  handleStartScan();
+                }}
                 onOpenRemapModal={() => openRecoveryTool('remap')}
                 onDegradationWarning={handleDegradationWarning}
               />
+            )}
 
-              {/* Quick Summary Strip & Link to Error Logs */}
-              <div className="p-2.5 rounded-md bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
-                <div className="flex items-center gap-2 flex-wrap font-mono tabular-nums">
-                  <span className="font-sans font-semibold text-slate-700 dark:text-slate-300">요약:</span>
-                  <span className={`font-bold ${badCount > 0 ? 'text-red-500' : 'text-emerald-500'}`}>
-                    불량 {badCount}
-                  </span>
-                  <span className="text-slate-300 dark:text-slate-700">|</span>
-                  <span className="text-amber-500 font-bold">느림 {slowCount + criticalCount}</span>
-                  <span className="text-slate-300 dark:text-slate-700">|</span>
-                  <span className="text-emerald-500 font-bold">정상 {goodCount + normalCount}</span>
-                  <span className="text-slate-300 dark:text-slate-700">|</span>
-                  <span className="text-slate-500 dark:text-slate-400">
-                    세부 점검 {(telemetry.subProbesExecuted ?? 0).toLocaleString()}회
-                  </span>
+            {/* Sub-Tab 4: Hardware Vitals, Multi-Task Queue & Thermal Monitor */}
+            {surfaceScanSubTab === 'hardware' && (
+              <div className="space-y-3">
+                <TelemetryPanel
+                  drive={activeDrive}
+                  telemetry={telemetry}
+                  scanMode={scanMode}
+                  onChangeScanMode={setScanMode}
+                  scanSpeedMultiplier={scanSpeedMultiplier}
+                  onChangeSpeedMultiplier={setScanSpeedMultiplier}
+                  onStart={handleStartScan}
+                  onPause={handlePauseScan}
+                  onResume={handleResumeScan}
+                  onStop={handleStopScan}
+                  onReset={handleResetScan}
+                  onOpenReport={handleOpenCurrentReport}
+                  onExportResults={() => handleOpenExportModal()}
+                  activeUsbPolicy={activeUsbPolicy}
+                  sectionMode="hardware_only"
+                />
+
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+                  <div className="lg:col-span-6">
+                    <TaskManagerPanel
+                      tasks={tasks}
+                      activeTaskId={activeTask?.id || null}
+                      onSelectTask={taskId => {
+                        const found = tasks.find(t => t.id === taskId);
+                        setActiveTaskId(taskId);
+                        if (found && found.driveId !== selectedDriveId) setSelectedDriveId(found.driveId);
+                      }}
+                      onPauseTask={handlePauseTask}
+                      onResumeTask={handleResumeTask}
+                      onStopTask={handleStopTask}
+                      onRemoveTask={handleRemoveTask}
+                      onClearFinished={handleClearFinishedTasks}
+                    />
+                  </div>
+                  <div className="lg:col-span-6">
+                    <ThermalMonitorWidget
+                      drives={drives}
+                      activeDriveId={activeDrive.id}
+                      historyByDrive={thermalHistoryByDrive}
+                      isTauriRuntime={isTauriRuntime}
+                      isPollingEnabled={isThermalPolling}
+                      onTogglePolling={() => setIsThermalPolling(prev => !prev)}
+                      onPollNow={() => void handlePollTemperatures()}
+                    />
+                  </div>
                 </div>
-                <button
-                  onClick={() => setActiveTab('logs')}
-                  className="inline-flex items-center gap-1 font-bold text-blue-600 dark:text-blue-400 hover:text-blue-500 dark:hover:text-blue-300 cursor-pointer transition-colors"
-                >
-                  <span>오류 기록 보기</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
               </div>
-            </div>
-            ) : (
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
-                <div className="lg:col-span-8 space-y-3">
-                  <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-5">
-                    <div className="flex items-center justify-between pb-3 border-b border-slate-200 dark:border-slate-800 gap-2 flex-wrap">
-                      <div className="flex items-center gap-2">
-                        <SlidersHorizontal className="w-5 h-5 text-blue-500" />
-                        <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                          {en ? 'Surface Scan Configuration & Precision Engine' : '표면 검사 방법 및 정밀도 설정'}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => openSettingsPanel('guide')}
-                          className="px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold cursor-pointer"
-                        >
-                          {en ? 'Glossary & Help' : '쉬운 용어 · 도움말'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setSurfaceScanSubTab('progress')}
-                          className="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer"
-                        >
-                          {en ? 'View Live Progress →' : '실시간 진행 화면으로 돌아가기 →'}
-                        </button>
-                      </div>
-                    </div>
+            )}
 
-                    {/* 1. Precision Probing Depth Presets & Fine Controls */}
-                    <div className="space-y-3">
+            {/* Sub-Tab 5: Scan Method, Precision Engine, Range & Cell Density Configuration */}
+            {surfaceScanSubTab === 'config' && (
+              <div className="space-y-2.5">
+                <ScanMethodSelector
+                  activeDrive={activeDrive}
+                  activeMethodId={selectedMethodId}
+                  onSelectMethod={setSelectedMethodId}
+                  isScanning={scanStatus === 'scanning'}
+                  blocks={blocks}
+                  onRepairSectors={handleRepairSectors}
+                  onOpenRemapModal={() => openRecoveryTool('remap')}
+                  activeUsbPolicy={activeUsbPolicy}
+                  isUsbPolicyManual={Boolean(usbPolicyOverrides[activeDrive.id])}
+                  onOpenUsbMatrix={() => openExternalDeviceModal('matrix')}
+                />
+
+                <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-4">
+                  <div className="flex items-center justify-between pb-2.5 border-b border-slate-200 dark:border-slate-800 gap-2 flex-wrap">
+                    <div className="flex items-center gap-2">
+                      <SlidersHorizontal className="w-4 h-4 text-blue-500" />
+                      <span className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                        {en ? 'Surface Scan Configuration & Precision Engine' : '표면 검사 방법 및 정밀도 설정'}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => openSettingsPanel('guide')}
+                        className="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 text-xs font-semibold cursor-pointer whitespace-nowrap"
+                      >
+                        {en ? 'Glossary & Help' : '쉬운 용어 · 도움말'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSurfaceScanSubTab('map')}
+                        className="px-3 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer whitespace-nowrap"
+                      >
+                        {en ? 'View LBA Map →' : 'LBA 지도로 돌아가기 →'}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+                    {/* Left Column: Precision Depth, Coverage, Granular Tuners & Latency Overrides */}
+                    <div className="lg:col-span-7 space-y-3">
                       <div className="flex items-center justify-between flex-wrap gap-2">
                         <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
                           {en ? 'Surface Probing Precision Profile' : '검사 깊이 선택 (속도 vs 꼼꼼함)'}
@@ -3221,7 +3330,8 @@ export default function App() {
                           적용 기준: 느림 {effectiveLatencyThresholds.slowMs}ms · 심각 {effectiveLatencyThresholds.criticalMs}ms
                         </span>
                       </div>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                         {(
                           [
                             {
@@ -3252,7 +3362,7 @@ export default function App() {
                               key={preset.id}
                               type="button"
                               onClick={() => applyPrecisionPreset(preset.id)}
-                              className={`text-left p-3 rounded-md border transition-colors cursor-pointer ${
+                              className={`text-left p-2.5 rounded-md border transition-colors cursor-pointer ${
                                 selected
                                   ? preset.id === 'full_surface'
                                     ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/35 text-blue-900 dark:text-blue-200'
@@ -3270,7 +3380,7 @@ export default function App() {
                       </div>
 
                       {coverageEstimate && (
-                        <div className="px-3 py-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
+                        <div className="px-3 py-1.5 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
                           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-slate-700 dark:text-slate-300">
                             <span className="font-sans font-bold">
                               {coverageEstimate.isFullSurface ? '전체 실제 검사 비율' : '표본 검사 비율'}:
@@ -3302,8 +3412,8 @@ export default function App() {
                       )}
 
                       {/* Granular Precision Tuners */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 pt-1 text-xs">
-                        <div className="p-2.5 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 space-y-1.5">
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                        <div className="p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 space-y-1">
                           <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400">
                             {surfacePrecisionOptions.precisionLevel === 'full_surface'
                               ? '구역당 확인 지점 (전체 100% 활성)'
@@ -3334,7 +3444,7 @@ export default function App() {
                           </div>
                         </div>
 
-                        <div className="p-2.5 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 space-y-1.5">
+                        <div className="p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 space-y-1">
                           <div className="text-[10px] font-bold text-slate-500 dark:text-slate-400">느린 구역 자동 재확인</div>
                           <div className="grid grid-cols-3 gap-1 font-mono">
                             {([0, 2, 3] as const).map(r => (
@@ -3354,7 +3464,7 @@ export default function App() {
                           </div>
                         </div>
 
-                        <label className="p-2.5 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 flex items-center justify-between gap-2 cursor-pointer">
+                        <label className="p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 flex items-center justify-between gap-2 cursor-pointer">
                           <div>
                             <div className="text-[11px] font-bold text-slate-800 dark:text-slate-200">불량 위치 자동 좁히기</div>
                             <div className="text-[10px] text-slate-500 dark:text-slate-400">고장 시작 지점 정밀 추적</div>
@@ -3369,7 +3479,7 @@ export default function App() {
                           />
                         </label>
 
-                        <label className="p-2.5 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 flex items-center justify-between gap-2 cursor-pointer">
+                        <label className="p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 flex items-center justify-between gap-2 cursor-pointer">
                           <div>
                             <div className="text-[11px] font-bold text-slate-800 dark:text-slate-200">데이터 변조 이중 확인</div>
                             <div className="text-[10px] text-slate-500 dark:text-slate-400">두 번 읽어 숨은 손상(CRC) 점검</div>
@@ -3386,9 +3496,9 @@ export default function App() {
                       </div>
 
                       {/* Latency Threshold Custom Overrides */}
-                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs font-mono">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-xs font-mono">
                         <label className="flex items-center justify-between p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
-                          <span className="text-slate-500 text-[10px] font-sans font-semibold">느림 판정 기준 (ms)</span>
+                          <span className="text-slate-500 text-[10px] font-sans font-semibold">느림 기준(ms)</span>
                           <input
                             type="number"
                             min={2}
@@ -3402,11 +3512,11 @@ export default function App() {
                                 slowThresholdOverrideMs: val === '' ? undefined : Math.max(2, Number(val) || 2)
                               }));
                             }}
-                            className="w-24 bg-transparent text-right font-bold text-slate-900 dark:text-slate-100 focus:outline-none tabular-nums"
+                            className="w-20 bg-transparent text-right font-bold text-slate-900 dark:text-slate-100 focus:outline-none tabular-nums"
                           />
                         </label>
                         <label className="flex items-center justify-between p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
-                          <span className="text-slate-500 text-[10px] font-sans font-semibold">심각 지연 기준 (ms)</span>
+                          <span className="text-slate-500 text-[10px] font-sans font-semibold">심각 기준(ms)</span>
                           <input
                             type="number"
                             min={10}
@@ -3420,7 +3530,7 @@ export default function App() {
                                 criticalThresholdOverrideMs: val === '' ? undefined : Math.max(10, Number(val) || 10)
                               }));
                             }}
-                            className="w-24 bg-transparent text-right font-bold text-slate-900 dark:text-slate-100 focus:outline-none tabular-nums"
+                            className="w-20 bg-transparent text-right font-bold text-slate-900 dark:text-slate-100 focus:outline-none tabular-nums"
                           />
                         </label>
                         <button
@@ -3434,48 +3544,47 @@ export default function App() {
                           }
                           className="p-2 rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 font-sans text-[11px] font-semibold cursor-pointer"
                         >
-                          장치별 기본 기준 되돌리기
+                          기본 기준 복원
                         </button>
                       </div>
                     </div>
 
-                    {/* 2. 4-Mode HDDScan Surface Test Selector */}
-                    <div className="space-y-2 pt-3 border-t border-slate-200 dark:border-slate-800">
-                      <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                        {en ? 'Surface Test Method (HDDScan Standard)' : '검사 동작 방식 선택 (읽기·검증·쓰기)'}
-                      </label>
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                        {(
-                          [
-                            { id: 'verify', label: '자체 검증 (Verify)', sub: '디스크 내부 오류 확인' },
-                            { id: 'read', label: '순차 읽기 (Read)', sub: '일반 읽기 속도·오류 확인' },
-                            { id: 'butterfly', label: '왕복 점검 (Butterfly)', sub: '바깥↔안쪽 헤드 동작 점검' },
-                            { id: 'erase', label: '안전 쓰기 (Erase)', sub: '빈 외장 디스크 쓰기 점검' }
-                          ] as { id: SurfaceTestType; label: string; sub: string }[]
-                        ).map(mode => {
-                          const selected = selectedTestType === mode.id;
-                          return (
-                            <button
-                              key={mode.id}
-                              type="button"
-                              onClick={() => setSelectedTestType(mode.id)}
-                              className={`text-left p-3 rounded-md border transition-colors cursor-pointer ${
-                                selected
-                                  ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/45 text-blue-700 dark:text-blue-300 font-bold'
-                                  : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
-                              }`}
-                            >
-                              <div className="text-xs font-mono font-bold">{mode.label}</div>
-                              <div className="text-[10px] text-slate-500 dark:text-slate-400">{mode.sub}</div>
-                            </button>
-                          );
-                        })}
+                    {/* Right Column: Surface Test Mode, Target Range, Cell Density & Start Action */}
+                    <div className="lg:col-span-5 space-y-3 lg:border-l lg:border-slate-200 dark:lg:border-slate-800 lg:pl-4">
+                      <div className="space-y-1.5">
+                        <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
+                          {en ? 'Surface Test Method (HDDScan Standard)' : '검사 동작 방식 선택 (읽기·검증·쓰기)'}
+                        </label>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          {(
+                            [
+                              { id: 'verify', label: '자체 검증 (Verify)', sub: '디스크 내부 오류 확인' },
+                              { id: 'read', label: '순차 읽기 (Read)', sub: '일반 읽기 속도·오류 확인' },
+                              { id: 'butterfly', label: '왕복 점검 (Butterfly)', sub: '바깥↔안쪽 헤드 점검' },
+                              { id: 'erase', label: '안전 쓰기 (Erase)', sub: '빈 외장 디스크 쓰기 점검' }
+                            ] as { id: SurfaceTestType; label: string; sub: string }[]
+                          ).map(mode => {
+                            const selected = selectedTestType === mode.id;
+                            return (
+                              <button
+                                key={mode.id}
+                                type="button"
+                                onClick={() => setSelectedTestType(mode.id)}
+                                className={`text-left p-2 rounded-md border transition-colors cursor-pointer ${
+                                  selected
+                                    ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/45 text-blue-700 dark:text-blue-300 font-bold'
+                                    : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/50 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/70'
+                                }`}
+                              >
+                                <div className="text-xs font-mono font-bold">{mode.label}</div>
+                                <div className="text-[10px] text-slate-500 dark:text-slate-400">{mode.sub}</div>
+                              </button>
+                            );
+                          })}
+                        </div>
                       </div>
-                    </div>
 
-                    {/* 3. LBA Range Targeting (% or Exact LBA + Partition Bounds) & Resolution */}
-                    <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-3 border-t border-slate-200 dark:border-slate-800">
-                      <div className="space-y-2">
+                      <div className="space-y-1.5 pt-2 border-t border-slate-200 dark:border-slate-800">
                         <div className="flex items-center justify-between gap-2">
                           <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
                             {en ? 'Scan Target Range' : '검사할 범위 선택'}
@@ -3542,10 +3651,10 @@ export default function App() {
                             </label>
                           </div>
                         ) : (
-                          <div className="space-y-2">
+                          <div className="space-y-1.5">
                             <div className="grid grid-cols-2 gap-2 text-xs font-mono tabular-nums">
                               <label className="flex items-center justify-between p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
-                                <span className="text-slate-500 text-[10px]">시작 위치(LBA)</span>
+                                <span className="text-slate-500 text-[10px]">시작 LBA</span>
                                 <input
                                   type="number"
                                   min={0}
@@ -3557,11 +3666,11 @@ export default function App() {
                                     setCustomLbaStart(val);
                                     if (customLbaEnd < val) setCustomLbaEnd(val);
                                   }}
-                                  className="w-28 bg-transparent text-right font-bold text-slate-900 dark:text-slate-100 focus:outline-none"
+                                  className="w-24 bg-transparent text-right font-bold text-slate-900 dark:text-slate-100 focus:outline-none"
                                 />
                               </label>
                               <label className="flex items-center justify-between p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
-                                <span className="text-slate-500 text-[10px]">종료 위치(LBA)</span>
+                                <span className="text-slate-500 text-[10px]">종료 LBA</span>
                                 <input
                                   type="number"
                                   min={customLbaStart}
@@ -3572,7 +3681,7 @@ export default function App() {
                                     const val = Math.max(customLbaStart, Math.min(maxS, Math.floor(Number(e.target.value) || 0)));
                                     setCustomLbaEnd(val);
                                   }}
-                                  className="w-28 bg-transparent text-right font-bold text-slate-900 dark:text-slate-100 focus:outline-none"
+                                  className="w-24 bg-transparent text-right font-bold text-slate-900 dark:text-slate-100 focus:outline-none"
                                 />
                               </label>
                             </div>
@@ -3581,9 +3690,9 @@ export default function App() {
                                 type="button"
                                 disabled={isProbingPartitions}
                                 onClick={() => void handleDetectPartitionBounds()}
-                                className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
+                                className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[10px] font-semibold text-slate-700 dark:text-slate-300 cursor-pointer"
                               >
-                                {isProbingPartitions ? '파티션 테이블 조회 중...' : '파티션 LBA 경계 자동 탐지'}
+                                {isProbingPartitions ? '파티션 조회 중...' : '파티션 LBA 경계 자동 탐지'}
                               </button>
                               <button
                                 type="button"
@@ -3591,13 +3700,13 @@ export default function App() {
                                   setCustomLbaStart(0);
                                   setCustomLbaEnd(Math.max(0, (activeDrive.totalSectors || 1) - 1));
                                 }}
-                                className="text-[11px] font-mono text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                                className="text-[10px] font-mono text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
                               >
                                 전체 LBA (0~{Math.max(0, (activeDrive.totalSectors || 1) - 1).toLocaleString()})
                               </button>
                             </div>
                             {detectedPartitions.length > 0 && (
-                              <div className="flex items-center gap-1.5 flex-wrap pt-1">
+                              <div className="flex items-center gap-1.5 flex-wrap">
                                 {detectedPartitions.map((part, idx) => (
                                   <button
                                     key={`${part.scheme}-${part.index}-${idx}`}
@@ -3607,7 +3716,7 @@ export default function App() {
                                       setCustomLbaStart(Math.max(0, Math.min(maxS, part.startLba)));
                                       setCustomLbaEnd(Math.max(0, Math.min(maxS, part.endLba)));
                                     }}
-                                    className="px-2 py-1 rounded border border-blue-500/30 bg-blue-50 dark:bg-blue-950/30 hover:bg-blue-100 dark:hover:bg-blue-900/40 text-[10px] font-mono text-blue-700 dark:text-blue-300 cursor-pointer tabular-nums"
+                                    className="px-2 py-0.5 rounded border border-blue-500/30 bg-blue-50 dark:bg-blue-950/30 hover:bg-blue-100 dark:hover:bg-blue-900/40 text-[10px] font-mono text-blue-700 dark:text-blue-300 cursor-pointer tabular-nums"
                                   >
                                     {part.name} ({part.startLba.toLocaleString()}~{part.endLba.toLocaleString()} · {part.sizeGb}GB)
                                   </button>
@@ -3618,10 +3727,10 @@ export default function App() {
                         )}
                       </div>
 
-                      <div className="space-y-2">
+                      <div className="space-y-1.5 pt-2 border-t border-slate-200 dark:border-slate-800">
                         <div className="flex items-center justify-between gap-2 flex-wrap">
                           <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                            {en ? 'LBA Map Cell Density (1k – 50k Cells)' : 'LBA 지도 셀 갯수 (최대 50k 직접 표시)'}
+                            {en ? 'LBA Map Cell Density (1k – 50k Cells)' : 'LBA 지도 셀 갯수 (최대 50k)'}
                           </label>
                           <div className="flex items-center gap-2">
                             {blocks.length > 0 && (
@@ -3671,7 +3780,7 @@ export default function App() {
                                 }));
                                 setScanBlockCount(cnt);
                               }}
-                              className={`py-2 rounded text-xs font-mono font-bold transition-colors cursor-pointer border ${
+                              className={`py-1.5 rounded text-xs font-mono font-bold transition-colors cursor-pointer border ${
                                 scanBlockCount === cnt
                                   ? 'bg-blue-600 border-blue-600 text-white'
                                   : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -3682,48 +3791,22 @@ export default function App() {
                           ))}
                         </div>
                       </div>
-                    </div>
 
-                    {/* Action Buttons */}
-                    <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-200 dark:border-slate-800">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          createAndEnqueueTask(true);
-                          setSurfaceScanSubTab('progress');
-                        }}
-                        className="px-5 py-2 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"
-                      >
-                        <Play className="w-3.5 h-3.5 fill-current" />
-                        <span>{en ? 'Start Scan & View Progress' : '즉시 정밀 검사 실행 및 진행 보기'}</span>
-                      </button>
+                      <div className="pt-2 border-t border-slate-200 dark:border-slate-800">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            createAndEnqueueTask(true);
+                            setSurfaceScanSubTab('map');
+                          }}
+                          className="w-full py-2 px-4 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer inline-flex items-center justify-center gap-1.5"
+                        >
+                          <Play className="w-3.5 h-3.5 fill-current" />
+                          <span>{en ? 'Start Scan & View LBA Map' : '즉시 정밀 검사 실행 및 LBA 지도 보기'}</span>
+                        </button>
+                      </div>
                     </div>
                   </div>
-                </div>
-                <div className="lg:col-span-4 space-y-3">
-                  <TaskManagerPanel
-                    tasks={tasks}
-                    activeTaskId={activeTask?.id || null}
-                    onSelectTask={taskId => {
-                      const found = tasks.find(t => t.id === taskId);
-                      setActiveTaskId(taskId);
-                      if (found && found.driveId !== selectedDriveId) setSelectedDriveId(found.driveId);
-                    }}
-                    onPauseTask={handlePauseTask}
-                    onResumeTask={handleResumeTask}
-                    onStopTask={handleStopTask}
-                    onRemoveTask={handleRemoveTask}
-                    onClearFinished={handleClearFinishedTasks}
-                  />
-                  <ThermalMonitorWidget
-                    drives={drives}
-                    activeDriveId={activeDrive.id}
-                    historyByDrive={thermalHistoryByDrive}
-                    isTauriRuntime={isTauriRuntime}
-                    isPollingEnabled={isThermalPolling}
-                    onTogglePolling={() => setIsThermalPolling(prev => !prev)}
-                    onPollNow={() => void handlePollTemperatures()}
-                  />
                 </div>
               </div>
             )}
@@ -3738,6 +3821,7 @@ export default function App() {
               onSelectLba={(lba) => {
                 const found = blocks.find(b => b.lba === lba);
                 if (found) setSelectedBlock(found);
+                setSurfaceScanSubTab('map');
                 setActiveTab('scan');
               }}
               onTraceRange={(startLba, endLba) => openRecoveryTool('tracer', { targetLba: startLba })}
@@ -3751,6 +3835,7 @@ export default function App() {
               onSelectLogLba={(lba) => {
                 const found = blocks.find(b => b.lba === lba);
                 if (found) setSelectedBlock(found);
+                setSurfaceScanSubTab('map');
                 setActiveTab('scan');
               }}
               onTraceLogLba={(lba) => openRecoveryTool('tracer', { targetLba: lba })}
@@ -3808,9 +3893,11 @@ export default function App() {
             onOpenThresholdSettings={() => openSettingsPanel('options', 'smart_thresholds')}
             onSelectBlock={(b) => {
               setSelectedBlock(b);
+              setSurfaceScanSubTab('map');
               setActiveTab('scan');
             }}
             onStartScan={() => {
+              setSurfaceScanSubTab('map');
               setActiveTab('scan');
               handleStartScan();
             }}
@@ -3837,6 +3924,7 @@ export default function App() {
               onRecordSmartSnapshot={handleRecordSmartSnapshot}
               onOpenThresholdSettings={() => openSettingsPanel('options', 'smart_thresholds')}
               onStartScan={() => {
+                setSurfaceScanSubTab('map');
                 setActiveTab('scan');
                 handleStartScan();
               }}
@@ -3888,6 +3976,7 @@ export default function App() {
               onRescanDrives={handleRescanDrives}
               onSelectDriveForScan={(driveId) => {
                 handleDriveChange(driveId);
+                setSurfaceScanSubTab('map');
                 setActiveTab('scan');
               }}
               onOpenHardwareDetails={(driveId) => {
@@ -3902,6 +3991,7 @@ export default function App() {
                 driveIds.forEach(dId => {
                   createAndEnqueueTask(true, 'verify', { overrideDriveId: dId, overrideScanMode: 'quick' });
                 });
+                setSurfaceScanSubTab('map');
                 setActiveTab('scan');
               }}
               onOpenParallelScan={() => openHardwareTool('parallel')}
@@ -3909,25 +3999,7 @@ export default function App() {
           </Suspense>
         )}
 
-        {/* Tab 7: Critical Folder LBA Mapping & SHA-256 Bit-Rot Integrity Watch */}
-        {activeTab === 'integrity' && (
-          <Suspense fallback={null}>
-            <FolderLbaIntegrityPanel
-              drives={drives}
-              activeDrive={activeDrive}
-              sectorBlocks={blocks}
-              errorLogs={errorLogs}
-              badLbaHistory={scanRecords.flatMap(r => r.badLbaList || [])}
-              locale={locale}
-              onNotifyIntegrityAlert={(title, body, severity) => dispatchNotification(title, body, severity)}
-              onOpenHexInspector={(lba) => openRecoveryTool('hex', { targetLba: lba })}
-              onOpenLbaCloner={(range) => openRecoveryTool('cloner', { range })}
-              onOpenFileTracer={(lba) => openRecoveryTool('tracer', { targetLba: lba })}
-            />
-          </Suspense>
-        )}
-
-        {/* Tab 8: Inline Recovery & Forensics Workbench */}
+        {/* Inline Recovery, Forensics & Archive Bit-Rot Workbench */}
         {activeTab === 'recovery' && (
           <Suspense fallback={null}>
             <RecoveryWorkbench
@@ -3939,6 +4011,7 @@ export default function App() {
               blocks={blocks}
               errorLogs={errorLogs}
               scanRecords={scanRecords}
+              badLbaHistory={scanRecords.flatMap(r => r.badLbaList || [])}
               locale={locale}
               hexInspectorTargetLba={hexInspectorTargetLba}
               bitCarvingTargetLba={bitCarvingTargetLba}
@@ -3950,6 +4023,8 @@ export default function App() {
               onRepairSectors={handleRepairSectors}
               onOpenHexInspector={(lba) => openRecoveryTool('hex', { targetLba: lba })}
               onOpenLbaCloner={(range) => openRecoveryTool('cloner', { range })}
+              onOpenFileTracer={(lba) => openRecoveryTool('tracer', { targetLba: lba })}
+              onNotifyIntegrityAlert={(title, body, severity) => dispatchNotification(title, body, severity)}
               onRefreshHardware={handleRescanDrives}
               onRescanDrives={handleRescanDrives}
               isRescanning={isRescanningDrives}

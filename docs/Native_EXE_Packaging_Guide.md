@@ -19,9 +19,9 @@
         │                             │                             │
    Cargo Build                 Tauri WebView2 Bundler        Inno Setup Compiler (ISCC)
         │                             │                             │
- DiskBadSectorScanner.exe   DiskBadSectorScanner.exe   DiskBadSectorScanner_Setup_v4.6.0.exe
+ DiskBadSectorScanner.exe   DiskBadSectorScanner.exe   DiskBadSectorScanner_Setup_v4.6.8.exe
         │                             │                             │
- 5종 순수 창작 C ABI DLL 링크   Rust Direct FFI Bridge        Unpacked 설치 + 방화벽 자동구성
+ 6종 순수 창작 C ABI DLL 링크   Rust Direct FFI Bridge        Unpacked 설치 + 방화벽 자동구성
 ```
 
 ---
@@ -52,7 +52,7 @@ npm run tauri:build
 
 ## 📦 경로 3. Inno Setup 6 폴더 풀림(Unpacked Multi-File) 공식 인스톨러 (`build.bat`)
 
-엔드유저 배포를 위한 Windows 공식 설치 프로그램(`Output\DiskBadSectorScanner_Setup_v4.6.0.exe`)을 생성합니다. *(포터블 ZIP 및 불필요한 문서는 인스톨러에 포함하지 않습니다.)*
+엔드유저 배포를 위한 Windows 공식 설치 프로그램(`Output\DiskBadSectorScanner_Setup_v4.6.8.exe`)을 생성합니다. *(포터블 ZIP 및 불필요한 문서는 인스톨러에 포함하지 않습니다.)*
 
 ```cmd
 build.bat
@@ -66,7 +66,7 @@ build.bat
    - `[아니오]` 기존 폴더에 덮어쓰기 설치
    - `[취소]` 설치 중단
 4. **라이선스 선언**: Apache License 2.0 (`docs\LICENSE_KR.md`)
-5. **Unpacked Multi-File 설치**: 런타임 필수 파일(`index.html`, `DiskBadSectorScanner.exe`, Penta-DLL 5종 바이너리)만 설치하고 문서/포터블/`.gitignore`/`aistudio` 제외
+5. **Unpacked Multi-File 설치**: 런타임 필수 파일(`index.html`, `DiskBadSectorScanner.exe`, 6종 네이티브 DLL 바이너리)만 설치하고 문서/포터블/`.gitignore`/`aistudio` 제외
 6. **바탕화면 바로가기(기본 체크) 및 설치 후 앱 실행**
 7. **무인 설치(`/SILENT`, `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART`)** 및 Windows 프로그램 추가/제거 정식 등록
 8. **방화벽 규칙 조용한 자동 등록**:

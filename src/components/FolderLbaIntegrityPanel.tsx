@@ -199,7 +199,7 @@ export const FolderLbaIntegrityPanel: React.FC<FolderLbaIntegrityPanelProps> = (
     if (roots.length === 0) {
       setFeedback({
         type: 'error',
-        message: locale === 'en' ? 'Add at least one folder or file path first.' : '감시할 폴더나 파일 경로를 먼저 추가하세요.'
+        message: locale === 'en' ? 'Add at least one archival folder or file path first.' : '점검할 보관 폴더나 파일 경로를 먼저 추가하세요.'
       });
       return;
     }
@@ -346,14 +346,14 @@ export const FolderLbaIntegrityPanel: React.FC<FolderLbaIntegrityPanelProps> = (
       if (correlated.bitRotAlerts.length > 0 && onNotifyIntegrityAlert) {
         const first = correlated.bitRotAlerts[0];
         onNotifyIntegrityAlert(
-          'Bit-Rot 무결성 변조 감지',
-          `${first.fileName} 포함 ${correlated.bitRotAlerts.length}개 파일의 SHA-256 해시가 기준값과 다릅니다.`,
+          '보관 파일 Bit-Rot 손상 의심 감지',
+          `${first.fileName} 포함 ${correlated.bitRotAlerts.length}개 파일의 SHA-256 지문이 기존 기준값과 다릅니다.`,
           'critical'
         );
       } else if (correlated.badLbaAlerts.length > 0 && onNotifyIntegrityAlert) {
         const first = correlated.badLbaAlerts[0];
         onNotifyIntegrityAlert(
-          '중요 파일 배드섹터 LBA 중첩 감지',
+          '보관 파일 배드섹터 LBA 중첩 감지',
           `${first.fileName} 포함 ${correlated.badLbaAlerts.length}개 파일이 결함 LBA 구간과 겹칩니다.`,
           'warning'
         );
@@ -363,8 +363,8 @@ export const FolderLbaIntegrityPanel: React.FC<FolderLbaIntegrityPanelProps> = (
         type: 'info',
         message:
           locale === 'en'
-            ? `Verified ${probed.length} files (${correlated.bitRotAlerts.length} bit-rot, ${correlated.badLbaAlerts.length} bad LBA overlap).`
-            : `총 ${probed.length}개 항목 SHA-256 검증 완료 (Bit-Rot ${correlated.bitRotAlerts.length}건, 배드섹터 LBA 중첩 ${correlated.badLbaAlerts.length}건).`
+            ? `Checked ${probed.length} files (${correlated.bitRotAlerts.length} hash mismatch, ${correlated.badLbaAlerts.length} bad LBA overlap).`
+            : `총 ${probed.length}개 항목 손상 점검 완료 (해시 불일치 ${correlated.bitRotAlerts.length}건, 배드섹터 LBA 중첩 ${correlated.badLbaAlerts.length}건).`
       });
     } finally {
       setIsProbing(false);
@@ -554,7 +554,7 @@ export const FolderLbaIntegrityPanel: React.FC<FolderLbaIntegrityPanelProps> = (
                 className="min-h-[40px] px-3 py-2 rounded-md border border-blue-500/40 bg-blue-50 dark:bg-blue-950/30 hover:bg-blue-100 dark:hover:bg-blue-900/40 text-xs font-semibold text-blue-700 dark:text-blue-300 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
               >
                 <Binary className="w-3.5 h-3.5" />
-                <span>{locale === 'en' ? 'Hash Mounted Image' : '장착 이미지 부트/파티션 해시 감시'}</span>
+                <span>{locale === 'en' ? 'Hash Mounted Image' : '장착 이미지 부트/파티션 손상 점검'}</span>
               </button>
             )}
             <button
@@ -602,7 +602,7 @@ export const FolderLbaIntegrityPanel: React.FC<FolderLbaIntegrityPanelProps> = (
         {watchRoots.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
             <span className="text-slate-500 dark:text-slate-400 font-sans font-semibold">
-              {locale === 'en' ? 'Watched Targets:' : '등록 감시 경로:'}
+              {locale === 'en' ? 'Registered Archive Paths:' : '등록된 보관 경로:'}
             </span>
             {watchRoots.map(root => (
               <span
@@ -615,7 +615,7 @@ export const FolderLbaIntegrityPanel: React.FC<FolderLbaIntegrityPanelProps> = (
                 <button
                   type="button"
                   onClick={() => handleRemoveRoot(root)}
-                  aria-label={locale === 'en' ? `Stop watching ${root}` : `${root} 감시 해제`}
+                  aria-label={locale === 'en' ? `Remove ${root}` : `${root} 목록에서 제거`}
                   className="text-slate-400 hover:text-red-500 cursor-pointer"
                 >
                   <Trash2 className="w-3 h-3" />
@@ -628,8 +628,8 @@ export const FolderLbaIntegrityPanel: React.FC<FolderLbaIntegrityPanelProps> = (
         {!tauriAvailable && (
           <div className="p-2.5 rounded border border-blue-500/30 bg-blue-50/70 dark:bg-blue-950/30 text-xs text-blue-800 dark:text-blue-200">
             {locale === 'en'
-              ? 'Browser Web Crypto mode: add local files/folders or hash a mounted OPFS/.img disk image to compute real SHA-256 digests and track bit-rot across scans.'
-              : '브라우저 Web Crypto SHA-256 엔진 활성: 상단 "폴더 추가" / "파일 추가"로 로컬 파일을 선택하거나 장착된 디스크 이미지의 부트·파티션 해시를 등록해 실제 Bit-Rot 무결성 감시를 수행할 수 있습니다.'}
+              ? 'Browser Web Crypto mode: select archival folders/files or hash a mounted OPFS/.img disk image to compute SHA-256 digests and detect silent bit-rot.'
+              : '브라우저 Web Crypto 모드: 상단 "폴더 추가" / "파일 추가"로 수정이 거의 없는 보관용 폴더를 선택하거나 장착된 이미지의 부트·파티션 영역을 등록해 Bit-Rot 손상을 점검할 수 있습니다. (파일의 물리 LBA 위치 매핑은 데스크톱 관리자 모드에서 지원됩니다.)'}
           </div>
         )}
 
@@ -649,7 +649,7 @@ export const FolderLbaIntegrityPanel: React.FC<FolderLbaIntegrityPanelProps> = (
         <div className="grid grid-cols-2 sm:grid-cols-4 border border-slate-200 dark:border-slate-800 rounded-md divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 bg-slate-50/70 dark:bg-slate-950/60">
           <div className="p-2.5">
             <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              {locale === 'en' ? 'Watched Files' : '감시 대상 파일'}
+              {locale === 'en' ? 'Checked Files' : '점검 대상 파일'}
             </div>
             <div className="text-base font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
               {summary.total}
@@ -657,7 +657,7 @@ export const FolderLbaIntegrityPanel: React.FC<FolderLbaIntegrityPanelProps> = (
           </div>
           <div className="p-2.5">
             <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              {locale === 'en' ? 'SHA-256 Verified' : '무결성 정상'}
+              {locale === 'en' ? 'SHA-256 Verified' : '손상 없음 (정상)'}
             </div>
             <div className="text-base font-mono font-bold tabular-nums text-emerald-600 dark:text-emerald-400">
               {summary.verified}
@@ -665,7 +665,7 @@ export const FolderLbaIntegrityPanel: React.FC<FolderLbaIntegrityPanelProps> = (
           </div>
           <div className="p-2.5">
             <div className="text-[11px] text-slate-500 dark:text-slate-400">
-              {locale === 'en' ? 'Hash Mismatch (Bit-Rot)' : '해시 변조 (Bit-Rot)'}
+              {locale === 'en' ? 'Hash Mismatch (Bit-Rot)' : '데이터 손상 의심 (해시 불일치)'}
             </div>
             <div
               className={`text-base font-mono font-bold tabular-nums ${
