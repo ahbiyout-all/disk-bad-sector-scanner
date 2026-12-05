@@ -116,6 +116,8 @@ import {
   invokeTauriEjectPhysicalDrive,
   invokeTauriSyncTrayState,
   invokeTauriNativeNotification,
+  invokeTauriOpenRecoveryWizardWindow,
+  invokeTauriCloseRecoveryWizardWindow,
   isSystemOrBootDrive,
   getDriveIndexFromId
 } from './utils/nativeDriveEngine';
@@ -1011,6 +1013,45 @@ export default function App() {
   const [isUpdateModalOpen, setIsUpdateModalOpen] = useState<boolean>(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState<boolean>(false);
   const [isRecoveryWizardOpen, setIsRecoveryWizardOpen] = useState<boolean>(false);
+  const [isRecoveryWizardStandalone, setIsRecoveryWizardStandalone] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    return new URLSearchParams(window.location.search).get('window') === 'recovery-wizard';
+  });
+  const [standaloneWizardBadRanges] = useState<Array<{ startLba: number; endLba: number }>>(() => {
+    if (typeof window === 'undefined') return [];
+    if (new URLSearchParams(window.location.search).get('window') !== 'recovery-wizard') return [];
+    try {
+      const raw = safeStorage.getItem('disksentinel_recovery_wizard_launch_v1');
+      if (!raw) return [];
+      const parsed = JSON.parse(raw) as {
+        selectedDriveId?: string;
+        badSectorRanges?: Array<{ startLba: number; endLba: number }>;
+      };
+      return Array.isArray(parsed.badSectorRanges) ? parsed.badSectorRanges : [];
+    } catch {
+      return [];
+    }
+  });
+  const [standaloneWizardInitialDriveId] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    if (new URLSearchParams(window.location.search).get('window') !== 'recovery-wizard') return '';
+    try {
+      const raw = safeStorage.getItem('disksentinel_recovery_wizard_launch_v1');
+      if (!raw) return '';
+      const parsed = JSON.parse(raw) as { selectedDriveId?: string };
+      return typeof parsed.selectedDriveId === 'string' ? parsed.selectedDriveId : '';
+    } catch {
+      return '';
+    }
+  });
+
+  useEffect(() => {
+    if (!isRecoveryWizardStandalone) return;
+    document.title =
+      locale === 'en'
+        ? 'Comprehensive Data Recovery & Partition Wizard - Disk Bad Sector Scanner'
+        : '통합 데이터 복구 및 파티션 마법사 - Disk Bad Sector Scanner';
+  }, [isRecoveryWizardStandalone, locale]);
 
   // Workbench Tool Target Parameters
   const [bitCarvingTargetLba, setBitCarvingTargetLba] = useState<number>(0);
@@ -2543,6 +2584,9 @@ export default function App() {
   // Native Desktop Keyboard Shortcuts Handler
   useEffect(() => {
     const handleDesktopKeyDown = (e: KeyboardEvent) => {
+      if (isRecoveryWizardOpen || isRecoveryWizardStandalone) {
+        return;
+      }
       // Ignore if user is currently typing in an input or textarea
       const target = e.target as HTMLElement;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
@@ -2619,7 +2663,71 @@ export default function App() {
 
     window.addEventListener('keydown', handleDesktopKeyDown);
     return () => window.removeEventListener('keydown', handleDesktopKeyDown);
-  }, [scanStatus, handleRescanDrives, isCommandPaletteOpen, openSettingsPanel]);
+  }, [scanStatus, handleRescanDrives, isCommandPaletteOpen, openSettingsPanel, isRecoveryWizardOpen, isRecoveryWizardStandalone]);
+
+  const wizardBadSectorRanges = useMemo(() => {
+    const ranges: Array<{ startLba: number; endLba: number }> = [];
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (b.status === 'bad' || b.status === 'critical') {
+        ranges.push({ startLba: b.lba, endLba: b.endLba });
+      }
+    }
+    for (const rec of scanRecords) {
+      if (rec.driveId !== selectedDriveId || !rec.badLbaList) continue;
+      for (const lba of rec.badLbaList) {
+        ranges.push({ startLba: lba, endLba: lba });
+      }
+    }
+    return ranges;
+  }, [blocks, scanRecords, selectedDriveId]);
+
+  const handleOpenRecoveryWizard = useCallback(() => {
+    try {
+      safeStorage.setItem(
+        'disksentinel_recovery_wizard_launch_v1',
+        JSON.stringify({
+          selectedDriveId,
+          badSectorRanges: wizardBadSectorRanges,
+          savedAt: Date.now()
+        })
+      );
+    } catch {
+      // ignore storage errors
+    }
+
+    if (isTauriDesktopRuntime()) {
+      void invokeTauriOpenRecoveryWizardWindow(locale).then(opened => {
+        if (!opened) {
+          setIsRecoveryWizardOpen(true);
+        }
+      });
+      return;
+    }
+
+    setIsRecoveryWizardOpen(true);
+  }, [selectedDriveId, wizardBadSectorRanges, locale]);
+
+  const handleCloseStandaloneWizardWindow = useCallback(() => {
+    if (isTauriDesktopRuntime()) {
+      void invokeTauriCloseRecoveryWizardWindow().then(closed => {
+        if (!closed) {
+          try {
+            window.close();
+          } catch {
+            // ignore
+          }
+          setIsRecoveryWizardStandalone(false);
+        }
+      });
+      return;
+    }
+    if (typeof window !== 'undefined' && window.location.search.includes('window=recovery-wizard')) {
+      const nextUrl = `${window.location.pathname}${window.location.hash}`;
+      window.history.replaceState({}, '', nextUrl || '/');
+    }
+    setIsRecoveryWizardStandalone(false);
+  }, []);
 
   const commandPaletteActions = useMemo<CommandPaletteAction[]>(() => {
     const en = locale === 'en';
@@ -2644,7 +2752,7 @@ export default function App() {
       { id: 'tool-remap', label: en ? 'S.M.A.R.T. Remap & Zero-Fill Repair' : 'S.M.A.R.T. 섹터 재매핑 & 제로필 수복', category: 'tools', keywords: ['remap', 'zerofill', 'repair'], disabled: !activeDrive, execute: () => openRecoveryTool('remap') },
       { id: 'tool-sanitize', label: en ? 'NVMe/ATA Sanitize & TRIM' : 'NVMe/ATA 보안 삭제 & SSD TRIM', category: 'tools', keywords: ['trim', 'sanitize', 'erase'], disabled: !activeDrive, execute: () => openRecoveryTool('sanitize') },
       { id: 'tool-usb', label: en ? 'External Storage & USB Scan Matrix' : '외장 장치 및 USB 표면검사 매트릭스', category: 'tools', keywords: ['usb', 'uasp', 'bot', 'external'], execute: () => openExternalDeviceModal('matrix') },
-      { id: 'tool-recovery-wizard', label: en ? 'Advanced Recovery & Forensics Wizard' : '데이터 복구 및 포렌식 전문가 마법사', category: 'tools', keywords: ['wizard', 'recovery', 'forensics', 'carving', 'sanitize'], execute: () => setIsRecoveryWizardOpen(true) },
+      { id: 'tool-recovery-wizard', label: en ? 'Advanced Recovery & Forensics Wizard' : '데이터 복구 및 포렌식 전문가 마법사', category: 'tools', keywords: ['wizard', 'recovery', 'forensics', 'carving', 'sanitize'], execute: () => handleOpenRecoveryWizard() },
       { id: 'tool-parallel', label: en ? 'Parallel Multi-Drive Scanner' : '병렬 다중 드라이브 스캐너', category: 'tools', keywords: ['parallel', 'rayon', 'multi'], execute: () => openHardwareTool('parallel') },
       { id: 'tool-tray', label: en ? 'Background Watchdog & Tray Guardian' : '백그라운드 워치독 & 트레이 가디언', category: 'tools', keywords: ['watchdog', 'tray', 'alert'], execute: () => openHardwareTool('watchdog') },
       { id: 'tool-vendor', label: en ? 'Vendor Specific Diagnostics' : '제조사 특화 펌웨어 진단', category: 'tools', keywords: ['vendor', 'samsung', 'wd'], disabled: !activeDrive, execute: () => openHardwareTool('vendor') },
@@ -2671,7 +2779,7 @@ export default function App() {
     });
 
     return actions;
-  }, [locale, activeDrive, drives, selectedBlock, latestBadLba, isDarkMode, handleRescanDrives, handleChangeLocale, openRecoveryTool, openHardwareTool, openSettingsPanel, openExternalDeviceModal]);
+  }, [locale, activeDrive, drives, selectedBlock, latestBadLba, isDarkMode, handleRescanDrives, handleChangeLocale, openRecoveryTool, openHardwareTool, openSettingsPanel, openExternalDeviceModal, handleOpenRecoveryWizard]);
 
   const resolveBadBlocksForRecord = useCallback((record: SavedScanRecord): SectorBlock[] => {
     const liveBad = blocks.filter(b => b.status === 'bad');
@@ -2689,22 +2797,23 @@ export default function App() {
     }));
   }, [blocks]);
 
-  const wizardBadSectorRanges = useMemo(() => {
-    const ranges: Array<{ startLba: number; endLba: number }> = [];
-    for (let i = 0; i < blocks.length; i++) {
-      const b = blocks[i];
-      if (b.status === 'bad' || b.status === 'critical') {
-        ranges.push({ startLba: b.lba, endLba: b.endLba });
-      }
-    }
-    for (const rec of scanRecords) {
-      if (rec.driveId !== selectedDriveId || !rec.badLbaList) continue;
-      for (const lba of rec.badLbaList) {
-        ranges.push({ startLba: lba, endLba: lba });
-      }
-    }
-    return ranges;
-  }, [blocks, scanRecords, selectedDriveId]);
+  if (isRecoveryWizardStandalone) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#090D16] text-slate-900 dark:text-slate-100 font-sans">
+        <UserRecoveryWizardModal
+          isOpen={true}
+          isStandaloneWindow={true}
+          onClose={handleCloseStandaloneWizardWindow}
+          drives={drives}
+          selectedDriveId={standaloneWizardInitialDriveId || selectedDriveId}
+          locale={locale}
+          badSectorRanges={
+            standaloneWizardBadRanges.length > 0 ? standaloneWizardBadRanges : wizardBadSectorRanges
+          }
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#090D16] text-slate-900 dark:text-slate-100 flex font-sans transition-colors duration-150">
@@ -2831,7 +2940,7 @@ export default function App() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setIsRecoveryWizardOpen(true)}
+                      onClick={() => handleOpenRecoveryWizard()}
                       className="px-3.5 py-2 rounded-md bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 hover:bg-slate-800 dark:hover:bg-white text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
                     >
                       <Wand2 className="w-3.5 h-3.5" />
@@ -4028,7 +4137,7 @@ export default function App() {
               onRefreshHardware={handleRescanDrives}
               onRescanDrives={handleRescanDrives}
               isRescanning={isRescanningDrives}
-              onOpenRecoveryWizard={() => setIsRecoveryWizardOpen(true)}
+              onOpenRecoveryWizard={() => handleOpenRecoveryWizard()}
               onMountOpfsDiagnosticDrive={handleMountOpfsDiagnosticDrive}
               onMountLocalImage={() => localImageInputRef.current?.click()}
             />
@@ -4185,6 +4294,7 @@ export default function App() {
 
         <UserRecoveryWizardModal
           isOpen={isRecoveryWizardOpen}
+          isStandaloneWindow={true}
           onClose={() => setIsRecoveryWizardOpen(false)}
           drives={drives}
           selectedDriveId={selectedDriveId}

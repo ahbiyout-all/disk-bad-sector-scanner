@@ -143,6 +143,7 @@ interface UserRecoveryWizardModalProps {
   selectedDriveId: string;
   locale: AppLocale;
   badSectorRanges?: Array<{ startLba: number; endLba: number }>;
+  isStandaloneWindow?: boolean;
 }
 
 interface FolderTreeNode {
@@ -259,7 +260,8 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   drives,
   selectedDriveId,
   locale,
-  badSectorRanges = []
+  badSectorRanges = [],
+  isStandaloneWindow = false
 }) => {
   const en = locale === 'en';
   const [activeScenario, setActiveScenario] = useState<WizardScenario>('deleted_files');
@@ -886,6 +888,24 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       zeroRuns
     };
   }, [previewArtifact, previewBytes]);
+
+  const activePartitionPatchPlan = useMemo<PartitionPatchPlan | null>(() => {
+    if (resultSummary?.type !== 'lost_partition') return null;
+    const selectedParts = resultSummary.result.partitions.filter((p, idx) =>
+      selectedPartitionIds.has(p.id || `part-${p.startLba}-${p.scheme}-${idx + 1}`)
+    );
+    if (selectedParts.length === 0) return null;
+    return buildPartitionTablePatchPlan({
+      partitions: selectedParts,
+      targetScheme: patchTargetScheme,
+      sectorSize: resultSummary.result.sectorSize,
+      totalSectors: resultSummary.result.totalMediaSectors || 0,
+      rawPrimaryBytes: resultSummary.result.rawHeaderTableBytes,
+      rawBackupTailBytes: resultSummary.result.rawBackupGptBytes,
+      backupTailStartLba: resultSummary.result.backupTailStartLba,
+      existingDiskGuid: resultSummary.result.gptDiskGuid
+    });
+  }, [resultSummary, selectedPartitionIds, patchTargetScheme]);
 
   if (!isOpen) return null;
 
@@ -2396,24 +2416,6 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     }
   };
 
-  const activePartitionPatchPlan = useMemo<PartitionPatchPlan | null>(() => {
-    if (resultSummary?.type !== 'lost_partition') return null;
-    const selectedParts = resultSummary.result.partitions.filter((p, idx) =>
-      selectedPartitionIds.has(p.id || `part-${p.startLba}-${p.scheme}-${idx + 1}`)
-    );
-    if (selectedParts.length === 0) return null;
-    return buildPartitionTablePatchPlan({
-      partitions: selectedParts,
-      targetScheme: patchTargetScheme,
-      sectorSize: resultSummary.result.sectorSize,
-      totalSectors: resultSummary.result.totalMediaSectors || 0,
-      rawPrimaryBytes: resultSummary.result.rawHeaderTableBytes,
-      rawBackupTailBytes: resultSummary.result.rawBackupGptBytes,
-      backupTailStartLba: resultSummary.result.backupTailStartLba,
-      existingDiskGuid: resultSummary.result.gptDiskGuid
-    });
-  }, [resultSummary, selectedPartitionIds, patchTargetScheme]);
-
   const handleTogglePartitionSelection = (id: string) => {
     setSelectedPartitionIds(prev => {
       const next = new Set(prev);
@@ -3007,13 +3009,17 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   const hasPreservedResults =
     recoveredArtifacts.length > 0 || resultSummary !== null || executionLog.length > 0;
 
-  const effectiveModalWidth = isMaximized
+  const effectiveModalWidth = isStandaloneWindow
+    ? viewportDims.width
+    : isMaximized
     ? Math.max(720, viewportDims.width - 20)
     : Math.min(modalSize.width, Math.max(320, viewportDims.width - 16));
-  const effectiveModalHeight = isMaximized
+  const effectiveModalHeight = isStandaloneWindow
+    ? viewportDims.height
+    : isMaximized
     ? Math.max(500, viewportDims.height - 20)
     : Math.min(modalSize.height, Math.max(360, viewportDims.height - 16));
-  const workbenchPaneHeightPx = Math.max(280, effectiveModalHeight - 365);
+  const workbenchPaneHeightPx = Math.max(280, effectiveModalHeight - (isStandaloneWindow ? 345 : 365));
 
   return (
     <>
@@ -3025,73 +3031,89 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
         onChange={e => void handleLoadScanDocumentFile(e.target.files?.[0])}
       />
       <div
-        className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-3 bg-slate-950/80 backdrop-blur-xs select-none"
+        className={
+          isStandaloneWindow
+            ? 'fixed inset-0 z-50 flex flex-col bg-white dark:bg-[#0F172A] select-none overflow-hidden'
+            : 'fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-3 bg-slate-950/80 backdrop-blur-xs select-none'
+        }
         onClick={() => {
-          if (!isExecuting && !isResizingWindow) {
+          if (!isStandaloneWindow && !isExecuting && !isResizingWindow) {
             onClose();
           }
         }}
-        role="dialog"
-        aria-modal="true"
+        role={isStandaloneWindow ? 'main' : 'dialog'}
+        aria-modal={isStandaloneWindow ? undefined : true}
       >
         <div
-          style={{
-            width: `${effectiveModalWidth}px`,
-            height: `${effectiveModalHeight}px`,
-            maxWidth: 'calc(100vw - 16px)',
-            maxHeight: 'calc(100vh - 16px)'
-          }}
-          className={`relative bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-lg shadow-2xl overflow-hidden flex flex-col ${
-            isResizingWindow ? '' : 'transition-[width,height] duration-150 ease-out'
-          }`}
-          onClick={e => e.stopPropagation()}
+          style={
+            isStandaloneWindow
+              ? undefined
+              : {
+                  width: `${effectiveModalWidth}px`,
+                  height: `${effectiveModalHeight}px`,
+                  maxWidth: 'calc(100vw - 16px)',
+                  maxHeight: 'calc(100vh - 16px)'
+                }
+          }
+          className={
+            isStandaloneWindow
+              ? 'relative w-full h-full bg-white dark:bg-[#0F172A] overflow-hidden flex flex-col'
+              : `relative bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-lg shadow-2xl overflow-hidden flex flex-col ${
+                  isResizingWindow ? '' : 'transition-[width,height] duration-150 ease-out'
+                }`
+          }
+          onClick={isStandaloneWindow ? undefined : e => e.stopPropagation()}
         >
-          {/* Interactive Resize Handles (Edges + Corners) */}
-          <div
-            onMouseDown={e => startWindowResize('n', e)}
-            className="absolute top-0 left-3 right-3 h-1.5 cursor-ns-resize z-30 hover:bg-blue-500/30"
-            title={en ? 'Drag to resize height' : '드래그하여 창 높이 조절'}
-          />
-          <div
-            onMouseDown={e => startWindowResize('s', e)}
-            className="absolute bottom-0 left-3 right-3 h-1.5 cursor-ns-resize z-30 hover:bg-blue-500/30"
-            title={en ? 'Drag to resize height' : '드래그하여 창 높이 조절'}
-          />
-          <div
-            onMouseDown={e => startWindowResize('w', e)}
-            className="absolute left-0 top-3 bottom-3 w-1.5 cursor-ew-resize z-30 hover:bg-blue-500/30"
-            title={en ? 'Drag to resize width' : '드래그하여 창 너비 조절'}
-          />
-          <div
-            onMouseDown={e => startWindowResize('e', e)}
-            className="absolute right-0 top-3 bottom-3 w-1.5 cursor-ew-resize z-30 hover:bg-blue-500/30"
-            title={en ? 'Drag to resize width' : '드래그하여 창 너비 조절'}
-          />
-          <div
-            onMouseDown={e => startWindowResize('nw', e)}
-            className="absolute top-0 left-0 w-3 h-3 cursor-nwse-resize z-40"
-          />
-          <div
-            onMouseDown={e => startWindowResize('ne', e)}
-            className="absolute top-0 right-0 w-3 h-3 cursor-nesw-resize z-40"
-          />
-          <div
-            onMouseDown={e => startWindowResize('sw', e)}
-            className="absolute bottom-0 left-0 w-3 h-3 cursor-nesw-resize z-40"
-          />
-          <div
-            onMouseDown={e => startWindowResize('se', e)}
-            className="absolute bottom-0 right-0 w-4 h-4 cursor-nwse-resize z-40 flex items-end justify-end p-0.5 text-slate-400 hover:text-blue-500"
-            title={en ? 'Drag corner to resize wizard window' : '모서리를 드래그하여 복구 마법사 창 크기 조절'}
-          >
-            <svg viewBox="0 0 12 12" className="w-2.5 h-2.5 fill-none stroke-current stroke-[1.5]">
-              <path d="M11 5L5 11M11 9L9 11" />
-            </svg>
-          </div>
+          {/* Interactive Resize Handles (Edges + Corners) when docked as an overlay window */}
+          {!isStandaloneWindow && (
+            <>
+              <div
+                onMouseDown={e => startWindowResize('n', e)}
+                className="absolute top-0 left-3 right-3 h-1.5 cursor-ns-resize z-30 hover:bg-blue-500/30"
+                title={en ? 'Drag to resize height' : '드래그하여 창 높이 조절'}
+              />
+              <div
+                onMouseDown={e => startWindowResize('s', e)}
+                className="absolute bottom-0 left-3 right-3 h-1.5 cursor-ns-resize z-30 hover:bg-blue-500/30"
+                title={en ? 'Drag to resize height' : '드래그하여 창 높이 조절'}
+              />
+              <div
+                onMouseDown={e => startWindowResize('w', e)}
+                className="absolute left-0 top-3 bottom-3 w-1.5 cursor-ew-resize z-30 hover:bg-blue-500/30"
+                title={en ? 'Drag to resize width' : '드래그하여 창 너비 조절'}
+              />
+              <div
+                onMouseDown={e => startWindowResize('e', e)}
+                className="absolute right-0 top-3 bottom-3 w-1.5 cursor-ew-resize z-30 hover:bg-blue-500/30"
+                title={en ? 'Drag to resize width' : '드래그하여 창 너비 조절'}
+              />
+              <div
+                onMouseDown={e => startWindowResize('nw', e)}
+                className="absolute top-0 left-0 w-3 h-3 cursor-nwse-resize z-40"
+              />
+              <div
+                onMouseDown={e => startWindowResize('ne', e)}
+                className="absolute top-0 right-0 w-3 h-3 cursor-nesw-resize z-40"
+              />
+              <div
+                onMouseDown={e => startWindowResize('sw', e)}
+                className="absolute bottom-0 left-0 w-3 h-3 cursor-nesw-resize z-40"
+              />
+              <div
+                onMouseDown={e => startWindowResize('se', e)}
+                className="absolute bottom-0 right-0 w-4 h-4 cursor-nwse-resize z-40 flex items-end justify-end p-0.5 text-slate-400 hover:text-blue-500"
+                title={en ? 'Drag corner to resize wizard window' : '모서리를 드래그하여 복구 마법사 창 크기 조절'}
+              >
+                <svg viewBox="0 0 12 12" className="w-2.5 h-2.5 fill-none stroke-current stroke-[1.5]">
+                  <path d="M11 5L5 11M11 9L9 11" />
+                </svg>
+              </div>
+            </>
+          )}
 
           {/* Header */}
           <div
-            onDoubleClick={() => setIsMaximized(prev => !prev)}
+            onDoubleClick={isStandaloneWindow ? undefined : () => setIsMaximized(prev => !prev)}
             className="flex items-center justify-between gap-2 px-5 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] shrink-0"
           >
             <div className="flex items-center gap-2.5 min-w-0">
@@ -3103,6 +3125,11 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                   <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 truncate">
                     {en ? 'Comprehensive Data Recovery & Partition Wizard' : '통합 데이터 복구 및 파티션 마법사'}
                   </h2>
+                  {isStandaloneWindow && (
+                    <span className="text-[11px] font-medium text-blue-600 dark:text-blue-400 whitespace-nowrap">
+                      · {en ? 'Standalone Window' : '독립 창'}
+                    </span>
+                  )}
                   {deepRecoverStatus && (
                     <span className="text-[11px] font-mono text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
                       ·{' '}
@@ -3111,9 +3138,11 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                         : `Web Parity Engine (${deepRecoverStatus.version})`}
                     </span>
                   )}
-                  <span className="hidden md:inline text-[10px] font-mono tabular-nums text-slate-400">
-                    ({effectiveModalWidth}×{effectiveModalHeight})
-                  </span>
+                  {!isStandaloneWindow && (
+                    <span className="hidden md:inline text-[10px] font-mono tabular-nums text-slate-400">
+                      ({effectiveModalWidth}×{effectiveModalHeight})
+                    </span>
+                  )}
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
                   {en
@@ -3149,14 +3178,16 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                   </span>
                 </button>
               )}
-              <button
-                type="button"
-                onClick={() => setIsMaximized(prev => !prev)}
-                title={isMaximized ? (en ? 'Restore Window Size' : '이전 창 크기로 복원') : (en ? 'Maximize Wizard Window' : '복구 마법사 창 최대화')}
-                className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer shrink-0"
-              >
-                {isMaximized ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-              </button>
+              {!isStandaloneWindow && (
+                <button
+                  type="button"
+                  onClick={() => setIsMaximized(prev => !prev)}
+                  title={isMaximized ? (en ? 'Restore Window Size' : '이전 창 크기로 복원') : (en ? 'Maximize Wizard Window' : '복구 마법사 창 최대화')}
+                  className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                >
+                  {isMaximized ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+                </button>
+              )}
               <button
                 type="button"
                 onClick={handleResetWizard}
@@ -3171,9 +3202,14 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                 type="button"
                 onClick={onClose}
                 aria-label="Close"
-                className="p-1.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                className={
+                  isStandaloneWindow
+                    ? 'px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0'
+                    : 'p-1.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer shrink-0'
+                }
               >
-                <X className="w-5 h-5" />
+                <X className="w-4 h-4" />
+                {isStandaloneWindow && <span>{en ? 'Close Window' : '창 닫기'}</span>}
               </button>
             </div>
           </div>

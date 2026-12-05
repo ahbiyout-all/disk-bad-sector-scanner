@@ -10062,6 +10062,55 @@ fn write_recovered_file_chunk_to_dir(
     Ok(dest.to_string_lossy().to_string())
 }
 
+#[tauri::command]
+fn open_recovery_wizard_window(
+    app: tauri::AppHandle,
+    locale: Option<String>,
+) -> Result<bool, String> {
+    use tauri::Manager;
+
+    if let Some(existing) = app.get_webview_window("recovery-wizard") {
+        let _ = existing.unminimize();
+        let _ = existing.show();
+        let _ = existing.set_focus();
+        return Ok(true);
+    }
+
+    let is_en = matches!(locale.as_deref(), Some("en"));
+    let title = if is_en {
+        "Comprehensive Data Recovery & Partition Wizard - Disk Bad Sector Scanner"
+    } else {
+        "통합 데이터 복구 및 파티션 마법사 - Disk Bad Sector Scanner"
+    };
+
+    tauri::WebviewWindowBuilder::new(
+        &app,
+        "recovery-wizard",
+        tauri::WebviewUrl::App("index.html?window=recovery-wizard".into()),
+    )
+    .title(title)
+    .inner_size(1280.0, 860.0)
+    .min_inner_size(860.0, 620.0)
+    .resizable(true)
+    .decorations(true)
+    .center()
+    .build()
+    .map_err(|e| format!("복구 마법사 독립 창 생성 실패: {}", e))?;
+
+    Ok(true)
+}
+
+#[tauri::command]
+fn close_recovery_wizard_window(app: tauri::AppHandle) -> Result<bool, String> {
+    use tauri::Manager;
+    if let Some(win) = app.get_webview_window("recovery-wizard") {
+        win.close()
+            .map_err(|e| format!("복구 마법사 창 닫기 실패: {}", e))?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--batch") {
@@ -10129,7 +10178,9 @@ fn main() {
         })
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if MINIMIZE_TO_TRAY.load(std::sync::atomic::Ordering::Relaxed) {
+                if window.label() == "main"
+                    && MINIMIZE_TO_TRAY.load(std::sync::atomic::Ordering::Relaxed)
+                {
                     api.prevent_close();
                     let _ = window.hide();
                 }
@@ -10206,7 +10257,9 @@ fn main() {
             probe_paths_lba_integrity,
             pick_integrity_paths,
             sync_tray_guardian_state,
-            send_native_os_notification
+            send_native_os_notification,
+            open_recovery_wizard_window,
+            close_recovery_wizard_window
         ])
         .run(tauri::generate_context!())
         .expect("error while running Disk Bad Sector Scanner tauri application");

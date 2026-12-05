@@ -4525,4 +4525,34 @@ export async function invokeTauriNativeNotification(
   }
 }
 
+/**
+ * Opens the Expert Recovery Wizard as an independent native Tauri WebviewWindow.
+ * Returns false outside Tauri Desktop or if native window creation fails.
+ */
+export async function invokeTauriOpenRecoveryWizardWindow(locale?: 'ko' | 'en'): Promise<boolean> {
+  if (!isTauriDesktopRuntime()) return false;
+  try {
+    const res = await (window as any).__TAURI__.core.invoke('open_recovery_wizard_window', {
+      locale: locale ?? 'ko'
+    });
+    return Boolean(res);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Closes the independent native Tauri Recovery Wizard window if open.
+ */
+export async function invokeTauriCloseRecoveryWizardWindow(): Promise<boolean> {
+  if (!isTauriDesktopRuntime()) return false;
+  try {
+    const res = await (window as any).__TAURI__.core.invoke('close_recovery_wizard_window');
+    return Boolean(res);
+  } catch {
+    return false;
+  }
+}
+
+
 
