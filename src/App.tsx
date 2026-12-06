@@ -1013,13 +1013,15 @@ export default function App() {
   const [isUpdateModalOpen, setIsUpdateModalOpen] = useState<boolean>(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState<boolean>(false);
   const [isRecoveryWizardOpen, setIsRecoveryWizardOpen] = useState<boolean>(false);
-  const [isRecoveryWizardStandalone, setIsRecoveryWizardStandalone] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
-    return new URLSearchParams(window.location.search).get('window') === 'recovery-wizard';
-  });
+  const isWizardStandaloneEntry =
+    typeof window !== 'undefined' &&
+    ((window as unknown as { __DS_WINDOW_MODE__?: string }).__DS_WINDOW_MODE__ === 'recovery-wizard' ||
+      new URLSearchParams(window.location.search).get('window') === 'recovery-wizard');
+  const [isRecoveryWizardStandalone, setIsRecoveryWizardStandalone] = useState<boolean>(
+    isWizardStandaloneEntry
+  );
   const [standaloneWizardBadRanges] = useState<Array<{ startLba: number; endLba: number }>>(() => {
-    if (typeof window === 'undefined') return [];
-    if (new URLSearchParams(window.location.search).get('window') !== 'recovery-wizard') return [];
+    if (!isWizardStandaloneEntry) return [];
     try {
       const raw = safeStorage.getItem('disksentinel_recovery_wizard_launch_v1');
       if (!raw) return [];
@@ -1033,8 +1035,7 @@ export default function App() {
     }
   });
   const [standaloneWizardInitialDriveId] = useState<string>(() => {
-    if (typeof window === 'undefined') return '';
-    if (new URLSearchParams(window.location.search).get('window') !== 'recovery-wizard') return '';
+    if (!isWizardStandaloneEntry) return '';
     try {
       const raw = safeStorage.getItem('disksentinel_recovery_wizard_launch_v1');
       if (!raw) return '';

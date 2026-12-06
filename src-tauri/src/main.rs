@@ -10063,7 +10063,7 @@ fn write_recovered_file_chunk_to_dir(
 }
 
 #[tauri::command]
-fn open_recovery_wizard_window(
+async fn open_recovery_wizard_window(
     app: tauri::AppHandle,
     locale: Option<String>,
 ) -> Result<bool, String> {
@@ -10086,14 +10086,16 @@ fn open_recovery_wizard_window(
     tauri::WebviewWindowBuilder::new(
         &app,
         "recovery-wizard",
-        tauri::WebviewUrl::App("index.html?window=recovery-wizard".into()),
+        tauri::WebviewUrl::default(),
     )
     .title(title)
     .inner_size(1280.0, 860.0)
     .min_inner_size(860.0, 620.0)
     .resizable(true)
     .decorations(true)
+    .focused(true)
     .center()
+    .initialization_script("try { window.__DS_WINDOW_MODE__ = 'recovery-wizard'; } catch (e) {}")
     .build()
     .map_err(|e| format!("복구 마법사 독립 창 생성 실패: {}", e))?;
 
@@ -10101,7 +10103,7 @@ fn open_recovery_wizard_window(
 }
 
 #[tauri::command]
-fn close_recovery_wizard_window(app: tauri::AppHandle) -> Result<bool, String> {
+async fn close_recovery_wizard_window(app: tauri::AppHandle) -> Result<bool, String> {
     use tauri::Manager;
     if let Some(win) = app.get_webview_window("recovery-wizard") {
         win.close()
