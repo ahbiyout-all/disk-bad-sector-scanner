@@ -32,7 +32,10 @@ const GPT_TYPE_GUIDS: Record<string, string> = {
   '0657FD6D-A4AB-43C4-84E5-0933C84B4F4F': 'Linux Swap',
   'E6D6D379-F507-44C2-A23C-238F2A3DF928': 'Linux LVM',
   '48465300-0000-11AA-AA11-00306543ECAC': 'Apple HFS+',
-  '7C3457EF-0000-11AA-AA11-00306543ECAC': 'Apple APFS'
+  '7C3457EF-0000-11AA-AA11-00306543ECAC': 'Apple APFS',
+  '53746F72-6167-11AA-AA11-00306543ECAC': 'Apple CoreStorage (Encrypted/Fusion)',
+  'CA7D7CCB-63ED-4C53-861C-1742536059CC': 'Linux LUKS Encrypted Volume',
+  '4967D63B-2E29-4AD8-8399-F6A339E3D001': 'Microsoft BitLocker Encrypted Volume'
 };
 
 function readU16Le(bytes: number[], off: number): number {
@@ -474,6 +477,46 @@ export function detectVbrBootInfo(bytes: number[]): VbrBootInfo | null {
     };
   }
 
+  // Windows BitLocker (-FVE-FS-) Encrypted Volume Boot Record
+  const fveSig = String.fromCharCode(...bytes.slice(3, 11));
+  if (fveSig === '-FVE-FS-') {
+    const bps = readU16Le(bytes, 11) || 512;
+    const spc = bytes[13] || 8;
+    return {
+      filesystem: 'BitLocker',
+      oemId: fveSig,
+      bytesPerSector: bps,
+      sectorsPerCluster: spc,
+      clusterSizeBytes: bps * spc,
+      signatureValid: sigValid,
+      encryptedKind: 'BitLocker',
+      encryptedNote:
+        'Windows BitLocker (-FVE-FS-) 암호화 볼륨이 감지되었습니다. 복구 키(48자리)로 잠금을 해제해야 파일 시스템을 복호화할 수 있습니다.'
+    };
+  }
+
+  // Linux LUKS Header ("LUKS\xBA\xBE")
+  if (
+    bytes[0] === 0x4c &&
+    bytes[1] === 0x55 &&
+    bytes[2] === 0x4b &&
+    bytes[3] === 0x53 &&
+    bytes[4] === 0xba &&
+    bytes[5] === 0xbe
+  ) {
+    const luksVer = (bytes[6] << 8) | bytes[7];
+    return {
+      filesystem: 'LUKS',
+      oemId: `LUKS v${luksVer || 1}`,
+      bytesPerSector: 512,
+      sectorsPerCluster: 8,
+      clusterSizeBytes: 4096,
+      signatureValid: true,
+      encryptedKind: 'LUKS',
+      encryptedNote: `Linux LUKS v${luksVer || 1} 암호화 컨테이너가 감지되었습니다. 암호 키(Passphrase/Keyfile)로 복호화한 후 스캔해야 합니다.`
+    };
+  }
+
   const fat32Label = String.fromCharCode(...bytes.slice(82, 87)).trim();
   if (fat32Label === 'FAT32') {
     const bps = readU16Le(bytes, 11) || 512;
@@ -492,17 +535,18 @@ export function detectVbrBootInfo(bytes: number[]): VbrBootInfo | null {
 }
 
 export interface ExtendedFilesystemSignature {
-  filesystem: 'NTFS' | 'FAT32' | 'exFAT' | 'ext4' | 'ext3' | 'ext2' | 'XFS' | 'Btrfs' | 'HFS+' | 'APFS' | 'Linux Swap';
+  filesystem: 'NTFS' | 'FAT32' | 'exFAT' | 'ext4' | 'ext3' | 'ext2' | 'XFS' | 'Btrfs' | 'HFS+' | 'APFS' | 'Linux Swap' | 'BitLocker' | 'LUKS';
   estimatedSectors: number;
   blockOrClusterBytes: number;
   signatureValid: boolean;
   volumeLabel?: string;
+  encryptedKind?: 'BitLocker' | 'LUKS' | null;
   detailNote: string;
 }
 
 /**
  * Probes a >=4KB buffer starting at a partition candidate LBA for VBRs and multi-OS superblocks
- * (NTFS, FAT32, exFAT, ext2/3/4 at +1024B, XFS at +0, HFS+/HFSX at +1024B, APFS at +32B, Linux Swap at +4086B).
+ * (NTFS, FAT32, exFAT, BitLocker, LUKS, ext2/3/4 at +1024B, XFS at +0, HFS+/HFSX at +1024B, APFS at +32B, Linux Swap at +4086B).
  */
 export function detectExtendedSuperblockInfo(
   probeBytes: Uint8Array,
@@ -515,7 +559,29 @@ export function detectExtendedSuperblockInfo(
   const firstSectorArr = Array.from(probeBytes.subarray(0, 512));
   const vbr = detectVbrBootInfo(firstSectorArr);
   if (vbr && vbr.signatureValid) {
-    if (vbr.filesystem === 'NTFS') {
+    if (vbr.filesystem === 'BitLocker') {
+      const fveSec = readU64LeNumber(firstSectorArr, 0x28) || readU32Le(firstSectorArr, 32);
+      const estSec = fveSec > 16 && fveSec <= totalDiskSectors ? fveSec : Math.max(2048, Math.floor(totalDiskSectors * 0.25));
+      return {
+        filesystem: 'BitLocker',
+        estimatedSectors: estSec,
+        blockOrClusterBytes: vbr.clusterSizeBytes,
+        signatureValid: true,
+        encryptedKind: 'BitLocker',
+        detailNote: `BitLocker Encrypted Volume (-FVE-FS-, ${vbr.bytesPerSector}B/sec)`
+      };
+    } else if (vbr.filesystem === 'LUKS') {
+      const payloadSec = readU64BeNumber(probeBytes, 8);
+      const estSec = payloadSec > 16 && payloadSec <= totalDiskSectors ? payloadSec : Math.max(2048, Math.floor(totalDiskSectors * 0.25));
+      return {
+        filesystem: 'LUKS',
+        estimatedSectors: estSec,
+        blockOrClusterBytes: 4096,
+        signatureValid: true,
+        encryptedKind: 'LUKS',
+        detailNote: `Linux LUKS Encrypted Container (${vbr.oemId})`
+      };
+    } else if (vbr.filesystem === 'NTFS') {
       const ntfsTotalSec = readU64LeNumber(firstSectorArr, 0x28);
       if (ntfsTotalSec > 16 && ntfsTotalSec <= totalDiskSectors) {
         return {

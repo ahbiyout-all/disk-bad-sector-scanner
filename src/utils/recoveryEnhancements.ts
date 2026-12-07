@@ -150,10 +150,54 @@ const utf16Decoder = typeof TextDecoder !== 'undefined' ? new TextDecoder('utf-1
 
 export function extractRecycleBinKey(fileName: string): { kind: 'I' | 'R' | null; key: string } {
   const base = (fileName || '').split(/[\\/]/).pop() || '';
-  const m = base.match(/^\$([IR])([A-Za-z0-9._-]+)$/i);
+  // FAT32/exFAT 0xE5 deletion replaces leading '$' with '_' (_IXXXXXX / _RXXXXXX)
+  const m = base.match(/^[$_]([IR])([A-Za-z0-9._-]+)$/i);
   if (!m) return { kind: null, key: '' };
   const kind = m[1].toUpperCase() as 'I' | 'R';
   return { kind, key: m[2].toUpperCase() };
+}
+
+export function isDosShortAlias(name: string): boolean {
+  const base = (name || '').split(/[\\/]/).pop() || '';
+  if (!base) return false;
+  if (/~\d+(\.|$)/.test(base)) return true;
+  return false;
+}
+
+export function isSyntheticOrMangledName(name: string): boolean {
+  const base = (name || '').split(/[\\/]/).pop() || '';
+  if (!base) return true;
+  if (/^Carved_\d+_LBA\d+\./i.test(base)) return true;
+  if (/^(ext4_)?(MFT|inode)_\d+(\.[a-z0-9]+)?$/i.test(base)) return true;
+  if (extractRecycleBinKey(base).kind === 'R') return true;
+  // FAT32 0xE5 deleted 8.3 short name (_EPORT.PDF)
+  if (/^_[A-Z0-9~!#$%^&(){}'@`-]{1,7}(\.[A-Z0-9]{1,3})?$/.test(base)) return true;
+  if (isDosShortAlias(base)) return true;
+  return false;
+}
+
+export function isBetterFilename(candidate: string, existing?: string): boolean {
+  const c = (candidate || '').trim();
+  if (!c || c === '.' || c === '..') return false;
+  const e = (existing || '').trim();
+  if (!e || e === '.' || e === '..') return true;
+  if (c === e) return false;
+
+  const cSynth = isSyntheticOrMangledName(c);
+  const eSynth = isSyntheticOrMangledName(e);
+  if (!cSynth && eSynth) return true;
+  if (cSynth && !eSynth) return false;
+
+  const cShort = isDosShortAlias(c);
+  const eShort = isDosShortAlias(e);
+  if (!cShort && eShort) return true;
+  if (cShort && !eShort) return false;
+
+  // Prefer longer descriptive name if one is a truncated short name
+  if (c.length > e.length && c.toLowerCase().includes(e.toLowerCase().replace(/\..*$/, ''))) {
+    return true;
+  }
+  return false;
 }
 
 export function parseRecycleBinIMetadata(bytes: Uint8Array, fileNameHint = ''): RecycleBinIMetadata | null {
@@ -215,7 +259,8 @@ function normalizeRestoredRecyclePath(fullPath: string): string {
 
 /**
  * Post-scan correlator pairing Windows `$Recycle.Bin` `$I*` metadata entries with `$R*` data payloads.
- * Restores original file names, original directory trees, and deletion timestamps.
+ * Restores original file names, original directory trees (including deleted `$Rxxxxxx\...` subfolders),
+ * unique size+extension fallback matches, and deletion timestamps.
  */
 export async function correlateWindowsRecycleBinArtifacts(
   artifacts: RecoveredFileArtifact[],
@@ -223,8 +268,9 @@ export async function correlateWindowsRecycleBinArtifacts(
   onLog?: (msg: string) => void
 ): Promise<RecoveredFileArtifact[]> {
   const iMap = new Map<string, RecycleBinIMetadata>(externalIMap ? Array.from(externalIMap.entries()) : []);
+  const pairedIKeys = new Set<string>();
 
-  // Step 1: Parse any discovered $Ixxxxxx records in the artifact list
+  // Step 1: Parse any discovered $Ixxxxxx / _Ixxxxxx records in the artifact list
   for (const a of artifacts) {
     const { kind, key } = extractRecycleBinKey(a.name);
     if (kind === 'I' && key && !iMap.has(key) && a.sizeBytes >= 28 && a.sizeBytes <= 8192) {
@@ -242,33 +288,49 @@ export async function correlateWindowsRecycleBinArtifacts(
 
   if (iMap.size === 0) return artifacts;
 
+  const findMetaForKey = (key: string): { matchedKey: string; meta: RecycleBinIMetadata } | null => {
+    if (!key) return null;
+    const direct = iMap.get(key);
+    if (direct) return { matchedKey: key, meta: direct };
+    const stem = key.includes('.') ? key.slice(0, key.lastIndexOf('.')) : key;
+    for (const [k, v] of iMap.entries()) {
+      if (k === key || k === stem || k.startsWith(`${stem}.`)) {
+        return { matchedKey: k, meta: v };
+      }
+    }
+    return null;
+  };
+
   let matchedCount = 0;
-  const out: RecoveredFileArtifact[] = [];
+  const intermediate: RecoveredFileArtifact[] = [];
 
   for (const a of artifacts) {
+    // Skip raw $Ixxxxxx 544-byte metadata helper entries once parsed into iMap
     const { kind, key } = extractRecycleBinKey(a.name);
-    if (kind === 'R' && key) {
-      // Match exact key (e.g. "ABC123.PDF") or stem without extension
-      const stem = key.includes('.') ? key.slice(0, key.lastIndexOf('.')) : key;
-      const meta =
-        iMap.get(key) ||
-        Array.from(iMap.entries()).find(([k]) => k === key || k.startsWith(`${stem}.`) || k === stem)?.[1];
+    if (kind === 'I' && iMap.has(key)) {
+      continue;
+    }
 
-      if (meta) {
+    if (kind === 'R' && key) {
+      const hit = findMetaForKey(key);
+      if (hit) {
         matchedCount++;
-        const restoredTreePath = normalizeRestoredRecyclePath(meta.originalFullPath);
-        const restoredExt = meta.originalFileName.includes('.')
-          ? meta.originalFileName.split('.').pop()!.toLowerCase()
+        pairedIKeys.add(hit.matchedKey);
+        const restoredTreePath = normalizeRestoredRecyclePath(hit.meta.originalFullPath);
+        const restoredExt = hit.meta.originalFileName.includes('.')
+          ? hit.meta.originalFileName.split('.').pop()!.toLowerCase()
           : a.extension;
 
-        out.push({
+        intermediate.push({
           ...a,
-          name: meta.originalFileName,
+          name: hit.meta.originalFileName,
           extension: restoredExt,
           path: restoredTreePath,
-          deletedTimestampIso: meta.deletedTimestampIso || a.deletedTimestampIso,
+          deletedTimestampIso: hit.meta.deletedTimestampIso || a.deletedTimestampIso,
           recycleBinRecovered: true,
-          recycleBinOriginalPath: meta.originalFullPath,
+          recycleBinOriginalPath: hit.meta.originalFullPath,
+          originalNameSource: '$Recycle.Bin ($I/$R)',
+          originalNameFallback: a.originalNameFallback || a.name,
           journalSource: a.journalSource
             ? a.journalSource.includes('$Recycle.Bin')
               ? a.journalSource
@@ -280,15 +342,100 @@ export async function correlateWindowsRecycleBinArtifacts(
         continue;
       }
     }
-    out.push(a);
+
+    // Step 2b: Folder deletion in $Recycle.Bin ($Rxxxxxx\sub\report.pdf -> original folder path prefix)
+    const lowerPath = (a.path || '').replace(/\//g, '\\');
+    const folderMatch = lowerPath.match(/\\(?:\$Recycle\.Bin|RECYCLER)\\(?:[^\\]+\\)?([$_]R[A-Za-z0-9_-]+)\\(.+)$/i);
+    if (folderMatch) {
+      const folderRInfo = extractRecycleBinKey(folderMatch[1]);
+      const relSubPath = folderMatch[2];
+      const hit = findMetaForKey(folderRInfo.key);
+      if (hit) {
+        matchedCount++;
+        pairedIKeys.add(hit.matchedKey);
+        const baseOriginal = normalizeRestoredRecyclePath(hit.meta.originalFullPath).replace(/\\+$/, '');
+        const restoredTreePath = `${baseOriginal}\\${relSubPath}`;
+        intermediate.push({
+          ...a,
+          path: restoredTreePath,
+          deletedTimestampIso: a.deletedTimestampIso || hit.meta.deletedTimestampIso,
+          recycleBinRecovered: true,
+          recycleBinOriginalPath: `${hit.meta.originalFullPath.replace(/\\+$/, '')}\\${relSubPath}`,
+          originalNameSource: a.originalNameSource || '$Recycle.Bin 폴더 경로 복원',
+          isOrphanPath: false
+        });
+        continue;
+      }
+    }
+
+    intermediate.push(a);
+  }
+
+  // Step 3: Unique (originalSizeBytes, extension) fallback pairing for remaining unused $I records
+  // against synthetic/carved/mangled files whose $MFT/$R name was lost
+  const unusedBuckets = new Map<string, Array<{ key: string; meta: RecycleBinIMetadata }>>();
+  for (const [k, meta] of iMap.entries()) {
+    if (pairedIKeys.has(k) || meta.originalSizeBytes <= 0) continue;
+    const ext = meta.originalFileName.includes('.')
+      ? meta.originalFileName.split('.').pop()!.toLowerCase()
+      : '';
+    if (!ext) continue;
+    const bKey = `${meta.originalSizeBytes}:${ext}`;
+    const arr = unusedBuckets.get(bKey) || [];
+    arr.push({ key: k, meta });
+    unusedBuckets.set(bKey, arr);
+  }
+
+  const out: RecoveredFileArtifact[] = [];
+  if (unusedBuckets.size > 0) {
+    for (const a of intermediate) {
+      if (!a.recycleBinRecovered && !isExistingFolderFile(a) && isSyntheticOrMangledName(a.name)) {
+        const ext = (a.extension || (a.name.includes('.') ? a.name.split('.').pop()! : '')).toLowerCase();
+        const bKey = `${a.sizeBytes}:${ext}`;
+        const candidates = unusedBuckets.get(bKey);
+        if (candidates && candidates.length === 1) {
+          const hit = candidates[0];
+          unusedBuckets.delete(bKey); // consume 1-to-1 unique match
+          matchedCount++;
+          const restoredTreePath = normalizeRestoredRecyclePath(hit.meta.originalFullPath);
+          out.push({
+            ...a,
+            name: hit.meta.originalFileName,
+            extension: ext,
+            path: restoredTreePath,
+            deletedTimestampIso: a.deletedTimestampIso || hit.meta.deletedTimestampIso,
+            recycleBinRecovered: true,
+            recycleBinOriginalPath: hit.meta.originalFullPath,
+            originalNameSource: '$Recycle.Bin ($I 크기·형식 매칭)',
+            originalNameFallback: a.originalNameFallback || a.name,
+            journalSource: a.journalSource
+              ? `${a.journalSource}+$Recycle.Bin($I)`
+              : '$Recycle.Bin($I)',
+            isOrphanPath: false
+          });
+          continue;
+        }
+      }
+      out.push(a);
+    }
+  } else {
+    out.push(...intermediate);
   }
 
   if (matchedCount > 0) {
     onLog?.(
-      `[$Recycle.Bin Correlator] Paired ${matchedCount} deleted $R payload(s) with $I metadata (restored original paths & deletion timestamps).`
+      `[$Recycle.Bin Correlator] Paired ${matchedCount} deleted $R/folder/orphan payload(s) with $I metadata (restored original filenames, paths & deletion timestamps).`
     );
   }
   return out;
+}
+
+export function isExistingFolderFile(
+  artifact: Pick<RecoveredFileArtifact, 'entryStatus' | 'journalSource'>
+): boolean {
+  if (artifact.entryStatus === 'existing') return true;
+  if (artifact.entryStatus === 'deleted' || artifact.entryStatus === 'carved') return false;
+  return (artifact.journalSource || '').toLowerCase().includes('(active)');
 }
 
 // ---------------------------------------------------------------------------
@@ -350,14 +497,17 @@ export function computeRecoverabilityGrading(artifact: RecoveredFileArtifact): {
   }
 
   // Axis 4: Metadata / reassembly completeness (15 pts)
+  const isExistingLive = isExistingFolderFile(artifact);
   let metadataCompletenessPts = 12;
   const jSrc = (artifact.journalSource || artifact.sourceMethod || '').toLowerCase();
-  if (artifact.recycleBinRecovered || jSrc.includes('$mft') || jSrc.includes('ext4') || jSrc.includes('fat')) {
+  if (isExistingLive) {
+    metadataCompletenessPts = 15;
+  } else if (artifact.recycleBinRecovered || jSrc.includes('$mft') || jSrc.includes('ext4') || jSrc.includes('fat')) {
     metadataCompletenessPts = artifact.isOrphanPath ? 12 : 15;
   } else if (jSrc.includes('carv')) {
     metadataCompletenessPts = artifact.footerVerified ? 13 : 9;
   }
-  if (artifact.isFragmented && !artifact.footerVerified) {
+  if (!isExistingLive && artifact.isFragmented && !artifact.footerVerified) {
     metadataCompletenessPts = Math.max(6, metadataCompletenessPts - 3);
   }
 
@@ -377,6 +527,7 @@ export function computeRecoverabilityGrading(artifact: RecoveredFileArtifact): {
     `엔트로피/실데이터 ${entropyHealthPts}/15`,
     `메타데이터 완결성 ${metadataCompletenessPts}/15`
   ];
+  if (isExistingLive) reasons.push('현재 폴더에 존재하는 정상 파일');
   if (artifact.recycleBinRecovered) reasons.push('휴지통($I/$R) 원본 경로·시각 복원됨');
   if (zeroSectors > 0) reasons.push(`배드섹터 ${zeroSectors}섹터 0x00 패딩`);
   if (artifact.isFragmented) reasons.push(`단편화 재조립 (${artifact.fragmentCount || 2}구간)`);
@@ -433,11 +584,12 @@ export function deduplicateRecoveredArtifacts(
   for (const raw of artifacts) {
     const item = enrichArtifactWithGrading(raw);
     const lbaBucket = item.startLba > 0 ? item.startLba : -1;
-    // Key by start LBA + exact size if LBA > 0; resident/metadata-only records keep unique id key
+    const entryBucket = isExistingFolderFile(item) ? 'existing' : 'recovery';
+    // Key by entry kind + start LBA + exact size if LBA > 0; resident/metadata-only records keep unique id key
     const dedupKey =
       lbaBucket > 0 && item.sizeBytes > 0
-        ? `lba:${lbaBucket}:sz:${item.sizeBytes}`
-        : `id:${item.id}`;
+        ? `${entryBucket}:lba:${lbaBucket}:sz:${item.sizeBytes}`
+        : `${entryBucket}:id:${item.id}`;
 
     const existing = byKey.get(dedupKey);
     if (!existing) {
@@ -456,14 +608,32 @@ export function deduplicateRecoveredArtifacts(
         ? `${winner.journalSource}+${loser.journalSource}`
         : winner.journalSource || loser.journalSource;
 
+    const winnerBetter = isBetterFilename(loser.name, winner.name);
+    const resolvedName = winnerBetter ? loser.name : winner.name;
+    const resolvedExt = winnerBetter ? loser.extension : winner.extension;
+    const resolvedCategory = winnerBetter ? loser.category : winner.category;
+    const resolvedPath = winnerBetter
+      ? loser.path
+      : winner.path;
+
     byKey.set(
       dedupKey,
       enrichArtifactWithGrading({
         ...winner,
+        name: resolvedName,
+        extension: resolvedExt,
+        category: resolvedCategory,
+        path: resolvedPath,
         mergedDuplicateCount: mergedCount,
         journalSource: mergedSource,
         footerVerified: winner.footerVerified || loser.footerVerified,
-        deletedTimestampIso: winner.deletedTimestampIso || loser.deletedTimestampIso
+        deletedTimestampIso: winner.deletedTimestampIso || loser.deletedTimestampIso,
+        originalNameSource: winnerBetter
+          ? (loser.originalNameSource || winner.originalNameSource)
+          : (winner.originalNameSource || loser.originalNameSource),
+        originalNameFallback: winnerBetter
+          ? (loser.originalNameFallback || (isSyntheticOrMangledName(winner.name) ? winner.name : undefined) || winner.originalNameFallback)
+          : (winner.originalNameFallback || loser.originalNameFallback)
       })
     );
   }
@@ -871,4 +1041,665 @@ export function buildDamageAuditSummaryText(
   }
 
   return lines.join('\n');
+}
+
+// ---------------------------------------------------------------------------
+// 8. Genuine Original Filename & Container Metadata Resolver
+// ---------------------------------------------------------------------------
+
+export interface EmbeddedOriginalNameMatch {
+  fileName: string;
+  extension?: string;
+  sourceLabel: string;
+}
+
+export interface KnownFilenameHint {
+  name: string;
+  parentPath?: string;
+  mftRecordNumber?: number;
+  inodeNum?: number;
+  offsetBytes?: number;
+  startLba?: number;
+  sizeBytes?: number;
+  deletedTimestampIso?: string;
+  sourceLabel: string;
+}
+
+function sanitizeRecoveredFilenameBase(raw: string): string {
+  return (raw || '')
+    .replace(/[\x00-\x1f<>:"/\\|?*]+/g, '_')
+    .replace(/\s+/g, ' ')
+    .replace(/^[_.\s-]+|[_.\s-]+$/g, '')
+    .slice(0, 96);
+}
+
+function isLowSignalTitleString(raw: string): boolean {
+  const s = (raw || '').trim();
+  if (s.length < 2) return true;
+  if (/^(untitled|document\d*|new document|microsoft word|presentation\d*|book\d*|sheet\d*|default|unknown|none|n\/a|dcim|exif|olympus digital camera|canon|nikon|sony dsc|samsung)$/i.test(s)) {
+    return true;
+  }
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(s)) {
+    return true;
+  }
+  return false;
+}
+
+function findAsciiBytesIndex(buf: Uint8Array, needle: string, from = 0, limit = buf.length): number {
+  const max = Math.min(buf.length, limit) - needle.length;
+  if (max < from || needle.length === 0) return -1;
+  const first = needle.charCodeAt(0);
+  for (let i = from; i <= max; i++) {
+    if (buf[i] !== first) continue;
+    let ok = true;
+    for (let j = 1; j < needle.length; j++) {
+      if (buf[i + j] !== needle.charCodeAt(j)) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return i;
+  }
+  return -1;
+}
+
+function findUtf16LeBytesIndex(buf: Uint8Array, asciiNeedle: string, from = 0, limit = buf.length): number {
+  const byteLen = asciiNeedle.length * 2;
+  const max = Math.min(buf.length, limit) - byteLen;
+  if (max < from || byteLen === 0) return -1;
+  const first = asciiNeedle.charCodeAt(0);
+  for (let i = from; i <= max; i++) {
+    if (buf[i] !== first || buf[i + 1] !== 0) continue;
+    let ok = true;
+    for (let j = 1; j < asciiNeedle.length; j++) {
+      if (buf[i + j * 2] !== asciiNeedle.charCodeAt(j) || buf[i + j * 2 + 1] !== 0) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return i;
+  }
+  return -1;
+}
+
+export function detectContainerExtensionFromMagic(bytes: Uint8Array): string | null {
+  if (!bytes || bytes.length < 4) return null;
+  const b0 = bytes[0];
+  const b1 = bytes[1];
+  const b2 = bytes[2];
+  const b3 = bytes[3];
+
+  if (b0 === 0xff && b1 === 0xd8 && b2 === 0xff) return 'jpg';
+  if (bytes.length >= 8 && b0 === 0x89 && b1 === 0x50 && b2 === 0x4e && b3 === 0x47 && bytes[4] === 0x0d && bytes[5] === 0x0a) return 'png';
+  if (bytes.length >= 6 && b0 === 0x47 && b1 === 0x49 && b2 === 0x46 && b3 === 0x38) return 'gif';
+  if (b0 === 0x42 && b1 === 0x4d && bytes.length >= 18) {
+    const dib = readU32LeUtil(bytes, 14);
+    if (dib === 40 || dib === 108 || dib === 124) return 'bmp';
+  }
+  if (bytes.length >= 5 && b0 === 0x25 && b1 === 0x50 && b2 === 0x44 && b3 === 0x46 && bytes[4] === 0x2d) return 'pdf';
+  if (b0 === 0x1f && b1 === 0x8b && b2 === 0x08) return 'gz';
+  if (bytes.length >= 6 && b0 === 0x37 && b1 === 0x7a && b2 === 0xbc && b3 === 0xaf && bytes[4] === 0x27 && bytes[5] === 0x1c) return '7z';
+  if (bytes.length >= 6 && b0 === 0x52 && b1 === 0x61 && b2 === 0x72 && b3 === 0x21 && bytes[4] === 0x1a && bytes[5] === 0x07) return 'rar';
+  if (b0 === 0x50 && b1 === 0x4b && b2 === 0x03 && b3 === 0x04) {
+    const probeLim = Math.min(bytes.length, 32768);
+    if (findAsciiBytesIndex(bytes, 'word/', 26, probeLim) >= 0) return 'docx';
+    if (findAsciiBytesIndex(bytes, 'xl/', 26, probeLim) >= 0) return 'xlsx';
+    if (findAsciiBytesIndex(bytes, 'ppt/', 26, probeLim) >= 0) return 'pptx';
+    if (findAsciiBytesIndex(bytes, 'application/vnd.oasis.opendocument.text', 26, probeLim) >= 0) return 'odt';
+    if (findAsciiBytesIndex(bytes, 'application/vnd.oasis.opendocument.spreadsheet', 26, probeLim) >= 0) return 'ods';
+    if (findAsciiBytesIndex(bytes, 'application/vnd.oasis.opendocument.presentation', 26, probeLim) >= 0) return 'odp';
+    return 'zip';
+  }
+  if (
+    bytes.length >= 512 &&
+    b0 === 0xd0 && b1 === 0xcf && b2 === 0x11 && b3 === 0xe0 &&
+    bytes[4] === 0xa1 && bytes[5] === 0xb1 && bytes[6] === 0x1a && bytes[7] === 0xe1
+  ) {
+    const probeLim = Math.min(bytes.length, 16384);
+    if (findUtf16LeBytesIndex(bytes, 'Workbook', 512, probeLim) >= 0 || findUtf16LeBytesIndex(bytes, 'Book', 512, probeLim) >= 0) return 'xls';
+    if (findUtf16LeBytesIndex(bytes, 'PowerPoint', 512, probeLim) >= 0) return 'ppt';
+    return 'doc';
+  }
+  if (bytes.length >= 12 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) return 'mp4';
+  if (bytes.length >= 12 && b0 === 0x52 && b1 === 0x49 && b2 === 0x46 && b3 === 0x46) {
+    const fcc = String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]);
+    if (fcc === 'WAVE') return 'wav';
+    if (fcc === 'WEBP') return 'webp';
+    if (fcc === 'AVI ') return 'avi';
+  }
+  if ((b0 === 0x49 && b1 === 0x44 && b2 === 0x33) || (b0 === 0xff && (b1 & 0xe0) === 0xe0)) return 'mp3';
+  if (bytes.length >= 16 && b0 === 0x53 && b1 === 0x51 && b2 === 0x4c && b3 === 0x69 && findAsciiBytesIndex(bytes, 'SQLite format 3', 0, 16) === 0) return 'sqlite';
+  if (b0 === 0x7f && b1 === 0x45 && b2 === 0x4c && b3 === 0x46) return 'elf';
+  if (b0 === 0x4d && b1 === 0x5a && bytes.length >= 64) {
+    const peOff = readU32LeUtil(bytes, 0x3c);
+    if (peOff >= 64 && peOff <= 1024 && peOff + 4 <= bytes.length && bytes[peOff] === 0x50 && bytes[peOff + 1] === 0x45) {
+      return 'exe';
+    }
+  }
+  return null;
+}
+
+function decodePdfTextLiteral(rawBytes: Uint8Array): string {
+  if (rawBytes.length >= 2 && rawBytes[0] === 0xfe && rawBytes[1] === 0xff) {
+    const be = rawBytes.subarray(2);
+    const chars: string[] = [];
+    for (let i = 0; i + 1 < be.length; i += 2) {
+      const code = (be[i] << 8) | be[i + 1];
+      if (code === 0) break;
+      chars.push(String.fromCharCode(code));
+    }
+    return chars.join('');
+  }
+  const utf8Str = new TextDecoder('utf-8', { fatal: false }).decode(rawBytes);
+  return utf8Str.replace(/\\([()\\])/g, '$1');
+}
+
+function mergeFat32MangledNameWithCandidate(currentNameHint: string, extractedTitle: string, ext: string): string {
+  const safeBase = sanitizeRecoveredFilenameBase(extractedTitle);
+  if (!safeBase) return '';
+  // Check if 0xE5 mangled short alias (_EPORT.PDF) matches prefix of extractedTitle; keep full extracted title
+  const m = (currentNameHint || '').match(/^_([A-Za-z0-9~!#$%^&(){}'@`-]{2,7})(?:\.[A-Za-z0-9]+)?$/);
+  if (m) {
+    const tail = m[1].toLowerCase();
+    const firstWord = safeBase.split(/[\s_-]+/)[0] || '';
+    if (firstWord.length === tail.length + 1 && firstWord.slice(1).toLowerCase() === tail) {
+      return safeBase.toLowerCase().endsWith(`.${ext.toLowerCase()}`) ? safeBase : `${safeBase}.${ext}`;
+    }
+  }
+  return safeBase.toLowerCase().endsWith(`.${ext.toLowerCase()}`) ? safeBase : `${safeBase}.${ext}`;
+}
+
+export function extractEmbeddedOriginalFilenameFromBytes(
+  bytes: Uint8Array,
+  extHint = '',
+  currentNameHint = ''
+): EmbeddedOriginalNameMatch | null {
+  if (!bytes || bytes.length < 8) return null;
+  const detectedExt = detectContainerExtensionFromMagic(bytes);
+  const ext = (detectedExt || extHint || '').toLowerCase().replace(/^\./, '');
+
+  // 1. GZIP RFC 1952 FNAME header (exact original archived filename)
+  if (bytes[0] === 0x1f && bytes[1] === 0x8b && bytes[2] === 0x08 && bytes.length >= 14) {
+    const flg = bytes[3];
+    if ((flg & 0x08) !== 0) {
+      let off = 10;
+      if ((flg & 0x04) !== 0 && off + 2 <= bytes.length) {
+        const xlen = bytes[off] | (bytes[off + 1] << 8);
+        off += 2 + xlen;
+      }
+      if (off < bytes.length) {
+        let end = off;
+        while (end < bytes.length && end - off < 240 && bytes[end] !== 0) end++;
+        if (end > off && end < bytes.length) {
+          const fnameRaw = new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(off, end)).trim();
+          const cleanBase = sanitizeRecoveredFilenameBase(fnameRaw.split(/[\\/]/).pop() || '');
+          if (cleanBase && cleanBase.length >= 2) {
+            const gzName = cleanBase.toLowerCase().endsWith('.gz') ? cleanBase : `${cleanBase}.gz`;
+            return { fileName: gzName, extension: 'gz', sourceLabel: 'GZIP FNAME 헤더' };
+          }
+        }
+      }
+    }
+  }
+
+  // 2. Windows PE Executable / DLL VS_VERSION_INFO OriginalFilename (UTF-16LE)
+  if ((ext === 'exe' || ext === 'dll' || ext === 'sys' || (bytes[0] === 0x4d && bytes[1] === 0x5a)) && bytes.length >= 128) {
+    const scanLim = Math.min(bytes.length, 512 * 1024);
+    const keyIdx = findUtf16LeBytesIndex(bytes, 'OriginalFilename', 0, scanLim);
+    if (keyIdx >= 0) {
+      let valStart = keyIdx + 'OriginalFilename'.length * 2 + 2; // skip NUL terminator
+      // WORD alignment + padding NULs in VS_VERSION String structure
+      while (valStart + 1 < scanLim && bytes[valStart] === 0 && bytes[valStart + 1] === 0) {
+        valStart += 2;
+      }
+      if (valStart + 4 <= scanLim) {
+        let valEnd = valStart;
+        while (valEnd + 1 < scanLim && valEnd - valStart < 240) {
+          if (bytes[valEnd] === 0 && bytes[valEnd + 1] === 0) break;
+          valEnd += 2;
+        }
+        if (valEnd > valStart) {
+          const rawOrig = utf16Decoder ? utf16Decoder.decode(bytes.subarray(valStart, valEnd)).trim() : '';
+          const cleanOrig = sanitizeRecoveredFilenameBase(rawOrig.split(/[\\/]/).pop() || '');
+          if (cleanOrig && /\.[a-z0-9]{2,6}$/i.test(cleanOrig)) {
+            const origExt = cleanOrig.split('.').pop()!.toLowerCase();
+            return { fileName: cleanOrig, extension: origExt, sourceLabel: 'PE OriginalFilename' };
+          }
+        }
+      }
+    }
+  }
+
+  // 3. PDF /Title (...) or XMP <dc:title>
+  if (ext === 'pdf' || (bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46)) {
+    const scanLen = Math.min(bytes.length, 256 * 1024);
+    const headLatin = new TextDecoder('latin1').decode(bytes.subarray(0, scanLen));
+    const idxTitle = headLatin.indexOf('/Title');
+    if (idxTitle >= 0) {
+      const parenStart = headLatin.indexOf('(', idxTitle + 6);
+      if (parenStart > idxTitle && parenStart - idxTitle < 24) {
+        let pEnd = parenStart + 1;
+        while (pEnd < scanLen && pEnd - parenStart < 200) {
+          if (bytes[pEnd] === 0x29 && bytes[pEnd - 1] !== 0x5c) break;
+          pEnd++;
+        }
+        if (pEnd > parenStart + 1 && pEnd < scanLen) {
+          const decoded = decodePdfTextLiteral(bytes.subarray(parenStart + 1, pEnd)).trim();
+          if (!isLowSignalTitleString(decoded)) {
+            const name = mergeFat32MangledNameWithCandidate(currentNameHint, decoded, 'pdf');
+            if (name) return { fileName: name, extension: 'pdf', sourceLabel: 'PDF 제목 메타데이터' };
+          }
+        }
+      }
+    }
+    const xmpTitleMatch = headLatin.match(/<dc:title>[\s\S]{0,180}?<rdf:li[^>]*>([^<]{2,120})<\/rdf:li>/i);
+    if (xmpTitleMatch && !isLowSignalTitleString(xmpTitleMatch[1])) {
+      const name = mergeFat32MangledNameWithCandidate(currentNameHint, xmpTitleMatch[1], 'pdf');
+      if (name) return { fileName: name, extension: 'pdf', sourceLabel: 'PDF XMP 제목' };
+    }
+  }
+
+  // 4. ZIP / OOXML (DOCX / XLSX / PPTX / ODT) title or primary entry name
+  if (bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04) {
+    const rawUtf8 = new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(0, Math.min(bytes.length, 256 * 1024)));
+    const coreMatch = rawUtf8.match(/<dc:title>([^<]{2,120})<\/dc:title>/i);
+    if (coreMatch && !isLowSignalTitleString(coreMatch[1])) {
+      const effExt = ext || 'docx';
+      const name = mergeFat32MangledNameWithCandidate(currentNameHint, coreMatch[1], effExt);
+      if (name) return { fileName: name, extension: effExt, sourceLabel: 'OOXML 문서 제목' };
+    }
+    if (ext === 'zip' || ext === '') {
+      const zipInfo = parseZipCentralDirectoryPreview(bytes);
+      if (zipInfo && zipInfo.entries.length > 0) {
+        const nonMeta = zipInfo.entries.filter(
+          e => !e.name.startsWith('__MACOSX/') && e.name !== '[Content_Types].xml'
+        );
+        // Derive name from common root directory or single entry
+        const roots = new Set(nonMeta.map(e => e.name.split('/').filter(Boolean)[0]).filter(Boolean));
+        if (roots.size === 1) {
+          const onlyRoot = Array.from(roots)[0];
+          const stem = onlyRoot.replace(/\.[a-z0-9]{1,8}$/i, '');
+          const clean = sanitizeRecoveredFilenameBase(stem);
+          if (clean && clean.length >= 2 && !isLowSignalTitleString(clean)) {
+            return {
+              fileName: `${clean}.zip`,
+              extension: 'zip',
+              sourceLabel: 'ZIP 내부 루트 엔트리명'
+            };
+          }
+        }
+      }
+    }
+  }
+
+  // 5. MP3 ID3v2 TOFN (Original Filename) or TIT2 (Title)
+  if (bytes.length >= 24 && bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) {
+    const ver = bytes[3];
+    const tagSize =
+      ((bytes[6] & 0x7f) << 21) | ((bytes[7] & 0x7f) << 14) | ((bytes[8] & 0x7f) << 7) | (bytes[9] & 0x7f);
+    const lim = Math.min(bytes.length, 10 + tagSize, 128 * 1024);
+    let pos = 10;
+    let tofn = '';
+    let tit2 = '';
+    if (ver === 3 || ver === 4) {
+      while (pos + 10 <= lim) {
+        const fid = String.fromCharCode(bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]);
+        if (!/^[A-Z0-9]{4}$/.test(fid)) break;
+        const fsz =
+          ver === 4
+            ? ((bytes[pos + 4] & 0x7f) << 21) | ((bytes[pos + 5] & 0x7f) << 14) | ((bytes[pos + 6] & 0x7f) << 7) | (bytes[pos + 7] & 0x7f)
+            : (((bytes[pos + 4] << 24) | (bytes[pos + 5] << 16) | (bytes[pos + 6] << 8) | bytes[pos + 7]) >>> 0);
+        if (fsz <= 1 || pos + 10 + fsz > lim) break;
+        if (fid === 'TOFN' || fid === 'TIT2') {
+          const enc = bytes[pos + 10];
+          const pay = bytes.subarray(pos + 11, pos + 10 + fsz);
+          let str = '';
+          if (enc === 1 || enc === 2) {
+            str = new TextDecoder(enc === 2 ? 'utf-16be' : 'utf-16le', { fatal: false }).decode(pay);
+          } else if (enc === 3) {
+            str = new TextDecoder('utf-8', { fatal: false }).decode(pay);
+          } else {
+            str = new TextDecoder('euc-kr', { fatal: false }).decode(pay);
+          }
+          str = str.replace(/\0/g, '').trim();
+          if (fid === 'TOFN' && str) tofn = str;
+          if (fid === 'TIT2' && str) tit2 = str;
+        }
+        pos += 10 + fsz;
+      }
+    }
+    if (tofn) {
+      const clean = sanitizeRecoveredFilenameBase(tofn);
+      if (clean) {
+        const fname = /\.[a-z0-9]{2,5}$/i.test(clean) ? clean : `${clean}.mp3`;
+        return { fileName: fname, extension: 'mp3', sourceLabel: 'ID3v2 TOFN 원본명' };
+      }
+    }
+    if (tit2 && !isLowSignalTitleString(tit2)) {
+      const name = mergeFat32MangledNameWithCandidate(currentNameHint, tit2, 'mp3');
+      if (name) return { fileName: name, extension: 'mp3', sourceLabel: 'ID3v2 TIT2 제목' };
+    }
+  }
+
+  // 6. JPEG EXIF DocumentName (0x010D) / ImageDescription (0x010E)
+  if ((ext === 'jpg' || ext === 'jpeg') && bytes.length >= 32 && bytes[0] === 0xff && bytes[1] === 0xd8) {
+    let pos = 2;
+    while (pos + 4 <= bytes.length && pos < 128 * 1024) {
+      if (bytes[pos] !== 0xff) break;
+      const marker = bytes[pos + 1];
+      if (marker === 0xda || marker === 0xd9) break;
+      if (marker === 0x00 || (marker >= 0xd0 && marker <= 0xd8)) {
+        pos += 2;
+        continue;
+      }
+      const segLen = (bytes[pos + 2] << 8) | bytes[pos + 3];
+      if (segLen < 2 || pos + 2 + segLen > bytes.length) break;
+      if (marker === 0xe1 && segLen > 16) {
+        const hdr = String.fromCharCode(bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]);
+        if (hdr === 'Exif') {
+          const tiffStart = pos + 10;
+          const isLe = bytes[tiffStart] === 0x49 && bytes[tiffStart + 1] === 0x49;
+          const isBe = bytes[tiffStart] === 0x4d && bytes[tiffStart + 1] === 0x4d;
+          if (isLe || isBe) {
+            const r16 = (o: number) => (isLe ? bytes[o] | (bytes[o + 1] << 8) : (bytes[o] << 8) | bytes[o + 1]);
+            const r32 = (o: number) =>
+              isLe
+                ? readU32LeUtil(bytes, o)
+                : (((bytes[o] << 24) | (bytes[o + 1] << 16) | (bytes[o + 2] << 8) | bytes[o + 3]) >>> 0);
+            const ifd0Off = tiffStart + r32(tiffStart + 4);
+            if (ifd0Off + 2 <= pos + 2 + segLen) {
+              const tagCount = Math.min(48, r16(ifd0Off));
+              for (let t = 0; t < tagCount; t++) {
+                const tOff = ifd0Off + 2 + t * 12;
+                if (tOff + 12 > pos + 2 + segLen) break;
+                const tag = r16(tOff);
+                const type = r16(tOff + 2);
+                const cnt = r32(tOff + 4);
+                if ((tag === 0x010d || tag === 0x010e) && type === 2 && cnt > 2 && cnt < 128) {
+                  const valOff = cnt <= 4 ? tOff + 8 : tiffStart + r32(tOff + 8);
+                  if (valOff >= tiffStart && valOff + cnt <= pos + 2 + segLen) {
+                    const str = new TextDecoder('utf-8', { fatal: false })
+                      .decode(bytes.subarray(valOff, valOff + cnt - 1))
+                      .replace(/\0/g, '')
+                      .trim();
+                    if (!isLowSignalTitleString(str)) {
+                      const name = mergeFat32MangledNameWithCandidate(currentNameHint, str, 'jpg');
+                      if (name) {
+                        return {
+                          fileName: name,
+                          extension: 'jpg',
+                          sourceLabel: tag === 0x010d ? 'EXIF DocumentName' : 'EXIF ImageDescription'
+                        };
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+      pos += 2 + segLen;
+    }
+  }
+
+  // 7. PNG tEXt / iTXt Title / DocumentName chunk
+  if ((ext === 'png' || (bytes[0] === 0x89 && bytes[1] === 0x50)) && bytes.length >= 32) {
+    let pos = 8;
+    while (pos + 12 <= bytes.length && pos < 64 * 1024) {
+      const len = (((bytes[pos] << 24) | (bytes[pos + 1] << 16) | (bytes[pos + 2] << 8) | bytes[pos + 3]) >>> 0);
+      const kind = String.fromCharCode(bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]);
+      if (len > 1024 * 1024 || pos + 12 + len > bytes.length) break;
+      if (kind === 'tEXt' && len > 4) {
+        const pay = bytes.subarray(pos + 8, pos + 8 + len);
+        const nul = pay.indexOf(0);
+        if (nul > 0 && nul + 2 < pay.length) {
+          const kw = new TextDecoder('latin1').decode(pay.subarray(0, nul)).trim();
+          if (/^(Title|DocumentName|Source)$/i.test(kw)) {
+            const val = new TextDecoder('utf-8', { fatal: false }).decode(pay.subarray(nul + 1)).trim();
+            if (!isLowSignalTitleString(val)) {
+              const name = mergeFat32MangledNameWithCandidate(currentNameHint, val, 'png');
+              if (name) return { fileName: name, extension: 'png', sourceLabel: `PNG ${kw}` };
+            }
+          }
+        }
+      }
+      if (kind === 'IDAT' || kind === 'IEND') break;
+      pos += 12 + len;
+    }
+  }
+
+  // 8. RIFF WAV/AVI INAM title
+  if (bytes.length >= 32 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46) {
+    const inamIdx = findAsciiBytesIndex(bytes, 'INAM', 12, Math.min(bytes.length, 32768));
+    if (inamIdx >= 0 && inamIdx + 10 <= bytes.length) {
+      const sz = readU32LeUtil(bytes, inamIdx + 4);
+      if (sz >= 2 && sz <= 128 && inamIdx + 8 + sz <= bytes.length) {
+        const raw = new TextDecoder('utf-8', { fatal: false })
+          .decode(bytes.subarray(inamIdx + 8, inamIdx + 8 + sz))
+          .replace(/\0/g, '')
+          .trim();
+        if (!isLowSignalTitleString(raw)) {
+          const effExt = ext || 'wav';
+          const name = mergeFat32MangledNameWithCandidate(currentNameHint, raw, effExt);
+          if (name) return { fileName: name, extension: effExt, sourceLabel: 'RIFF INAM 제목' };
+        }
+      }
+    }
+  }
+
+  // 9. MP4 QuickTime ©nam title atom
+  if ((ext === 'mp4' || ext === 'mov') && bytes.length >= 32) {
+    const namIdx = findAsciiBytesIndex(bytes, '\xa9nam', 0, Math.min(bytes.length, 256 * 1024));
+    if (namIdx >= 0 && namIdx + 20 <= bytes.length) {
+      const dataIdx = findAsciiBytesIndex(bytes, 'data', namIdx + 4, Math.min(bytes.length, namIdx + 48));
+      if (dataIdx >= 0 && dataIdx + 14 <= bytes.length) {
+        const atomSz = (((bytes[dataIdx - 4] << 24) | (bytes[dataIdx - 3] << 16) | (bytes[dataIdx - 2] << 8) | bytes[dataIdx - 1]) >>> 0);
+        if (atomSz >= 18 && atomSz <= 160 && dataIdx - 4 + atomSz <= bytes.length) {
+          const title = new TextDecoder('utf-8', { fatal: false })
+            .decode(bytes.subarray(dataIdx + 12, dataIdx - 4 + atomSz))
+            .replace(/\0/g, '')
+            .trim();
+          if (!isLowSignalTitleString(title)) {
+            const effExt = ext || 'mp4';
+            const name = mergeFat32MangledNameWithCandidate(currentNameHint, title, effExt);
+            if (name) return { fileName: name, extension: effExt, sourceLabel: 'MP4 메타데이터 제목' };
+          }
+        }
+      }
+    }
+  }
+
+  // 10. HTML <title>
+  if (ext === 'html' || ext === 'htm' || findAsciiBytesIndex(bytes, '<html', 0, 512) >= 0) {
+    const txt = new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(0, Math.min(bytes.length, 16384)));
+    const m = txt.match(/<title[^>]*>([^<]{2,120})<\/title>/i);
+    if (m && !isLowSignalTitleString(m[1])) {
+      const name = mergeFat32MangledNameWithCandidate(currentNameHint, m[1], ext || 'html');
+      if (name) return { fileName: name, extension: ext || 'html', sourceLabel: 'HTML <title>' };
+    }
+  }
+
+  return null;
+}
+
+function classifyExtForEnrich(ext: string): RecoveredFileArtifact['category'] {
+  const e = ext.toLowerCase().replace(/^\./, '');
+  if (['jpg', 'jpeg', 'png', 'gif', 'bmp', 'webp', 'tif', 'tiff', 'cr2', 'nef', 'arw', 'dng'].includes(e)) return 'photos';
+  if (['pdf', 'docx', 'xlsx', 'pptx', 'odt', 'ods', 'odp', 'txt', 'xml', 'json', 'csv', 'rtf', 'doc', 'xls', 'ppt', 'html', 'htm'].includes(e)) return 'docs';
+  if (['mp4', 'mov', 'avi', 'mkv', 'mp3', 'wav', 'flac', 'webm'].includes(e)) return 'videos';
+  if (['zip', '7z', 'rar', 'gz', 'tar'].includes(e)) return 'archives';
+  if (['sys', 'dll', 'exe', 'elf', 'sqlite', 'db', 'ntfs', 'boot'].includes(e)) return 'system';
+  return 'other';
+}
+
+function replaceBasenameInPath(origPath: string, newName: string): string {
+  const normalized = (origPath || '').replace(/\//g, '\\');
+  if (!normalized || !normalized.includes('\\')) return `\\${newName}`;
+  const lastSlash = normalized.lastIndexOf('\\');
+  const dir = normalized.slice(0, lastSlash);
+  return dir ? `${dir}\\${newName}` : `\\${newName}`;
+}
+
+export async function enrichRecoveredArtifactOriginalNames(
+  artifacts: RecoveredFileArtifact[],
+  options: {
+    knownHints?: KnownFilenameHint[];
+    readHeaderBytes?: (artifact: RecoveredFileArtifact) => Promise<Uint8Array | null>;
+    onLog?: (msg: string) => void;
+    signal?: AbortSignal;
+  } = {}
+): Promise<RecoveredFileArtifact[]> {
+  if (artifacts.length === 0) return artifacts;
+
+  // Build quick lookup indices from filesystem/journal hints
+  const byOffset = new Map<number, KnownFilenameHint>();
+  const bySizeExt = new Map<string, KnownFilenameHint[]>();
+  for (const h of options.knownHints || []) {
+    if (!h.name || isSyntheticOrMangledName(h.name)) continue;
+    if (h.offsetBytes && h.offsetBytes > 0 && !byOffset.has(h.offsetBytes)) {
+      byOffset.set(h.offsetBytes, h);
+    }
+    if (h.sizeBytes && h.sizeBytes > 0) {
+      const ext = h.name.includes('.') ? h.name.split('.').pop()!.toLowerCase() : '';
+      const key = `${h.sizeBytes}:${ext}`;
+      const list = bySizeExt.get(key) || [];
+      list.push(h);
+      bySizeExt.set(key, list);
+    }
+  }
+
+  let upgradedCount = 0;
+  let inspectedBinary = 0;
+  const maxBinaryInspections = 300;
+  const out: RecoveredFileArtifact[] = [];
+  const usedFolderNames = new Set<string>();
+
+  for (const raw of artifacts) {
+    if (options.signal?.aborted) {
+      out.push(raw);
+      continue;
+    }
+
+    let item = raw;
+    const isExisting = isExistingFolderFile(item);
+    const needsNameUpgrade =
+      !isExisting &&
+      !item.recycleBinRecovered &&
+      (isSyntheticOrMangledName(item.name) || item.extension === 'bin');
+
+    if (needsNameUpgrade) {
+      // 1. Offset or unique size+ext match against $I30 / $UsnJrnl / ext4 JBD2 / $MFT hints
+      const offHit = item.offsetBytes > 0 ? byOffset.get(item.offsetBytes) : undefined;
+      const extKey = (item.extension || (item.name.includes('.') ? item.name.split('.').pop()! : '')).toLowerCase();
+      const sizeList = item.sizeBytes > 0 && extKey && extKey !== 'bin' ? bySizeExt.get(`${item.sizeBytes}:${extKey}`) : undefined;
+      const hint = offHit || (sizeList && sizeList.length === 1 ? sizeList[0] : undefined);
+
+      if (hint && isBetterFilename(hint.name, item.name)) {
+        const newExt = hint.name.includes('.') ? hint.name.split('.').pop()!.toLowerCase() : item.extension;
+        const newPath = hint.parentPath
+          ? `${hint.parentPath.replace(/\\+$/, '')}\\${hint.name}`
+          : replaceBasenameInPath(item.path, hint.name);
+        upgradedCount++;
+        item = {
+          ...item,
+          name: hint.name,
+          extension: newExt,
+          category: classifyExtForEnrich(newExt),
+          path: newPath,
+          deletedTimestampIso: item.deletedTimestampIso || hint.deletedTimestampIso,
+          originalNameFallback: item.originalNameFallback || item.name,
+          originalNameSource: hint.sourceLabel,
+          isOrphanPath: hint.parentPath ? false : item.isOrphanPath
+        };
+      }
+    }
+
+    // 2. Binary container header inspection for synthetic names or .bin extensions
+    const stillSyntheticOrBin =
+      !isExisting &&
+      !item.recycleBinRecovered &&
+      item.sizeBytes > 0 &&
+      inspectedBinary < maxBinaryInspections &&
+      (isSyntheticOrMangledName(item.name) || item.extension === 'bin');
+
+    if (stillSyntheticOrBin) {
+      inspectedBinary++;
+      let headerBytes: Uint8Array | null = null;
+      try {
+        if (options.readHeaderBytes) {
+          headerBytes = await options.readHeaderBytes(item);
+        } else if (item.sizeBytes <= 4 * 1024 * 1024) {
+          headerBytes = await item.extractPayload();
+        }
+      } catch {
+        headerBytes = null;
+      }
+
+      if (headerBytes && headerBytes.length >= 8) {
+        const magicExt = detectContainerExtensionFromMagic(headerBytes);
+        const embedded = extractEmbeddedOriginalFilenameFromBytes(
+          headerBytes,
+          magicExt || item.extension,
+          item.name
+        );
+
+        if (embedded && isBetterFilename(embedded.fileName, item.name)) {
+          const effExt = embedded.extension || magicExt || item.extension;
+          upgradedCount++;
+          item = {
+            ...item,
+            name: embedded.fileName,
+            extension: effExt,
+            category: classifyExtForEnrich(effExt),
+            path: replaceBasenameInPath(item.path, embedded.fileName),
+            originalNameFallback: item.originalNameFallback || item.name,
+            originalNameSource: embedded.sourceLabel
+          };
+        } else if (magicExt && (item.extension === 'bin' || !item.name.includes('.'))) {
+          const baseNoExt = item.name.replace(/\.bin$/i, '');
+          const updatedName = `${baseNoExt}.${magicExt}`;
+          upgradedCount++;
+          item = {
+            ...item,
+            name: updatedName,
+            extension: magicExt,
+            category: classifyExtForEnrich(magicExt),
+            path: replaceBasenameInPath(item.path, updatedName),
+            originalNameFallback: item.originalNameFallback || item.name,
+            originalNameSource: `시그니처 확장자(.${magicExt})`
+          };
+        }
+      }
+    }
+
+    // Ensure two distinct artifacts with identical restored titles in the same folder don't collide silently
+    if (item.originalNameSource && !isExisting) {
+      const key = `${item.path.toLowerCase()}`;
+      if (usedFolderNames.has(key)) {
+        const dot = item.name.lastIndexOf('.');
+        const stem = dot > 0 ? item.name.slice(0, dot) : item.name;
+        const extPart = dot > 0 ? item.name.slice(dot) : '';
+        let suffix = 2;
+        while (usedFolderNames.has(`${replaceBasenameInPath(item.path, `${stem}_${suffix}${extPart}`).toLowerCase()}`)) {
+          suffix++;
+        }
+        const dedupName = `${stem}_${suffix}${extPart}`;
+        item = {
+          ...item,
+          name: dedupName,
+          path: replaceBasenameInPath(item.path, dedupName)
+        };
+      }
+    }
+    usedFolderNames.add(item.path.toLowerCase());
+    out.push(item);
+  }
+
+  if (upgradedCount > 0) {
+    options.onLog?.(
+      `[Original Name Resolver] Restored genuine original filename/format metadata for ${upgradedCount} artifact(s).`
+    );
+  }
+  return out;
 }

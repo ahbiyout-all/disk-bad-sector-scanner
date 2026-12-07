@@ -41,6 +41,10 @@ This document specifies the protocols used to ensure that no confidential data, 
   - `src-tauri/src/main.rs` (`resolve_confined_recovery_dest`) sanitizes Windows reserved DOS device filenames (`CON`, `PRN`, `AUX`, `NUL`, `COM1..9`, `LPT1..9`) and trailing dots/spaces, and verifies via `std::fs::canonicalize` that resolved recovery destinations stay strictly confined inside the target directory.
   - `recoveryEnhancements.ts` bounds regex search pattern length (`<= 160`) and rejects nested-quantifier backtracking patterns; `scanResultDocument.ts` and `dataMigration.ts` strip `__proto__`/`constructor`/`prototype` keys during JSON parsing and validate artifact metadata fields.
   - `ci.yml` enforces cross-manifest version parity (`package.json`, `tauri.conf.json`, `Cargo.toml`, `projectInfo.ts`, `setup.iss`) alongside automated email/secret checks.
+- **v4.6.9 Deep Audit: Standalone Window Async Isolation, Filename Integrity & Manifest Parity**:
+  - `src-tauri/src/main.rs` (`open_recovery_wizard_window`) executes WebView2 window creation asynchronously (`async fn`) to eliminate UI-thread deadlocks, while `UserRecoveryWizardModal.tsx` fixes hook ordering strictly before early returns.
+  - `recoveryEnhancements.ts` and `realRecoveryEngine.ts` sanitize embedded container metadata filenames (`sanitizeRecoveredFilenameBase`), prevent false `.bin`/magic renaming of genuine extensionless files, deduplicate colliding carved names (`_2`, `_3`), and enforce exact 8.3 LFN checksums and JBD2 64-bit bounds.
+  - `ci.yml` extends cross-manifest parity checks to include `src-tauri/app.manifest` (`4.6.9.0`).
 
 5. **Security Scan Checklist**:
    - [x] No personal API keys or OAuth tokens in code.

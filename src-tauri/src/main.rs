@@ -2593,7 +2593,15 @@ fn persist_ddrescue_map_json(snap: &DdrescueBackendSnapshot) {
         "intervals": snap.intervals,
     });
     if let Ok(text) = serde_json::to_string(&payload) {
-        let _ = std::fs::write(&snap.map_path, text.as_bytes());
+        let tmp_path = format!("{}.tmp", snap.map_path);
+        if std::fs::write(&tmp_path, text.as_bytes()).is_ok() {
+            if std::fs::rename(&tmp_path, &snap.map_path).is_err() {
+                let _ = std::fs::write(&snap.map_path, text.as_bytes());
+                let _ = std::fs::remove_file(&tmp_path);
+            }
+        } else {
+            let _ = std::fs::write(&snap.map_path, text.as_bytes());
+        }
     }
 }
 
@@ -2666,6 +2674,10 @@ fn start_ddrescue_backup(
     let safe_chunk = chunk_sectors.clamp(16, 2048);
     let safe_retries = max_retries.clamp(1, 5);
 
+    let has_resume_intervals = resume_intervals_json
+        .as_ref()
+        .map_or(false, |raw| !raw.trim().is_empty());
+
     let initial_intervals: Vec<DdrescueInterval> = resume_intervals_json
         .and_then(|raw| serde_json::from_str::<Vec<DdrescueInterval>>(&raw).ok())
         .filter(|list| !list.is_empty())
@@ -2680,6 +2692,45 @@ fn start_ddrescue_backup(
             }]
         });
 
+    let initial_phase = if initial_intervals.iter().any(|iv| iv.status == "non_tried") {
+        "copying"
+    } else if initial_intervals.iter().any(|iv| iv.status == "non_trimmed") {
+        "trimming"
+    } else if initial_intervals.iter().any(|iv| iv.status == "non_scraped") {
+        "retrying"
+    } else {
+        "copying"
+    };
+
+    let mut init_p1_attempted = 0u64;
+    let mut init_p1_rescued = 0u64;
+    let mut init_p3_attempted = 0u64;
+    let mut init_p3_rescued = 0u64;
+    let mut init_rescued_retry = 0u64;
+    let mut init_total_retries = 0u64;
+    if has_resume_intervals {
+        for iv in &initial_intervals {
+            match iv.status.as_str() {
+                "finished" => {
+                    if iv.attempts > 1 {
+                        init_rescued_retry += iv.sector_count;
+                        init_p3_rescued += iv.sector_count;
+                        init_p3_attempted += iv.sector_count;
+                        init_total_retries += iv.sector_count.saturating_mul(iv.attempts as u64);
+                    } else {
+                        init_p1_rescued += iv.sector_count;
+                        init_p1_attempted += iv.sector_count;
+                    }
+                }
+                "bad_sector" => {
+                    init_p3_attempted += iv.sector_count;
+                    init_total_retries += iv.sector_count.saturating_mul(iv.attempts.max(1) as u64);
+                }
+                _ => {}
+            }
+        }
+    }
+
     invalidate_pooled_drive(drive_index);
 
     let runtime = ddrescue_runtime();
@@ -2692,7 +2743,7 @@ fn start_ddrescue_backup(
 
         let mut snap = DdrescueBackendSnapshot {
             is_running: true,
-            phase: "copying".to_string(),
+            phase: initial_phase.to_string(),
             drive_index,
             drive_model: format!("PhysicalDrive{}", drive_index),
             drive_serial: String::new(),
@@ -2705,11 +2756,22 @@ fn start_ddrescue_backup(
             max_retries: safe_retries,
             zero_fill_bad,
             total_sectors,
-            current_lba: safe_start,
+            pass1_attempted_sectors: init_p1_attempted,
+            pass1_rescued_sectors: init_p1_rescued,
+            pass3_attempted_sectors: init_p3_attempted,
+            pass3_rescued_sectors: init_p3_rescued,
+            rescued_on_retry_sectors: init_rescued_retry,
+            total_retry_attempts: init_total_retries,
+            current_lba: initial_intervals
+                .iter()
+                .find(|iv| iv.status != "finished" && iv.status != "bad_sector")
+                .map(|iv| iv.start_lba)
+                .unwrap_or(safe_start),
             intervals: initial_intervals.clone(),
             ..Default::default()
         };
         recompute_ddrescue_counts(&mut snap);
+        snap.bytes_written = snap.finished_sectors.saturating_mul(512);
         guard.snapshot = snap.clone();
         guard.cancel_flag = Some(cancel_flag.clone());
         snap
@@ -2786,6 +2848,7 @@ fn start_ddrescue_backup(
         let mut local_snap = {
             if let Ok(mut guard) = worker_runtime.lock() {
                 guard.snapshot.sector_size = sec_size;
+                guard.snapshot.bytes_written = guard.snapshot.finished_sectors.saturating_mul(sec_size as u64);
                 if !model_str.is_empty() {
                     guard.snapshot.drive_model = model_str;
                 }
@@ -3072,7 +3135,7 @@ fn start_ddrescue_backup(
                 }
             }
 
-            if last_map_save.elapsed().as_millis() >= 4000 {
+            if phase_changed || last_map_save.elapsed().as_millis() >= 2500 {
                 last_map_save = std::time::Instant::now();
                 local_snap.intervals = local_intervals.clone();
                 persist_ddrescue_map_json(&local_snap);
@@ -9342,7 +9405,7 @@ fn deep_recover_scan_media(
                         }
                     }
                 }
-                let mut buf = vec![unsafe { std::mem::zeroed::<DsdrArtifactDescriptorC>() }; 512];
+                let mut buf = vec![unsafe { std::mem::zeroed::<DsdrArtifactDescriptorC>() }; 1024];
                 let mut count: u32 = 0;
                 let mut scanned: u64 = 0;
                 let ok = if mode == "carve" {

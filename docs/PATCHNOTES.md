@@ -4,6 +4,46 @@ All notable changes to this project will be documented in this file. This projec
 
 ---
 
+## [v4.6.9] - 2026-12-06
+### Added & Enhanced
+- **전문가 복구 마법사 독립 창 실행 (`src-tauri/src/main.rs`, `src/App.tsx`, `UserRecoveryWizardModal.tsx`)**:
+  - Tauri 데스크톱 환경에서 통합 복구 마법사를 메인 대시보드와 분리된 독립 `WebviewWindow`(`recovery-wizard`)로 실행하여 다중 창 동시 진단·복구 작업 지원.
+  - `storage` 이벤트 실시간 동기화를 통해 메인 창에서 드라이브를 변경해 다시 열어도 열린 독립 창에 선택 드라이브와 결함 LBA 범위가 즉시 반영되도록 개선.
+- **복구 파일 원본 파일명 우선 복원 파이프라인 (`recoveryEnhancements.ts`, `realRecoveryEngine.ts`, `DiskSentinelDeepRecover.cpp`, `UserRecoveryWizardModal.tsx`)**:
+  - **파일시스템·저널 복원 강화**: NTFS `$MFT`/`$I30`/`$UsnJrnl` 간 Win32 롱네임 우선(`isBetterFilename`, DOS `~1` 단축명 덮어쓰기 차단), FAT32/exFAT 클러스터 체인 추적·LFN 체크섬 검증·`0xE5` 삭제 엔트리 EUC-KR 폴백, Linux `ext4` 확장 디렉토리 런 및 JBD2 디스크립터 실제 아이노드 번호 매핑 구현.
+  - **휴지통 & 컨테이너 내부 메타데이터 복원**: `$Recycle.Bin` `$I`/`$R`(FAT32 `_I`/`_R` 포함) 상관 매칭·삭제 폴더 경로 접두사 복원·유일 크기+확장자 매칭에 더해, GZIP `FNAME`, PE `OriginalFilename`, PDF `/Title`·XMP `<dc:title>`, OOXML `core.xml`, ZIP 루트 엔트리, ID3v2 `TOFN`/`TIT2`, EXIF `DocumentName`/`ImageDescription`, PNG `tEXt`, RIFF `INAM`, MP4 `©nam`, HTML `<title>` 추출 및 C++ 네이티브 카버(`extract_embedded_name_cpp`) 패리티 적용.
+  - 테이블 서브라인, 툴팁, 미리보기 푸터 및 검색 매처에 원본 파일명 식별 출처(`originalNameSource`)와 이전 식별명(`originalNameFallback`) 연동.
+- **현존 파일 vs 복구 대상 구분 · 표면검사 서브탭 & 복구/하드웨어 워크스페이스 분리 (`UserRecoveryWizardModal.tsx`, `App.tsx`, `RecoveryWorkbench.tsx`, `HardwareToolsWorkbench.tsx`, `recoveryUiMode.ts`)**:
+  - 삭제 파일 복구 목록에서 현재 폴더에 존재하는 활성 파일(`[현존]`, 에메랄드 산세리프)과 삭제·카빙 복구 대상(`[복구·삭제]`/`[복구·카빙]`, 로즈/앰버 고정폭 이탤릭)을 색상·서체·전용 필터로 명확히 분리.
+  - 복구 탭과 마법사 시작 화면에 **간편 모드(삭제·포맷·파티션)** / **전문가 모드(Hex & GPT·ddrescue 클로닝·비트 카빙·파일 추적 4종)** 전환 스위치를 도입하고, 파괴적·상시 관리 도구(`보관 폴더 손상 점검`, `SMART 리맵`, `Sanitize & TRIM`)를 **하드웨어 & 워치독(`HardwareToolsWorkbench`)** 영역으로 분리해 마법사/워크벤치 중복 화면을 제거.
+  - 전역 **포렌식 읽기 전용 잠금(`Read-Only Lock`, 기본 ON)** 및 **BitLocker / LUKS 암호화 볼륨 감지**와 암호문 스킵 가드 탑재.
+- **ddrescue 다중 패스 클로닝 자동 체크포인트 & 원클릭 이어받기 (`cloneCheckpoint.ts`, `LbaImageClonerModal.tsx`, `src-tauri/src/main.rs`)**:
+  - 복제 진행 중 도메인 구간 상태와 메타데이터를 `safeStorage` 및 격리된 OPFS 체크포인트 폴더(`disksentinel_clone_checkpoints/`)에 주기적으로 자동 저장하고, Tauri 백엔드 `.map.json`을 임시 파일+원자적 교체(temp+rename) 및 패스 전환 즉시 저장으로 강화.
+  - 모달 재진입·앱 재시작·탭 전환 후에도 저장된 체크포인트 및 디스크 `.map.json`을 자동 감지해 **체크포인트에서 이어서 복제 / 세션만 불러오기 / 체크포인트 삭제** 배너를 제공하며, Tauri 재개 시 Pass 1~3 누적 통계와 `bytesWritten`을 즉시 복원.
+- **대형 복구 엔진 모듈 분리 & 무-목(Mock-Free) 바이너리 복구 테스트 구축 (`src/utils/recovery/*`, `wizardExportHelpers.ts`, `tests/*.test.ts`, `.github/workflows/ci.yml`)**:
+  - 6,543줄 단일 파일이던 `realRecoveryEngine.ts`를 **6개 단일 책임 모듈**(`recoveryMediaIo.ts`, `ntfsMftBinary.ts`, `partitionScanner.ts`, `signatureCarver.ts`, `deletedFilesScanner.ts`, `lbaTraceAndClone.ts`) + 배럴 재내보내기 구조로 분리하고, `UserRecoveryWizardModal.tsx`의 내보내기 경로·폴더 트리·등급 배지 순수 유틸을 `wizardExportHelpers.ts`로 추출.
+  - Node 22 내장 테스트 러너(`npm test` / `tsx`) 기반 **6개 바이너리 통합 테스트 스위트**(FAT32 `0xE5`·LFN·클러스터 추적, NTFS `$MFT` USA 픽스업·`$I30` `INDX`·음수 델타 단편화 Data Runs, Primary 손상 시 Backup GPT CRC32 복구·BitLocker/LUKS 암호화 스킵 가드, `ddrescue` 패스 상태 머신·체크포인트 프로토타입 오염 방어·컨테이너 EOF 트림, 원본명 추출·중복 병합·ReDoS 방어·`.dsscan.json` 왕복 직렬화, **FIPS 197 AES·XTS-AES·AES-CCM·BitLocker/LUKS 실물 암호화 이미지 복호화**) **26개 케이스**를 구축해 CI 파이프라인(`ci.yml`)에 상시 검증 연동.
+  - 이진 테스트 중 발견한 `detectTrimmedPayloadEnd` JPEG 내장 EXIF 썸네일(`APP1`) 조기 `0xFF 0xD9` 절단 결함을 `estimateJpegEnd` 세그먼트 파서 위임으로 교정.
+- **BitLocker (`-FVE-FS-`) · Linux LUKS v1/v2 휘발성 RAM 복호화 엔진 (`volumeCryptoDecryptor.ts`, `VolumeUnlockModal.tsx`, `recoveryMediaIo.ts`, `UserRecoveryWizardModal.tsx`)**:
+  - FIPS 197 AES(128/192/256)·IEEE 1619 XTS-AES·AES-CBC(ESSIV/Plain64/Offset-IV)·RFC 3610 AES-CCM·BitLocker 1,048,576라운드 SHA-256 키 스트레칭·LUKS PBKDF2/`AF_merge`를 순수 TypeScript + WebCrypto로 구현.
+  - BitLocker 48자리 복구 암호(실시간 Mod-11 검증)·암호(Passphrase)·`.BEK` 키 파일 및 LUKS1/LUKS2 PBKDF2 키슬롯 잠금 해제를 지원하며(Argon2 전용 슬롯 명확 진단), 해독된 섹터를 `decrypted_overlay` 가상 매체 계층으로 투명 연결해 파티션·삭제 파일·비트 카빙·LBA 추적·미리보기·스트리밍 추출을 원본 복호화 디스크처럼 즉시 수행.
+  - 모든 복구 키·마스터 키·FVEK는 오직 휘발성 메모리에만 유지되고(디스크/체크포인트/`.dsscan.json` 저장 전면 금지) 재잠금·대상 변경·모달 종료 시 `wipeBytes()`/`wipeKeys()`로 즉시 제로 소거.
+
+### Fixed (Self-Reflection Deep Audit)
+- **React 훅 순서 크래시 & Tauri WebView2 창 생성 데드락 해결 (`UserRecoveryWizardModal.tsx`, `src-tauri/src/main.rs`)**:
+  - 조기 `return null` 이전으로 모든 React 훅을 상단 정렬해 조건부 훅 호출 예외(`Rendered more hooks than during the previous render`)를 제거하고, `open_recovery_wizard_window`를 `async fn`으로 전환해 Windows WebView2 UI 스레드 교착 상태를 방지.
+- **확장자 없는 정상 파일 오개명 · 중복 병합 시 원본명 유실 · FAT32 제목 절삭·카빙 충돌 수정 (`recoveryEnhancements.ts`, `realRecoveryEngine.ts`)**:
+  - Linux `ext4` 등에서 원래 확장자가 없는 정상 파일명(`Makefile`, `README` 등)을 `.bin`으로 태깅하거나 컨테이너 마법 추론으로 개명하지 않도록 교정.
+  - `deduplicateRecoveredArtifacts`가 동일 `(startLba, sizeBytes)` 중복 병합 시 더 정확한 원본 파일명(`isBetterFilename`)을 보존하고, `mergeFat32MangledNameWithCandidate`가 다어절 제목을 첫 단어로 자르던 결함과 `scanSignatureCarvingReal` 내 동일 제목 카빙 경로 충돌(`_2`, `_3` 접미사)을 수정.
+- **읽기 전용 잠금 초기값·파일 추적기 쓰기 차단·오버레이 창 모드 & BitLocker/LUKS 감사 수정 (`recoveryUiMode.ts`, `App.tsx`, `LbaFileTracerModal.tsx`, `realRecoveryEngine.ts`, `scanResultDocument.ts`, `UserRecoveryWizardModal.tsx`)**:
+  - `loadRecoveryReadOnlyLock()`이 미설정/초기 실행 시 `false`로 풀리던 문제를 기본 잠금(`true`)으로 교정하고, `LbaFileTracerModal`의 `Repair Selected` 제로필 섹터 쓰기 경로에 `readOnlyLocked` 차단 가드 및 잠금 해제 동선을 연결.
+  - 메인 앱 내 웹 오버레이 `UserRecoveryWizardModal`에 잘못 고정되어 있던 `isStandaloneWindow={true}`를 `false`로 수정해 창 크기 조절·최대화·배경 클릭 닫기 기능을 복구.
+  - `verifyStartAndRoot`가 BitLocker/LUKS 암호화 볼륨에 `fsRootVerified: true`를 부여하던 과대 점수를 차단하고, `scanDeletedFilesReal`/`scanSignatureCarvingReal`/`.dsscan.json` 및 마법사 4단계 결과 화면에서 암호문 카빙 스킵 및 BitLocker/LUKS 잠금 해제 안내 배너를 일관되게 표시.
+- **버전 무결성 & CI 검증 강화 (`src-tauri/app.manifest`, `.github/workflows/ci.yml`, 전 계층 `4.6.9`)**:
+  - 누락되어 있던 `src-tauri/app.manifest` 어셈블리 버전을 동기화(`4.6.9.0`)하고 `ci.yml` 교차 버전 검증 항목에 편입하며 전 매니페스트·런처·인스톨러·문서를 **`v4.6.9`**로 통합.
+
+---
+
 ## [v4.6.8] - 2026-12-05
 ### Added & Enhanced
 - **50,000셀 LBA 지도 마우스 휠 확대(Zoom) 및 2D 드래그 이동(Pan) 지원 (`SectorGrid.tsx`)**:

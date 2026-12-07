@@ -74,6 +74,8 @@ interface SmartRemapModalProps {
   onSyncRepairQueue?: (blockIds: number[]) => void;
   onRepairSectors: (driveId: string, repairedBlockIds: number[], latencyByBlockId?: Record<number, number>) => void;
   isInline?: boolean;
+  readOnlyLocked?: boolean;
+  onUnlockReadOnly?: () => void;
 }
 
 export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
@@ -85,7 +87,9 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
   initialTargetLba = null,
   onSyncRepairQueue,
   onRepairSectors,
-  isInline = false
+  isInline = false,
+  readOnlyLocked = false,
+  onUnlockReadOnly
 }) => {
   const [selectedBlockIds, setSelectedBlockIds] = useState<number[]>([]);
   const [isRepairing, setIsRepairing] = useState<boolean>(false);
@@ -332,6 +336,12 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
   const isProtectedSystemDrive = isSystemOrBootDrive(activeDrive);
 
   const handleStartRepair = () => {
+    if (readOnlyLocked) {
+      soundManager.playBeep(400, 0.12);
+      setShowLockWarning(true);
+      return;
+    }
+
     if (isProtectedSystemDrive) {
       soundManager.playBeep(400, 0.12);
       setShowLockWarning(true);
@@ -790,42 +800,57 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
                 </div>
               </div>
 
-              <div className="flex items-center gap-2 self-end sm:self-center flex-shrink-0">
-                <button
-                  type="button"
-                  disabled={isRepairing || isProtectedSystemDrive}
-                  onClick={() => {
-                    if (isProtectedSystemDrive) return;
-                    soundManager.playClick();
-                    setIsSafetyLocked(!isSafetyLocked);
-                    setShowLockWarning(false);
-                  }}
-                  className={`px-3.5 py-2 rounded-lg text-xs font-extrabold flex items-center gap-2 transition-all cursor-pointer shadow-md disabled:opacity-50 disabled:cursor-not-allowed ${
-                    isSafetyLocked
-                      ? 'bg-gradient-to-r from-rose-600 to-rose-700 hover:from-rose-500 hover:to-rose-600 text-white border border-rose-500/40'
-                      : 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white border border-emerald-500/40'
-                  }`}
-                >
-                  {isProtectedSystemDrive ? (
-                    <>
-                      <Lock className="w-4 h-4" />
-                      <span>시스템 드라이브 보호</span>
-                    </>
-                  ) : isSafetyLocked ? (
-                    <>
-                      <Lock className="w-4 h-4" />
-                      <span>잠금 해제 (Unlock)</span>
-                    </>
-                  ) : (
-                    <>
-                      <Unlock className="w-4 h-4" />
-                      <span>안전 잠금 켜기 (Lock)</span>
-                    </>
-                  )}
-                </button>
+                  <div className="flex items-center gap-2 self-end sm:self-center flex-shrink-0">
+                    {readOnlyLocked && onUnlockReadOnly && (
+                      <button
+                        type="button"
+                        disabled={isRepairing}
+                        onClick={onUnlockReadOnly}
+                        className="px-3 py-2 rounded-lg text-xs font-bold bg-amber-600 hover:bg-amber-500 text-white cursor-pointer whitespace-nowrap"
+                      >
+                        전역 읽기 전용 잠금 해제
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      disabled={isRepairing || isProtectedSystemDrive || readOnlyLocked}
+                      onClick={() => {
+                        if (isProtectedSystemDrive || readOnlyLocked) return;
+                        soundManager.playClick();
+                        setIsSafetyLocked(!isSafetyLocked);
+                        setShowLockWarning(false);
+                      }}
+                      className={`px-3.5 py-2 rounded-lg text-xs font-extrabold flex items-center gap-2 transition-all cursor-pointer shadow-md disabled:opacity-50 disabled:cursor-not-allowed ${
+                        readOnlyLocked || isSafetyLocked
+                          ? 'bg-gradient-to-r from-rose-600 to-rose-700 hover:from-rose-500 hover:to-rose-600 text-white border border-rose-500/40'
+                          : 'bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white border border-emerald-500/40'
+                      }`}
+                    >
+                      {readOnlyLocked ? (
+                        <>
+                          <Lock className="w-4 h-4" />
+                          <span>읽기 전용 잠금됨</span>
+                        </>
+                      ) : isProtectedSystemDrive ? (
+                        <>
+                          <Lock className="w-4 h-4" />
+                          <span>시스템 드라이브 보호</span>
+                        </>
+                      ) : isSafetyLocked ? (
+                        <>
+                          <Lock className="w-4 h-4" />
+                          <span>잠금 해제 (Unlock)</span>
+                        </>
+                      ) : (
+                        <>
+                          <Unlock className="w-4 h-4" />
+                          <span>안전 잠금 켜기 (Lock)</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
               </div>
-            </div>
-          </div>
 
           {/* Target Drive Info & SMART Status */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -1226,12 +1251,12 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
           </div>
 
           <button
-            disabled={isRepairing || selectedBlockIds.length === 0 || isProtectedSystemDrive}
+            disabled={isRepairing || selectedBlockIds.length === 0 || isProtectedSystemDrive || readOnlyLocked}
             onClick={handleStartRepair}
             className={`inline-flex items-center gap-1.5 px-4 py-2 rounded-lg text-xs font-bold shadow-md transition-all cursor-pointer disabled:opacity-50 whitespace-nowrap ${
               isRepairing
                 ? 'bg-slate-800 text-slate-400 cursor-not-allowed'
-                : isProtectedSystemDrive || isSafetyLocked
+                : readOnlyLocked || isProtectedSystemDrive || isSafetyLocked
                   ? 'bg-slate-800 hover:bg-slate-700 text-rose-300 border border-rose-500/40'
                   : 'bg-gradient-to-r from-rose-600 to-amber-600 hover:from-rose-500 hover:to-amber-500 text-white ring-2 ring-rose-500/40'
             }`}
@@ -1240,6 +1265,11 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
               <>
                 <RefreshCw className="w-3.5 h-3.5 animate-spin text-rose-400" />
                 <span>다단계 수복 진행 중... ({progress}%)</span>
+              </>
+            ) : readOnlyLocked ? (
+              <>
+                <Lock className="w-3.5 h-3.5 text-amber-400" />
+                <span>전역 읽기 전용 잠금 활성 (해제 후 실행)</span>
               </>
             ) : isProtectedSystemDrive ? (
               <>

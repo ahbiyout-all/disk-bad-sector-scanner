@@ -26,7 +26,8 @@ import {
   Grid3x3,
   Wrench,
   Loader2,
-  ShieldAlert
+  ShieldAlert,
+  Lock
 } from 'lucide-react';
 import {
   DiskDrive,
@@ -69,6 +70,8 @@ interface LbaFileTracerModalProps {
   overwriteGuardBlocked?: boolean;
   overwriteGuardReason?: string;
   onBeforeRecoveryAction?: (actionLabel: string) => boolean;
+  readOnlyLocked?: boolean;
+  onUnlockReadOnly?: () => void;
 }
 
 interface DirTreeNode {
@@ -213,7 +216,9 @@ export const LbaFileTracerModal: React.FC<LbaFileTracerModalProps> = ({
   isInline = false,
   overwriteGuardBlocked = false,
   overwriteGuardReason,
-  onBeforeRecoveryAction
+  onBeforeRecoveryAction,
+  readOnlyLocked = true,
+  onUnlockReadOnly
 }) => {
   const maxLba = Math.max(0, (drive.totalSectors || 2048) - 1);
   const [lbaInput, setLbaInput] = useState<string>(String(Math.max(0, Math.floor(initialLba))));
@@ -731,6 +736,16 @@ export const LbaFileTracerModal: React.FC<LbaFileTracerModalProps> = ({
     if (isRepairingSelected) return;
     setRepairFeedback(null);
 
+    if (readOnlyLocked) {
+      setConfirmRepairOpen(false);
+      setRepairFeedback({
+        type: 'error',
+        message:
+          '읽기 전용 포렌식 잠금(Read-Only Lock)이 활성화되어 S.M.A.R.T. 제로필 섹터 쓰기가 차단되었습니다. 수복이 필요하면 상단 잠금 스위치를 해제해 주세요.'
+      });
+      return;
+    }
+
     if (isSystemOrBootDrive(drive)) {
       setConfirmRepairOpen(false);
       setRepairFeedback({
@@ -755,7 +770,7 @@ export const LbaFileTracerModal: React.FC<LbaFileTracerModalProps> = ({
   };
 
   const handleExecuteRepairSelected = async () => {
-    if (isRepairingSelected || selectedBulkBadTargets.length === 0) return;
+    if (readOnlyLocked || isRepairingSelected || selectedBulkBadTargets.length === 0) return;
     const targetDrive = drive;
     const targets = [...selectedBulkBadTargets];
     const selectedFilesCount = selectedBulkEntries.length;
@@ -1793,20 +1808,35 @@ export const LbaFileTracerModal: React.FC<LbaFileTracerModalProps> = ({
                   <button
                     type="button"
                     onClick={handleRequestRepairSelected}
-                    disabled={isRepairingSelected || selectedBulkEntries.length === 0}
+                    disabled={isRepairingSelected || selectedBulkEntries.length === 0 || readOnlyLocked}
                     className="px-2.5 py-1 rounded bg-rose-600 hover:bg-rose-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-[10px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors"
-                    title="트리에서 선택된 파일들의 LBA 범위 내 배드섹터에 대해 S.M.A.R.T. 제로필 재할당 수복을 일괄 실행합니다"
+                    title={
+                      readOnlyLocked
+                        ? '읽기 전용 포렌식 잠금이 활성화되어 제로필 섹터 수복이 차단되어 있습니다. 상단 읽기 전용 잠금 해제 후 실행하세요.'
+                        : '트리에서 선택된 파일들의 LBA 범위 내 배드섹터에 대해 S.M.A.R.T. 제로필 재할당 수복을 일괄 실행합니다'
+                    }
                   >
                     {isRepairingSelected ? (
                       <Loader2 className="w-3 h-3 animate-spin" />
+                    ) : readOnlyLocked ? (
+                      <Lock className="w-3 h-3" />
                     ) : (
                       <Wrench className="w-3 h-3" />
                     )}
-                    <span>Repair Selected</span>
+                    <span>{readOnlyLocked ? '수복 차단 (잠금)' : 'Repair Selected'}</span>
                     <span className="font-mono tabular-nums opacity-90">
                       ({selectedBulkEntries.length}파일 · {selectedBulkBadTargets.length}섹터)
                     </span>
                   </button>
+                  {readOnlyLocked && onUnlockReadOnly && selectedBulkBadTargets.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={onUnlockReadOnly}
+                      className="px-2 py-1 rounded border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-[10px] font-semibold cursor-pointer whitespace-nowrap"
+                    >
+                      잠금 해제
+                    </button>
+                  )}
 
                   {viewMode === 'tree' && (
                     <div className="flex items-center gap-1.5 mr-1">
@@ -1870,9 +1900,9 @@ export const LbaFileTracerModal: React.FC<LbaFileTracerModalProps> = ({
               </div>
 
               {/* Bulk S.M.A.R.T. Zero-Fill Remap Confirmation / Progress / Feedback Banner */}
-              {(confirmRepairOpen || repairProgress || repairFeedback) && (
+              {((confirmRepairOpen && !readOnlyLocked) || repairProgress || repairFeedback) && (
                 <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-2">
-                  {confirmRepairOpen && (
+                  {confirmRepairOpen && !readOnlyLocked && (
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
                       <div className="flex items-start gap-2">
                         <ShieldAlert className="w-4 h-4 text-rose-500 shrink-0 mt-0.5" />

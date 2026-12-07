@@ -38,6 +38,9 @@ jobs:
       - name: Type Check & Lint
         run: npm run lint
 
+      - name: Run Binary Recovery Test Suite
+        run: npm test
+
       - name: Build Application
         run: npm run build
 
@@ -65,6 +68,10 @@ jobs:
             const iss = fs.readFileSync('setup.iss', 'utf8');
             if (!iss.includes('#define AppVersion \"' + pkgVer + '\"')) {
               throw new Error('Version mismatch in setup.iss (expected ' + pkgVer + ')');
+            }
+            const appManifest = fs.readFileSync('src-tauri/app.manifest', 'utf8');
+            if (!appManifest.includes('version=\"' + pkgVer + '.0\"')) {
+              throw new Error('Version mismatch in src-tauri/app.manifest (expected ' + pkgVer + '.0)');
             }
             console.log('All manifests & version definitions verified for v' + pkgVer);
           "

@@ -16,6 +16,7 @@ import {
   Eye,
   FolderOpen,
   HardDrive,
+  Lock,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
@@ -50,6 +51,8 @@ export interface PartitionRecoveryWorkbenchProps {
   hasSessionRollback: boolean;
   isApplyingPatch: boolean;
   onBrowsePartitionFiles: (partition: RecoveredPartitionArtifact) => void;
+  readOnlyLocked?: boolean;
+  onUnlockReadOnly?: () => void;
 }
 
 function getPartitionId(p: RecoveredPartitionArtifact, idx: number): string {
@@ -90,7 +93,9 @@ export const PartitionRecoveryWorkbench: React.FC<PartitionRecoveryWorkbenchProp
   onRollbackPatchedImage,
   hasSessionRollback,
   isApplyingPatch,
-  onBrowsePartitionFiles
+  onBrowsePartitionFiles,
+  readOnlyLocked = false,
+  onUnlockReadOnly
 }) => {
   const [filterMode, setFilterMode] = useState<'all' | 'optimal' | 'conflicts'>('all');
   const [inspectedPartitionId, setInspectedPartitionId] = useState<string | null>(null);
@@ -222,6 +227,32 @@ export const PartitionRecoveryWorkbench: React.FC<PartitionRecoveryWorkbenchProp
           )}
         </div>
       </div>
+
+      {/* 1b. BitLocker / LUKS Encrypted Volume Notice */}
+      {result.encryptedVolumes && result.encryptedVolumes.length > 0 && (
+        <div className="p-3 rounded-md border border-amber-500/40 bg-amber-500/10 flex items-start gap-2.5 text-xs">
+          <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+          <div className="space-y-1 min-w-0">
+            <div className="font-bold text-amber-800 dark:text-amber-300">
+              {en
+                ? `Encrypted Volume Signature Detected (${result.encryptedVolumes.map(v => v.kind).join(', ')})`
+                : `암호화된 볼륨 시그니처 감지 (${result.encryptedVolumes.map(v => v.kind).join(', ')})`}
+            </div>
+            <p className="text-[11px] text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
+              {en
+                ? 'Raw NTFS $MFT or file entries cannot be decoded until decrypted with your BitLocker recovery key (or LUKS passphrase). You can still safely clone raw sectors with ddrescue or inspect partition headers.'
+                : '암호화된 볼륨은 BitLocker 복구 키 또는 LUKS 암호로 잠금을 해제하기 전까지 $MFT 및 파일 목록을 직접 해독할 수 없습니다. 원본 보존을 위해 ddrescue 클로닝이나 헤더 검사만 수행하세요.'}
+            </p>
+            <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[10px] text-amber-800 dark:text-amber-300 tabular-nums pt-0.5">
+              {result.encryptedVolumes.map((ev, i) => (
+                <span key={`${ev.kind}-${ev.startLba}-${i}`}>
+                  [{ev.kind}] LBA {ev.startLba.toLocaleString()}~{ev.endLba.toLocaleString()} ({ev.note})
+                </span>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 2. Proportional Disk LBA Visual Map Bar */}
       <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1322] space-y-2">
@@ -737,7 +768,25 @@ export const PartitionRecoveryWorkbench: React.FC<PartitionRecoveryWorkbenchProp
                   </span>
                 </button>
 
-                {canPatchImage ? (
+                {readOnlyLocked ? (
+                  <span className="inline-flex items-center gap-2 text-[11px] text-amber-700 dark:text-amber-300 font-semibold">
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      {en
+                        ? 'Read-Only Forensic Lock active (table write blocked).'
+                        : '읽기 전용 잠금 활성 (패치·롤백 쓰기 차단됨)'}
+                    </span>
+                    {onUnlockReadOnly && (
+                      <button
+                        type="button"
+                        onClick={onUnlockReadOnly}
+                        className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 text-white font-bold cursor-pointer whitespace-nowrap shrink-0"
+                      >
+                        {en ? 'Unlock' : '잠금 해제'}
+                      </button>
+                    )}
+                  </span>
+                ) : canPatchImage ? (
                   <button
                     type="button"
                     disabled={
@@ -767,7 +816,7 @@ export const PartitionRecoveryWorkbench: React.FC<PartitionRecoveryWorkbenchProp
                   </span>
                 )}
 
-                {hasSessionRollback && canPatchImage && (
+                {hasSessionRollback && canPatchImage && !readOnlyLocked && (
                   <button
                     type="button"
                     disabled={isApplyingPatch}

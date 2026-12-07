@@ -13,12 +13,11 @@ export type MainAppTab =
 
 export type RecoveryToolTab =
   | 'hex'
-  | 'carving'
-  | 'tracer'
-  | 'remap'
   | 'cloner'
-  | 'sanitize'
-  | 'integrity';
+  | 'carving'
+  | 'tracer';
+
+export type RecoveryUiMode = 'easy' | 'expert';
 
 export type HardwareToolTab =
   | 'specs'
@@ -28,7 +27,10 @@ export type HardwareToolTab =
   | 'watchdog'
   | 'features'
   | 'vendor'
-  | 'catalog';
+  | 'catalog'
+  | 'integrity'
+  | 'remap'
+  | 'sanitize';
 
 export type SettingsPanelTab = 'options' | 'dlldocs' | 'guide' | 'about';
 
@@ -574,6 +576,8 @@ export interface VbrBootInfo {
   sectorsPerCluster: number;
   clusterSizeBytes: number;
   signatureValid: boolean;
+  encryptedKind?: 'BitLocker' | 'LUKS' | 'VeraCrypt' | 'APFS_Encrypted' | null;
+  encryptedNote?: string;
 }
 
 // ---------------------------------------------------------------------------

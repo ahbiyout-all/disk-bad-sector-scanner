@@ -19,7 +19,7 @@
         │                             │                             │
    Cargo Build                 Tauri WebView2 Bundler        Inno Setup Compiler (ISCC)
         │                             │                             │
- DiskBadSectorScanner.exe   DiskBadSectorScanner.exe   DiskBadSectorScanner_Setup_v4.6.8.exe
+ DiskBadSectorScanner.exe   DiskBadSectorScanner.exe   DiskBadSectorScanner_Setup_v4.6.9.exe
         │                             │                             │
  6종 순수 창작 C ABI DLL 링크   Rust Direct FFI Bridge        Unpacked 설치 + 방화벽 자동구성
 ```
@@ -52,7 +52,7 @@ npm run tauri:build
 
 ## 📦 경로 3. Inno Setup 6 폴더 풀림(Unpacked Multi-File) 공식 인스톨러 (`build.bat`)
 
-엔드유저 배포를 위한 Windows 공식 설치 프로그램(`Output\DiskBadSectorScanner_Setup_v4.6.8.exe`)을 생성합니다. *(포터블 ZIP 및 불필요한 문서는 인스톨러에 포함하지 않습니다.)*
+엔드유저 배포를 위한 Windows 공식 설치 프로그램(`Output\DiskBadSectorScanner_Setup_v4.6.9.exe`)을 생성합니다. *(포터블 ZIP 및 불필요한 문서는 인스톨러에 포함하지 않습니다.)*
 
 ```cmd
 build.bat

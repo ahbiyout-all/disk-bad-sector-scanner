@@ -10,7 +10,9 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AppLocale,
   DiskDrive,
-  LbaFileTraceResult
+  LbaFileTraceResult,
+  RecoveryToolTab,
+  RecoveryUiMode
 } from '../types';
 import {
   applyMultiSegmentPatchToMountedOrLocalImage,
@@ -20,6 +22,7 @@ import {
   ArtifactValidationState,
   buildArtifactsFromTraceResult,
   checkSameDriveOverwriteRisk,
+  DecryptedVolumeOverlay,
   formatByteSize,
   getMediaSectorSize,
   MountedPatchOutcome,
@@ -42,6 +45,11 @@ import {
   triggerBlobDownload,
   validateRecoveredContainerBytes
 } from '../utils/realRecoveryEngine';
+import {
+  createDecryptedMediaTarget,
+  wipeAllDecryptedOverlays
+} from '../utils/volumeCryptoDecryptor';
+import { VolumeUnlockModal } from './VolumeUnlockModal';
 import {
   applyPatchPlanSegmentsPreview,
   buildPartitionTablePatchPlan,
@@ -92,23 +100,36 @@ import {
   enrichArtifactWithGrading,
   extractImageMetadataSummary,
   extractPdfMetadataSummary,
+  isExistingFolderFile,
   isLowValueSystemNoise,
   parseZipCentralDirectoryPreview,
   ScanPauseController
 } from '../utils/recoveryEnhancements';
+import {
+  isEverydayWizardScenario,
+  loadRecoveryUiMode,
+  saveRecoveryUiMode
+} from '../utils/recoveryUiMode';
+import {
+  buildRecoveryFolderTree,
+  extractArtifactParentFolder,
+  FolderTreeNode,
+  getGradeBadgeClasses,
+  resolveUniqueExportPath
+} from '../utils/wizardExportHelpers';
 import {
   AlertTriangle,
   Archive,
   ArrowDownUp,
   ArrowLeft,
   ArrowRight,
+  Binary,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Clock,
   Cpu,
   Download,
-  Eraser,
   Eye,
   FileCheck,
   FileSearch,
@@ -117,7 +138,9 @@ import {
   FolderOpen,
   FolderTree,
   HardDrive,
+  KeyRound,
   Layers,
+  Lock,
   Maximize2,
   Minimize2,
   Pause,
@@ -127,9 +150,11 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Square,
   Trash2,
   Trophy,
+  Unlock,
   Upload,
   Wand2,
   Wrench,
@@ -144,112 +169,17 @@ interface UserRecoveryWizardModalProps {
   locale: AppLocale;
   badSectorRanges?: Array<{ startLba: number; endLba: number }>;
   isStandaloneWindow?: boolean;
+  uiMode?: RecoveryUiMode;
+  onChangeUiMode?: (mode: RecoveryUiMode) => void;
+  readOnlyLocked?: boolean;
+  onToggleReadOnlyLock?: () => void;
+  presetScenario?: WizardScenario | null;
+  openUnlockOnLaunch?: boolean;
+  launchNonce?: number;
+  onOpenWorkbenchTool?: (tool: RecoveryToolTab) => void;
 }
 
-interface FolderTreeNode {
-  path: string;
-  name: string;
-  depth: number;
-  directCount: number;
-  totalCount: number;
-  conflictCount: number;
-  isSpecial: boolean;
-  children: FolderTreeNode[];
-}
-
-function sanitizeExportSegment(seg: string): string {
-  return seg
-    .replace(/[<>:"/\\|?*\x00-\x1F]/g, '_')
-    .trim();
-}
-
-function extractArtifactParentFolder(artifact: RecoveredFileArtifact): string {
-  const raw = (artifact.path || '').replace(/\//g, '\\').replace(/\\+/g, '\\').trim();
-  if (
-    !raw ||
-    raw.startsWith('LBA ') ||
-    raw.startsWith('LBA #') ||
-    raw.startsWith('Residual ') ||
-    /^\d+\s+domain/.test(raw)
-  ) {
-    return '\\';
-  }
-  if (
-    raw.startsWith('Offset 0x') ||
-    (artifact.collisionState === 'carved_unallocated' && !raw.startsWith('\\__'))
-  ) {
-    return '\\__Unallocated_Carved';
-  }
-  let normalized = raw.startsWith('\\') ? raw : `\\${raw}`;
-  const lowerPath = normalized.toLowerCase();
-  const lowerName = (artifact.name || '').toLowerCase();
-  if (lowerName && lowerPath.endsWith(`\\${lowerName}`)) {
-    normalized = normalized.slice(0, normalized.length - lowerName.length - 1);
-  }
-  if (!normalized) return '\\';
-  return normalized.startsWith('\\') ? normalized : `\\${normalized}`;
-}
-
-function buildRelativeExportSegments(
-  artifact: RecoveredFileArtifact,
-  preserveFolders: boolean
-): { subSegments: string[]; relFolder: string } {
-  if (!preserveFolders) {
-    return { subSegments: [], relFolder: '' };
-  }
-  const parent = extractArtifactParentFolder(artifact);
-  const parts = parent
-    .split(/[\\/]+/)
-    .map(p => p.trim())
-    .filter(p => p.length > 0 && p !== '.' && p !== '..' && !/^[A-Za-z]:$/.test(p))
-    .map(sanitizeExportSegment)
-    .filter(Boolean);
-  return {
-    subSegments: parts,
-    relFolder: parts.join('/')
-  };
-}
-
-function getGradeBadgeClasses(grade: RecoverabilityGrade | undefined): string {
-  switch (grade) {
-    case 'A':
-      return 'border-emerald-500/50 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300';
-    case 'B':
-      return 'border-sky-500/50 bg-sky-500/10 text-sky-700 dark:text-sky-300';
-    case 'C':
-      return 'border-amber-500/50 bg-amber-500/10 text-amber-700 dark:text-amber-300';
-    case 'D':
-      return 'border-orange-500/50 bg-orange-500/10 text-orange-700 dark:text-orange-300';
-    default:
-      return 'border-red-500/50 bg-red-500/10 text-red-700 dark:text-red-300';
-  }
-}
-
-function resolveUniqueExportPath(
-  artifact: RecoveredFileArtifact,
-  preserveFolders: boolean,
-  usedRelPaths: Set<string>
-): { subSegments: string[]; relFolder: string; safeName: string; exportRelPath: string } {
-  const { subSegments, relFolder } = buildRelativeExportSegments(artifact, preserveFolders);
-  const baseName = sanitizeExportSegment(artifact.name || 'recovered.bin') || 'recovered.bin';
-  let safeName = baseName;
-  let exportRelPath = relFolder ? `${relFolder}/${safeName}` : safeName;
-  let relKey = exportRelPath.toLowerCase();
-
-  if (usedRelPaths.has(relKey)) {
-    const dot = baseName.lastIndexOf('.');
-    const stem = dot > 0 ? baseName.slice(0, dot) : baseName;
-    const ext = dot > 0 ? baseName.slice(dot) : '';
-    let counter = 2;
-    while (usedRelPaths.has(relKey)) {
-      safeName = sanitizeExportSegment(`${stem}_${counter++}${ext}`) || `recovered_${counter}.bin`;
-      exportRelPath = relFolder ? `${relFolder}/${safeName}` : safeName;
-      relKey = exportRelPath.toLowerCase();
-    }
-  }
-  usedRelPaths.add(relKey);
-  return { subSegments, relFolder, safeName, exportRelPath };
-}
+// Export path & folder tree helpers extracted to ../utils/wizardExportHelpers
 
 // WizardScenario and WizardResultSummary imported from ../utils/scanResultDocument
 const WIZARD_MODAL_SIZE_KEY = 'disksentinel_wizard_modal_size_v1';
@@ -261,11 +191,25 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   selectedDriveId,
   locale,
   badSectorRanges = [],
-  isStandaloneWindow = false
+  isStandaloneWindow = false,
+  uiMode,
+  onChangeUiMode,
+  readOnlyLocked = true,
+  onToggleReadOnlyLock,
+  presetScenario = null,
+  openUnlockOnLaunch = false,
+  launchNonce,
+  onOpenWorkbenchTool
 }) => {
   const en = locale === 'en';
-  const [activeScenario, setActiveScenario] = useState<WizardScenario>('deleted_files');
+  const [wizardUiMode, setWizardUiMode] = useState<RecoveryUiMode>(
+    () => uiMode ?? loadRecoveryUiMode()
+  );
+  const [activeScenario, setActiveScenario] = useState<WizardScenario>(() =>
+    presetScenario && isEverydayWizardScenario(presetScenario) ? presetScenario : 'deleted_files'
+  );
   const [step, setStep] = useState<number>(1);
+  const lastAppliedLaunchNonceRef = useRef<number>(-1);
   const [targetMode, setTargetMode] = useState<'drive' | 'file'>(() =>
     drives.length > 0 && isTauriDesktopRuntime() ? 'drive' : 'file'
   );
@@ -274,6 +218,10 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   const [localSectorSize, setLocalSectorSize] = useState<number>(512);
   const [isDraggingFile, setIsDraggingFile] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const [unlockedOverlays, setUnlockedOverlays] = useState<DecryptedVolumeOverlay[]>([]);
+  const [isUnlockModalOpen, setIsUnlockModalOpen] = useState<boolean>(false);
+  const unlockedOverlaysRef = useRef<DecryptedVolumeOverlay[]>([]);
+  unlockedOverlaysRef.current = unlockedOverlays;
 
   const [isExecuting, setIsExecuting] = useState<boolean>(false);
   const [executionLog, setExecutionLog] = useState<string[]>([]);
@@ -348,6 +296,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   const [artifactSearchQuery, setArtifactSearchQuery] = useState<string>('');
   const [searchMode, setSearchMode] = useState<'plain' | 'regex'>('plain');
   const [triagePreset, setTriagePreset] = useState<'all' | 'safe' | 'partial'>('all');
+  const [entryStatusFilter, setEntryStatusFilter] = useState<'all' | 'recovery_target' | 'existing'>('all');
   const [gradeFilter, setGradeFilter] = useState<'all' | RecoverabilityGrade>('all');
   const [sizeFilter, setSizeFilter] = useState<'all' | 'lt_100k' | '100k_10m' | 'gt_10m' | 'custom'>('all');
   const [customMinKb, setCustomMinKb] = useState<string>('');
@@ -540,6 +489,37 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   }, [previewMediaUrl]);
 
   useEffect(() => {
+    if (uiMode) {
+      setWizardUiMode(uiMode);
+    }
+  }, [uiMode]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    if (typeof launchNonce === 'number' && launchNonce === lastAppliedLaunchNonceRef.current) {
+      return;
+    }
+    if (typeof launchNonce === 'number') {
+      lastAppliedLaunchNonceRef.current = launchNonce;
+    }
+      if (presetScenario) {
+      const normalizedScenario: WizardScenario = isEverydayWizardScenario(presetScenario)
+        ? presetScenario
+        : 'deleted_files';
+      setActiveScenario(normalizedScenario);
+      if (!isEverydayWizardScenario(presetScenario)) {
+        setWizardUiMode('expert');
+      }
+      if (!isExecuting && recoveredArtifacts.length === 0 && resultSummary === null && executionLog.length === 0) {
+        setStep(2);
+      }
+    }
+    if (openUnlockOnLaunch) {
+      setIsUnlockModalOpen(true);
+    }
+  }, [isOpen, presetScenario, openUnlockOnLaunch, launchNonce, isExecuting, recoveredArtifacts.length, resultSummary, executionLog.length]);
+
+  useEffect(() => {
     const selectableDrives = drives.filter(d => isTauriDesktopRuntime() || isBrowserMountedDrive(d));
     if (selectableDrives.length > 0) {
       setTargetDriveId(prev =>
@@ -564,6 +544,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       pauseControllerRef.current?.reset();
       abortControllerRef.current?.abort();
       exportAbortRef.current?.abort();
+      wipeAllDecryptedOverlays(unlockedOverlaysRef.current);
     };
   }, []);
 
@@ -574,6 +555,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     artifactCategoryFilter,
     artifactExtFilter,
     triagePreset,
+    entryStatusFilter,
     gradeFilter,
     sourceFilter,
     sizeFilter,
@@ -604,8 +586,13 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     let partialCount = 0;
     let recycleCount = 0;
     let noiseCount = 0;
+    let existingCount = 0;
+    let recoveryTargetCount = 0;
     for (const a of gradedArtifacts) {
       const g = a.recoverabilityGrade || 'C';
+      const isExisting = isExistingFolderFile(a);
+      if (isExisting) existingCount++;
+      else recoveryTargetCount++;
       if (g === 'A' || g === 'B') safeCount++;
       if (g === 'A' || g === 'B' || g === 'C' || g === 'D') partialCount++;
       if (a.recycleBinRecovered) recycleCount++;
@@ -616,7 +603,9 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       safeCount,
       partialCount,
       recycleCount,
-      noiseCount
+      noiseCount,
+      existingCount,
+      recoveryTargetCount
     };
   }, [gradedArtifacts]);
 
@@ -631,72 +620,10 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       .sort((a, b) => b.count - a.count || a.ext.localeCompare(b.ext));
   }, [gradedArtifacts]);
 
-  const folderTree = useMemo<FolderTreeNode>(() => {
-    const nodeMap = new Map<string, FolderTreeNode>();
-    const getOrCreate = (folderPath: string): FolderTreeNode => {
-      const existing = nodeMap.get(folderPath);
-      if (existing) return existing;
-      const parts = folderPath.split('\\').filter(Boolean);
-      const name = folderPath === '\\' ? '\\' : parts[parts.length - 1] || '\\';
-      const isSpecial =
-        name.startsWith('__Orphaned') ||
-        name.startsWith('__Unallocated') ||
-        name.startsWith('__Deleted');
-      const created: FolderTreeNode = {
-        path: folderPath,
-        name,
-        depth: parts.length,
-        directCount: 0,
-        totalCount: 0,
-        conflictCount: 0,
-        isSpecial,
-        children: []
-      };
-      nodeMap.set(folderPath, created);
-      if (folderPath !== '\\') {
-        const parentPath = parts.length <= 1 ? '\\' : `\\${parts.slice(0, -1).join('\\')}`;
-        const parentNode = getOrCreate(parentPath);
-        if (!parentNode.children.some(c => c.path === folderPath)) {
-          parentNode.children.push(created);
-        }
-      }
-      return created;
-    };
-
-    const rootNode = getOrCreate('\\');
-    for (const a of gradedArtifacts) {
-      const parent = extractArtifactParentFolder(a);
-      const leaf = getOrCreate(parent);
-      leaf.directCount++;
-      const hasConflict =
-        a.collisionState === 'partial_collision' ||
-        a.collisionState === 'overwritten' ||
-        a.collisionState === 'bad_sector_overlap';
-
-      const parts = parent.split('\\').filter(Boolean);
-      rootNode.totalCount++;
-      if (hasConflict) rootNode.conflictCount++;
-      let accum = '';
-      for (const seg of parts) {
-        accum += `\\${seg}`;
-        const ancestor = nodeMap.get(accum);
-        if (ancestor) {
-          ancestor.totalCount++;
-          if (hasConflict) ancestor.conflictCount++;
-        }
-      }
-    }
-
-    const sortChildren = (node: FolderTreeNode) => {
-      node.children.sort((a, b) => {
-        if (a.isSpecial !== b.isSpecial) return a.isSpecial ? 1 : -1;
-        return a.name.localeCompare(b.name);
-      });
-      for (const ch of node.children) sortChildren(ch);
-    };
-    sortChildren(rootNode);
-    return rootNode;
-  }, [gradedArtifacts]);
+  const folderTree = useMemo<FolderTreeNode>(
+    () => buildRecoveryFolderTree(gradedArtifacts),
+    [gradedArtifacts]
+  );
 
   const compiledSearch = useMemo(
     () => compileArtifactSearchMatcher(artifactSearchQuery, searchMode),
@@ -719,6 +646,9 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
 
     const matched = gradedArtifacts.filter(a => {
       const g: RecoverabilityGrade = a.recoverabilityGrade || 'C';
+      const isExisting = isExistingFolderFile(a);
+      if (entryStatusFilter === 'existing' && !isExisting) return false;
+      if (entryStatusFilter === 'recovery_target' && isExisting) return false;
       if (triagePreset === 'safe' && g !== 'A' && g !== 'B') return false;
       if (triagePreset === 'partial' && g === 'F') return false;
       if (gradeFilter !== 'all' && g !== gradeFilter) return false;
@@ -782,7 +712,9 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
         matcher(a.journalSource || '') ||
         matcher(a.conflictingOwnerHint || '') ||
         matcher(a.validationNote || '') ||
-        matcher(a.recycleBinOriginalPath || '')
+        matcher(a.recycleBinOriginalPath || '') ||
+        matcher(a.originalNameSource || '') ||
+        matcher(a.originalNameFallback || '')
       );
     });
 
@@ -791,7 +723,12 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       let cmp = 0;
       if (sortField === 'grade') {
         cmp = (a.recoverabilityScore ?? a.confidencePct) - (b.recoverabilityScore ?? b.confidencePct);
-        if (cmp === 0) cmp = a.sizeBytes - b.sizeBytes;
+        if (cmp === 0) {
+          const aEx = isExistingFolderFile(a) ? 1 : 0;
+          const bEx = isExistingFolderFile(b) ? 1 : 0;
+          if (aEx !== bEx) return aEx - bEx; // Keep recovery targets before existing files on grade ties
+          cmp = a.sizeBytes - b.sizeBytes;
+        }
       } else if (sortField === 'name') {
         cmp = a.name.localeCompare(b.name);
       } else if (sortField === 'size') {
@@ -815,6 +752,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   }, [
     gradedArtifacts,
     triagePreset,
+    entryStatusFilter,
     gradeFilter,
     hideNoiseArtifacts,
     sourceFilter,
@@ -911,7 +849,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
 
   const canUseDrive = (d?: DiskDrive) => Boolean(d && (isTauriDesktopRuntime() || isBrowserMountedDrive(d)));
 
-  const resolveMediaTarget = (): RawMediaTarget | null => {
+  const resolveBaseMediaTarget = (): RawMediaTarget | null => {
     if (targetMode === 'drive' && canUseDrive(currentDrive) && currentDrive) {
       return { kind: 'tauri_drive', drive: currentDrive };
     }
@@ -922,6 +860,15 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       return { kind: 'tauri_drive', drive: currentDrive };
     }
     return null;
+  };
+
+  const resolveMediaTarget = (): RawMediaTarget | null => {
+    const base = resolveBaseMediaTarget();
+    if (!base) return null;
+    if (unlockedOverlays.length > 0) {
+      return createDecryptedMediaTarget(base, unlockedOverlays);
+    }
+    return base;
   };
 
   const getTargetLabel = (): string => {
@@ -1019,6 +966,11 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     );
     setLocalFile(null);
     setLocalSectorSize(512);
+    setUnlockedOverlays(prev => {
+      wipeAllDecryptedOverlays(prev);
+      return [];
+    });
+    setIsUnlockModalOpen(false);
     setIsDraggingFile(false);
     if (fileInputRef.current) {
       fileInputRef.current.value = '';
@@ -1078,6 +1030,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     setArtifactSearchQuery('');
     setSearchMode('plain');
     setTriagePreset('all');
+    setEntryStatusFilter('all');
     setGradeFilter('all');
     setSizeFilter('all');
     setCustomMinKb('');
@@ -1184,6 +1137,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     setLastAppliedPartitionPlan(null);
     setSelectedArtifactIds(new Set());
     setTriagePreset('all');
+    setEntryStatusFilter('all');
     setGradeFilter('all');
     setSourceFilter('all');
     setSizeFilter('all');
@@ -1274,11 +1228,14 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
         }
         setRecoveredArtifacts(incoming);
         if (newlySeen.length > 0) {
-          setSelectedArtifactIds(prev => {
-            const next = new Set(prev);
-            for (const f of newlySeen) next.add(f.id);
-            return next;
-          });
+          const recoveryOnlyNew = newlySeen.filter(f => !isExistingFolderFile(f));
+          if (recoveryOnlyNew.length > 0) {
+            setSelectedArtifactIds(prev => {
+              const next = new Set(prev);
+              for (const f of recoveryOnlyNew) next.add(f.id);
+              return next;
+            });
+          }
           setExpandedFolders(prev => {
             const next = new Set(prev);
             next.add('\\');
@@ -1337,7 +1294,8 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
           type: 'deleted_files',
           files: res.files,
           detectedFilesystem: res.detectedFilesystem,
-          scannedCount: res.totalEntriesScanned
+          scannedCount: res.totalEntriesScanned,
+          encryptedVolumes: res.encryptedVolumes
         });
       } else if (activeScenario === 'formatted_drive' && mediaTarget) {
         const scanBytesLimit = maxScanMb <= 0 ? 0 : maxScanMb * 1024 * 1024;
@@ -1374,7 +1332,8 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
         setResultSummary({
           type: 'formatted_drive',
           files: res.files,
-          scannedCount: res.sectorsScanned
+          scannedCount: res.sectorsScanned,
+          encryptedVolumes: res.encryptedVolumes
         });
       } else if (activeScenario === 'lost_partition' && mediaTarget) {
         const res = await scanLostPartitionsReal(
@@ -1677,16 +1636,25 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
         setResultSummary({ type: 'sanitize', audit });
       }
 
-      // Auto-select any unseen recovered artifacts in Step 4 workbench & preview the first artifact
+      // Auto-select recovery targets (prioritizing deleted/carved over already-present folder files) & preview first
       if (artifacts.length > 0) {
+        const recoveryTargets = artifacts.filter(a => !isExistingFolderFile(a));
         const finalUnseen = artifacts.filter(a => !streamedSeenIds.has(a.id));
         setSelectedArtifactIds(prev => {
           if (streamedSeenIds.size === 0) {
+            const preferred = recoveryTargets.length > 0 ? recoveryTargets : artifacts;
+            return new Set(preferred.map(a => a.id));
+          }
+          const unseenPreferred =
+            recoveryTargets.length > 0
+              ? finalUnseen.filter(a => !isExistingFolderFile(a))
+              : finalUnseen;
+          if (prev.size === 0 && unseenPreferred.length === 0 && recoveryTargets.length === 0) {
             return new Set(artifacts.map(a => a.id));
           }
-          if (finalUnseen.length === 0) return prev;
+          if (unseenPreferred.length === 0) return prev;
           const next = new Set(prev);
-          for (const a of finalUnseen) next.add(a.id);
+          for (const a of unseenPreferred) next.add(a.id);
           return next;
         });
         const expandSet = new Set<string>(['\\']);
@@ -1698,7 +1666,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
         }
         setExpandedFolders(expandSet);
         if (!previewArtifactId) {
-          void handlePreviewArtifact(artifacts[0]);
+          void handlePreviewArtifact(recoveryTargets[0] || artifacts[0]);
         }
       }
 
@@ -1882,9 +1850,14 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   };
 
   const handleSelectSafeGradeOnly = () => {
+    const hasRecoveryTargets = filteredArtifacts.some(a => !isExistingFolderFile(a));
     const safeIds = new Set(
       filteredArtifacts
-        .filter(a => a.recoverabilityGrade === 'A' || a.recoverabilityGrade === 'B')
+        .filter(
+          a =>
+            (!hasRecoveryTargets || !isExistingFolderFile(a)) &&
+            (a.recoverabilityGrade === 'A' || a.recoverabilityGrade === 'B')
+        )
         .map(a => a.id)
     );
     setSelectedArtifactIds(safeIds);
@@ -2595,11 +2568,14 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
             }
             setRecoveredArtifacts(incoming);
             if (newlySeen.length > 0) {
-              setSelectedArtifactIds(prev => {
-                const next = new Set(prev);
-                for (const f of newlySeen) next.add(f.id);
-                return next;
-              });
+              const recoveryOnlyNew = newlySeen.filter(f => !isExistingFolderFile(f));
+              if (recoveryOnlyNew.length > 0) {
+                setSelectedArtifactIds(prev => {
+                  const next = new Set(prev);
+                  for (const f of recoveryOnlyNew) next.add(f.id);
+                  return next;
+                });
+              }
             }
           }
         },
@@ -2607,8 +2583,11 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
         pauseController: pauseCtrl
       });
 
+      const browseRecoveryTargets = res.files.filter(f => !isExistingFolderFile(f));
       setRecoveredArtifacts(res.files);
-      setSelectedArtifactIds(new Set(res.files.map(f => f.id)));
+      setSelectedArtifactIds(
+        new Set((browseRecoveryTargets.length > 0 ? browseRecoveryTargets : res.files).map(f => f.id))
+      );
       setResultSummary({
         type: 'deleted_files',
         files: res.files,
@@ -2640,7 +2619,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
         }))
       });
       if (res.files.length > 0) {
-        void handlePreviewArtifact(res.files[0]);
+        void handlePreviewArtifact(browseRecoveryTargets[0] || res.files[0]);
       }
       setProgressPct(100);
       setProgressStatusText(
@@ -2674,6 +2653,14 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
 
   const handleApplySanitizePatchNow = async () => {
     if (resultSummary?.type !== 'sanitize') return;
+    if (readOnlyLocked) {
+      setExecutionError(
+        en
+          ? 'Read-Only Forensic Lock is active. Unlock Read-Only Lock before writing wipe patterns.'
+          : '포렌식 읽기 전용 잠금이 활성화되어 있습니다. 소거 패치를 기록하려면 읽기 전용 잠금을 해제하세요.'
+      );
+      return;
+    }
     const mediaTarget = resolveMediaTarget();
     if (!mediaTarget) return;
     setExecutionError(null);
@@ -2728,6 +2715,10 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       void handleLoadScanDocumentFile(file);
       return;
     }
+    setUnlockedOverlays(prev => {
+      wipeAllDecryptedOverlays(prev);
+      return [];
+    });
     setLocalFile(file);
     setTargetMode('file');
     setExecutionError(null);
@@ -2901,7 +2892,10 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
         targetLabel: doc.targetSnapshot?.targetLabel || 'Offline Snapshot'
       });
 
-      setSelectedArtifactIds(new Set(hydratedArtifacts.map(a => a.id)));
+      const hydratedRecoveryTargets = hydratedArtifacts.filter(a => !isExistingFolderFile(a));
+      setSelectedArtifactIds(
+        new Set((hydratedRecoveryTargets.length > 0 ? hydratedRecoveryTargets : hydratedArtifacts).map(a => a.id))
+      );
       const expandSet = new Set<string>(['\\']);
       for (const a of hydratedArtifacts) {
         const parent = extractArtifactParentFolder(a);
@@ -2914,6 +2908,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       setArtifactSearchQuery('');
       setSearchMode('plain');
       setTriagePreset('all');
+      setEntryStatusFilter('all');
       setGradeFilter('all');
       setSourceFilter('all');
       setSizeFilter('all');
@@ -2944,7 +2939,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       setStep(4);
 
       if (hydratedArtifacts.length > 0) {
-        void handlePreviewArtifact(hydratedArtifacts[0]);
+        void handlePreviewArtifact(hydratedRecoveryTargets[0] || hydratedArtifacts[0]);
       }
     } catch (err: any) {
       setExecutionError(err?.message || String(err));
@@ -3152,6 +3147,64 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
               </div>
             </div>
             <div className="flex items-center gap-1.5 shrink-0">
+              {onToggleReadOnlyLock && (
+                <button
+                  type="button"
+                  aria-pressed={readOnlyLocked}
+                  onClick={onToggleReadOnlyLock}
+                  title={
+                    readOnlyLocked
+                      ? en
+                        ? 'Forensic Read-Only Lock active: prevents partition table writes'
+                        : '읽기 전용 보호 잠금 활성: 파티션 패치 등 디스크 쓰기를 차단합니다'
+                      : en
+                      ? 'Write-enabled mode: click to re-enable Read-Only Lock'
+                      : '쓰기 허용 상태: 클릭하면 읽기 전용 잠금을 다시 켭니다'
+                  }
+                  className={`px-2.5 py-1.5 rounded-md border text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                    readOnlyLocked
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
+                      : 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20'
+                  }`}
+                >
+                  {readOnlyLocked ? (
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                  ) : (
+                    <Unlock className="w-3.5 h-3.5 shrink-0" />
+                  )}
+                  <span className="hidden lg:inline">
+                    {readOnlyLocked
+                      ? en ? 'Read-Only ON' : '읽기 전용 ON'
+                      : en ? 'Read-Only Unlocked' : '읽기 전용 해제됨'}
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setIsUnlockModalOpen(true)}
+                disabled={isExecuting || !resolveBaseMediaTarget()}
+                title={
+                  en
+                    ? 'Unlock BitLocker (-FVE-FS-) or Linux LUKS encrypted volumes in volatile memory'
+                    : 'BitLocker (-FVE-FS-) 또는 Linux LUKS 암호화 볼륨을 메모리에서 복호화 잠금 해제'
+                }
+                className={`px-2.5 py-1.5 rounded-md border text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-40 ${
+                  unlockedOverlays.length > 0
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
+                    : 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20'
+                }`}
+              >
+                <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden md:inline">
+                  {unlockedOverlays.length > 0
+                    ? en
+                      ? `Decrypted (${unlockedOverlays.length})`
+                      : `복호화됨 (${unlockedOverlays.length})`
+                    : en
+                    ? 'BitLocker / LUKS'
+                    : '암호볼륨 해제'}
+                </span>
+              </button>
               <button
                 type="button"
                 onClick={() => scanDocInputRef.current?.click()}
@@ -3292,128 +3345,320 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                 </button>
               </div>
             )}
-            {step === 1 && (
-              <div className="space-y-4">
-                <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] flex flex-wrap items-center justify-between gap-2.5">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <FileText className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-                    <div className="text-xs min-w-0">
-                      <span className="font-bold text-slate-800 dark:text-slate-100">
-                        {en
-                          ? 'Have a saved scan result document (.dsscan.json)?'
-                          : '이전에 저장한 스캔 결과 문서(.dsscan.json)가 있나요?'}
-                      </span>
-                      <span className="text-slate-500 dark:text-slate-400 ml-1.5">
-                        {en
-                          ? 'Open it directly to preview and recover files with zero disk re-scan.'
-                          : '디스크를 다시 스캔하지 않고 문서만 읽어 즉시 미리보기·복구할 수 있습니다.'}
-                      </span>
-                    </div>
-                  </div>
+            {step === 1 && (() => {
+              const handleSwitchWizardUiMode = (nextMode: RecoveryUiMode) => {
+                setWizardUiMode(nextMode);
+                saveRecoveryUiMode(nextMode);
+                onChangeUiMode?.(nextMode);
+                if (!isEverydayWizardScenario(activeScenario)) {
+                  setActiveScenario('deleted_files');
+                }
+              };
+
+              const everydayScenarioCards: Array<{
+                id: WizardScenario;
+                title: string;
+                meta: string;
+                desc: string;
+                icon: React.ComponentType<{ className?: string }>;
+                color: string;
+              }> = [
+                {
+                  id: 'deleted_files',
+                  title: en ? 'Deleted File Recovery (MFT / FAT32)' : '삭제된 파일 되살리기 (휴지통 · MFT · FAT32)',
+                  meta: en ? 'Recycle Bin · NTFS · FAT32 · ext4' : '휴지통 · $MFT · FAT32 · ext4',
+                  desc: en
+                    ? 'Scan unlinked $MFT records & FAT32 0xE5 entries to extract recoverable files with original filenames.'
+                    : '실수로 지웠거나 휴지통을 비운 파일의 이름과 폴더 기록을 찾아 원본대로 복구합니다.',
+                  icon: Trash2,
+                  color: 'text-blue-500'
+                },
+                {
+                  id: 'formatted_drive',
+                  title: en ? 'Formatted Media Signature Carver' : '포맷 · 초기화된 드라이브 파일 찾기 (시그니처 복구)',
+                  meta: en ? 'JPEG · PNG · PDF · ZIP · MP4 · WAV' : '사진 · 문서 · 영상 · 압축 시그니처',
+                  desc: en
+                    ? 'Scan raw sectors/images for JPEG, PNG, PDF, ZIP, MP4, WAV, GIF headers & footers.'
+                    : '빠른 포맷 등으로 목록이 지워진 디스크·USB에서 사진·문서·영상 파일을 직접 찾아 꺼냅니다.',
+                  icon: HardDrive,
+                  color: 'text-sky-500'
+                },
+                {
+                  id: 'lost_partition',
+                  title: en ? 'Lost Partition & MBR/GPT Recovery' : '사라진 드라이브 · RAW 오류 복구 (파티션 · GPT)',
+                  meta: en ? 'MBR · GPT · Backup Header · RAW Fix' : '파티션 · MBR/GPT · RAW 복원',
+                  desc: en
+                    ? 'Full-disk VBR & Backup GPT CRC recovery, multi-FS superblocks, LBA overlap solver & Diff patch.'
+                    : '갑자기 드라이브가 안 보이거나 포맷하라고 뜰 때 숨겨진 구역(파티션·MBR/GPT)을 찾아 복원합니다.',
+                  icon: RotateCcw,
+                  color: 'text-blue-600'
+                }
+              ];
+
+              const expertWorkbenchLaunchers: Array<{
+                tool: RecoveryToolTab;
+                title: string;
+                meta: string;
+                desc: string;
+                icon: React.ComponentType<{ className?: string }>;
+                color: string;
+              }> = [
+                {
+                  tool: 'hex',
+                  title: 'Hex & GPT',
+                  meta: en ? 'MBR · GPT · VBR · BitLocker/LUKS' : '원시 섹터 · MBR/GPT · BitLocker/LUKS 감지',
+                  desc: en
+                    ? 'Inspect LBA 0..33 partition headers, VBR boot sectors, and encrypted container signatures in Read-Only mode.'
+                    : 'LBA 0~33 파티션 테이블, VBR 부트 섹터 및 BitLocker/LUKS 암호화 시그니처를 읽기 전용으로 정밀 검사합니다.',
+                  icon: Binary,
+                  color: 'text-blue-500'
+                },
+                {
+                  tool: 'cloner',
+                  title: en ? 'ddrescue Image Cloner' : 'ddrescue 클로닝',
+                  meta: en ? 'Copying · Trimming · .map.json' : '배드섹터 우회 · .img · .map.json 생성',
+                  desc: en
+                    ? 'Rescue failing drives first with multi-pass sector copying while skipping read errors into a safe .img backup.'
+                    : '불량 섹터가 있는 디스크의 건강한 영역부터 안전하게 이미지(.img)로 통백업하고 맵 파일을 생성합니다.',
+                  icon: Layers,
+                  color: 'text-amber-500'
+                },
+                {
+                  tool: 'carving',
+                  title: en ? 'Bit Carving & ECC' : '비트 카빙',
+                  meta: en ? 'Hamming ECC · Shannon Entropy · CRC32' : '16+ 시그니처 · 해밍 ECC · 엔트로피 분석',
+                  desc: en
+                    ? 'Analyze raw LBA sectors or hex streams with Hamming bit-flip recovery, entropy check, and CRC32 verification.'
+                    : '손상 구역 LBA 또는 헥스 바이트에서 파일 시그니처를 탐색하고 해밍 ECC 보정·CRC32 검증을 수행합니다.',
+                  icon: Sparkles,
+                  color: 'text-blue-500'
+                },
+                {
+                  tool: 'tracer',
+                  title: en ? 'Affected File Tracer' : '파일 추적',
+                  meta: en ? 'NTFS $MFT · FAT32 Data Runs' : '배드 LBA 영향 파일 · $MFT 역추적',
+                  desc: en
+                    ? 'Map damaged physical LBA sectors directly back to impacted NTFS $MFT or FAT32 files and folder paths.'
+                    : '스캔에서 발견된 배드섹터 LBA에 어떤 파일과 폴더가 걸쳐 있는지 $MFT/FAT32 메타데이터로 역추적합니다.',
+                  icon: FileSearch,
+                  color: 'text-sky-600'
+                }
+              ];
+
+              const renderScenarioCard = (
+                sc: {
+                  id: WizardScenario;
+                  title: string;
+                  meta: string;
+                  desc: string;
+                  icon: React.ComponentType<{ className?: string }>;
+                  color: string;
+                },
+                compact = false
+              ) => {
+                const Icon = sc.icon;
+                const active = activeScenario === sc.id;
+                return (
                   <button
+                    key={sc.id}
                     type="button"
-                    onClick={() => scanDocInputRef.current?.click()}
-                    className="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    onClick={() => setActiveScenario(sc.id)}
+                    className={`p-3.5 rounded-md border text-left flex items-start gap-3 transition-colors cursor-pointer ${
+                      active
+                        ? 'border-blue-600 bg-blue-600/10 dark:bg-blue-500/15 shadow-xs'
+                        : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 bg-slate-50 dark:bg-[#090D16]'
+                    }`}
                   >
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>{en ? 'Open Scan Document & Recover' : '스캔 문서 불러와 바로 복구'}</span>
+                    <div className={`p-2 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shrink-0 ${sc.color}`}>
+                      <Icon className={compact ? 'w-4 h-4' : 'w-5 h-5'} />
+                    </div>
+                    <div className="space-y-1 min-w-0">
+                      <div className="font-bold text-slate-900 dark:text-slate-100 text-xs sm:text-sm leading-snug">
+                        {sc.title}
+                      </div>
+                      <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                        {sc.meta}
+                      </div>
+                      <div className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                        {sc.desc}
+                      </div>
+                    </div>
                   </button>
-                </div>
-                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                  {en ? 'Select Recovery Scenario' : '어떤 복구/분석 작업을 실행할까요?'}
-                </h3>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                  {[
-                    {
-                      id: 'deleted_files',
-                      title: en ? 'Deleted File Recovery (MFT / FAT32)' : '삭제된 파일 되살리기 (휴지통 · MFT · FAT32)',
-                      desc: en
-                        ? 'Scan unlinked $MFT records & FAT32 0xE5 entries to extract recoverable files.'
-                        : '실수로 지웠거나 휴지통을 비운 파일의 이름과 폴더 기록을 찾아 원본대로 복구합니다.',
-                      icon: Trash2,
-                      color: 'text-blue-500'
-                    },
-                    {
-                      id: 'formatted_drive',
-                      title: en ? 'Formatted Media Signature Carver' : '포맷·초기화된 드라이브 파일 찾기 (시그니처 복구)',
-                      desc: en
-                        ? 'Scan raw sectors/images for JPEG, PNG, PDF, ZIP, MP4, WAV, GIF headers & footers.'
-                        : '빠른 포맷 등으로 목록이 지워진 디스크·USB에서 사진·문서·영상 파일을 직접 찾아 꺼냅니다.',
-                      icon: HardDrive,
-                      color: 'text-sky-500'
-                    },
-                    {
-                      id: 'lost_partition',
-                      title: en ? 'Lost Partition & MBR/GPT Recovery' : '사라진 드라이브 · RAW 오류 복구 (파티션 · GPT)',
-                      desc: en
-                        ? 'Full-disk VBR & Backup GPT CRC recovery, multi-FS superblocks, LBA overlap solver & Diff patch.'
-                        : '갑자기 드라이브가 안 보이거나 포맷하라고 뜰 때 숨겨진 구역(파티션·MBR/GPT)을 찾아 복원합니다.',
-                      icon: RotateCcw,
-                      color: 'text-blue-600'
-                    },
-                    {
-                      id: 'bad_sector_clone',
-                      title: en ? 'Bad Sector ddrescue Image Cloner' : '고장 직전 디스크 안전 통백업 (배드섹터 우회)',
-                      desc: en
-                        ? 'Probe & clone LBA ranges while building a coalesced .map.json recovery plan.'
-                        : '읽기 오류가 나는 구간을 안전하게 건너뛰며 건강한 데이터부터 이미지(.img) 파일로 백업합니다.',
-                      icon: Layers,
-                      color: 'text-amber-500'
-                    },
-                    {
-                      id: 'carving',
-                      title: en ? '16+ Signature Bit Carving (Expert)' : '손상 구역 파일 조각 정밀 추출 (고급)',
-                      desc: en
-                        ? 'Analyze raw LBA or hex bytes with Hamming bit-flip correction, entropy & CRC32.'
-                        : '특정 손상 위치나 원본 데이터 조각에서 파일 시작 패턴(시그니처)을 찾아 정밀 추출합니다.',
-                      icon: FileSearch,
-                      color: 'text-indigo-500'
-                    },
-                    {
-                      id: 'mft',
-                      title: en ? 'NTFS $MFT Extent Tracer (Expert)' : '불량 위치(LBA)에 걸린 파일 찾기 (역추적)',
-                      desc: en
-                        ? 'Map a specific LBA to NTFS $MFT non-resident Data Runs and file hierarchy.'
-                        : '검사에서 발견된 불량 위치 번호에 정확히 어떤 내 파일이 들어 있는지 찾아냅니다.',
-                      icon: FolderTree,
-                      color: 'text-sky-600'
-                    },
-                    {
-                      id: 'sanitize',
-                      title: en ? 'NIST SP 800-88 Wipe & Audit' : '데이터 완전 영구 삭제 & 잔존 확인 (보안 삭제)',
-                      desc: en
-                        ? 'Generate deterministic NIST wipe pattern & audit residual bytes on media/LBA.'
-                        : '중고 판매·폐기 전 복구 불가능하도록 안전 패턴을 생성하고 데이터가 남았는지 검증합니다.',
-                      icon: Eraser,
-                      color: 'text-emerald-500'
-                    }
-                  ].map(sc => {
-                    const Icon = sc.icon;
-                    const active = activeScenario === sc.id;
-                    return (
+                );
+              };
+
+              return (
+                <div className="space-y-4">
+                  <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <FileText className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                      <div className="text-xs min-w-0">
+                        <span className="font-bold text-slate-800 dark:text-slate-100">
+                          {en
+                            ? 'Have a saved scan result document (.dsscan.json)?'
+                            : '이전에 저장한 스캔 결과 문서(.dsscan.json)가 있나요?'}
+                        </span>
+                        <span className="text-slate-500 dark:text-slate-400 ml-1.5">
+                          {en
+                            ? 'Open it directly to preview and recover files with zero disk re-scan.'
+                            : '디스크를 다시 스캔하지 않고 문서만 읽어 즉시 미리보기·복구할 수 있습니다.'}
+                        </span>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => scanDocInputRef.current?.click()}
+                      className="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    >
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>{en ? 'Open Scan Document & Recover' : '스캔 문서 불러와 바로 복구'}</span>
+                    </button>
+                  </div>
+
+                  {/* Step 1 Mode Header + Easy / Expert Segmented Switch */}
+                  <div className="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
+                    <div className="space-y-0.5 min-w-0">
+                      <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                        {wizardUiMode === 'easy'
+                          ? en
+                            ? 'Everyday Recovery Tasks (Frequently Used)'
+                            : '자주 쓰는 일반 복구 기능 (삭제 파일 · 포맷 · 파티션)'
+                          : en
+                          ? 'Guided Recovery Workflows & Forensic Workbench Launchers'
+                          : '기본 복구 시나리오 및 순수 포렌식 워크벤치 (4종)'}
+                      </h3>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        {wizardUiMode === 'easy'
+                          ? en
+                            ? 'Showing the 3 most common file and partition recovery workflows. Switch to Expert Tools for low-level forensic inspection.'
+                            : '일반 사용자가 가장 자주 사용하는 3가지 복구 기능만 모았습니다. Hex·클로닝·카빙·추적은 전문가 모드에서 실행하세요.'
+                          : en
+                          ? 'Run guided recovery below or jump directly into the 4 pure forensic tools in the main Recovery Workbench. Maintenance tools (SMART Remap, Sanitize, Archive Check) live in Hardware & Watchdog.'
+                          : '아래 3가지 마법사 복구를 실행하거나, 중복 화면 없이 메인 워크벤치의 순수 포렌식 도구 4종(Hex & GPT·ddrescue·카빙·파일 추적)으로 바로 이동할 수 있습니다.'}
+                      </p>
+                    </div>
+
+                    <div
+                      role="group"
+                      aria-label={en ? 'Wizard scenario mode' : '마법사 작업 모드 전환'}
+                      className="inline-flex items-center p-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 shrink-0"
+                    >
                       <button
-                        key={sc.id}
                         type="button"
-                        onClick={() => setActiveScenario(sc.id as WizardScenario)}
-                        className={`p-3.5 rounded-md border text-left flex items-start gap-3.5 transition-all cursor-pointer ${
-                          active
-                            ? 'border-blue-600 bg-blue-600/10 dark:bg-blue-500/15 shadow-xs'
-                            : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 bg-slate-50 dark:bg-[#090D16]'
+                        aria-pressed={wizardUiMode === 'easy'}
+                        onClick={() => handleSwitchWizardUiMode('easy')}
+                        className={`h-7 px-3 rounded text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          wizardUiMode === 'easy'
+                            ? 'bg-white dark:bg-[#0F172A] text-blue-600 dark:text-blue-400 shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                         }`}
                       >
-                        <div className={`p-2 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shrink-0 ${sc.color}`}>
-                          <Icon className="w-5 h-5" />
-                        </div>
-                        <div className="space-y-1 min-w-0">
-                          <div className="font-bold text-slate-900 dark:text-slate-100 text-xs sm:text-sm">{sc.title}</div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">{sc.desc}</div>
-                        </div>
+                        {en ? 'Easy Mode' : '간편 모드'}
                       </button>
-                    );
-                  })}
+                      <button
+                        type="button"
+                        aria-pressed={wizardUiMode === 'expert'}
+                        onClick={() => handleSwitchWizardUiMode('expert')}
+                        className={`h-7 px-3 rounded text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          wizardUiMode === 'expert'
+                            ? 'bg-white dark:bg-[#0F172A] text-blue-600 dark:text-blue-400 shadow-xs'
+                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                        }`}
+                      >
+                        {en ? 'Expert Tools' : '전문가 모드'}
+                      </button>
+                    </div>
+                  </div>
+
+                  {wizardUiMode === 'easy' ? (
+                    <div className="space-y-3">
+                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 items-stretch">
+                        {everydayScenarioCards.map(sc => renderScenarioCard(sc))}
+                      </div>
+                      <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#090D16] flex flex-wrap items-center justify-between gap-2 text-xs">
+                        <span className="text-slate-600 dark:text-slate-400">
+                          {en
+                            ? 'Need Hex & GPT inspection, ddrescue cloning, bit carving, or LBA file tracing?'
+                            : 'Hex & GPT, ddrescue 안전 클로닝, 비트 카빙, 배드 LBA 파일 추적이 필요하신가요?'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleSwitchWizardUiMode('expert')}
+                          className="px-3 h-7 rounded border border-blue-600/40 bg-blue-600/10 hover:bg-blue-600/15 text-blue-700 dark:text-blue-300 text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+                        >
+                          {en ? 'Show Expert Tools' : '전문가 모드 전환'}
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-4">
+                      <div className="space-y-2">
+                        <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
+                          {en ? 'Guided Wizard Scenarios (3 Core Workflows)' : '단계별 복구 마법사 (기본 시나리오 3종)'}
+                        </div>
+                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-stretch">
+                          {everydayScenarioCards.map(sc => renderScenarioCard(sc, true))}
+                        </div>
+                      </div>
+
+                      <div className="border-t border-slate-200 dark:border-slate-800 pt-3.5 space-y-2.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
+                            {en
+                              ? 'Pure Recovery & Forensic Workbench Tools (4 Direct Launchers)'
+                              : '순수 복구 · 포렌식 워크벤치 도구 바로 열기 (4종)'}
+                          </div>
+                          <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {en
+                              ? 'Protected by Read-Only Lock & BitLocker/LUKS Detection'
+                              : '읽기 전용 잠금 · BitLocker/LUKS 감지 적용'}
+                          </span>
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-stretch">
+                          {expertWorkbenchLaunchers.map(item => {
+                            const Icon = item.icon;
+                            return (
+                              <button
+                                key={item.tool}
+                                type="button"
+                                disabled={!onOpenWorkbenchTool}
+                                onClick={() => onOpenWorkbenchTool?.(item.tool)}
+                                className="p-3.5 rounded-md border border-slate-200 dark:border-slate-800 hover:border-blue-500/60 bg-slate-50 dark:bg-[#090D16] text-left flex items-start justify-between gap-3 transition-colors cursor-pointer disabled:opacity-60"
+                              >
+                                <div className="flex items-start gap-3 min-w-0">
+                                  <div className={`p-2 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shrink-0 ${item.color}`}>
+                                    <Icon className="w-4 h-4" />
+                                  </div>
+                                  <div className="space-y-1 min-w-0">
+                                    <div className="font-bold text-slate-900 dark:text-slate-100 text-xs sm:text-sm leading-snug">
+                                      {item.title}
+                                    </div>
+                                    <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                                      {item.meta}
+                                    </div>
+                                    <div className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                                      {item.desc}
+                                    </div>
+                                  </div>
+                                </div>
+                                <ArrowRight className="w-4 h-4 text-slate-400 shrink-0 mt-1" />
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {en
+                            ? 'Note: Destructive maintenance & monitoring tools (SMART Remap, Sanitize & TRIM, Archive Bit-Rot Check) are organized under Hardware & Watchdog Tools.'
+                            : '참고: 파괴적·유지보수 도구(SMART 리맵, Sanitize & TRIM) 및 상시 감시(보관 폴더 손상 점검)는 메인 창의 [하드웨어·감시 도구] 탭에 분리 배치되어 있습니다.'}
+                        </p>
+                      </div>
+                    </div>
+                  )}
                 </div>
-              </div>
-            )}
+              );
+            })()}
 
             {step === 2 && (
               <div className="space-y-4">
@@ -3610,6 +3855,52 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                         <option value={4096}>4096 Bytes / Sector (4Kn)</option>
                       </select>
                     </div>
+                  </div>
+                )}
+
+                {resolveBaseMediaTarget() && (
+                  <div
+                    className={`p-3 rounded-md border flex flex-wrap items-center justify-between gap-2 text-xs ${
+                      unlockedOverlays.length > 0
+                        ? 'border-emerald-500/40 bg-emerald-500/10'
+                        : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16]'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      {unlockedOverlays.length > 0 ? (
+                        <Unlock className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                      ) : (
+                        <KeyRound className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                      )}
+                      <div className="min-w-0">
+                        <div className="font-semibold text-slate-800 dark:text-slate-200">
+                          {unlockedOverlays.length > 0
+                            ? en
+                              ? `Decrypted Volume Overlay Active (${unlockedOverlays.map(o => o.kind).join(', ')})`
+                              : `암호화 볼륨 복호화 활성화됨 (${unlockedOverlays.map(o => `${o.kind}: ${o.cipherSummary}`).join(', ')})`
+                            : en
+                            ? 'Encrypted Disk? (BitLocker · Linux LUKS)'
+                            : 'BitLocker 또는 Linux LUKS로 암호화된 드라이브·이미지인가요?'}
+                        </div>
+                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                          {en
+                            ? 'Unlock with your 48-digit recovery key or passphrase in volatile memory before scanning.'
+                            : '48자리 복구 키 또는 암호로 메모리에서만 안전하게 잠금을 해제하면 일반 디스크처럼 스캔·추출할 수 있습니다.'}
+                        </div>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setIsUnlockModalOpen(true)}
+                      className="px-3 py-1.5 rounded bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                    >
+                      <KeyRound className="w-3.5 h-3.5" />
+                      <span>
+                        {unlockedOverlays.length > 0
+                          ? en ? 'Manage Unlocked Keys' : '복호화 상태 관리'
+                          : en ? 'Inspect & Unlock Volume' : '암호화 볼륨 검사 · 해제'}
+                      </span>
+                    </button>
                   </div>
                 )}
               </div>
@@ -3945,154 +4236,23 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                   </div>
                 )}
 
-                {activeScenario === 'bad_sector_clone' && (
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                        {en ? 'Start LBA' : '복제 시작 LBA'}
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        value={cloneStartLba}
-                        onChange={e => setCloneStartLba(Math.max(0, Number(e.target.value) || 0))}
-                        className="w-full p-2.5 rounded-md font-mono text-xs bg-slate-50 dark:bg-[#090D16] border border-slate-200 dark:border-slate-700"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                        {en ? 'Sector Span (128 Sectors = 64KB)' : '복제 섹터 수 (예: 2048 = 1MB)'}
-                      </label>
-                      <input
-                        type="number"
-                        min={16}
-                        max={65536}
-                        value={cloneSectorSpan}
-                        onChange={e => setCloneSectorSpan(Math.max(16, Math.min(65536, Number(e.target.value) || 2048)))}
-                        className="w-full p-2.5 rounded-md font-mono text-xs bg-slate-50 dark:bg-[#090D16] border border-slate-200 dark:border-slate-700"
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {activeScenario === 'carving' && (
-                  <div className="space-y-3">
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                        {en ? 'Target LBA (used when Hex stream is empty)' : '대상 LBA 번호 (헥스 입력이 비어 있을 때 미디어에서 직접 판독)'}
-                      </label>
-                      <input
-                        type="number"
-                        min={0}
-                        value={carveTargetLba}
-                        onChange={e => setCarveTargetLba(Math.max(0, Number(e.target.value) || 0))}
-                        className="w-full p-2.5 rounded-md font-mono text-xs bg-slate-50 dark:bg-[#090D16] border border-slate-200 dark:border-slate-700"
-                      />
-                    </div>
-                    <div>
-                      <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
-                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                          {en
-                            ? 'Hex Byte Stream Input (leave blank to read real Target LBA from media)'
-                            : '대상 헥스 바이트 스트림 (비워 두면 2단계에서 선택한 드라이브/이미지의 LBA를 판독)'}
-                        </label>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setCarveInputHex(
-                                '89 50 4E 47 0D 0A 1A 0A 00 00 00 0D 49 48 44 52 00 00 03 20 00 00 02 58 08 06 00 00 00'
-                              )
-                            }
-                            className="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-[11px] font-medium cursor-pointer"
-                          >
-                            {en ? 'Insert Sample PNG Hex' : '샘플 PNG 시그니처 채우기'}
-                          </button>
-                          {carveInputHex.trim().length > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => setCarveInputHex('')}
-                              className="px-2 py-0.5 rounded bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-[11px] font-medium cursor-pointer"
-                            >
-                              {en ? 'Clear' : '지우기'}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                      <textarea
-                        rows={4}
-                        value={carveInputHex}
-                        onChange={e => setCarveInputHex(e.target.value)}
-                        placeholder={
-                          en
-                            ? 'Leave empty to read raw sectors from Target LBA, or paste hex bytes (e.g. FF D8 FF E0...)'
-                            : '비워 두면 선택한 디스크/이미지의 대상 LBA 원시 섹터를 읽습니다. 직접 헥스를 넣을 수도 있습니다.'
-                        }
-                        className="w-full p-3 rounded-md font-mono text-xs bg-slate-900 text-emerald-400 border border-slate-700 focus:outline-none focus:border-blue-500"
-                      />
-                    </div>
-                  </div>
-                )}
-
-                {activeScenario === 'mft' && (
-                  <div className="space-y-3">
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      {en ? 'Damaged / Target Physical LBA Number' : '추적할 손상/대상 LBA 번호'}
-                    </label>
-                    <input
-                      type="number"
-                      min={0}
-                      value={mftTargetLba}
-                      onChange={e => setMftTargetLba(Math.max(0, Number(e.target.value) || 0))}
-                      className="w-full p-2.5 rounded-md font-mono text-xs bg-slate-50 dark:bg-[#090D16] border border-slate-200 dark:border-slate-700"
-                    />
-                  </div>
-                )}
-
-                {activeScenario === 'sanitize' && (
-                  <div className="space-y-3">
-                    <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                      {en ? 'NIST SP 800-88 PRNG Seed, Mode & Audit LBA' : 'NIST SP 800-88 PRNG 시드, 소거 모드 및 검증 대상 LBA'}
-                    </label>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                      <select
-                        value={wipeMode}
-                        onChange={e => setWipeMode(Number(e.target.value) as WipePatternMode)}
-                        className="p-2.5 rounded-md text-xs bg-slate-50 dark:bg-[#090D16] border border-slate-200 dark:border-slate-700"
-                      >
-                        <option value={3}>Xoshiro256** PRNG (NIST SP 800-88)</option>
-                        <option value={0}>All Zeros (0x00)</option>
-                        <option value={1}>All Ones (0xFF)</option>
-                      </select>
-                      <input
-                        type="text"
-                        value={wipeSeedStr}
-                        onChange={e => setWipeSeedStr(e.target.value)}
-                        placeholder="0x123456789ABCDEF0"
-                        className="p-2.5 rounded-md font-mono text-xs bg-slate-50 dark:bg-[#090D16] border border-slate-200 dark:border-slate-700"
-                      />
-                      <input
-                        type="number"
-                        min={0}
-                        value={wipeTargetLba}
-                        onChange={e => setWipeTargetLba(Math.max(0, Number(e.target.value) || 0))}
-                        placeholder="LBA 0"
-                        className="p-2.5 rounded-md font-mono text-xs bg-slate-50 dark:bg-[#090D16] border border-slate-200 dark:border-slate-700"
-                      />
-                    </div>
-                    <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer pt-1">
-                      <input
-                        type="checkbox"
-                        checked={sanitizeApplyPatch}
-                        onChange={e => setSanitizeApplyPatch(e.target.checked)}
-                        className="rounded border-slate-300 text-blue-600 focus:ring-blue-500"
-                      />
-                      <span>
-                        {en
-                          ? 'Write wipe pattern onto mounted/local disk image LBA & verify Read-Back (CoW safe overlay)'
-                          : '마운트/로컬 디스크 이미지(.img)의 대상 LBA에 소거 패턴을 직접 기록하고 Read-Back 재검증 (원본 안전 CoW)'}
-                      </span>
-                    </label>
+                {!isEverydayWizardScenario(activeScenario) && (
+                  <div className="p-3.5 rounded-md border border-amber-500/40 bg-amber-500/10 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <span className="text-amber-800 dark:text-amber-300 font-semibold">
+                      {en
+                        ? 'This legacy scenario now runs directly in the Expert Recovery Workbench without Wizard duplication.'
+                        : '선택한 작업은 이제 중복 없는 전문가 워크벤치에서 실행됩니다. 일반 복구 시나리오를 선택하거나 1단계에서 도구를 열어주세요.'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setActiveScenario('deleted_files');
+                        setStep(1);
+                      }}
+                      className="px-3 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white font-bold cursor-pointer whitespace-nowrap"
+                    >
+                      {en ? 'Back to Step 1' : '1단계로 이동'}
+                    </button>
                   </div>
                 )}
               </div>
@@ -4311,6 +4471,10 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                           <span>
                             {executionError
                               ? executionError
+                              : gradeSummaryCounts.existingCount > 0
+                              ? en
+                                ? `Analysis complete: ${gradeSummaryCounts.recoveryTargetCount} recovery target(s) · ${gradeSummaryCounts.existingCount} existing folder file(s)`
+                                : `복구 분석 완료: 복구대상 ${gradeSummaryCounts.recoveryTargetCount}건 · 현재 폴더 존재 ${gradeSummaryCounts.existingCount}건 · 아래 작업대에서 구분 확인`
                               : en
                               ? `Analysis complete: ${completionSummaryData.recoveredFilesCount} item(s) ready · Preview & export below`
                               : `복구 분석 완료: 총 ${completionSummaryData.recoveredFilesCount}건 식별됨 · 아래 작업대에서 미리보기 및 추출`}
@@ -4474,10 +4638,35 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
 
                     {/* Scenario-Specific Top Controls (Lost Partition Workbench / Clone / MFT / Sanitize Patch) */}
                     {resultSummary?.type === 'lost_partition' && (
-                      <PartitionRecoveryWorkbench
-                        en={en}
-                        result={resultSummary.result}
+                      <>
+                        {resultSummary.result.encryptedVolumes && resultSummary.result.encryptedVolumes.length > 0 && (
+                          <div className="p-3 rounded-md border border-amber-500/40 bg-amber-500/10 flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <div className="flex items-center gap-2 text-amber-800 dark:text-amber-200 min-w-0">
+                              <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                              <span className="font-semibold truncate">
+                                {en
+                                  ? `Encrypted partition detected (${resultSummary.result.encryptedVolumes.map(v => v.kind).join(', ')}) — unlock in RAM to inspect internal filesystems.`
+                                  : `암호화된 파티션 감지 (${resultSummary.result.encryptedVolumes.map(v => v.kind).join(', ')}) — 잠금 해제 후 내부 파일시스템($MFT·FAT32·ext4) 탐색 가능`}
+                              </span>
+                            </div>
+                            {resolveBaseMediaTarget() && (
+                              <button
+                                type="button"
+                                onClick={() => setIsUnlockModalOpen(true)}
+                                className="px-3 py-1 rounded bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                              >
+                                <KeyRound className="w-3.5 h-3.5" />
+                                <span>{en ? 'Unlock Encrypted Partition' : '복구 키·암호로 잠금 해제'}</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+                        <PartitionRecoveryWorkbench
+                          en={en}
+                          result={resultSummary.result}
                         canPatchImage={targetMode === 'file' || isBrowserMountedDrive(currentDrive)}
+                        readOnlyLocked={readOnlyLocked}
+                        onUnlockReadOnly={onToggleReadOnlyLock}
                         selectedPartitionIds={selectedPartitionIds}
                         onTogglePartitionId={handleTogglePartitionSelection}
                         onSelectOptimalNonOverlapping={handleSelectOptimalNonOverlappingPartitions}
@@ -4495,6 +4684,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                         isApplyingPatch={isApplyingPartitionPatch}
                         onBrowsePartitionFiles={partition => void handleBrowsePartitionFiles(partition)}
                       />
+                      </>
                     )}
 
                     {resultSummary?.type === 'bad_sector_clone' && (
@@ -4568,11 +4758,16 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                           {(targetMode === 'file' || isBrowserMountedDrive(currentDrive)) && (
                             <button
                               type="button"
+                              disabled={readOnlyLocked}
                               onClick={() => void handleApplySanitizePatchNow()}
-                              className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                              className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-bold cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
                             >
                               <Wrench className="w-3 h-3" />
-                              <span>{en ? 'Apply Wipe Patch & Verify' : '마운트 이미지에 소거 패치 기록·검증'}</span>
+                              <span>
+                                {readOnlyLocked
+                                  ? en ? 'Locked (Read-Only)' : '읽기 전용 잠금됨'
+                                  : en ? 'Apply Wipe Patch & Verify' : '마운트 이미지에 소거 패치 기록·검증'}
+                              </span>
                             </button>
                           )}
                           <button
@@ -4592,6 +4787,46 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                         </div>
                       </div>
                     )}
+
+                    {/* BitLocker / LUKS Encrypted Container Notice for Deleted Files & Formatted Drive Scans */}
+                    {(resultSummary?.type === 'deleted_files' || resultSummary?.type === 'formatted_drive') &&
+                      resultSummary.encryptedVolumes &&
+                      resultSummary.encryptedVolumes.length > 0 && (
+                        <div className="p-3 rounded-md border border-amber-500/40 bg-amber-500/10 flex flex-wrap items-start justify-between gap-3 text-xs">
+                          <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                            <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                            <div className="space-y-1 min-w-0">
+                              <div className="font-bold text-amber-800 dark:text-amber-300">
+                                {en
+                                  ? `Encrypted Volume Detected (${resultSummary.encryptedVolumes.map(v => v.kind).join(', ')}) — Decryption Key Required`
+                                  : `암호화된 볼륨 시그니처 감지 (${resultSummary.encryptedVolumes.map(v => v.kind).join(', ')}) — 잠금 해제 필요`}
+                              </div>
+                              <p className="text-[11px] text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
+                                {en
+                                  ? 'Encrypted BitLocker or LUKS ciphertext cannot be parsed directly. Unlock the volume in volatile RAM using your BitLocker 48-digit recovery key or LUKS passphrase, then re-scan immediately.'
+                                  : 'BitLocker 또는 LUKS로 암호화된 볼륨은 복구 키(48자리)나 암호로 잠금을 해제한 후 내부 파일시스템($MFT·FAT32·ext4)을 복호화하여 스캔할 수 있습니다.'}
+                              </p>
+                              <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[10px] text-amber-800 dark:text-amber-300 tabular-nums pt-0.5">
+                                {resultSummary.encryptedVolumes.map((ev, i) => (
+                                  <span key={`${ev.kind}-${ev.startLba}-${i}`}>
+                                    [{ev.kind}] LBA {ev.startLba.toLocaleString()}~{ev.endLba.toLocaleString()} ({ev.note})
+                                  </span>
+                                ))}
+                              </div>
+                            </div>
+                          </div>
+                          {resolveBaseMediaTarget() && (
+                            <button
+                              type="button"
+                              onClick={() => setIsUnlockModalOpen(true)}
+                              className="px-3 py-1.5 rounded bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                            >
+                              <KeyRound className="w-3.5 h-3.5" />
+                              <span>{en ? 'Enter Recovery Key / Passphrase' : '복구 키·암호로 잠금 해제'}</span>
+                            </button>
+                          )}
+                        </div>
+                      )}
 
                     {/* Step 4 Interactive File Workbench: Triage Presets, Advanced Filters, Folder Tree, Multi-Column Sort, Streaming Export + Multi-Format Preview */}
                     {resultSummary?.type !== 'lost_partition' && gradedArtifacts.length > 0 ? (
@@ -4635,6 +4870,48 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                               </button>
                             </div>
 
+                            {gradeSummaryCounts.existingCount > 0 && (
+                              <div className="inline-flex items-center p-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-[#090D16] text-xs font-semibold">
+                                <button
+                                  type="button"
+                                  onClick={() => setEntryStatusFilter('all')}
+                                  className={`px-2 py-1 rounded cursor-pointer transition-colors whitespace-nowrap tabular-nums ${
+                                    entryStatusFilter === 'all'
+                                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
+                                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                                  }`}
+                                >
+                                  {en ? `Both (${gradeSummaryCounts.total})` : `모두 (${gradeSummaryCounts.total})`}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEntryStatusFilter('recovery_target')}
+                                  className={`px-2 py-1 rounded cursor-pointer transition-colors whitespace-nowrap tabular-nums font-mono italic font-bold ${
+                                    entryStatusFilter === 'recovery_target'
+                                      ? 'bg-rose-600 text-white shadow-xs not-italic'
+                                      : 'text-rose-600 dark:text-rose-400 hover:bg-rose-500/10'
+                                  }`}
+                                >
+                                  {en
+                                    ? `Targets (${gradeSummaryCounts.recoveryTargetCount})`
+                                    : `복구대상 (${gradeSummaryCounts.recoveryTargetCount})`}
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setEntryStatusFilter('existing')}
+                                  className={`px-2 py-1 rounded cursor-pointer transition-colors whitespace-nowrap tabular-nums font-sans not-italic ${
+                                    entryStatusFilter === 'existing'
+                                      ? 'bg-emerald-600 text-white shadow-xs font-semibold'
+                                      : 'text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10 font-normal'
+                                  }`}
+                                >
+                                  {en
+                                    ? `Existing (${gradeSummaryCounts.existingCount})`
+                                    : `현재 폴더 (${gradeSummaryCounts.existingCount})`}
+                                </button>
+                              </div>
+                            )}
+
                             <button
                               type="button"
                               onClick={handleSelectSafeGradeOnly}
@@ -4644,7 +4921,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                             </button>
 
                             {gradeSummaryCounts.recycleCount > 0 && (
-                              <span className="text-[11px] font-mono tabular-nums text-sky-700 dark:text-sky-300 border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 rounded">
+                              <span className="text-[11px] font-mono tabular-nums text-sky-700 dark:text-sky-300">
                                 $Recycle.Bin: {gradeSummaryCounts.recycleCount}
                               </span>
                             )}
@@ -4899,6 +5176,40 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                           </div>
                         )}
 
+                        {(gradeSummaryCounts.existingCount > 0 || resultSummary?.type === 'deleted_files') && (
+                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#090D16] text-[11px]">
+                            <span className="text-slate-500 dark:text-slate-400 font-semibold">
+                              {en ? 'Display Legend:' : '파일 구분:'}
+                            </span>
+                            <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400 font-sans not-italic font-normal">
+                              <FileCheck className="w-3.5 h-3.5 shrink-0" />
+                              <span>
+                                {en
+                                  ? 'Upright Sans · Normal = Existing File in Folder'
+                                  : '정자체(보통) · 에메랄드 = 현재 폴더 존재 파일'}
+                              </span>
+                            </span>
+                            <span className="text-slate-300 dark:text-slate-700">·</span>
+                            <span className="inline-flex items-center gap-1.5 text-rose-600 dark:text-rose-400 font-mono italic font-bold underline decoration-dashed decoration-rose-500/70 underline-offset-2">
+                              <Trash2 className="w-3.5 h-3.5 shrink-0" />
+                              <span>
+                                {en
+                                  ? 'Italic Bold Mono + Dashed = Recovery Target (Deleted)'
+                                  : '기울임·굵은고정폭+점선 · 로즈 = 복구대상 (삭제됨)'}
+                              </span>
+                            </span>
+                            <span className="text-slate-300 dark:text-slate-700">·</span>
+                            <span className="inline-flex items-center gap-1.5 text-amber-700 dark:text-amber-300 font-mono italic font-bold underline decoration-dotted decoration-amber-500/70 underline-offset-2">
+                              <FileSearch className="w-3.5 h-3.5 shrink-0" />
+                              <span>
+                                {en
+                                  ? 'Italic Bold Mono + Dotted = Recovery Target (Carved)'
+                                  : '기울임·굵은고정폭+점선 · 앰버 = 복구대상 (비할당 카빙)'}
+                              </span>
+                            </span>
+                          </div>
+                        )}
+
                         {/* Split Grid: Folder Tree (optional) + Artifact Table + Rich Multi-Format Preview Pane */}
                         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
                           {showFolderTree && (
@@ -4935,6 +5246,11 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                                     const hasKids = node.children.length > 0;
                                     const isExpanded = expandedFolders.has(node.path);
                                     const isSelected = selectedFolderPath === node.path;
+                                    const recCount =
+                                      node.path === '\\' ? node.directRecoveryCount : node.recoveryTargetCount;
+                                    const existCount =
+                                      node.path === '\\' ? node.directExistingCount : node.existingCount;
+                                    const totalHere = node.path === '\\' ? node.directCount : node.totalCount;
                                     const label =
                                       node.path === '\\'
                                         ? en
@@ -4983,9 +5299,41 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                                             <Folder className="w-3.5 h-3.5 shrink-0 opacity-85" />
                                           )}
                                           <span className="truncate flex-1 font-mono text-[11px]">{label}</span>
-                                          <span className="font-mono tabular-nums text-[10px] opacity-80 shrink-0">
-                                            {node.path === '\\' ? node.directCount : node.totalCount}
-                                            {node.conflictCount > 0 ? ` · !${node.conflictCount}` : ''}
+                                          <span className="tabular-nums text-[10px] shrink-0">
+                                            {gradeSummaryCounts.existingCount > 0 ? (
+                                              <>
+                                                {recCount > 0 && (
+                                                  <span
+                                                    title={en ? 'Recovery targets' : '복구대상'}
+                                                    className={`font-mono italic font-bold ${
+                                                      isSelected ? 'text-white' : 'text-rose-600 dark:text-rose-400'
+                                                    }`}
+                                                  >
+                                                    {recCount}
+                                                  </span>
+                                                )}
+                                                {recCount > 0 && existCount > 0 && (
+                                                  <span className="opacity-50 mx-0.5">/</span>
+                                                )}
+                                                {existCount > 0 && (
+                                                  <span
+                                                    title={en ? 'Existing files' : '현재 폴더 존재'}
+                                                    className={`font-sans not-italic font-normal ${
+                                                      isSelected
+                                                        ? 'text-emerald-100'
+                                                        : 'text-emerald-700 dark:text-emerald-400'
+                                                    }`}
+                                                  >
+                                                    {existCount}
+                                                  </span>
+                                                )}
+                                              </>
+                                            ) : (
+                                              <span className="font-mono opacity-80">{totalHere}</span>
+                                            )}
+                                            {node.conflictCount > 0 ? (
+                                              <span className="font-mono opacity-80">{` · !${node.conflictCount}`}</span>
+                                            ) : null}
                                           </span>
                                         </div>
                                         {hasKids && isExpanded && (
@@ -5106,47 +5454,76 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                                       const checked = selectedArtifactIds.has(f.id);
                                       const isPreviewed = previewArtifactId === f.id;
                                       const colState: ArtifactCollisionState = f.collisionState || 'intact';
+                                      const isExisting = isExistingFolderFile(f);
+                                      const isCarvedTarget =
+                                        !isExisting && (f.entryStatus === 'carved' || colState === 'carved_unallocated');
+                                      const isDeletedTarget = !isExisting && !isCarvedTarget;
                                       const grade = f.recoverabilityGrade || 'C';
                                       const score = f.recoverabilityScore ?? f.confidencePct;
                                       const stateMeta =
                                         colState === 'bad_sector_overlap'
                                           ? {
                                               label: en ? 'Bad Sector' : '배드섹터 중첩',
-                                              cls: 'text-red-600 dark:text-red-400'
+                                              cls: `text-red-600 dark:text-red-400 ${
+                                                isExisting ? 'font-sans not-italic font-semibold' : 'font-mono italic font-bold'
+                                              }`
                                             }
                                           : colState === 'overwritten'
                                           ? {
                                               label: en
                                                 ? `Overwritten (${f.conflictPct ?? 100}%)`
                                                 : `덮어쓰기 (${f.conflictPct ?? 100}%)`,
-                                              cls: 'text-red-600 dark:text-red-400'
+                                              cls: 'text-red-600 dark:text-red-400 font-mono italic font-bold'
                                             }
                                           : colState === 'partial_collision'
                                           ? {
                                               label: en
                                                 ? `Collision (${f.conflictPct ?? 0}%)`
                                                 : `부분 충돌 (${f.conflictPct ?? 0}%)`,
-                                              cls: 'text-amber-600 dark:text-amber-400'
+                                              cls: 'text-amber-700 dark:text-amber-300 font-mono italic font-bold'
                                             }
-                                          : colState === 'carved_unallocated'
+                                          : isCarvedTarget
                                           ? {
-                                              label: en ? 'Carved Raw' : '비할당 카빙',
-                                              cls: 'text-sky-600 dark:text-sky-400'
+                                              label: en ? 'Target · Carved' : '복구대상 · 카빙',
+                                              cls: 'text-amber-700 dark:text-amber-300 font-mono italic font-bold'
+                                            }
+                                          : isExisting
+                                          ? {
+                                              label: en ? 'In Folder (Active)' : '현재 폴더 존재',
+                                              cls: 'text-emerald-700 dark:text-emerald-400 font-sans not-italic font-normal'
                                             }
                                           : {
-                                              label: en ? 'Intact' : '무결',
-                                              cls: 'text-emerald-600 dark:text-emerald-400'
+                                              label: en ? 'Target · Recoverable' : '복구대상 · 무결',
+                                              cls: 'text-rose-600 dark:text-rose-400 font-mono italic font-bold'
                                             };
+
+                                      const rowToneCls = isPreviewed
+                                        ? 'bg-blue-600/10 dark:bg-blue-500/15'
+                                        : isDeletedTarget
+                                        ? 'bg-rose-500/[0.035] dark:bg-rose-500/[0.05] hover:bg-rose-500/[0.08]'
+                                        : isCarvedTarget
+                                        ? 'bg-amber-500/[0.035] dark:bg-amber-500/[0.05] hover:bg-amber-500/[0.08]'
+                                        : 'hover:bg-slate-50 dark:hover:bg-slate-900/50';
+
+                                      const nameToneCls = isExisting
+                                        ? 'font-sans not-italic font-normal text-emerald-700 dark:text-emerald-400'
+                                        : isCarvedTarget
+                                        ? 'font-mono italic font-bold underline decoration-dotted decoration-amber-500/70 underline-offset-2 text-amber-700 dark:text-amber-300'
+                                        : 'font-mono italic font-bold underline decoration-dashed decoration-rose-500/70 underline-offset-2 text-rose-600 dark:text-rose-400';
+
+                                      const sublineToneCls = isExisting
+                                        ? 'font-sans not-italic text-slate-500 dark:text-slate-400'
+                                        : isCarvedTarget
+                                        ? 'font-mono italic text-amber-700/80 dark:text-amber-300/80'
+                                        : 'font-mono italic text-rose-600/80 dark:text-rose-400/80';
+
+                                      const displayTimestamp = f.deletedTimestampIso || f.modifiedTimestampIso;
 
                                       return (
                                         <tr
                                           key={f.id}
                                           onClick={() => void handlePreviewArtifact(f)}
-                                          className={`cursor-pointer transition-colors ${
-                                            isPreviewed
-                                              ? 'bg-blue-600/10 dark:bg-blue-500/15'
-                                              : 'hover:bg-slate-50 dark:hover:bg-slate-900/50'
-                                          }`}
+                                          className={`cursor-pointer transition-colors ${rowToneCls}`}
                                         >
                                           <td className="p-2" onClick={e => e.stopPropagation()}>
                                             <input
@@ -5172,18 +5549,54 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                                               <span className="opacity-75 text-[10px]">{score}</span>
                                             </span>
                                           </td>
-                                          <td className="p-2 font-bold text-blue-600 dark:text-blue-400">
-                                            <div className="flex items-center gap-1.5 max-w-[180px]">
+                                          <td className="p-2">
+                                            <div className={`flex items-center gap-1.5 max-w-[200px] ${nameToneCls}`}>
                                               {colState === 'bad_sector_overlap' || colState === 'overwritten' ? (
                                                 <ShieldAlert className="w-3.5 h-3.5 text-red-500 shrink-0" />
                                               ) : colState === 'partial_collision' ? (
                                                 <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                                              ) : isExisting ? (
+                                                <FileCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                                              ) : isCarvedTarget ? (
+                                                <FileSearch className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
                                               ) : (
-                                                <FileCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
+                                                <Trash2 className="w-3.5 h-3.5 text-rose-500 dark:text-rose-400 shrink-0" />
                                               )}
-                                              <span className="truncate">{f.name}</span>
+                                              <span
+                                                className="truncate"
+                                                title={
+                                                  f.originalNameFallback
+                                                    ? en
+                                                      ? `${f.name} (resolved from ${f.originalNameFallback})`
+                                                      : `${f.name} (이전 식별명: ${f.originalNameFallback})`
+                                                    : f.name
+                                                }
+                                              >
+                                                {f.name}
+                                              </span>
                                             </div>
-                                            <div className="text-[10px] font-normal text-slate-500 truncate max-w-[180px]">
+                                            <div className={`text-[10px] truncate max-w-[200px] ${sublineToneCls}`}>
+                                              <span
+                                                className={
+                                                  isExisting
+                                                    ? 'font-sans not-italic font-semibold text-emerald-700 dark:text-emerald-400 mr-1'
+                                                    : isCarvedTarget
+                                                    ? 'font-mono italic font-bold text-amber-700 dark:text-amber-300 mr-1'
+                                                    : 'font-mono italic font-bold text-rose-600 dark:text-rose-400 mr-1'
+                                                }
+                                              >
+                                                {isExisting
+                                                  ? en
+                                                    ? '[Existing]'
+                                                    : '[현존]'
+                                                  : isCarvedTarget
+                                                  ? en
+                                                    ? '[Carved]'
+                                                    : '[복구·카빙]'
+                                                  : en
+                                                  ? '[Deleted]'
+                                                  : '[복구·삭제]'}
+                                              </span>
                                               {f.path}
                                               {f.recycleBinRecovered
                                                 ? en
@@ -5191,6 +5604,11 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                                                   : ' · 휴지통 복원'
                                                 : f.journalSource
                                                 ? ` · ${f.journalSource}`
+                                                : ''}
+                                              {f.originalNameSource && !f.recycleBinRecovered
+                                                ? en
+                                                  ? ` · Name: ${f.originalNameSource}`
+                                                  : ` · 원본명: ${f.originalNameSource}`
                                                 : ''}
                                               {f.isFragmented
                                                 ? en
@@ -5206,10 +5624,10 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                                           </td>
                                           <td className="p-2 tabular-nums whitespace-nowrap">{f.sizeFormatted}</td>
                                           <td className="p-2 tabular-nums whitespace-nowrap">
-                                            <div className={`font-semibold ${stateMeta.cls}`}>{stateMeta.label}</div>
+                                            <div className={stateMeta.cls}>{stateMeta.label}</div>
                                             <div className="text-[10px] text-slate-400">
-                                              {f.deletedTimestampIso
-                                                ? f.deletedTimestampIso.replace('T', ' ').slice(0, 16)
+                                              {displayTimestamp
+                                                ? displayTimestamp.replace('T', ' ').slice(0, 16)
                                                 : f.validationState === 'valid'
                                                 ? en
                                                   ? 'Struct Valid'
@@ -5277,12 +5695,56 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                             } border border-slate-200 dark:border-slate-800 rounded-md bg-slate-50 dark:bg-[#090D16] flex flex-col min-h-[260px] overflow-hidden`}
                           >
                             <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
-                              <span className="font-bold text-slate-700 dark:text-slate-200 truncate">
-                                {previewArtifact
-                                  ? `${en ? 'Preview:' : '미리보기:'} ${previewArtifact.name}`
-                                  : en
-                                  ? 'Select a file to preview'
-                                  : '파일을 클릭해 미리보기'}
+                              <span className="truncate flex items-center gap-1.5 min-w-0">
+                                {previewArtifact ? (
+                                  (() => {
+                                    const pExisting = isExistingFolderFile(previewArtifact);
+                                    const pCarved =
+                                      !pExisting &&
+                                      (previewArtifact.entryStatus === 'carved' ||
+                                        previewArtifact.collisionState === 'carved_unallocated');
+                                    return (
+                                      <>
+                                        <span
+                                          className={`shrink-0 ${
+                                            pExisting
+                                              ? 'font-sans not-italic font-semibold text-emerald-700 dark:text-emerald-400'
+                                              : pCarved
+                                              ? 'font-mono italic font-bold text-amber-700 dark:text-amber-300'
+                                              : 'font-mono italic font-bold text-rose-600 dark:text-rose-400'
+                                          }`}
+                                        >
+                                          {pExisting
+                                            ? en
+                                              ? '[Existing]'
+                                              : '[현존 파일]'
+                                            : pCarved
+                                            ? en
+                                              ? '[Target · Carved]'
+                                              : '[복구대상 · 카빙]'
+                                            : en
+                                            ? '[Target · Deleted]'
+                                            : '[복구대상 · 삭제]'}
+                                        </span>
+                                        <span
+                                          className={`truncate ${
+                                            pExisting
+                                              ? 'font-sans not-italic font-normal text-emerald-700 dark:text-emerald-400'
+                                              : pCarved
+                                              ? 'font-mono italic font-bold underline decoration-dotted decoration-amber-500/70 underline-offset-2 text-amber-700 dark:text-amber-300'
+                                              : 'font-mono italic font-bold underline decoration-dashed decoration-rose-500/70 underline-offset-2 text-rose-600 dark:text-rose-400'
+                                          }`}
+                                        >
+                                          {previewArtifact.name}
+                                        </span>
+                                      </>
+                                    );
+                                  })()
+                                ) : (
+                                  <span className="font-bold text-slate-700 dark:text-slate-200">
+                                    {en ? 'Select a file to preview' : '파일을 클릭해 미리보기'}
+                                  </span>
+                                )}
                               </span>
                               {previewArtifact && (
                                 <div className="flex items-center gap-1.5 shrink-0">
@@ -5564,7 +6026,13 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                                   <span className="truncate">
                                     {previewArtifact.recycleBinOriginalPath
                                       ? `$I→${previewArtifact.recycleBinOriginalPath}`
-                                      : `${previewArtifact.journalSource || previewArtifact.sourceMethod} · LBA #${previewArtifact.startLba.toLocaleString()}${
+                                      : `${previewArtifact.journalSource || previewArtifact.sourceMethod}${
+                                          previewArtifact.originalNameSource ? ` · ${previewArtifact.originalNameSource}` : ''
+                                        }${
+                                          previewArtifact.originalNameFallback
+                                            ? ` (${previewArtifact.originalNameFallback} → ${previewArtifact.name})`
+                                            : ''
+                                        } · LBA #${previewArtifact.startLba.toLocaleString()}${
                                           previewArtifact.clusterRanges && previewArtifact.clusterRanges.length > 1
                                             ? ` (${previewArtifact.clusterRanges.length} extents)`
                                             : ''
@@ -5586,8 +6054,12 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                       </div>
                     ) : (
                       (resultSummary?.type === 'deleted_files' || resultSummary?.type === 'formatted_drive') && (
-                        <div className="p-4 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] text-xs text-slate-500">
-                          {en
+                        <div className="p-4 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] text-xs text-slate-600 dark:text-slate-400">
+                          {resultSummary.encryptedVolumes && resultSummary.encryptedVolumes.length > 0
+                            ? en
+                              ? `Scan stopped over ${resultSummary.encryptedVolumes.map(v => v.kind).join('/')} encrypted ciphertext. Unlock the volume with its recovery key or passphrase before scanning for files.`
+                              : `${resultSummary.encryptedVolumes.map(v => v.kind).join('/')} 암호화 볼륨으로 보호되어 파일 목록을 직접 해독할 수 없습니다. 복구 키/암호로 잠금을 해제한 뒤 다시 스캔해 주세요.`
+                            : en
                             ? 'No matching deleted entries or file signatures were detected in the scanned range.'
                             : '스캔된 구간에서 조건에 일치하는 삭제 파일 또는 시그니처가 검출되지 않았습니다.'}
                         </div>
@@ -5730,6 +6202,53 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
               }
             : undefined
         }
+      />
+
+      {/* BitLocker / LUKS Encrypted Volume Unlock Modal (Volatile RAM Only) */}
+      <VolumeUnlockModal
+        isOpen={isUnlockModalOpen}
+        onClose={() => setIsUnlockModalOpen(false)}
+        mediaTarget={resolveBaseMediaTarget()}
+        targetLabel={getTargetLabel()}
+        locale={locale}
+        unlockedOverlays={unlockedOverlays}
+        onVolumeUnlocked={overlay => {
+          setUnlockedOverlays(prev => {
+            const existing = prev.filter(o => o.volumeOffsetBytes === overlay.volumeOffsetBytes);
+            wipeAllDecryptedOverlays(existing);
+            return [...prev.filter(o => o.volumeOffsetBytes !== overlay.volumeOffsetBytes), overlay];
+          });
+          setExecutionLog(prev => [
+            ...prev,
+            `[Crypto Unlock] ${overlay.kind} volume unlocked in volatile RAM (${overlay.cipherSummary} · ${overlay.protectorSummary}).`
+          ]);
+        }}
+        onLockOverlay={overlayId => {
+          setUnlockedOverlays(prev => {
+            const targetOv = prev.filter(o => o.id === overlayId);
+            wipeAllDecryptedOverlays(targetOv);
+            return prev.filter(o => o.id !== overlayId);
+          });
+          setExecutionLog(prev => [
+            ...prev,
+            `[Crypto Lock] Re-locked volume and zero-wiped key material from RAM.`
+          ]);
+        }}
+        onLockAll={() => {
+          setUnlockedOverlays(prev => {
+            wipeAllDecryptedOverlays(prev);
+            return [];
+          });
+          setExecutionLog(prev => [
+            ...prev,
+            `[Crypto Lock] All decrypted volume keys zero-wiped from RAM.`
+          ]);
+        }}
+        onUnlockedAndStartScan={() => {
+          if (step === 1 || step === 2 || step === 3 || step === 4) {
+            void handleRunWizard();
+          }
+        }}
       />
     </>
   );

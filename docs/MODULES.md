@@ -5,7 +5,7 @@
 - **소속**: [CISNet](https://www.cisnet.co.kr)
 - **공식 기술 블로그**: [ahbiyoutvibe.blogspot.com](https://ahbiyoutvibe.blogspot.com/)
 - **라이선스**: Apache-2.0
-- **버전**: v4.6.8 (최신 감사 및 버전 동기화 완료)
+- **버전**: v4.6.9 (최신 감사 및 버전 동기화 완료)
 
 ---
 
@@ -44,6 +44,7 @@ Disk Bad Sector Scanner는 고성능 하드웨어 표면 정밀 진단 시스템
 | **14. 외장 장치 프리징 해소 · 복구 안전 가드 · 마법사 타이머/Null/중복 덮어쓰기 감사 수정 (v4.6.6)** | 외장 USB/SD/MMC 연결·재검색 시 동기 Tauri 프로브 및 패스스루 지연으로 인한 UI 프리징, 동일 드라이브 복구 덮어쓰기 위험, `checkRecoveryDestSafetyNative` null 역참조 가능성 및 Tauri 폴더 저장 시 동일 파일명 덮어쓰기, 복구 마법사 `progressPct` 의존 ETA 타이머 리셋, 헤더 미사용 `onOpenCommandPalette` 및 중복 CTA | Tauri `spawn_blocking` 비동기화·Singleflight/TTL 캐시·`is_external_or_flash` 고속 스킵·온도 폴링 분리, `isOverwriteSafe` + Win32 `IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS` 이중 차단, `UserRecoveryWizardModal` null-safety·`usedRelPaths` 중복 회피·`scanStartTimeRef` 타이머 고정·동적 섹터 크기 적용·배경 클릭 가드, `Navbar` 단일 Primary CTA 및 KO/EN 통일 |
 | **15. 삭제/파티션 복구 고도화 및 전면 100% 표면 검사 심층 감사 수정 (v4.6.7)** | `full_surface` 일시정지 후 즉시 재개 시 절반만 스위프된 블록 커밋 레이스 컨디션, `%` 부분 범위 검사 시 전체 디스크 모수로 인한 커버리지 `%` 왜곡, 블록 재검사 후 텔레메트리 누적치 미동기화 및 기존 `pinpointedLba` 미포함, `SectorGrid` falsy `0` 렌더 및 블록 시작점 LBA 전달 | `PrecisionBlockProbeResult.aborted` + `abortedMidBlock` 가드로 미완료 블록 커밋 차단, `precisionAggregate` 및 `createScanRecordFromSession` 구간 범위(`startBlock..endBlock`) 모수 정렬, 단건 재검사 `sectorsSwept`/누적 통계 재계산 및 `pinpointedLba` 우선 프로빙, `SectorGrid` `typeof === 'number'` 가드·핀포인트 LBA 라우팅 및 `ScanCompletionSummaryModal`/`ReportModal` 정밀 지표 통합 |
 | **16. 50k LBA 지도 휠·드래그 팬, 스토리지·ReDoS/경로 격리 & 버전 동기화 (v4.6.8)** | 4k→1k 해상도 축소 시 `viewCenterIndex` 범위 이탈·DOM 타일 키 재생성·`blur` 패닝 고착, `safeStorage.setItem` 예외 삼킴으로 인한 `writeAllCheckpoints` 쿼터 Eviction 데드코드, 정규식 ReDoS·JSON 프로토타입 키·Tauri 복구 폴더 Windows 예약명/심볼릭 링크 탈출 위험, `package.json`·Tauri·Cargo·런처·인스톨러 버전(`4.6.0` vs `4.6.7`) 불일치 | `SectorGrid` 비수동 커서 휠 확대·2D 팬·`blur`/경계 클램핑·`block.id` 키 최적화, `safeStorage.setItem` boolean 반환 기반 체크포인트 회수 복구, 정규식 길이/중첩 제한·안전 JSON `reviver`·Tauri `resolve_confined_recovery_dest`(`canonicalize` 격리+예약명 무해화), 전 계층 **`v4.6.8`** 동기화 및 `ci.yml` 교차 검증 강화 |
+| **17. 독립 창 복구 마법사, 원본 파일명 복원 & 훅/확장자/중복 감사 수정 (v4.6.9)** | `UserRecoveryWizardModal` 조건부 조기 반환 이후 훅 순서 불일치 크래시 및 Tauri 동기 창 생성 시 WebView2 UI 스레드 데드락, 중복 병합(`deduplicateRecoveredArtifacts`) 시 저품질 파일명 덮어쓰기, 확장자 없는 정상 `ext4` 파일의 `.bin`/컨테이너 오개명 및 FAT32 제목 첫 단어 절삭, `src-tauri/app.manifest` 버전(`4.6.0.0`) 누락 | 모든 React 훅 상단 고정 및 `open_recovery_wizard_window` `async fn` 분리·`storage` 이벤트 실시간 동기화, NTFS/FAT32/ext4/JBD2/`$Recycle.Bin`/내부 헤더 기반 원본 파일명 복원 및 출처 표시, 무확장자 파일·다어절 제목·동일 제목 카빙 충돌 교정, 전 계층 + `app.manifest` **`v4.6.9`** 동기화 및 CI 검증 편입 |
 
 ### 2.3 3대 순수 창작 알고리즘 및 Zero-Copy I/O 동작 원리
 

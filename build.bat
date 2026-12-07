@@ -20,7 +20,7 @@ if errorlevel 1 (
 )
 
 for /f "delims=" %%v in ('node -p "require('./package.json').version"') do set "APP_VERSION=%%v"
-if "%APP_VERSION%"=="" set "APP_VERSION=4.6.8"
+if "%APP_VERSION%"=="" set "APP_VERSION=4.6.9"
 echo -^> Detected Application Version: v%APP_VERSION%
 
 echo [STEP 2] Installing dependencies if needed...

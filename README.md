@@ -1,4 +1,4 @@
-# Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기 v4.6.8)
+# Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기 v4.6.9)
 
 > **고성능 물리 스토리지 정밀 진단 · HDDScan 방식 4종 표면 검사 · D3 레이턴시 히스토그램 · 자동 수복 엔진**  
 > **Official Repository**: [https://github.com/AhBiYout-all/disk-bad-sector-scanner](https://github.com/AhBiYout-all/disk-bad-sector-scanner)  
@@ -52,6 +52,10 @@
   - 검사 깊이에 맞춰 LBA 지도 셀을 `1,000 ~ 50,000셀`로 자동 확장하고 1배율 전체 보기에서도 HiDPI `<canvas>`로 1:1 직접 렌더링.
   - 마우스 휠로 커서 위치 LBA 구간을 연속 확대/축소하고 확대 상태에서 2D 드래그 이동(Pan) 및 상단 미니맵 드래그 스크러빙 지원.
   - 일반 사용자 눈높이에 맞춘 쉬운 한국어 용어 정비 및 검색·분류 필터를 지원하는 **16개 항목 `쉬운 용어 사전`** 탑재, 전 계층 버전(`4.6.8`) 및 보안·안정성 경계 일괄 동기화.
+- **독립 창 복구 마법사 · 원본 파일명 복원 · 현존/복구 대상 시각 구분 & 표면검사 서브탭 (`v4.6.9`)**:
+  - **전문가 복구 마법사 독립 OS 창 실행**: Tauri `WebviewWindow` 비동기 창 분리(`recovery-wizard`), 메인 창 드라이브/결함 LBA 실시간 동기화 및 React 훅 순서/WebView2 데드락 차단.
+  - **원본 파일명 우선 복원 파이프라인 (`recoveryEnhancements.ts`, `realRecoveryEngine.ts`, `DiskSentinelDeepRecover.cpp`)**: NTFS `$MFT`/`$I30`/`$UsnJrnl`(Win32 롱네임 > DOS 8.3 `~1`), FAT32/exFAT `0xE5` 삭제 LFN(체크섬·클러스터 체인 추적·EUC-KR 폴백), Linux `ext4`/JBD2 디스크립터, `$Recycle.Bin`(`$I`/`$R` + 크기·형식 매칭), 파일 내부 헤더 메타데이터(GZIP `FNAME`, PE `OriginalFilename`, PDF `/Title`·XMP, OOXML `core.xml`, ID3v2 `TOFN`/`TIT2`, EXIF, PNG `tEXt`, RIFF `INAM`, MP4 `©nam`, HTML `<title>`) 추출 및 출처 표시.
+  - **현존 파일 vs 복구 대상 파일 구분 & 도구 구조 개선**: 삭제 복구 목록에서 현재 폴더 현존 파일(`현존`, 에메랄드 산세리프)과 삭제/카빙 복구 대상(`복구·삭제`/`복구·카빙`, 로즈·앰버 고정폭 이탤릭)을 구분 표시하고, 표면검사 화면을 서브탭으로 분리하며 보관 폴더 손상 점검을 복구 하위 도구로 정돈.
 
 ---
 
@@ -92,7 +96,7 @@
 - **Node.js**: **v22 LTS / v24 권장** (Node.js 20 EOL 공식 지원 종료 대응)
 - **npm**: v10.0.0 이상
 - **Windows OS**: Windows 10 / 11 (네이티브 런처 컴파일 시 .NET Framework 4.0+ `csc.exe` 내장)
-- *(인스톨러 컴파일 시)* **Inno Setup 6**: `setup.iss`를 통해 `Output\DiskBadSectorScanner_Setup_v4.6.8.exe` 생성
+- *(인스톨러 컴파일 시)* **Inno Setup 6**: `setup.iss`를 통해 `Output\DiskBadSectorScanner_Setup_v4.6.9.exe` 생성
 
 ### 2. 의존성 설치 및 검증
 ```bash
@@ -103,11 +107,11 @@ npm run build
 
 ### 3. Windows 원클릭 인스톨러 빌드 파이프라인 (`build.bat`)
 프로젝트 루트에서 `build.bat`을 실행하면 다음 단계가 전자동으로 실행됩니다:
-1. `package.json`에서 최신 버전(`4.6.8`) 동적 파싱 및 Node.js 점검
+1. `package.json`에서 최신 버전(`4.6.9`) 동적 파싱 및 Node.js 점검
 2. `npm run lint` TypeScript 정적 타입 검증 & `npm run build`
 3. 네이티브 엔진 6종(`DiskSentinelNativeCore.dll`, `DiskSentinelForensics.dll`, `DiskSentinelPredictive.dll`, `DiskSentinelRecovery.dll`, `DiskSentinelDeepRecover.dll`, `DiskSentinelIntegrity.dll`) 및 데스크톱 실행 파일(`DiskBadSectorScanner.exe`) 컴파일
 4. `package-cross-platform.mjs`로 불필요한 문서·포터블 파일·임시 파일 제거 감사 및 Unpacked 스테이징 검증
-5. `ISCC.exe /DAppVersion=%APP_VERSION% setup.iss` 컴파일 → **`Output\DiskBadSectorScanner_Setup_v4.6.8.exe`** 단일 공식 인스톨러 생성
+5. `ISCC.exe /DAppVersion=%APP_VERSION% setup.iss` 컴파일 → **`Output\DiskBadSectorScanner_Setup_v4.6.9.exe`** 단일 공식 인스톨러 생성
 
 > **GitHub Actions 릴리스 정책**: GitHub Releases에는 **Tauri v2 데스크톱 앱(`DiskBadSectorScanner.exe`, NSIS/MSI 설치 파일)**만 생성·첨부하며, CI 워크플로우가 6종 순수 창작 DLL(`NativeCore`, `Forensics`, `Predictive`, `Recovery`, `DeepRecover`, `Integrity`)을 MSVC x64로 함께 컴파일해 `bundle.resources`에 포함·스테이징합니다.
 

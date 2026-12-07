@@ -421,6 +421,89 @@ static bool apply_ntfs_usa_fixup(uint8_t* rec, size_t len) {
     return true;
 }
 
+static bool is_recycle_bin_entry_name(const std::string& name) {
+    if (name.size() < 3) return false;
+    if (name[0] != '$' && name[0] != '_') return false;
+    char k = name[1];
+    return (k == 'I' || k == 'i' || k == 'R' || k == 'r');
+}
+
+static bool is_dos_short_alias_name(const std::string& name) {
+    if (name.empty()) return false;
+    for (size_t i = 0; i + 1 < name.size(); ++i) {
+        if (name[i] == '~' && name[i + 1] >= '0' && name[i + 1] <= '9') {
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool is_better_filename_cpp(const std::string& candidate, const std::string& existing) {
+    if (candidate.empty() || candidate == "." || candidate == "..") return false;
+    if (existing.empty() || existing == "." || existing == "..") return true;
+    if (candidate == existing) return false;
+    bool cShort = is_dos_short_alias_name(candidate);
+    bool eShort = is_dos_short_alias_name(existing);
+    if (!cShort && eShort) return true;
+    if (cShort && !eShort) return false;
+    return false;
+}
+
+static std::string sanitize_carved_filename_cpp(const std::string& raw) {
+    std::string out;
+    out.reserve(std::min<size_t>(raw.size(), 96U));
+    for (unsigned char c : raw) {
+        if (out.size() >= 96U) break;
+        if (c < 0x20U || c == '<' || c == '>' || c == ':' || c == '"' || c == '/' || c == '\\' || c == '|' || c == '?' || c == '*') {
+            out.push_back('_');
+        } else {
+            out.push_back(static_cast<char>(c));
+        }
+    }
+    while (!out.empty() && (out.front() == ' ' || out.front() == '_' || out.front() == '.')) out.erase(out.begin());
+    while (!out.empty() && (out.back() == ' ' || out.back() == '_' || out.back() == '.')) out.pop_back();
+    return out;
+}
+
+static std::string extract_embedded_name_cpp(const uint8_t* p, size_t len, const std::string& ext) {
+    if (!p || len < 14) return "";
+    if (ext == "gz" && p[0] == 0x1FU && p[1] == 0x8BU && p[2] == 0x08U && (p[3] & 0x08U) != 0U) {
+        size_t off = 10U;
+        if ((p[3] & 0x04U) != 0U && off + 2U <= len) {
+            uint16_t xlen = u16le(p, off);
+            off += 2U + xlen;
+        }
+        size_t end = off;
+        while (end < len && end - off < 160U && p[end] != 0) ++end;
+        if (end > off && end < len) {
+            std::string raw(reinterpret_cast<const char*>(p + off), end - off);
+            std::string clean = sanitize_carved_filename_cpp(raw);
+            if (clean.size() >= 2) {
+                return clean.size() > 3 && clean.substr(clean.size() - 3) == ".gz" ? clean : (clean + ".gz");
+            }
+        }
+    } else if (ext == "pdf" && len >= 64 && std::memcmp(p, "%PDF-", 5) == 0) {
+        size_t scan = std::min<size_t>(len, 16384U);
+        for (size_t k = 5; k + 8 < scan; ++k) {
+            if (std::memcmp(p + k, "/Title", 6) == 0) {
+                size_t lp = k + 6;
+                while (lp < scan && lp < k + 24 && p[lp] != '(') ++lp;
+                if (lp < scan && p[lp] == '(') {
+                    size_t rp = lp + 1;
+                    while (rp < scan && rp - lp < 120 && p[rp] != ')') ++rp;
+                    if (rp > lp + 2 && rp < scan && !(static_cast<uint8_t>(p[lp + 1]) == 0xFE && static_cast<uint8_t>(p[lp + 2]) == 0xFF)) {
+                        std::string raw(reinterpret_cast<const char*>(p + lp + 1), rp - (lp + 1));
+                        std::string clean = sanitize_carved_filename_cpp(raw);
+                        if (clean.size() >= 3) return clean + ".pdf";
+                    }
+                }
+                break;
+            }
+        }
+    }
+    return "";
+}
+
 struct ParsedMftRec {
     uint32_t recNum = 0;
     uint32_t parentRecNum = 5;
@@ -709,6 +792,7 @@ static void scan_usnjrnl_j_records(
                             auto existing = outByMftRec.find(mftRec);
                             bool isDeleteReason = (reason & 0x00009000U) != 0U; // FILE_DELETE (0x8000) | RENAME_OLD_NAME (0x1000)
                             if (existing == outByMftRec.end() ||
+                                is_better_filename_cpp(fn, existing->second.fileName) ||
                                 (isDeleteReason && ((existing->second.reason & 0x00009000U) == 0U || tsUnix >= existing->second.timestampUnix))) {
                                 outByMftRec[mftRec] = UsnJournalHit{mftRec, pRec, tsUnix, reason, fn};
                             }
@@ -1658,6 +1742,7 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
             std::unordered_map<uint32_t, ParsedMftRec> mftByRecNum;
             std::vector<ParsedMftRec> dirRecsWithI30;
             std::vector<ParsedMftRec> deletedList;
+            std::vector<ParsedMftRec> activeList;
             std::vector<LcnInterval> activeLcnExtents;
             std::vector<DSDRClusterRunCompact> logFileRuns;
             std::vector<DSDRClusterRunCompact> bitmapRuns;
@@ -1681,7 +1766,10 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                         if (parse_ntfs_record(batch.data() + i * recSize, recSize, scanned, rec)) {
                             rec.mftRecordByteOffset = exactRecOffset;
                             if (!rec.fileName.empty()) {
-                                nameCache[rec.recNum] = NameNode{rec.fileName, rec.parentRecNum, rec.inUse};
+                                auto ncIt = nameCache.find(rec.recNum);
+                                if (ncIt == nameCache.end() || is_better_filename_cpp(rec.fileName, ncIt->second.name)) {
+                                    nameCache[rec.recNum] = NameNode{rec.fileName, rec.parentRecNum, rec.inUse};
+                                }
                             }
                             if (rec.recNum == 2 && !rec.runs.empty()) {
                                 logFileRuns = rec.runs;
@@ -1693,6 +1781,7 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                             if (rec.isDir && (!rec.indexRootBytes.empty() || !rec.indexAllocRuns.empty()) && dirRecsWithI30.size() < 512U) {
                                 dirRecsWithI30.push_back(rec);
                             }
+                            bool isRbEntry = is_recycle_bin_entry_name(rec.fileName);
                             if (rec.inUse && !rec.isDir && rec.recNum >= 24) {
                                 for (const auto& ar : rec.runs) {
                                     if (ar.clusterCount > 0) {
@@ -1701,9 +1790,15 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                                         activeByteSpans.push_back({byteStart, byteStart + static_cast<uint64_t>(ar.clusterCount) * clusBytes});
                                     }
                                 }
+                                if (isRbEntry && rec.fileSize > 0) {
+                                    // Preserve active $Recycle.Bin $I/$R records so client correlator can restore original filenames
+                                    deletedList.push_back(rec);
+                                } else if (!rec.fileName.empty() && rec.fileName[0] != '$' && rec.fileSize > 0 && activeList.size() < 256U) {
+                                    activeList.push_back(rec);
+                                }
                             }
                             if (!rec.inUse && !rec.isDir && (!rec.fileName.empty() || !rec.runs.empty() || rec.isResident) &&
-                                (rec.fileName.empty() || rec.fileName[0] != '$') && rec.fileSize > 0) {
+                                (rec.fileName.empty() || rec.fileName[0] != '$' || isRbEntry) && rec.fileSize > 0) {
                                 deletedList.push_back(rec);
                             }
                             mftByRecNum[rec.recNum] = std::move(rec);
@@ -1743,8 +1838,13 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                 }
                 for (auto& h : localHits) {
                     if (h.parentRecNum == 5 && dirRec.recNum != 5) h.parentRecNum = dirRec.recNum;
-                    if (!i30ByMft.count(h.mftRecNum) || h.fromSlack) {
+                    auto iIt = i30ByMft.find(h.mftRecNum);
+                    if (iIt == i30ByMft.end() || is_better_filename_cpp(h.fileName, iIt->second.fileName)) {
                         i30ByMft[h.mftRecNum] = h;
+                    }
+                    auto ncIt = nameCache.find(h.mftRecNum);
+                    if (ncIt == nameCache.end() || is_better_filename_cpp(h.fileName, ncIt->second.name)) {
+                        nameCache[h.mftRecNum] = NameNode{h.fileName, h.parentRecNum, !h.fromSlack};
                     }
                     auto mIt = mftByRecNum.find(h.mftRecNum);
                     bool missingOrReused = (mIt == mftByRecNum.end()) || (mIt->second.inUse && mIt->second.fileName != h.fileName);
@@ -1768,6 +1868,14 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                 }
                 if (!logFileRuns.empty()) {
                     hasLogRcrd = scan_logfile_has_rcrd(sess, part.startLba, bps, spc, logFileRuns, logBuf);
+                }
+                if (!usnMap.empty()) {
+                    for (const auto& kv : usnMap) {
+                        auto ncIt = nameCache.find(kv.first);
+                        if (ncIt == nameCache.end() || is_better_filename_cpp(kv.second.fileName, ncIt->second.name)) {
+                            nameCache[kv.first] = NameNode{kv.second.fileName, kv.second.parentRecNum, (kv.second.reason & 0x00009000U) == 0U};
+                        }
+                    }
                 }
             }
 
@@ -1817,12 +1925,21 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                 auto i30It = i30ByMft.find(rec.recNum);
                 std::string effName = !rec.fileName.empty()
                     ? rec.fileName
-                    : (usnIt != usnMap.end() ? usnIt->second.fileName
-                    : (i30It != i30ByMft.end() ? i30It->second.fileName : ("MFT_" + std::to_string(rec.recNum) + ".bin")));
+                    : (i30It != i30ByMft.end() ? i30It->second.fileName
+                    : (usnIt != usnMap.end() ? usnIt->second.fileName : ("MFT_" + std::to_string(rec.recNum) + ".bin")));
                 uint32_t effParent = !rec.fileName.empty()
                     ? rec.parentRecNum
-                    : (usnIt != usnMap.end() ? usnIt->second.parentRecNum
-                    : (i30It != i30ByMft.end() ? i30It->second.parentRecNum : rec.parentRecNum));
+                    : (i30It != i30ByMft.end() ? i30It->second.parentRecNum
+                    : (usnIt != usnMap.end() ? usnIt->second.parentRecNum : rec.parentRecNum));
+                if (rec.fileName.empty() || rec.bestNamespace == 2 || is_dos_short_alias_name(rec.fileName)) {
+                    if (i30It != i30ByMft.end() && is_better_filename_cpp(i30It->second.fileName, effName)) {
+                        effName = i30It->second.fileName;
+                        if (i30It->second.parentRecNum > 0) effParent = i30It->second.parentRecNum;
+                    } else if (usnIt != usnMap.end() && is_better_filename_cpp(usnIt->second.fileName, effName)) {
+                        effName = usnIt->second.fileName;
+                        if (usnIt->second.parentRecNum > 0) effParent = usnIt->second.parentRecNum;
+                    }
+                }
 
                 DSDRArtifactDescriptor art{};
                 art.artifactIndex = written + 1;
@@ -1972,6 +2089,49 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                 dsdr_strcpy(art.sourceMethod, "NTFS $I30 INDX Slack", sizeof(art.sourceMethod));
                 outArtifacts[written++] = art;
             }
+
+            // Append active/existing folder files (isDeleted = 0) up to remaining capacity
+            uint32_t ntfsActiveCap = written + 256U;
+            for (const auto& rec : activeList) {
+                if (written >= maxArtifacts || written >= ntfsActiveCap) break;
+                PathResult pr = buildPath(rec.recNum, rec.parentRecNum, rec.fileName);
+                if (pr.isOrphan) continue;
+                DSDRArtifactDescriptor art{};
+                art.artifactIndex = written + 1;
+                art.fsKind = DSDR_FS_NTFS;
+                art.isDeleted = 0U;
+                art.sizeBytes = rec.fileSize;
+                art.partitionStartLba = part.startLba;
+                art.bytesPerSector = bps;
+                art.sectorsPerCluster = spc;
+                art.mftRecordNumber = rec.recNum;
+                art.journalFlags = DSDR_JFLAG_MFT_RECORD;
+                art.deletedTimestampUnix = rec.stdModTimeUnix;
+                art.collisionState = DSDR_COLLISION_INTACT;
+                art.confidencePct = 100U;
+                std::string ext = extract_ext_lower(rec.fileName);
+                dsdr_strcpy(art.fileNameUtf8, rec.fileName.c_str(), sizeof(art.fileNameUtf8));
+                dsdr_strcpy(art.fullPathUtf8, pr.fullPath.c_str(), sizeof(art.fullPathUtf8));
+                dsdr_strcpy(art.extension, ext.c_str(), sizeof(art.extension));
+                dsdr_strcpy(art.sourceMethod, "NTFS Active File ($MFT InUse)", sizeof(art.sourceMethod));
+                dsdr_strcpy(art.conflictHintUtf8, "Live file currently present in folder", sizeof(art.conflictHintUtf8));
+                if (rec.isResident) {
+                    art.sourceKind = DSDR_SRC_NTFS_RESIDENT;
+                    art.offsetBytes = rec.mftRecordByteOffset > 0
+                        ? rec.mftRecordByteOffset
+                        : (part.startLba * sess->sectorSize + mftLcn * clusBytes + static_cast<uint64_t>(rec.recNum) * recSize);
+                    art.startLba = art.offsetBytes / sess->sectorSize;
+                } else {
+                    art.sourceKind = DSDR_SRC_NTFS_DATARUNS;
+                    art.runCount = static_cast<uint32_t>(std::min<size_t>(rec.runs.size(), DSDR_MAX_INLINE_RUNS));
+                    for (uint32_t r = 0; r < art.runCount; ++r) art.runs[r] = rec.runs[r];
+                    if (art.runCount > 0) {
+                        art.offsetBytes = part.startLba * sess->sectorSize + static_cast<uint64_t>(art.runs[0].lcnStart) * clusBytes;
+                        art.startLba = art.offsetBytes / sess->sectorSize;
+                    }
+                }
+                outArtifacts[written++] = art;
+            }
         } else if (vbr.fs == DSDR_FS_FAT32) {
             uint16_t resSec = u16le(vbrSec.data(), 14);
             uint8_t numFats = vbrSec[16];
@@ -1999,6 +2159,7 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                 uint32_t neededClus = 1;
             };
             std::vector<PendingFatDel> pendingFat;
+            std::vector<DSDRArtifactDescriptor> pendingActiveFat;
             std::set<uint32_t> activeClusters;
 
             struct DirJob { uint32_t clus; std::string prefix; bool fromDeletedDir; };
@@ -2017,6 +2178,7 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                 if (dirChain.empty()) dirChain.push_back(job.clus);
 
                 std::vector<std::string> lfnParts;
+                int lfnChk = -1;
                 for (uint32_t dClus : dirChain) {
                     uint64_t dirOff = (part.startLba + heapStart + static_cast<uint64_t>(dClus - 2) * spc) * bps;
                     std::vector<uint8_t> dirBytes;
@@ -2029,6 +2191,17 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                         if (fb == 0x00U) break;
                         uint8_t attr = dirBytes[e + 11];
                         if (attr == 0x0FU) {
+                            uint8_t lfnType = dirBytes[e + 12];
+                            int chk = dirBytes[e + 13];
+                            if (lfnType != 0U) {
+                                lfnParts.clear();
+                                lfnChk = -1;
+                                continue;
+                            }
+                            if (lfnChk >= 0 && lfnChk != chk) {
+                                lfnParts.clear();
+                            }
+                            lfnChk = chk;
                             const int offs[13] = {1, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30};
                             std::string seg;
                             for (int o : offs) {
@@ -2042,6 +2215,7 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                         }
                         if (attr & 0x08U) {
                             lfnParts.clear();
+                            lfnChk = -1;
                             continue;
                         }
                         uint32_t fClus = (static_cast<uint32_t>(u16le(dirBytes.data(), e + 20)) << 16) | u16le(dirBytes.data(), e + 26);
@@ -2059,11 +2233,13 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
 
                         if (fb != 0xE5U) {
                             std::string actNm = trim83(0, 8, false);
+                            std::string actExt3 = trim83(8, 3, false);
+                            std::string actShort = actExt3.empty() ? actNm : (actNm + "." + actExt3);
                             std::string actFull = !lfnParts.empty() ? [&]() {
                                 std::string out;
                                 for (const auto& lp : lfnParts) out += lp;
                                 return out;
-                            }() : actNm;
+                            }() : actShort;
                             lfnParts.clear();
                             if (isDir && fClus >= 2 && actNm != "." && actNm != "..") {
                                 q.push({fClus, job.prefix + "\\" + actFull, job.fromDeletedDir});
@@ -2074,6 +2250,32 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                                     activeClusters.insert(ac);
                                     uint64_t bOff = (part.startLba + heapStart + static_cast<uint64_t>(ac - 2) * spc) * bps;
                                     activeByteSpans.push_back({bOff, bOff + clusBytes});
+                                }
+                                uint32_t actSz = u32le(dirBytes.data(), e + 28);
+                                if (actSz > 0 && actNm != "." && actNm != ".." && pendingActiveFat.size() < 256U) {
+                                    DSDRArtifactDescriptor actArt{};
+                                    actArt.fsKind = DSDR_FS_FAT32;
+                                    actArt.sourceKind = DSDR_SRC_FAT32_CHAIN;
+                                    actArt.isDeleted = 0U;
+                                    actArt.sizeBytes = actSz;
+                                    actArt.partitionStartLba = part.startLba;
+                                    actArt.bytesPerSector = bps;
+                                    actArt.sectorsPerCluster = spc;
+                                    actArt.fatStartSector = resSec;
+                                    actArt.clusterHeapSector = heapStart;
+                                    actArt.firstCluster = fClus;
+                                    actArt.offsetBytes = (part.startLba + heapStart + static_cast<uint64_t>(fClus - 2) * spc) * bps;
+                                    actArt.startLba = actArt.offsetBytes / sess->sectorSize;
+                                    actArt.collisionState = DSDR_COLLISION_INTACT;
+                                    actArt.confidencePct = 100U;
+                                    std::string fp = job.prefix + "\\" + actFull;
+                                    std::string ext = extract_ext_lower(actFull);
+                                    dsdr_strcpy(actArt.fileNameUtf8, actFull.c_str(), sizeof(actArt.fileNameUtf8));
+                                    dsdr_strcpy(actArt.fullPathUtf8, fp.c_str(), sizeof(actArt.fullPathUtf8));
+                                    dsdr_strcpy(actArt.extension, ext.c_str(), sizeof(actArt.extension));
+                                    dsdr_strcpy(actArt.sourceMethod, "FAT32 Active Entry", sizeof(actArt.sourceMethod));
+                                    dsdr_strcpy(actArt.conflictHintUtf8, "Live file currently present in folder", sizeof(actArt.conflictHintUtf8));
+                                    pendingActiveFat.push_back(actArt);
                                 }
                             }
                             continue;
@@ -2170,6 +2372,11 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                 if (pd.art.offsetBytes > 0) discoveredOffsets.insert(pd.art.offsetBytes);
                 outArtifacts[written++] = pd.art;
             }
+            for (auto& pa : pendingActiveFat) {
+                if (written >= maxArtifacts) break;
+                pa.artifactIndex = written + 1;
+                outArtifacts[written++] = pa;
+            }
         } else if (vbr.fs == DSDR_FS_EXFAT) {
             uint32_t fatOffSec = u32le(vbrSec.data(), 80);
             uint32_t heapOffSec = u32le(vbrSec.data(), 88);
@@ -2195,6 +2402,7 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                 uint32_t neededClus = 1;
             };
             std::vector<PendingExDel> pendingEx;
+            std::vector<DSDRArtifactDescriptor> pendingActiveEx;
             std::set<uint32_t> activeClusters;
 
             struct ExDirJob { uint32_t clus; std::string prefix; bool noFatChain; bool fromDeletedDir; };
@@ -2276,6 +2484,31 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                                     uint64_t bOff = (part.startLba + heapOffSec + static_cast<uint64_t>(firstClus + k - 2) * spc) * bps;
                                     activeByteSpans.push_back({bOff, bOff + clusBytes});
                                 }
+                                if (pendingActiveEx.size() < 256U) {
+                                    DSDRArtifactDescriptor actArt{};
+                                    actArt.fsKind = DSDR_FS_EXFAT;
+                                    actArt.sourceKind = noFatChain ? DSDR_SRC_EXFAT_CONTIG : DSDR_SRC_EXFAT_CHAIN;
+                                    actArt.isDeleted = 0U;
+                                    actArt.sizeBytes = fSize;
+                                    actArt.partitionStartLba = part.startLba;
+                                    actArt.bytesPerSector = bps;
+                                    actArt.sectorsPerCluster = spc;
+                                    actArt.fatStartSector = fatOffSec;
+                                    actArt.clusterHeapSector = heapOffSec;
+                                    actArt.firstCluster = firstClus;
+                                    actArt.offsetBytes = (part.startLba + heapOffSec + static_cast<uint64_t>(firstClus - 2) * spc) * bps;
+                                    actArt.startLba = actArt.offsetBytes / sess->sectorSize;
+                                    actArt.collisionState = DSDR_COLLISION_INTACT;
+                                    actArt.confidencePct = 100U;
+                                    std::string fp = job.prefix + "\\" + fullName;
+                                    std::string ext = extract_ext_lower(fullName);
+                                    dsdr_strcpy(actArt.fileNameUtf8, fullName.c_str(), sizeof(actArt.fileNameUtf8));
+                                    dsdr_strcpy(actArt.fullPathUtf8, fp.c_str(), sizeof(actArt.fullPathUtf8));
+                                    dsdr_strcpy(actArt.extension, ext.c_str(), sizeof(actArt.extension));
+                                    dsdr_strcpy(actArt.sourceMethod, "exFAT 0x85 Active Entry", sizeof(actArt.sourceMethod));
+                                    dsdr_strcpy(actArt.conflictHintUtf8, "Live file currently present in folder", sizeof(actArt.conflictHintUtf8));
+                                    pendingActiveEx.push_back(actArt);
+                                }
                             }
                             continue;
                         }
@@ -2345,6 +2578,11 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                 }
                 if (pe.art.offsetBytes > 0) discoveredOffsets.insert(pe.art.offsetBytes);
                 outArtifacts[written++] = pe.art;
+            }
+            for (auto& pa : pendingActiveEx) {
+                if (written >= maxArtifacts) break;
+                pa.artifactIndex = written + 1;
+                outArtifacts[written++] = pa;
             }
         } else if (isExt4 && ext4Sb.valid) {
             uint64_t partBaseOff = part.startLba * sess->sectorSize;
@@ -2840,8 +3078,13 @@ DSDR_API bool DSDR_CALL DSDR_ScanSignatureCarving(
                 art.validationState = valState;
                 art.zeroPaddedSectors = padSectors;
 
-                std::string fname = "Carved_" + std::to_string(written + 1) + "_LBA" + std::to_string(lba) + "." + ext;
-                std::string fpath = "Offset 0x" + std::to_string(absOff) + " (LBA #" + std::to_string(lba) + ")";
+                std::string embName = extract_embedded_name_cpp(valSlice.data(), valSlice.size(), ext);
+                std::string fname = !embName.empty()
+                    ? embName
+                    : ("Carved_" + std::to_string(written + 1) + "_LBA" + std::to_string(lba) + "." + ext);
+                std::string fpath = !embName.empty()
+                    ? ("\\__Unallocated_Carved\\" + fname)
+                    : ("Offset 0x" + std::to_string(absOff) + " (LBA #" + std::to_string(lba) + ")");
                 std::string sm = sigName + " (DSDR Native Carver)";
                 dsdr_strcpy(art.fileNameUtf8, fname.c_str(), sizeof(art.fileNameUtf8));
                 dsdr_strcpy(art.fullPathUtf8, fpath.c_str(), sizeof(art.fullPathUtf8));

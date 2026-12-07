@@ -1,6 +1,6 @@
 {
   "name": "disk-bad-sector-scanner",
-  "version": "4.6.8",
+  "version": "4.6.9",
   "description": "Real-time Disk Bad Sector Surface Scanner & Telemetry Dashboard",
   "author": "AhBiYout (https://github.com/AhBiYout-all)",
   "homepage": "https://github.com/AhBiYout-all/disk-bad-sector-scanner",
@@ -11,6 +11,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist dist-packages",
     "lint": "node ./node_modules/typescript/bin/tsc --noEmit",
+    "test": "node --import tsx --test \"tests/**/*.test.ts\"",
     "package": "node scripts/package-cross-platform.mjs",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",

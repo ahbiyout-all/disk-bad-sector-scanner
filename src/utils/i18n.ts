@@ -79,7 +79,7 @@ const MESSAGES = {
     'tab.health': 'Health & Thermal',
     'tab.smart': 'S.M.A.R.T. Telemetry',
     'tab.history': 'History & Diff',
-    'tab.recovery': 'Recovery & Forensics',
+    'tab.recovery': 'File & Partition Recovery',
     'tab.tools': 'Hardware & Watchdog',
     'tab.settings': 'Settings & Docs',
     'sidebar.group.workspace': 'Diagnostics',

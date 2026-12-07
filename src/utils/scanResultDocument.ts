@@ -8,6 +8,7 @@
 
 import { LbaFileTraceResult } from '../types';
 import {
+  EncryptedVolumeNotice,
   formatByteSize,
   getMediaSectorSize,
   RawMediaTarget,
@@ -50,6 +51,7 @@ export type WizardResultSummary =
       files: RecoveredFileArtifact[];
       detectedFilesystem?: string;
       scannedCount: number;
+      encryptedVolumes?: EncryptedVolumeNotice[];
     }
   | {
       type: 'lost_partition';
@@ -122,6 +124,7 @@ export type SerializedResultSummary =
       type: 'deleted_files' | 'formatted_drive';
       detectedFilesystem?: string;
       scannedCount: number;
+      encryptedVolumes?: EncryptedVolumeNotice[];
     }
   | {
       type: 'lost_partition';
@@ -282,7 +285,10 @@ export async function serializeScanDocument(
       serializedSummary = {
         type: rs.type,
         detectedFilesystem: rs.detectedFilesystem,
-        scannedCount: rs.scannedCount
+        scannedCount: rs.scannedCount,
+        ...(rs.encryptedVolumes && rs.encryptedVolumes.length > 0
+          ? { encryptedVolumes: rs.encryptedVolumes }
+          : {})
       };
     } else if (rs.type === 'lost_partition') {
       const { rawHeaderTableBytes, rawBackupGptBytes, partitions, ...restRes } = rs.result;
@@ -573,7 +579,10 @@ export function hydrateResultSummaryFromScanDocument(
       type: rs.type,
       files: hydratedArtifacts,
       detectedFilesystem: rs.detectedFilesystem,
-      scannedCount: rs.scannedCount
+      scannedCount: rs.scannedCount,
+      ...(rs.encryptedVolumes && rs.encryptedVolumes.length > 0
+        ? { encryptedVolumes: rs.encryptedVolumes }
+        : {})
     };
   }
   if (rs.type === 'lost_partition') {

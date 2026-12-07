@@ -1,7 +1,7 @@
 # Disk Bad Sector Scanner - Project Implementation Roadmap (ROADMAP.md)
 
 - **Application**: Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기)
-- **Current Version**: v4.6.8 (Deep Audit & Version Sync)
+- **Current Version**: v4.6.9 (Original Filename Recovery, Standalone Wizard & Deep Audit)
 - **Author**: AhBiYout (GitHub: [AhBiYout-all](https://github.com/AhBiYout-all))
 - **Affiliation**: CISNet (https://www.cisnet.co.kr)
 - **Official Blog**: https://ahbiyoutvibe.blogspot.com/
@@ -531,6 +531,39 @@
   - `package.json`, `src/config/projectInfo.ts`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, `src/native/rust/Cargo.toml`, `src/native/rust/src/main.rs`, `src/native/DiskSentinelLauncher.cs`, `src/native/DiskSentinelLauncher.cpp`, `setup.iss`, `build.bat`, `scripts/package-cross-platform.mjs`, `.github/workflows/ci.yml`, `.github/workflows/tauri-desktop.yml`, `README.md`, `docs/*`
 - **Acceptance Criteria**:
   - 모든 매니페스트·네이티브 호스트·인스톨러·UI 보고서·문서가 단일 버전 `4.6.8`로 일치하고 `npm run lint` 및 `npm run build` 오류 0건 통과.
+- **Validation**:
+  - `npm run lint` & `npm run build`: PASS (0 errors)
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None
+
+---
+
+### [TASK-REC-23] Standalone Recovery Wizard, Original Filename Pipeline & UI Clarity
+- **Description**: 전문가 복구 마법사 독립 창 실행(`open_recovery_wizard_window`), 표면검사 서브탭 분리 및 보관 폴더 손상 점검 하위 도구 재편, 삭제 목록 내 현존 vs 복구 대상 색상/서체 분리, NTFS/FAT32/exFAT/ext4/JBD2/`$Recycle.Bin`/내부 헤더 메타데이터 기반 원본 파일명 우선 복원 파이프라인 구현.
+- **Priority**: P0
+- **Dependencies**: `[TASK-AUDIT-22]`
+- **Target Files**:
+  - `src/utils/recoveryEnhancements.ts`, `src/utils/realRecoveryEngine.ts`, `src/native/DiskSentinelDeepRecover.cpp`
+  - `src/components/UserRecoveryWizardModal.tsx`, `src/components/RecoveryWorkbench.tsx`, `src/App.tsx`, `src-tauri/src/main.rs`
+- **Acceptance Criteria**:
+  - 복구 마법사 독립 창 실행 시 드라이브/배드섹터 동기화 및 WebView2 프리징·React 훅 오류 0건.
+  - 복구 파일이 파일시스템·저널·휴지통·내부 헤더의 실제 원본 파일명과 출처를 표시하며, 현존/복구 대상 구분이 명확히 동작.
+- **Validation**:
+  - `npm run lint` & `npm run build`: PASS (0 errors)
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None
+
+---
+
+### [TASK-AUDIT-24] v4.6.9 Self-Reflection Deep Audit & Version Synchronization
+- **Description**: `deduplicateRecoveredArtifacts` 우위 파일명 보존, `ext4` 무확장자 파일(`.bin` 오분류/오개명) 방지, FAT32 다어절 제목 절삭 및 동일 제목 카빙 경로 충돌 해소, 독립 창 `storage` 실시간 동기화, `src-tauri/app.manifest` 포함 전 계층 `v4.6.9` 동기화 및 `docs/` 업데이트.
+- **Priority**: P0
+- **Dependencies**: `[TASK-REC-23]`
+- **Target Files**:
+  - `src/utils/recoveryEnhancements.ts`, `src/utils/realRecoveryEngine.ts`, `src/App.tsx`
+  - `package.json`, `package-lock.json`, `src/config/projectInfo.ts`, `src-tauri/tauri.conf.json`, `src-tauri/Cargo.toml`, `src-tauri/app.manifest`, `src/native/rust/*`, `src/native/DiskSentinelLauncher.*`, `setup.iss`, `build.bat`, `scripts/package-cross-platform.mjs`, `.github/workflows/*`, `README.md`, `docs/*`
+- **Acceptance Criteria**:
+  - 전 매니페스트(`app.manifest` 포함)·런처·인스톨러·문서가 단일 버전 `4.6.9`로 일치하고 `npm run lint` 및 `npm run build` 오류 0건 통과.
 - **Validation**:
   - `npm run lint` & `npm run build`: PASS (0 errors)
 - **Current Status**: `VERIFIED`

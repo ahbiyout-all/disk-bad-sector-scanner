@@ -1,5 +1,31 @@
 # Disk Bad Sector Scanner - Developer Work Log (작업 로그)
 
+### 2026-12-06 (v4.6.9 독립 창 복구 마법사 · 원본 파일명 복원 · 현존/복구 구분 · 자아성찰 심층 감사 & 버전 관리)
+- **전문가 복구 마법사 독립 창 실행 & WebView2/훅 안정화 (`src-tauri/src/main.rs`, `src/App.tsx`, `UserRecoveryWizardModal.tsx`)**:
+  - `open_recovery_wizard_window` 비동기(`async fn`) Tauri 커맨드와 `window.__DS_WINDOW_MODE__ = 'recovery-wizard'` 초기화 스크립트를 연결하고, `storage` 이벤트 리스너로 열린 독립 창에 선택 드라이브·배드섹터 범위를 실시간 동기화.
+  - 조건부 조기 반환 이후 위치하던 훅 호출 위험을 전면 해소해 React 훅 순서 예외를 원천 차단.
+- **원본 파일명 복원 파이프라인 고도화 (`recoveryEnhancements.ts`, `realRecoveryEngine.ts`, `DiskSentinelDeepRecover.cpp`, `UserRecoveryWizardModal.tsx`)**:
+  - NTFS(`$MFT`/`$I30`/`$UsnJrnl` Win32 롱네임 보존), FAT32/exFAT(다중 클러스터 디렉토리 체인·LFN 체크섬·`0xE5` EUC-KR 폴백), Linux `ext4`(디렉토리 런 16배 확장·JBD2 64비트 블록 태그 실제 아이노드 역추적), `$Recycle.Bin`(`$I`/`$R` 및 `_I`/`_R`·유일 크기/확장자 매칭) 정밀 상관 로직 통합.
+  - GZIP/PE/PDF/OOXML/ZIP/ID3v2/EXIF/PNG/RIFF/MP4/HTML 내부 헤더 메타데이터 추출기 및 C++ 카버(`extract_embedded_name_cpp`)를 구축하고 UI 검색/툴팁/서브라인/미리보기 푸터에 `originalNameSource`·`originalNameFallback` 연동.
+- **자아성찰 심층 감사 오류 수정 & 표면검사 서브탭/하위 도구 정리 (`recoveryEnhancements.ts`, `realRecoveryEngine.ts`, `App.tsx`, `RecoveryWorkbench.tsx`)**:
+  - 확장자 없는 정상 Linux 파일(`Makefile` 등)이 `.bin` 및 컨테이너 추론으로 잘못 개명되던 문제, `deduplicateRecoveredArtifacts` 병합 시 저품질 파일명이 유지되던 문제, `mergeFat32MangledNameWithCandidate` 다어절 제목 절삭, `scanSignatureCarvingReal` 동일 제목 경로 충돌을 수정.
+  - 표면검사 화면을 서브탭으로 분리하고 '보관 폴더 손상 점검'을 복구 하위 도구로 재배치했으며, `UserRecoveryWizardModal` 삭제 목록의 `[현존]` vs `[복구·삭제]`/`[복구·카빙]` 색상·서체 구분 적용.
+- **복구 간편/전문가 분리 · 하드웨어 관리 분리 & Read-Only 잠금/BitLocker·LUKS 감지 (`recoveryUiMode.ts`, `RecoveryWorkbench.tsx`, `HardwareToolsWorkbench.tsx`, `UserRecoveryWizardModal.tsx`, `realRecoveryEngine.ts`, `LbaFileTracerModal.tsx`, `App.tsx`)**:
+  - 복구 탭과 마법사에 **간편 모드(삭제·포맷·파티션)** / **전문가 모드(Hex & GPT·ddrescue 클로닝·비트 카빙·파일 추적 4종)** 스위치를 도입하고 `보관 폴더 점검`/`SMART 리맵`/`Sanitize & TRIM`을 `HardwareToolsWorkbench`로 분리.
+  - 자아성찰 심층 감사를 통해 `loadRecoveryReadOnlyLock()` 기본 `true` 교정, `App.tsx` 오버레이 마법사 `isStandaloneWindow={false}` 복구, `LbaFileTracerModal` 제로필 섹터 수복의 `readOnlyLocked` 차단 연동, `verifyStartAndRoot`의 암호화 볼륨 `fsRootVerified` 과대 점수 차단, `scanDeletedFilesReal`/`scanSignatureCarvingReal`/`.dsscan.json`·마법사 4단계 BitLocker/LUKS 암호문 카빙 스킵 및 안내 배너 표출을 완료.
+- **전 계층 `4.6.9` 버전 동기화 & `app.manifest` CI 감사 편입**:
+  - `package.json`, `package-lock.json`, `projectInfo.ts`, `tauri.conf.json`, `Cargo.toml`, `src-tauri/app.manifest`, `DiskSentinelLauncher.cs/.cpp`, `rust/main.rs`, `setup.iss`, `build.bat`, `package-cross-platform.mjs`, 워크플로 및 `docs/*`를 모두 `4.6.9`로 통일.
+- **ddrescue 클로닝 자동 이어하기 체크포인트 구현 (`cloneCheckpoint.ts`, `LbaImageClonerModal.tsx`, `src-tauri/src/main.rs`)**:
+  - `cloneCheckpoint.ts`를 신설해 `safeStorage` 메타 체크포인트와 `disksentinel_clone_checkpoints` OPFS 격리 부분 이미지 버퍼 저장/복원을 구현(`loadPersistedOpfsImages` 소스 오인 방지).
+  - `LbaImageClonerModal.tsx`에 주기적·일시정지·언마운트 자동 저장, Tauri `.map.json` 자동 탐색 및 원클릭 이어받기 배너를 연동하고, `main.rs`의 `.map.json` 원자적 쓰기·패스 전환 즉시 저장·재개 시 패스별 통계/바이트 복원을 보강.
+- **대형 복구 엔진 모듈 분리 & 실물 바이너리 테스트 스위트 구축 (`src/utils/recovery/*`, `src/utils/wizardExportHelpers.ts`, `tests/*.test.ts`, `recoveryMediaIo.ts`)**:
+  - 6,543줄 모놀리식이던 `realRecoveryEngine.ts`를 `recoveryMediaIo.ts` · `ntfsMftBinary.ts` · `partitionScanner.ts` · `signatureCarver.ts` · `deletedFilesScanner.ts` · `lbaTraceAndClone.ts` 6개 모듈과 13줄 배럴로 순환 참조 없이 분리하고, `UserRecoveryWizardModal.tsx`의 내보내기 경로·폴더 트리 순수 로직을 `wizardExportHelpers.ts`로 추출.
+  - 실물 바이너리 이미지/섹터 버퍼를 직접 생성·파싱하는 6개 테스트 스위트(`binaryRecoveryFat32`, `binaryNtfsMft`, `binaryPartitionAndEncryption`, `binaryCloningAndCheckpoints`, `binaryEnhancementsAndExports`, `binaryVolumeDecryption`, 총 26케이스)를 `tests/`에 추가하고 `package.json` `"test"` 스크립트 및 `.github/workflows/ci.yml`에 통합.
+  - 테스트 검증 과정에서 발견한 `detectTrimmedPayloadEnd` JPEG 내장 EXIF `APP1` 썸네일 `0xFF 0xD9` 조기 트림 결함을 `estimateJpegEnd` 호출로 수정.
+- **BitLocker (`-FVE-FS-`) · Linux LUKS v1/v2 휘발성 복호화 엔진 및 UI 통합 (`volumeCryptoDecryptor.ts`, `VolumeUnlockModal.tsx`, `recoveryMediaIo.ts`, `partitionScanner.ts`, `lbaTraceAndClone.ts`, `UserRecoveryWizardModal.tsx`, `RecoveryWorkbench.tsx`, `App.tsx`)**:
+  - FIPS 197 AES·IEEE 1619 XTS-AES·AES-CBC·RFC 3610 AES-CCM·SHA-256 1,048,576라운드 키 스트레칭(Mod-11 48자리 복구 키/UTF-16LE 암호/`.BEK`) 및 LUKS1/LUKS2(JSON 메타데이터·PBKDF2·4,000-stripe `AF_merge`·`mkDigest` 검증·Argon2 전용 진단)를 순수 TypeScript로 구현.
+  - `RawMediaTarget`의 `decrypted_overlay` 변형(`unwrapBaseMediaTarget`, `plaintextPrefixBytes`, `payloadOffsetBytes` 정렬)으로 파티션/삭제/카빙/LBA 추적 전 경로가 복호화된 평문 파일시스템을 투명하게 읽도록 통합하고, 잠금 해제 모달(`VolumeUnlockModal`)·명령 팔레트(`tool-unlock-encrypted`)·복구 탭/마법사 진입 버튼·메모리 소거(`wipeAllDecryptedOverlays`)를 구축.
+
 ### 2026-12-05 (v4.6.8 자아성찰 심층 감사 · 오류/보안 수정 · 전 계층 버전 동기화 및 문서 일괄 현행화)
 - **LBA 지도 줌/팬 상태 정합성 및 DOM 재사용 최적화 (`SectorGrid.tsx`)**:
   - 해상도 축소(`50k → 1k`) 시 `viewCenterIndex`가 범위를 이탈하지 않도록 클램핑 가드를 추가하고, 캔버스↔DOM 전환 시 잔존 호버 툴팁(`canvasHoverPointer`)을 즉시 정리.

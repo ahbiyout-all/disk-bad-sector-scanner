@@ -32,6 +32,8 @@ interface SanitizeTrimModalProps {
   drive: DiskDrive;
   onRefreshHardware?: () => Promise<void> | void;
   isInline?: boolean;
+  readOnlyLocked?: boolean;
+  onUnlockReadOnly?: () => void;
 }
 
 export const SanitizeTrimModal: React.FC<SanitizeTrimModalProps> = ({
@@ -39,7 +41,9 @@ export const SanitizeTrimModal: React.FC<SanitizeTrimModalProps> = ({
   onClose,
   drive,
   onRefreshHardware,
-  isInline = false
+  isInline = false,
+  readOnlyLocked = false,
+  onUnlockReadOnly
 }) => {
   const [cap, setCap] = useState<DriveSanitizeCapability | null>(null);
   const [loading, setLoading] = useState<boolean>(false);
@@ -139,7 +143,7 @@ export const SanitizeTrimModal: React.FC<SanitizeTrimModalProps> = ({
   })();
 
   const handleRunTrim = async () => {
-    if (executing !== null) return;
+    if (executing !== null || readOnlyLocked) return;
     const reqDrive = drive;
     const reqDriveId = drive.id;
     setExecuting('volume_trim');
@@ -158,7 +162,7 @@ export const SanitizeTrimModal: React.FC<SanitizeTrimModalProps> = ({
   };
 
   const handleConfirmDestructive = async () => {
-    if (!confirmAction || confirmAction === 'volume_trim' || executing !== null) return;
+    if (!confirmAction || confirmAction === 'volume_trim' || executing !== null || readOnlyLocked) return;
     const reqDrive = drive;
     const reqDriveId = drive.id;
     const action = confirmAction;
@@ -351,6 +355,29 @@ export const SanitizeTrimModal: React.FC<SanitizeTrimModalProps> = ({
             </div>
           )}
 
+          {readOnlyLocked && (
+            <div className="p-3 rounded-lg border border-amber-500/45 bg-amber-50 dark:bg-amber-950/35 text-amber-900 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2.5">
+              <div className="flex items-start gap-2">
+                <Lock className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
+                <div className="space-y-0.5">
+                  <div className="font-bold">전역 읽기 전용(Read-Only) 포렌식 잠금 활성화됨</div>
+                  <p className="text-[11px] opacity-90">
+                    복구 대상 디스크 보호를 위해 볼륨 TRIM 및 NVMe Format · ATA 보안 삭제 명령이 차단되어 있습니다.
+                  </p>
+                </div>
+              </div>
+              {onUnlockReadOnly && (
+                <button
+                  type="button"
+                  onClick={onUnlockReadOnly}
+                  className="px-3 py-1.5 rounded bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  잠금 해제
+                </button>
+              )}
+            </div>
+          )}
+
           {isSystemBlocked && (
             <div className="p-3 rounded-lg border border-red-500/50 bg-red-50 dark:bg-red-950/30 text-red-800 dark:text-red-200 flex items-start gap-2.5">
               <Lock className="w-4 h-4 shrink-0 mt-0.5 text-red-500" />
@@ -399,12 +426,12 @@ export const SanitizeTrimModal: React.FC<SanitizeTrimModalProps> = ({
 
               <button
                 type="button"
-                disabled={!controlActive || !selectedVolume || executing !== null}
+                disabled={!controlActive || !selectedVolume || executing !== null || readOnlyLocked}
                 onClick={() => void handleRunTrim()}
                 className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-bold flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                <span>{executing === 'volume_trim' ? 'TRIM 최적화 중...' : '볼륨 TRIM 즉시 실행'}</span>
+                <span>{executing === 'volume_trim' ? 'TRIM 최적화 중...' : readOnlyLocked ? 'TRIM 차단됨 (잠금)' : '볼륨 TRIM 즉시 실행'}</span>
               </button>
             </div>
           </div>
@@ -477,6 +504,7 @@ export const SanitizeTrimModal: React.FC<SanitizeTrimModalProps> = ({
               <button
                 type="button"
                 disabled={
+                  readOnlyLocked ||
                   !controlActive ||
                   isSystemBlocked ||
                   cap?.protocol !== 'NVMe' ||
@@ -496,6 +524,7 @@ export const SanitizeTrimModal: React.FC<SanitizeTrimModalProps> = ({
               <button
                 type="button"
                 disabled={
+                  readOnlyLocked ||
                   !controlActive ||
                   isSystemBlocked ||
                   cap?.protocol !== 'NVMe' ||
@@ -515,6 +544,7 @@ export const SanitizeTrimModal: React.FC<SanitizeTrimModalProps> = ({
               <button
                 type="button"
                 disabled={
+                  readOnlyLocked ||
                   !controlActive ||
                   isSystemBlocked ||
                   cap?.protocol !== 'ATA' ||

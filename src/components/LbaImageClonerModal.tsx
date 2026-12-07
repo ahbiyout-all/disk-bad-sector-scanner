@@ -50,6 +50,19 @@ import { parsePartitionTableFromRawBytes } from '../utils/partitionParser';
 import { isBrowserMountedDrive, readMountedBrowserImageRange } from '../utils/browserImageMount';
 import { triggerBlobDownload } from '../utils/realRecoveryEngine';
 import { isOverwriteSafe } from '../utils/recoveryOverwriteGuard';
+import {
+  buildCheckpointFromLoadedMap,
+  buildCloneCheckpointFromSession,
+  clearAllCloneCheckpointData,
+  clearCloneCheckpoint,
+  CloneCheckpointRecord,
+  deleteClonePartialBytesFromOpfs,
+  loadCloneCheckpoint,
+  loadClonePartialBytesFromOpfs,
+  restoreSessionFromCloneCheckpoint,
+  saveCloneCheckpoint,
+  saveClonePartialBytesToOpfs
+} from '../utils/cloneCheckpoint';
 
 interface LbaImageClonerModalProps {
   isOpen: boolean;
@@ -61,6 +74,7 @@ interface LbaImageClonerModalProps {
   workbenchDestDir?: string;
   overwriteGuardBlocked?: boolean;
   overwriteGuardReason?: string;
+  readOnlyLocked?: boolean;
   onBeforeRecoveryAction?: (actionLabel: string, overrideTargetPath?: string) => boolean;
 }
 
@@ -74,6 +88,7 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
   workbenchDestDir,
   overwriteGuardBlocked = false,
   overwriteGuardReason,
+  readOnlyLocked = false,
   onBeforeRecoveryAction
 }) => {
   const maxLba = Math.max(0, (drive.totalSectors || 2048) - 1);
@@ -94,6 +109,8 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [recoveryPlan, setRecoveryPlan] = useState<RecoveryDdrescuePlanResult | null>(null);
+  const [pendingCheckpoint, setPendingCheckpoint] = useState<CloneCheckpointRecord | null>(null);
+  const [isRestoringCheckpoint, setIsRestoringCheckpoint] = useState<boolean>(false);
 
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const clonedBytesRef = useRef<Uint8Array | null>(null);
@@ -106,6 +123,13 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
   const activeDriveIdRef = useRef<string>(drive.id);
   activeDriveIdRef.current = drive.id;
   const planReqIdRef = useRef<number>(0);
+  const lastCheckpointSaveAtRef = useRef<number>(0);
+  const lastOpfsSaveAtRef = useRef<number>(0);
+  const latestTauriSnapRef = useRef<DdrescueBackendStatus | null>(null);
+  const maxRetriesRef = useRef<number>(maxRetries);
+  maxRetriesRef.current = maxRetries;
+  const autoZeroFillRef = useRef<boolean>(autoZeroFillBad);
+  autoZeroFillRef.current = autoZeroFillBad;
   const tauriActive = isTauriDesktopRuntime() && drive.id.startsWith('drive-tauri-physical-');
   const browserImageActive = isBrowserMountedDrive(drive);
   const mediaActive = tauriActive || browserImageActive;
@@ -117,28 +141,96 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
     };
   }, []);
 
+  const resolveClonePathsForRange = (sLba: number, eLba: number): { outputPath: string; mapPath: string } => {
+    const defaults = getDefaultClonePaths(drive, sLba, eLba, additionalProtectedDrives);
+    const trimmedDir = (workbenchDestDir || '').trim().replace(/[\\/]+$/, '');
+    if (trimmedDir && validateCloneOutputPath(drive, trimmedDir, additionalProtectedDrives).valid) {
+      const sep = trimmedDir.includes('/') && !trimmedDir.includes('\\') ? '/' : '\\';
+      const driveIdx = drive.id.startsWith('drive-tauri-physical-')
+        ? parseInt(drive.id.replace('drive-tauri-physical-', ''), 10) || 0
+        : 0;
+      const customOut = `${trimmedDir}${sep}PhysicalDrive${driveIdx}_LBA_${sLba}_${eLba}.img`;
+      return {
+        outputPath: customOut,
+        mapPath: `${customOut}.map.json`
+      };
+    }
+    return {
+      outputPath: defaults.outputPath,
+      mapPath: defaults.mapPath
+    };
+  };
+
+  const buildSessionFromSnap = (snap: DdrescueBackendStatus): LbaCloneSessionState => ({
+    version: 2,
+    driveId: browserImageActive ? drive.id : `drive-tauri-physical-${snap.driveIndex}`,
+    driveModel: snap.driveModel || drive.model,
+    driveSerial: snap.driveSerial || drive.serialNumber,
+    sectorSize: snap.sectorSize || sectorSize,
+    rangeStartLba: snap.rangeStartLba,
+    rangeEndLba: snap.rangeEndLba,
+    outputPath: snap.outputPath,
+    mapPath: snap.mapPath,
+    phase: snap.phase === 'error' ? 'paused' : snap.phase,
+    chunkSectors: snap.chunkSectors,
+    copiedSectors: snap.finishedSectors,
+    badSectors: snap.badSectors,
+    retriedSectors: snap.totalRetryAttempts,
+    bytesWritten: snap.bytesWritten,
+    startedAt: Date.now() - snap.elapsedMs,
+    updatedAt: Date.now(),
+    intervals: snap.intervals
+  });
+
+  const persistCheckpointFromSnap = (
+    snap: DdrescueBackendStatus,
+    options?: { force?: boolean; saveOpfsBytes?: boolean; opfsBuffer?: Uint8Array | null }
+  ) => {
+    const sess = buildSessionFromSnap(snap);
+    if (snap.phase === 'completed') {
+      clearCloneCheckpoint(sess.driveId);
+      if (browserImageActive) {
+        void deleteClonePartialBytesFromOpfs(sess.driveId);
+      }
+      setPendingCheckpoint(null);
+      return;
+    }
+
+    const now = Date.now();
+    if (!options?.force && now - lastCheckpointSaveAtRef.current < 1800) {
+      return;
+    }
+    lastCheckpointSaveAtRef.current = now;
+
+    const bufToSave = options?.opfsBuffer ?? clonedBytesRef.current;
+    const shouldSaveOpfs =
+      browserImageActive &&
+      Boolean(bufToSave && bufToSave.length > 0) &&
+      (options?.saveOpfsBytes || options?.force || now - lastOpfsSaveAtRef.current >= 5000);
+
+    const cp = buildCloneCheckpointFromSession(sess, {
+      maxRetries: snap.maxRetries || maxRetriesRef.current,
+      autoZeroFillBad: snap.zeroFillBad ?? autoZeroFillRef.current,
+      elapsedMs: snap.elapsedMs,
+      rescuedOnRetrySectors: snap.rescuedOnRetrySectors,
+      hasOpfsPartialBytes: browserImageActive && Boolean(bufToSave && bufToSave.length > 0),
+      sourceRuntime: browserImageActive ? 'browser' : 'tauri'
+    });
+    saveCloneCheckpoint(cp);
+
+    if (shouldSaveOpfs && bufToSave) {
+      lastOpfsSaveAtRef.current = now;
+      void saveClonePartialBytesToOpfs(sess.driveId, bufToSave).then(ok => {
+        if (!ok) {
+          saveCloneCheckpoint({ ...cp, hasOpfsPartialBytes: false });
+        }
+      });
+    }
+  };
+
   const syncSnapshotToSession = (snap: DdrescueBackendStatus) => {
     setBackendStatus(snap);
-    setSession({
-      version: 2,
-      driveId: browserImageActive ? drive.id : `drive-tauri-physical-${snap.driveIndex}`,
-      driveModel: snap.driveModel || drive.model,
-      driveSerial: snap.driveSerial || drive.serialNumber,
-      sectorSize: snap.sectorSize || sectorSize,
-      rangeStartLba: snap.rangeStartLba,
-      rangeEndLba: snap.rangeEndLba,
-      outputPath: snap.outputPath,
-      mapPath: snap.mapPath,
-      phase: snap.phase === 'error' ? 'paused' : snap.phase,
-      chunkSectors: snap.chunkSectors,
-      copiedSectors: snap.finishedSectors,
-      badSectors: snap.badSectors,
-      retriedSectors: snap.totalRetryAttempts,
-      bytesWritten: snap.bytesWritten,
-      startedAt: Date.now() - snap.elapsedMs,
-      updatedAt: Date.now(),
-      intervals: snap.intervals
-    });
+    setSession(buildSessionFromSnap(snap));
   };
 
   useEffect(() => {
@@ -157,28 +249,21 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
     setStartLbaInput(String(sLba));
     setEndLbaInput(String(eLba));
 
-    const defaults = getDefaultClonePaths(drive, sLba, eLba, additionalProtectedDrives);
-    const trimmedDir = (workbenchDestDir || '').trim().replace(/[\\/]+$/, '');
-    if (trimmedDir && validateCloneOutputPath(drive, trimmedDir, additionalProtectedDrives).valid) {
-      const sep = trimmedDir.includes('/') && !trimmedDir.includes('\\') ? '/' : '\\';
-      const driveIdx = drive.id.startsWith('drive-tauri-physical-')
-        ? parseInt(drive.id.replace('drive-tauri-physical-', ''), 10) || 0
-        : 0;
-      const customOut = `${trimmedDir}${sep}PhysicalDrive${driveIdx}_LBA_${sLba}_${eLba}.img`;
-      setOutputPath(customOut);
-      setMapPath(`${customOut}.map.json`);
-    } else {
-      setOutputPath(defaults.outputPath);
-      setMapPath(defaults.mapPath);
-    }
+    const resolvedPaths = resolveClonePathsForRange(sLba, eLba);
+    setOutputPath(resolvedPaths.outputPath);
+    setMapPath(resolvedPaths.mapPath);
     setSession(null);
     setBackendStatus(null);
     setRecoveryPlan(null);
+    setPendingCheckpoint(null);
     setStatusMessage(null);
     setErrorMessage(null);
     clonedBytesRef.current = null;
     cloneStopRequestedRef.current = false;
     setHasDownloadableImage(false);
+    lastCheckpointSaveAtRef.current = 0;
+    lastOpfsSaveAtRef.current = 0;
+    latestTauriSnapRef.current = null;
 
     let cancelled = false;
     if (mediaActive) {
@@ -201,10 +286,59 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
           liveSnap.isRunning &&
           (expectedIdx === null || liveSnap.driveIndex === expectedIdx)
         ) {
+          latestTauriSnapRef.current = liveSnap;
           syncSnapshotToSession(liveSnap);
           setIsRunning(true);
-        } else {
-          setIsRunning(false);
+          setPendingCheckpoint(null);
+          return;
+        }
+        setIsRunning(false);
+
+        let bestCp: CloneCheckpointRecord | null = loadCloneCheckpoint(drive.id);
+
+        // In Tauri mode, auto-probe saved or default .map.json so paused/crashed disk sessions recover even without localStorage
+        if (tauriActive) {
+          const candidateMapPaths = Array.from(
+            new Set([bestCp?.mapPath, resolvedPaths.mapPath].filter((p): p is string => Boolean(p && p.trim())))
+          );
+          for (const candidatePath of candidateMapPaths) {
+            const loadedRes = await invokeTauriLoadCloneMap(candidatePath);
+            if (cancelled || !isMountedRef.current) return;
+            if (loadedRes.ok && loadedRes.jsonContent) {
+              const parsedMap = parseCloneMapJson(loadedRes.jsonContent);
+              if (parsedMap && (!parsedMap.driveId || parsedMap.driveId === drive.id)) {
+                const diskCp = buildCheckpointFromLoadedMap(parsedMap, drive.id, 'tauri');
+                if (diskCp && (!bestCp || diskCp.savedAt >= bestCp.savedAt)) {
+                  bestCp = diskCp;
+                }
+              }
+            }
+          }
+        }
+
+        // Also check if an in-memory paused/error backend snapshot exists for this drive
+        if (
+          !bestCp &&
+          liveSnap &&
+          !liveSnap.isRunning &&
+          (liveSnap.phase === 'paused' || liveSnap.phase === 'error') &&
+          (expectedIdx === null || liveSnap.driveIndex === expectedIdx)
+        ) {
+          const snapSess = buildSessionFromSnap(liveSnap);
+          const snapCp = buildCloneCheckpointFromSession(snapSess, {
+            maxRetries: liveSnap.maxRetries || 3,
+            autoZeroFillBad: liveSnap.zeroFillBad,
+            elapsedMs: liveSnap.elapsedMs,
+            rescuedOnRetrySectors: liveSnap.rescuedOnRetrySectors,
+            sourceRuntime: 'tauri'
+          });
+          if (snapCp.phase !== 'completed') {
+            bestCp = snapCp;
+          }
+        }
+
+        if (bestCp && !cancelled && isMountedRef.current) {
+          setPendingCheckpoint(bestCp);
         }
       })();
     } else {
@@ -229,19 +363,23 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
     const poll = async () => {
       const snap = await queryTauriDdrescueBackupStatus();
       if (!snap) return;
+      latestTauriSnapRef.current = snap;
       syncSnapshotToSession(snap);
 
       if (!snap.isRunning) {
         setIsRunning(false);
+        persistCheckpointFromSnap(snap, { force: true });
         if (snap.phase === 'completed') {
           setStatusMessage(
             `다중 패스 백업 완료 — 복구 ${snap.finishedSectors.toLocaleString()} 섹터 (재시도 구출 ${snap.rescuedOnRetrySectors.toLocaleString()}건, 영구 BAD ${snap.badSectors.toLocaleString()}건)`
           );
         } else if (snap.phase === 'paused') {
-          setStatusMessage('Tauri 백엔드 백업이 일시 정지되었으며 .map.json이 저장되었습니다.');
+          setStatusMessage('Tauri 백엔드 백업이 일시 정지되었으며 이어하기 체크포인트(.map.json)가 저장되었습니다.');
         } else if (snap.phase === 'error') {
-          setErrorMessage(snap.lastError || 'ddrescue 백엔드 작업 중 오류가 발생했습니다.');
+          setErrorMessage(snap.lastError || 'ddrescue 백엔드 작업 중 오류가 발생했습니다. 체크포인트에서 이어서 재개할 수 있습니다.');
         }
+      } else {
+        persistCheckpointFromSnap(snap);
       }
     };
 
@@ -253,6 +391,9 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
       if (pollTimerRef.current) {
         clearInterval(pollTimerRef.current);
         pollTimerRef.current = null;
+      }
+      if (latestTauriSnapRef.current && latestTauriSnapRef.current.isRunning) {
+        persistCheckpointFromSnap(latestTauriSnapRef.current, { force: true });
       }
     };
   }, [isRunning, isOpen, tauriActive]);
@@ -370,12 +511,23 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
     setBackendStatus(null);
     clonedBytesRef.current = null;
     setHasDownloadableImage(false);
+    setPendingCheckpoint(null);
     setRecoveryPlan(plan);
-    setSession({
+    const nextSession: LbaCloneSessionState = {
       ...loaded,
       phase: plan.completed ? 'completed' : 'paused',
       intervals: plan.intervals.length > 0 ? plan.intervals : loaded.intervals
-    });
+    };
+    setSession(nextSession);
+    if (!plan.completed) {
+      const cp = buildCloneCheckpointFromSession(nextSession, {
+        maxRetries,
+        autoZeroFillBad,
+        elapsedMs: Math.max(0, (loaded.updatedAt || 0) - (loaded.startedAt || 0)),
+        sourceRuntime: browserImageActive ? 'browser' : 'tauri'
+      });
+      saveCloneCheckpoint(cp);
+    }
     setStatusMessage(
       `복제 맵 로드 완료 — 구간 ${loaded.intervals.length}개 → ${plan.coalescedIntervalCount}개 병합 복원 (${plan.suggestedPhase})`
     );
@@ -436,20 +588,122 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
     setStatusMessage(`복제 이미지 파일 다운로드 시작: ${fileName} (${(buf.length / (1024 * 1024)).toFixed(2)} MB)`);
   };
 
-  const handleStartBackendDdrescue = async (resumeExisting = false) => {
+  const handleDiscardCheckpoint = async () => {
+    setPendingCheckpoint(null);
+    await clearAllCloneCheckpointData(drive.id);
+    setStatusMessage('저장된 클로닝 이어하기 체크포인트를 삭제했습니다.');
+  };
+
+  const handleResumeCheckpoint = async (cp: CloneCheckpointRecord, autoStart: boolean) => {
+    if (isRunning || isRestoringCheckpoint) return;
+    setIsRestoringCheckpoint(true);
+    setErrorMessage(null);
+    try {
+      const restoredSession = restoreSessionFromCloneCheckpoint(cp);
+      const effectiveChunk = cp.chunkSectors || chunkSectors;
+      const effectiveRetries = cp.maxRetries || maxRetries;
+      const effectiveZeroFill = readOnlyLocked ? false : cp.autoZeroFillBad;
+
+      setStartLbaInput(String(cp.rangeStartLba));
+      setEndLbaInput(String(cp.rangeEndLba));
+      setOutputPath(cp.outputPath);
+      setMapPath(cp.mapPath);
+      setChunkSectors(effectiveChunk);
+      setMaxRetries(effectiveRetries);
+      setAutoZeroFillBad(effectiveZeroFill);
+
+      const totalCloneSectors = Math.max(1, restoredSession.rangeEndLba - restoredSession.rangeStartLba + 1);
+      const totalBytes = totalCloneSectors * (cp.sectorSize || sectorSize);
+      let restoredOpfsBuf: Uint8Array | null = null;
+      if (browserImageActive && cp.hasOpfsPartialBytes) {
+        restoredOpfsBuf = await loadClonePartialBytesFromOpfs(drive.id, totalBytes);
+        if (!isMountedRef.current || !isOpenRef.current) return;
+        clonedBytesRef.current = restoredOpfsBuf;
+        setHasDownloadableImage(Boolean(restoredOpfsBuf && cp.copiedSectors > 0));
+      } else {
+        clonedBytesRef.current = null;
+        setHasDownloadableImage(false);
+      }
+
+      const plan = await runRecoveryDdrescuePlan(restoredSession.intervals, effectiveChunk);
+      if (!isMountedRef.current || !isOpenRef.current) return;
+      const normalizedSession: LbaCloneSessionState = {
+        ...restoredSession,
+        phase: plan.completed ? 'completed' : 'paused',
+        intervals: plan.intervals.length > 0 ? plan.intervals : restoredSession.intervals
+      };
+      setRecoveryPlan(plan);
+      setSession(normalizedSession);
+      setBackendStatus(null);
+      setPendingCheckpoint(null);
+
+      if (autoStart && !plan.completed) {
+        await handleStartBackendDdrescue(true, {
+          overrideSession: normalizedSession,
+          overrideChunkSectors: effectiveChunk,
+          overrideMaxRetries: effectiveRetries,
+          overrideZeroFillBad: effectiveZeroFill,
+          preloadedBuffer: restoredOpfsBuf
+        });
+      } else {
+        setStatusMessage(
+          restoredOpfsBuf
+            ? `체크포인트 복원 완료 (OPFS 부분 이미지 + ${cp.copiedSectors.toLocaleString()} 완료 섹터). "맵 이어받기 재개"를 누르면 중단 지점부터 이어갑니다.`
+            : `체크포인트 복원 완료 (${cp.copiedSectors.toLocaleString()} 완료 섹터, 구간 ${normalizedSession.intervals.length}개). "맵 이어받기 재개"를 누르면 중단 지점부터 이어갑니다.`
+        );
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setIsRestoringCheckpoint(false);
+      }
+    }
+  };
+
+  const handleStartBackendDdrescue = async (
+    resumeExisting = false,
+    resumeOverrides?: {
+      overrideSession?: LbaCloneSessionState;
+      overrideChunkSectors?: number;
+      overrideMaxRetries?: number;
+      overrideZeroFillBad?: boolean;
+      preloadedBuffer?: Uint8Array | null;
+    }
+  ) => {
     setErrorMessage(null);
     setStatusMessage(null);
+    setPendingCheckpoint(null);
+
+    const activeSession = resumeOverrides?.overrideSession ?? (resumeExisting ? session : null);
+    const effOutputPath = activeSession?.outputPath || outputPath;
+    const effMapPath = activeSession?.mapPath || mapPath;
+    const effChunkSectors = resumeOverrides?.overrideChunkSectors ?? chunkSectors;
+    const effMaxRetries = resumeOverrides?.overrideMaxRetries ?? maxRetries;
+    const effZeroFillBad = readOnlyLocked
+      ? false
+      : (resumeOverrides?.overrideZeroFillBad ?? autoZeroFillBad);
 
     const actionLabel = resumeExisting ? 'ddrescue 복제 이어받기 재개' : '다중 패스 이미지 복제 시작';
-    const localSafe = isOverwriteSafe(drive.id, outputPath, {
+    const localSafe = isOverwriteSafe(drive.id, effOutputPath, {
       drives: [drive, ...additionalProtectedDrives]
     });
+    const outCheck = validateCloneOutputPath(drive, effOutputPath, additionalProtectedDrives);
+    const mapCheck = effMapPath.trim()
+      ? validateCloneOutputPath(drive, effMapPath, additionalProtectedDrives)
+      : { valid: true };
     if (
-      (onBeforeRecoveryAction && !onBeforeRecoveryAction(actionLabel, outputPath)) ||
+      (onBeforeRecoveryAction && !onBeforeRecoveryAction(actionLabel, effOutputPath)) ||
       !localSafe ||
-      !pathValidation.valid
+      !outCheck.valid ||
+      !mapCheck.valid ||
+      overwriteGuardBlocked
     ) {
-      setErrorMessage(pathValidation.reason || '동일 드라이브 덮어쓰기 보호 장치에 의해 복제가 차단되었습니다.');
+      setErrorMessage(
+        outCheck.reason ||
+          mapCheck.reason ||
+          overwriteGuardReason ||
+          pathValidation.reason ||
+          '동일 드라이브 덮어쓰기 보호 장치에 의해 복제가 차단되었습니다.'
+      );
       return;
     }
 
@@ -461,9 +715,16 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
     }
 
     const baseSession =
-      resumeExisting && session
-        ? session
-        : createInitialCloneSession(drive, parsedStart, parsedEnd, outputPath, mapPath, chunkSectors);
+      resumeExisting && activeSession
+        ? activeSession
+        : createInitialCloneSession(drive, parsedStart, parsedEnd, effOutputPath, effMapPath, effChunkSectors);
+
+    if (!resumeExisting) {
+      clearCloneCheckpoint(drive.id);
+      if (browserImageActive) {
+        void deleteClonePartialBytesFromOpfs(drive.id);
+      }
+    }
 
     if (browserImageActive) {
       const totalCloneSectors = Math.max(1, baseSession.rangeEndLba - baseSession.rangeStartLba + 1);
@@ -473,18 +734,23 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
         return;
       }
 
+      const activeBufCandidate = resumeOverrides?.preloadedBuffer ?? clonedBytesRef.current;
       const reusedExistingBuffer = Boolean(
-        resumeExisting && clonedBytesRef.current && clonedBytesRef.current.length === totalBytes
+        resumeExisting && activeBufCandidate && activeBufCandidate.length === totalBytes
       );
-      const imageBuf = reusedExistingBuffer && clonedBytesRef.current
-        ? clonedBytesRef.current
+      const imageBuf = reusedExistingBuffer && activeBufCandidate
+        ? activeBufCandidate
         : new Uint8Array(totalBytes);
       clonedBytesRef.current = imageBuf;
       cloneStopRequestedRef.current = false;
       setHasDownloadableImage(false);
       setIsRunning(true);
 
-      const startedAt = Date.now();
+      const priorElapsedMs =
+        resumeExisting && baseSession.updatedAt > baseSession.startedAt
+          ? baseSession.updatedAt - baseSession.startedAt
+          : 0;
+      const startedAt = Date.now() - priorElapsedMs;
       const workingIntervals = [...baseSession.intervals];
       const existingFinished = workingIntervals.filter(iv => iv.status === 'finished');
       const nextIntervals = [...workingIntervals.filter(iv => iv.status === 'finished' || iv.status === 'bad_sector')];
@@ -494,7 +760,7 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
         .filter(iv => iv.status === 'bad_sector')
         .reduce((acc, iv) => acc + iv.sectorCount, 0);
 
-      // Hydrate pre-existing finished intervals from the mounted image when resuming from an imported .map.json
+      // Hydrate pre-existing finished intervals from the mounted image when resuming without OPFS/in-memory bytes
       if (resumeExisting && !reusedExistingBuffer && existingFinished.length > 0) {
         for (const iv of existingFinished) {
           let cursor = iv.startLba;
@@ -503,7 +769,7 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
             if (!isMountedRef.current || !isOpenRef.current || cloneStopRequestedRef.current) {
               break;
             }
-            const take = Math.min(Math.max(128, chunkSectors), rem);
+            const take = Math.min(Math.max(128, effChunkSectors), rem);
             const chunkBytes = await readMountedBrowserImageRange(drive.id, cursor * sectorSize, take * sectorSize);
             const destOffset = (cursor - baseSession.rangeStartLba) * sectorSize;
             if (chunkBytes.length > 0 && destOffset >= 0 && destOffset + chunkBytes.length <= imageBuf.length) {
@@ -526,14 +792,17 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
         pendingWork.push({ startLba: baseSession.rangeStartLba, sectorCount: totalCloneSectors });
       }
 
-      for (const seg of pendingWork) {
+      let cursorStopLba = baseSession.rangeStartLba;
+      for (let segIdx = 0; segIdx < pendingWork.length; segIdx++) {
+        const seg = pendingWork[segIdx];
         let cursor = seg.startLba;
         let rem = seg.sectorCount;
+        cursorStopLba = cursor;
         while (rem > 0) {
           if (!isMountedRef.current || !isOpenRef.current || cloneStopRequestedRef.current) {
             break;
           }
-          const take = Math.min(chunkSectors, rem);
+          const take = Math.min(effChunkSectors, rem);
           const byteOffset = cursor * sectorSize;
           const byteLen = take * sectorSize;
           const chunkBytes = await readMountedBrowserImageRange(drive.id, byteOffset, byteLen);
@@ -553,17 +822,29 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
               startLba: cursor,
               sectorCount: take,
               status: 'bad_sector',
-              attempts: maxRetries
+              attempts: effMaxRetries
             });
           }
           cursor += take;
           rem -= take;
+          cursorStopLba = cursor;
 
           const elapsedMs = Math.max(1, Date.now() - startedAt);
           const bytesWritten = finishedSectors * sectorSize;
           const throughputMbSec = bytesWritten / (1024 * 1024) / (elapsedMs / 1000);
-          const remainingTail = rem > 0 ? [{ startLba: cursor, sectorCount: rem, status: 'non_tried' as const, attempts: 0 }] : [];
-          const snapshotIntervals = coalesceCloneIntervals([...nextIntervals, ...remainingTail]);
+          const remainingCurrentSeg =
+            rem > 0 ? [{ startLba: cursor, sectorCount: rem, status: 'non_tried' as const, attempts: 0 }] : [];
+          const remainingOtherSegs = pendingWork.slice(segIdx + 1).map(p => ({
+            startLba: p.startLba,
+            sectorCount: p.sectorCount,
+            status: 'non_tried' as const,
+            attempts: 0
+          }));
+          const snapshotIntervals = coalesceCloneIntervals([
+            ...nextIntervals,
+            ...remainingCurrentSeg,
+            ...remainingOtherSegs
+          ]);
 
           const snap: DdrescueBackendStatus = {
             isRunning: true,
@@ -577,9 +858,9 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
             totalSectors: totalCloneSectors,
             outputPath: baseSession.outputPath,
             mapPath: baseSession.mapPath,
-            chunkSectors,
-            maxRetries,
-            zeroFillBad: autoZeroFillBad,
+            chunkSectors: effChunkSectors,
+            maxRetries: effMaxRetries,
+            zeroFillBad: effZeroFillBad,
             currentLba: cursor,
             finishedSectors,
             nonTriedSectors: Math.max(0, totalCloneSectors - finishedSectors - badSectors),
@@ -601,19 +882,37 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
             recentEvents: []
           };
           syncSnapshotToSession(snap);
+          persistCheckpointFromSnap(snap, { opfsBuffer: imageBuf });
           await new Promise(r => setTimeout(r, 4));
         }
-        if (cloneStopRequestedRef.current) break;
+        if (cloneStopRequestedRef.current || !isMountedRef.current || !isOpenRef.current) {
+          // Preserve untouched intervals for paused/interrupted segments so resume skips finished and retries pending
+          const untouchedCurrent =
+            rem > 0 ? [{ startLba: cursor, sectorCount: rem, status: 'non_tried' as const, attempts: 0 }] : [];
+          const untouchedOther = pendingWork.slice(segIdx + 1).map(p => ({
+            startLba: p.startLba,
+            sectorCount: p.sectorCount,
+            status: 'non_tried' as const,
+            attempts: 0
+          }));
+          nextIntervals.push(...untouchedCurrent, ...untouchedOther);
+          break;
+        }
       }
 
-      if (!isMountedRef.current || !isOpenRef.current) return;
-      const wasPaused = cloneStopRequestedRef.current;
+      const wasInterrupted = cloneStopRequestedRef.current || !isMountedRef.current || !isOpenRef.current;
       const finalElapsedMs = Math.max(1, Date.now() - startedAt);
       const finalBytesWritten = finishedSectors * sectorSize;
       const coalescedFinal = coalesceCloneIntervals(nextIntervals);
+      const hasPendingAfter = coalescedFinal.some(
+        iv => iv.status === 'non_tried' || iv.status === 'non_trimmed' || iv.status === 'non_scraped'
+      );
+      const finalPhase: DdrescueBackendStatus['phase'] =
+        wasInterrupted && hasPendingAfter ? 'paused' : 'completed';
+
       const finalSnap: DdrescueBackendStatus = {
         isRunning: false,
-        phase: wasPaused ? 'paused' : 'completed',
+        phase: finalPhase,
         driveIndex: 0,
         driveModel: drive.model,
         driveSerial: drive.serialNumber,
@@ -623,10 +922,10 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
         totalSectors: totalCloneSectors,
         outputPath: baseSession.outputPath,
         mapPath: baseSession.mapPath,
-        chunkSectors,
-        maxRetries,
-        zeroFillBad: autoZeroFillBad,
-        currentLba: baseSession.rangeEndLba,
+        chunkSectors: effChunkSectors,
+        maxRetries: effMaxRetries,
+        zeroFillBad: effZeroFillBad,
+        currentLba: wasInterrupted ? cursorStopLba : baseSession.rangeEndLba,
         finishedSectors,
         nonTriedSectors: Math.max(0, totalCloneSectors - finishedSectors - badSectors),
         nonTrimmedSectors: 0,
@@ -646,12 +945,20 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
         intervals: coalescedFinal,
         recentEvents: []
       };
+
+      persistCheckpointFromSnap(finalSnap, {
+        force: true,
+        saveOpfsBytes: finalPhase === 'paused',
+        opfsBuffer: imageBuf
+      });
+
+      if (!isMountedRef.current || !isOpenRef.current) return;
       syncSnapshotToSession(finalSnap);
       setIsRunning(false);
-      setHasDownloadableImage(!wasPaused && finalBytesWritten > 0);
+      setHasDownloadableImage(finalBytesWritten > 0);
       setStatusMessage(
-        wasPaused
-          ? '브라우저 LBA 이미지 복제가 일시 정지되었습니다. "맵 저장"으로 도메인 맵을 저장할 수 있습니다.'
+        finalPhase === 'paused'
+          ? '브라우저 LBA 이미지 복제가 일시 정지되었으며 이어하기 체크포인트가 자동 저장되었습니다.'
           : `브라우저 LBA 이미지 복제 완료 — ${finishedSectors.toLocaleString()} 섹터(${(finalBytesWritten / (1024 * 1024)).toFixed(2)} MB) 추출 완료. 하단 "복제 이미지(.img) 다운로드"로 저장하세요.`
       );
       return;
@@ -663,10 +970,10 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
       rangeEndLba: baseSession.rangeEndLba,
       outputPath: baseSession.outputPath,
       mapPath: baseSession.mapPath,
-      chunkSectors,
-      maxRetries,
-      zeroFillBad: autoZeroFillBad,
-      resumeIntervals: resumeExisting && session ? session.intervals : undefined
+      chunkSectors: effChunkSectors,
+      maxRetries: effMaxRetries,
+      zeroFillBad: effZeroFillBad,
+      resumeIntervals: resumeExisting && activeSession ? activeSession.intervals : undefined
     });
 
     if (!res.ok || !res.status) {
@@ -674,7 +981,9 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
       return;
     }
 
+    latestTauriSnapRef.current = res.status;
     syncSnapshotToSession(res.status);
+    persistCheckpointFromSnap(res.status, { force: true });
     setIsRunning(true);
   };
 
@@ -685,12 +994,14 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
     }
     const res = await invokeTauriPauseDdrescueBackup();
     if (res.ok && res.status) {
+      latestTauriSnapRef.current = res.status;
       syncSnapshotToSession(res.status);
+      persistCheckpointFromSnap(res.status, { force: true });
     }
   };
 
   const handleZeroFillBadSectors = async () => {
-    if (!session || !mediaActive || isRunning || isZeroFilling) return;
+    if (!session || !mediaActive || isRunning || isZeroFilling || readOnlyLocked) return;
     const badIntervals = session.intervals.filter(iv => iv.status === 'bad_sector');
     if (badIntervals.length === 0) return;
 
@@ -839,6 +1150,69 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
             </div>
           )}
 
+          {/* Auto-Detected Resume Checkpoint Banner */}
+          {pendingCheckpoint && !isRunning && (
+            <div className="p-3.5 rounded-lg border border-blue-500/40 bg-blue-50/80 dark:bg-blue-950/30 text-slate-900 dark:text-slate-100 space-y-2.5">
+              <div className="flex items-start justify-between gap-3 flex-wrap">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <RotateCcw className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="text-xs font-bold text-blue-900 dark:text-blue-200">
+                      이전 미완료 클로닝 체크포인트 감지됨
+                    </div>
+                    <div className="text-[11px] font-mono tabular-nums text-slate-700 dark:text-slate-300">
+                      범위 LBA #{pendingCheckpoint.rangeStartLba.toLocaleString()}~#{pendingCheckpoint.rangeEndLba.toLocaleString()} · 복구 완료{' '}
+                      <strong>{pendingCheckpoint.copiedSectors.toLocaleString()}</strong> /{' '}
+                      {(pendingCheckpoint.rangeEndLba - pendingCheckpoint.rangeStartLba + 1).toLocaleString()} 섹터 (
+                      {(
+                        ((pendingCheckpoint.copiedSectors + pendingCheckpoint.badSectors) /
+                          Math.max(1, pendingCheckpoint.rangeEndLba - pendingCheckpoint.rangeStartLba + 1)) *
+                        100
+                      ).toFixed(1)}
+                      %)
+                      {pendingCheckpoint.badSectors > 0 ? ` · BAD ${pendingCheckpoint.badSectors.toLocaleString()}` : ''}
+                    </div>
+                    <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                      저장 시각: {new Date(pendingCheckpoint.savedAt).toLocaleString('ko-KR')} · 대상:{' '}
+                      {pendingCheckpoint.sourceRuntime === 'browser'
+                        ? pendingCheckpoint.hasOpfsPartialBytes
+                          ? 'OPFS 부분 복제 버퍼 보존됨'
+                          : '메타 맵(마운트 이미지에서 완료 구간 재수화)'
+                        : pendingCheckpoint.outputPath}
+                    </div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                  <button
+                    type="button"
+                    disabled={isRestoringCheckpoint || !mediaActive}
+                    onClick={() => void handleResumeCheckpoint(pendingCheckpoint, true)}
+                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40"
+                  >
+                    <Play className="w-3 h-3 fill-current" />
+                    체크포인트에서 이어서 복제
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isRestoringCheckpoint}
+                    onClick={() => void handleResumeCheckpoint(pendingCheckpoint, false)}
+                    className="px-2.5 py-1.5 rounded-lg border border-blue-400/50 bg-white dark:bg-slate-900 hover:bg-blue-50 dark:hover:bg-slate-800 text-blue-700 dark:text-blue-300 text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40"
+                  >
+                    세션만 불러오기
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isRestoringCheckpoint}
+                    onClick={() => void handleDiscardCheckpoint()}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40"
+                  >
+                    체크포인트 삭제
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Quick Partition Presets */}
           {partitions.length > 0 && (
             <div className="space-y-1.5">
@@ -856,7 +1230,7 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
                       const e = part.endLba;
                       setStartLbaInput(String(s));
                       setEndLbaInput(String(e));
-                      const d = getDefaultClonePaths(drive, s, e);
+                      const d = resolveClonePathsForRange(s, e);
                       setOutputPath(d.outputPath);
                       setMapPath(d.mapPath);
                     }}
@@ -990,16 +1364,23 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
               </div>
             </div>
 
-            <div className="md:col-span-4 flex items-center justify-between pt-1">
+            <div className="md:col-span-4 flex flex-wrap items-center justify-between gap-2 pt-1">
               <label className="inline-flex items-center gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer">
                 <input
                   type="checkbox"
-                  disabled={isRunning}
-                  checked={autoZeroFillBad}
+                  disabled={isRunning || readOnlyLocked}
+                  checked={readOnlyLocked ? false : autoZeroFillBad}
                   onChange={e => setAutoZeroFillBad(e.target.checked)}
-                  className="rounded border-slate-300 text-blue-600"
+                  className="rounded border-slate-300 text-blue-600 disabled:opacity-40"
                 />
-                <span>최대 재시도 실패 섹터에 자동으로 0x00 패딩 기록 (파일시스템 이미지 오프셋 정렬 유지)</span>
+                <span>
+                  최대 재시도 실패 섹터에 자동으로 0x00 패딩 기록 (파일시스템 이미지 오프셋 정렬 유지)
+                  {readOnlyLocked && (
+                    <span className="ml-1.5 text-amber-600 dark:text-amber-400 font-semibold">
+                      · 읽기 전용 잠금 활성
+                    </span>
+                  )}
+                </span>
               </label>
               <span className="text-[10px] font-mono text-slate-500">
                 대상: {rangeSectorCount.toLocaleString()} Sectors
@@ -1318,12 +1699,13 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
             {session && stats && stats.badSectors > 0 && (
               <button
                 type="button"
-                disabled={isRunning || isZeroFilling || !mediaActive}
+                disabled={isRunning || isZeroFilling || !mediaActive || readOnlyLocked}
                 onClick={() => void handleZeroFillBadSectors()}
-                className="px-3 py-1.5 rounded-lg border border-amber-500/40 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                title={readOnlyLocked ? '읽기 전용 포렌식 잠금이 활성화되어 0x00 패딩 쓰기가 차단됩니다.' : undefined}
+                className="px-3 py-1.5 rounded-lg border border-amber-500/40 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <Eraser className="w-3.5 h-3.5" />
-                {isZeroFilling ? '0x00 패딩 중...' : '불량 구간 0x00 패딩'}
+                {isZeroFilling ? '0x00 패딩 중...' : readOnlyLocked ? '불량 구간 0x00 패딩 (잠금됨)' : '불량 구간 0x00 패딩'}
               </button>
             )}
           </div>

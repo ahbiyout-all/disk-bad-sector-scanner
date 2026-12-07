@@ -10,6 +10,7 @@ import {
   SpecializedScanMethodId,
   MainAppTab,
   RecoveryToolTab,
+  RecoveryUiMode,
   HardwareToolTab,
   SettingsPanelTab,
   SurfaceScanCheckpoint,
@@ -134,6 +135,19 @@ import {
   mountBrowserImageFile
 } from './utils/browserImageMount';
 import { triggerBlobDownload } from './utils/realRecoveryEngine';
+import type { WizardScenario } from './utils/scanResultDocument';
+import {
+  isEverydayWizardScenario,
+  loadRecoveryReadOnlyLock,
+  loadRecoveryUiMode,
+  RECOVERY_READ_ONLY_LOCK_KEY,
+  RECOVERY_UI_MODE_STORAGE_KEY,
+  RECOVERY_WIZARD_LAUNCH_STORAGE_KEY,
+  RecoveryWizardLaunchOptions,
+  RecoveryWizardLaunchPayload,
+  saveRecoveryReadOnlyLock,
+  saveRecoveryUiMode
+} from './utils/recoveryUiMode';
 import {
   BookOpen,
   Building2,
@@ -395,6 +409,23 @@ export default function App() {
   const [activeTab, setActiveTab] = useState<MainAppTab>('scan');
   const [surfaceScanSubTab, setSurfaceScanSubTab] = useState<'map' | 'graph' | 'analytics' | 'hardware' | 'config'>('map');
   const [activeRecoveryTool, setActiveRecoveryTool] = useState<RecoveryToolTab>('hex');
+  const [recoveryUiMode, setRecoveryUiMode] = useState<RecoveryUiMode>(() => loadRecoveryUiMode());
+  const handleChangeRecoveryUiMode = useCallback((mode: RecoveryUiMode) => {
+    setRecoveryUiMode(mode);
+    saveRecoveryUiMode(mode);
+  }, []);
+  const [recoveryReadOnlyLock, setRecoveryReadOnlyLock] = useState<boolean>(() => loadRecoveryReadOnlyLock());
+  const handleToggleRecoveryReadOnlyLock = useCallback(() => {
+    setRecoveryReadOnlyLock(prev => {
+      const next = !prev;
+      saveRecoveryReadOnlyLock(next);
+      return next;
+    });
+  }, []);
+  const handleUnlockRecoveryReadOnlyLock = useCallback(() => {
+    setRecoveryReadOnlyLock(false);
+    saveRecoveryReadOnlyLock(false);
+  }, []);
   const [activeHardwareTool, setActiveHardwareTool] = useState<HardwareToolTab>('specs');
   const [activeSettingsPanel, setActiveSettingsPanel] = useState<SettingsPanelTab>('options');
 
@@ -1013,6 +1044,9 @@ export default function App() {
   const [isUpdateModalOpen, setIsUpdateModalOpen] = useState<boolean>(false);
   const [isCommandPaletteOpen, setIsCommandPaletteOpen] = useState<boolean>(false);
   const [isRecoveryWizardOpen, setIsRecoveryWizardOpen] = useState<boolean>(false);
+  const [wizardPresetScenario, setWizardPresetScenario] = useState<WizardScenario | null>(null);
+  const [wizardOpenUnlockOnLaunch, setWizardOpenUnlockOnLaunch] = useState<boolean>(false);
+  const [wizardLaunchNonce, setWizardLaunchNonce] = useState<number>(0);
   const isWizardStandaloneEntry =
     typeof window !== 'undefined' &&
     ((window as unknown as { __DS_WINDOW_MODE__?: string }).__DS_WINDOW_MODE__ === 'recovery-wizard' ||
@@ -1020,31 +1054,81 @@ export default function App() {
   const [isRecoveryWizardStandalone, setIsRecoveryWizardStandalone] = useState<boolean>(
     isWizardStandaloneEntry
   );
-  const [standaloneWizardBadRanges] = useState<Array<{ startLba: number; endLba: number }>>(() => {
+  const [standaloneWizardBadRanges, setStandaloneWizardBadRanges] = useState<Array<{ startLba: number; endLba: number }>>(() => {
     if (!isWizardStandaloneEntry) return [];
     try {
-      const raw = safeStorage.getItem('disksentinel_recovery_wizard_launch_v1');
+      const raw = safeStorage.getItem(RECOVERY_WIZARD_LAUNCH_STORAGE_KEY);
       if (!raw) return [];
-      const parsed = JSON.parse(raw) as {
-        selectedDriveId?: string;
-        badSectorRanges?: Array<{ startLba: number; endLba: number }>;
-      };
+      const parsed = JSON.parse(raw) as Partial<RecoveryWizardLaunchPayload>;
       return Array.isArray(parsed.badSectorRanges) ? parsed.badSectorRanges : [];
     } catch {
       return [];
     }
   });
-  const [standaloneWizardInitialDriveId] = useState<string>(() => {
+  const [standaloneWizardInitialDriveId, setStandaloneWizardInitialDriveId] = useState<string>(() => {
     if (!isWizardStandaloneEntry) return '';
     try {
-      const raw = safeStorage.getItem('disksentinel_recovery_wizard_launch_v1');
+      const raw = safeStorage.getItem(RECOVERY_WIZARD_LAUNCH_STORAGE_KEY);
       if (!raw) return '';
-      const parsed = JSON.parse(raw) as { selectedDriveId?: string };
+      const parsed = JSON.parse(raw) as Partial<RecoveryWizardLaunchPayload>;
       return typeof parsed.selectedDriveId === 'string' ? parsed.selectedDriveId : '';
     } catch {
       return '';
     }
   });
+  const [standaloneWizardInitialScenario, setStandaloneWizardInitialScenario] = useState<WizardScenario | null>(() => {
+    if (!isWizardStandaloneEntry) return null;
+    try {
+      const raw = safeStorage.getItem(RECOVERY_WIZARD_LAUNCH_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Partial<RecoveryWizardLaunchPayload>;
+      return parsed.presetScenario ?? null;
+    } catch {
+      return null;
+    }
+  });
+  const [standaloneWizardLaunchNonce, setStandaloneWizardLaunchNonce] = useState<number>(() => {
+    if (!isWizardStandaloneEntry) return 0;
+    try {
+      const raw = safeStorage.getItem(RECOVERY_WIZARD_LAUNCH_STORAGE_KEY);
+      if (!raw) return 0;
+      const parsed = JSON.parse(raw) as Partial<RecoveryWizardLaunchPayload>;
+      return typeof parsed.savedAt === 'number' ? parsed.savedAt : 0;
+    } catch {
+      return 0;
+    }
+  });
+
+  useEffect(() => {
+    const handleUiModeSync = (ev: StorageEvent) => {
+      if (ev.key === RECOVERY_UI_MODE_STORAGE_KEY && (ev.newValue === 'easy' || ev.newValue === 'expert')) {
+        setRecoveryUiMode(ev.newValue);
+      }
+      if (ev.key === RECOVERY_READ_ONLY_LOCK_KEY && (ev.newValue === 'true' || ev.newValue === 'false')) {
+        setRecoveryReadOnlyLock(ev.newValue === 'true');
+      }
+      if (!isRecoveryWizardStandalone && ev.key === 'disk_scanner_open_workbench_tool' && ev.newValue) {
+        try {
+          const parsed = JSON.parse(ev.newValue) as { tool?: RecoveryToolTab };
+          if (
+            parsed.tool === 'hex' ||
+            parsed.tool === 'cloner' ||
+            parsed.tool === 'carving' ||
+            parsed.tool === 'tracer'
+          ) {
+            setRecoveryUiMode('expert');
+            saveRecoveryUiMode('expert');
+            setActiveRecoveryTool(parsed.tool);
+            setActiveTab('recovery');
+          }
+        } catch {
+          // ignore malformed payload
+        }
+      }
+    };
+    window.addEventListener('storage', handleUiModeSync);
+    return () => window.removeEventListener('storage', handleUiModeSync);
+  }, [isRecoveryWizardStandalone]);
 
   useEffect(() => {
     if (!isRecoveryWizardStandalone) return;
@@ -1052,6 +1136,32 @@ export default function App() {
       locale === 'en'
         ? 'Comprehensive Data Recovery & Partition Wizard - Disk Bad Sector Scanner'
         : '통합 데이터 복구 및 파티션 마법사 - Disk Bad Sector Scanner';
+    const handleLaunchSync = (ev: StorageEvent) => {
+      if (ev.key !== RECOVERY_WIZARD_LAUNCH_STORAGE_KEY || !ev.newValue) return;
+      try {
+        const parsed = JSON.parse(ev.newValue) as Partial<RecoveryWizardLaunchPayload>;
+        if (typeof parsed.selectedDriveId === 'string') {
+          setStandaloneWizardInitialDriveId(parsed.selectedDriveId);
+        }
+        if (Array.isArray(parsed.badSectorRanges)) {
+          setStandaloneWizardBadRanges(parsed.badSectorRanges);
+        }
+        if (parsed.uiMode === 'easy' || parsed.uiMode === 'expert') {
+          setRecoveryUiMode(parsed.uiMode);
+        }
+        if (typeof parsed.readOnlyLocked === 'boolean') {
+          setRecoveryReadOnlyLock(parsed.readOnlyLocked);
+        }
+        setStandaloneWizardInitialScenario(parsed.presetScenario ?? null);
+        if (typeof parsed.savedAt === 'number') {
+          setStandaloneWizardLaunchNonce(parsed.savedAt);
+        }
+      } catch {
+        // Ignore malformed launch payload
+      }
+    };
+    window.addEventListener('storage', handleLaunchSync);
+    return () => window.removeEventListener('storage', handleLaunchSync);
   }, [isRecoveryWizardStandalone, locale]);
 
   // Workbench Tool Target Parameters
@@ -1088,12 +1198,11 @@ export default function App() {
       if (tool === 'tracer' && typeof opts?.targetLba === 'number') {
         setFileTracerTargetLba(opts.targetLba);
       }
-      if (tool === 'remap') {
-        setSmartRemapTargetLba(typeof opts?.targetLba === 'number' ? opts.targetLba : null);
-      }
       if (tool === 'cloner' && opts && 'range' in opts) {
         setLbaClonerRange(opts.range ?? null);
       }
+      setRecoveryUiMode('expert');
+      saveRecoveryUiMode('expert');
       setActiveRecoveryTool(tool);
       setActiveTab('recovery');
     },
@@ -1101,9 +1210,23 @@ export default function App() {
   );
 
   const openHardwareTool = useCallback(
-    (tool: HardwareToolTab, extTab?: ExternalDeviceModalTab) => {
+    (
+      tool: HardwareToolTab,
+      extTabOrOpts?:
+        | ExternalDeviceModalTab
+        | {
+            extTab?: ExternalDeviceModalTab;
+            targetLba?: number;
+          }
+    ) => {
+      const extTab = typeof extTabOrOpts === 'string' ? extTabOrOpts : extTabOrOpts?.extTab;
       if (tool === 'usb' && extTab) {
         setExternalModalTab(extTab);
+      }
+      if (tool === 'remap') {
+        const tLba =
+          typeof extTabOrOpts === 'object' && extTabOrOpts !== null ? extTabOrOpts.targetLba : undefined;
+        setSmartRemapTargetLba(typeof tLba === 'number' ? tLba : null);
       }
       setActiveHardwareTool(tool);
       setActiveTab('tools');
@@ -2683,31 +2806,54 @@ export default function App() {
     return ranges;
   }, [blocks, scanRecords, selectedDriveId]);
 
-  const handleOpenRecoveryWizard = useCallback(() => {
-    try {
-      safeStorage.setItem(
-        'disksentinel_recovery_wizard_launch_v1',
-        JSON.stringify({
+  const handleOpenRecoveryWizard = useCallback(
+    (options?: RecoveryWizardLaunchOptions) => {
+      const presetScenario = options?.presetScenario ?? null;
+      const effectiveMode: RecoveryUiMode =
+        presetScenario && !isEverydayWizardScenario(presetScenario)
+          ? 'expert'
+          : options?.uiMode ?? recoveryUiMode;
+
+      if (effectiveMode !== recoveryUiMode || options?.uiMode) {
+        setRecoveryUiMode(effectiveMode);
+        saveRecoveryUiMode(effectiveMode);
+      }
+
+      const savedAt = Date.now();
+      try {
+        const payload: RecoveryWizardLaunchPayload = {
           selectedDriveId,
           badSectorRanges: wizardBadSectorRanges,
-          savedAt: Date.now()
-        })
-      );
-    } catch {
-      // ignore storage errors
-    }
+          presetScenario,
+          uiMode: effectiveMode,
+          readOnlyLocked: recoveryReadOnlyLock,
+          openVolumeUnlock: Boolean(options?.openVolumeUnlock),
+          savedAt
+        };
+        safeStorage.setItem(RECOVERY_WIZARD_LAUNCH_STORAGE_KEY, JSON.stringify(payload));
+      } catch {
+        // ignore storage errors
+      }
 
-    if (isTauriDesktopRuntime()) {
-      void invokeTauriOpenRecoveryWizardWindow(locale).then(opened => {
-        if (!opened) {
-          setIsRecoveryWizardOpen(true);
-        }
-      });
-      return;
-    }
+      if (isTauriDesktopRuntime()) {
+        void invokeTauriOpenRecoveryWizardWindow(locale).then(opened => {
+          if (!opened) {
+            setWizardPresetScenario(presetScenario);
+            setWizardOpenUnlockOnLaunch(Boolean(options?.openVolumeUnlock));
+            setWizardLaunchNonce(prev => prev + 1);
+            setIsRecoveryWizardOpen(true);
+          }
+        });
+        return;
+      }
 
-    setIsRecoveryWizardOpen(true);
-  }, [selectedDriveId, wizardBadSectorRanges, locale]);
+      setWizardPresetScenario(presetScenario);
+      setWizardOpenUnlockOnLaunch(Boolean(options?.openVolumeUnlock));
+      setWizardLaunchNonce(prev => prev + 1);
+      setIsRecoveryWizardOpen(true);
+    },
+    [selectedDriveId, wizardBadSectorRanges, locale, recoveryUiMode, recoveryReadOnlyLock]
+  );
 
   const handleCloseStandaloneWizardWindow = useCallback(() => {
     if (isTauriDesktopRuntime()) {
@@ -2739,10 +2885,14 @@ export default function App() {
       { id: 'tab-health', label: t(locale, 'tab.health'), description: en ? 'Health score & thermal chart' : '종합 건강도 및 발열 추이', category: 'navigation', shortcut: '4', keywords: ['temp', 'thermal', 'health'], execute: () => setActiveTab('health') },
       { id: 'tab-smart', label: t(locale, 'tab.smart'), description: en ? 'S.M.A.R.T. attributes & self-test' : 'S.M.A.R.T. 속성 및 자가진단', category: 'navigation', shortcut: '5', keywords: ['smart', 'attribute', 'nvme'], execute: () => setActiveTab('smart') },
       { id: 'tab-history', label: t(locale, 'tab.history'), description: en ? 'Scan history & SMART attribute diff' : '검사 기록 및 SMART 변화 대조', category: 'navigation', shortcut: '6', keywords: ['history', 'diff', 'compare'], execute: () => setActiveTab('history') },
-      { id: 'tab-recovery', label: t(locale, 'tab.recovery'), description: en ? 'Hex, Carving, File Tracer, Remap, Cloner & Archive Check' : 'Hex, 카빙, 파일 추적, 리맵, 클로닝, 보관 폴더 손상 점검', category: 'navigation', shortcut: '7', keywords: ['recovery', 'forensics', 'repair', 'integrity'], execute: () => setActiveTab('recovery') },
+      { id: 'tab-recovery', label: t(locale, 'tab.recovery'), description: en ? 'Everyday file/partition recovery & Expert forensic tools' : '일반 삭제·포맷·파티션 복구 및 전문가 도구', category: 'navigation', shortcut: '7', keywords: ['recovery', 'deleted', 'partition', 'forensics', 'repair', 'integrity'], execute: () => setActiveTab('recovery') },
       { id: 'tab-tools', label: t(locale, 'tab.tools'), description: en ? 'Hardware specs, benchmark, USB matrix & watchdog' : '하드웨어 스펙, 벤치마크, USB 매트릭스, 워치독', category: 'navigation', shortcut: '8', keywords: ['hardware', 'tools', 'watchdog'], execute: () => setActiveTab('tools') },
       { id: 'tab-settings', label: t(locale, 'tab.settings'), description: en ? 'Preferences, SMART thresholds, DLL docs & help' : '환경설정, SMART 임계치, DLL 명세 및 도움말', category: 'navigation', shortcut: '0', keywords: ['settings', 'options', 'docs', 'help'], execute: () => setActiveTab('settings') },
-      { id: 'tool-integrity', label: t(locale, 'tab.integrity'), description: en ? 'Static archive SHA-256 bit-rot & bad LBA overlap check' : '사진·백업 등 보관용 폴더 손상(Bit-Rot) 및 배드섹터 중첩 점검', category: 'tools', keywords: ['integrity', 'sha256', 'bitrot', 'folder', 'archive', '보관', '손상'], execute: () => openRecoveryTool('integrity') },
+      { id: 'tool-recover-deleted', label: en ? 'Recover Deleted Files (Easy Mode)' : '삭제된 파일 되살리기 (일반 복구)', description: en ? 'Recycle Bin, $MFT, FAT32 & ext4 file recovery' : '휴지통 · MFT · FAT32 삭제 파일 원본명 복구', category: 'tools', keywords: ['delete', 'undelete', 'mft', 'fat32', '삭제', '복구'], execute: () => handleOpenRecoveryWizard({ presetScenario: 'deleted_files', uiMode: 'easy' }) },
+      { id: 'tool-recover-formatted', label: en ? 'Recover Formatted Drive (Easy Mode)' : '포맷·초기화된 드라이브 복구 (일반 복구)', description: en ? 'Signature recovery for formatted drives & USB' : '포맷된 드라이브 사진·문서·영상 시그니처 복구', category: 'tools', keywords: ['format', 'formatted', 'signature', '포맷', '초기화'], execute: () => handleOpenRecoveryWizard({ presetScenario: 'formatted_drive', uiMode: 'easy' }) },
+      { id: 'tool-recover-partition', label: en ? 'Recover Lost / RAW Partition (Easy Mode)' : '사라진 드라이브 · 파티션 복구 (일반 복구)', description: en ? 'GPT/MBR & VBR search and partition repair' : '사라진 드라이브 · RAW 오류 · 파티션 테이블 복구', category: 'tools', keywords: ['partition', 'raw', 'gpt', 'mbr', '파티션'], execute: () => handleOpenRecoveryWizard({ presetScenario: 'lost_partition', uiMode: 'easy' }) },
+      { id: 'tool-unlock-encrypted', label: en ? 'Unlock BitLocker / LUKS Encrypted Volume' : 'BitLocker · LUKS 암호화 볼륨 복호화 잠금 해제', description: en ? '48-digit recovery key, passphrase & keyfile in-memory decryption' : '48자리 복구 키 · 암호 · 키파일 메모리 전용 실시간 복호화', category: 'tools', keywords: ['bitlocker', 'luks', 'decrypt', 'unlock', '암호화', '복호화', '잠금해제'], execute: () => handleOpenRecoveryWizard({ presetScenario: 'deleted_files', uiMode: 'easy', openVolumeUnlock: true }) },
+      { id: 'tool-integrity', label: t(locale, 'tab.integrity'), description: en ? 'Static archive SHA-256 bit-rot & bad LBA overlap check' : '사진·백업 등 보관용 폴더 손상(Bit-Rot) 및 배드섹터 중첩 점검', category: 'tools', keywords: ['integrity', 'sha256', 'bitrot', 'folder', 'archive', '보관', '손상'], execute: () => openHardwareTool('integrity') },
       { id: 'tool-hw', label: en ? 'Hardware Architecture & Link Speed' : '하드웨어 상세 스펙 및 링크 속도', category: 'tools', keywords: ['pcie', 'sata', 'controller', 'identify'], disabled: !activeDrive, execute: () => openHardwareTool('specs') },
       { id: 'tool-features', label: en ? 'ATA/NVMe Hardware Features (AAM/APM)' : 'ATA/NVMe 기능 제어 (AAM/APM)', category: 'tools', keywords: ['aam', 'apm', 'cache'], disabled: !activeDrive, execute: () => openHardwareTool('features') },
       { id: 'tool-hex', label: en ? 'Raw LBA Hex & MBR/GPT Inspector' : 'LBA 헥스 뷰어 & MBR/GPT 파티션', category: 'tools', keywords: ['hex', 'mbr', 'gpt', 'sector'], disabled: !activeDrive, execute: () => openRecoveryTool('hex', { targetLba: selectedBlock?.lba ?? 0 }) },
@@ -2750,10 +2900,10 @@ export default function App() {
       { id: 'tool-cloner', label: en ? 'ddrescue LBA Image Cloner' : 'ddrescue LBA 구간 안전 이미지 백업', category: 'tools', keywords: ['clone', 'ddrescue', 'backup'], disabled: !activeDrive, execute: () => openRecoveryTool('cloner', { range: selectedBlock ? { startLba: selectedBlock.lba, endLba: selectedBlock.endLba } : null }) },
       { id: 'tool-tracer', label: en ? 'Affected File Tracer (MFT/FAT)' : '손상 LBA 영향 파일 추적기', category: 'tools', keywords: ['file', 'mft', 'ntfs', 'tracer'], disabled: !activeDrive, execute: () => openRecoveryTool('tracer', { targetLba: selectedBlock?.lba ?? latestBadLba ?? 0 }) },
       { id: 'tool-carving', label: en ? 'Bit Carving & ECC Recovery' : '비트 카빙 & ECC 패리티 수복', category: 'tools', keywords: ['carving', 'recovery', 'ecc'], disabled: !activeDrive, execute: () => openRecoveryTool('carving', { targetLba: latestBadLba ?? selectedBlock?.lba ?? 0 }) },
-      { id: 'tool-remap', label: en ? 'S.M.A.R.T. Remap & Zero-Fill Repair' : 'S.M.A.R.T. 섹터 재매핑 & 제로필 수복', category: 'tools', keywords: ['remap', 'zerofill', 'repair'], disabled: !activeDrive, execute: () => openRecoveryTool('remap') },
-      { id: 'tool-sanitize', label: en ? 'NVMe/ATA Sanitize & TRIM' : 'NVMe/ATA 보안 삭제 & SSD TRIM', category: 'tools', keywords: ['trim', 'sanitize', 'erase'], disabled: !activeDrive, execute: () => openRecoveryTool('sanitize') },
+      { id: 'tool-remap', label: en ? 'S.M.A.R.T. Remap & Zero-Fill Repair' : 'S.M.A.R.T. 섹터 재매핑 & 제로필 수복', category: 'tools', keywords: ['remap', 'zerofill', 'repair'], disabled: !activeDrive, execute: () => openHardwareTool('remap') },
+      { id: 'tool-sanitize', label: en ? 'NVMe/ATA Sanitize & TRIM' : 'NVMe/ATA 보안 삭제 & SSD TRIM', category: 'tools', keywords: ['trim', 'sanitize', 'erase'], disabled: !activeDrive, execute: () => openHardwareTool('sanitize') },
       { id: 'tool-usb', label: en ? 'External Storage & USB Scan Matrix' : '외장 장치 및 USB 표면검사 매트릭스', category: 'tools', keywords: ['usb', 'uasp', 'bot', 'external'], execute: () => openExternalDeviceModal('matrix') },
-      { id: 'tool-recovery-wizard', label: en ? 'Advanced Recovery & Forensics Wizard' : '데이터 복구 및 포렌식 전문가 마법사', category: 'tools', keywords: ['wizard', 'recovery', 'forensics', 'carving', 'sanitize'], execute: () => handleOpenRecoveryWizard() },
+      { id: 'tool-recovery-wizard', label: en ? 'Data Recovery & Expert Forensics Wizard' : '통합 데이터 복구 및 전문가 마법사', category: 'tools', keywords: ['wizard', 'recovery', 'forensics', 'carving', 'sanitize'], execute: () => handleOpenRecoveryWizard() },
       { id: 'tool-parallel', label: en ? 'Parallel Multi-Drive Scanner' : '병렬 다중 드라이브 스캐너', category: 'tools', keywords: ['parallel', 'rayon', 'multi'], execute: () => openHardwareTool('parallel') },
       { id: 'tool-tray', label: en ? 'Background Watchdog & Tray Guardian' : '백그라운드 워치독 & 트레이 가디언', category: 'tools', keywords: ['watchdog', 'tray', 'alert'], execute: () => openHardwareTool('watchdog') },
       { id: 'tool-vendor', label: en ? 'Vendor Specific Diagnostics' : '제조사 특화 펌웨어 진단', category: 'tools', keywords: ['vendor', 'samsung', 'wd'], disabled: !activeDrive, execute: () => openHardwareTool('vendor') },
@@ -2811,6 +2961,23 @@ export default function App() {
           badSectorRanges={
             standaloneWizardBadRanges.length > 0 ? standaloneWizardBadRanges : wizardBadSectorRanges
           }
+          uiMode={recoveryUiMode}
+          onChangeUiMode={handleChangeRecoveryUiMode}
+          readOnlyLocked={recoveryReadOnlyLock}
+          onToggleReadOnlyLock={handleToggleRecoveryReadOnlyLock}
+          presetScenario={standaloneWizardInitialScenario}
+          launchNonce={standaloneWizardLaunchNonce}
+          onOpenWorkbenchTool={tool => {
+            try {
+              safeStorage.setItem(
+                'disk_scanner_open_workbench_tool',
+                JSON.stringify({ tool, savedAt: Date.now() })
+              );
+            } catch {
+              // ignore
+            }
+            handleCloseStandaloneWizardWindow();
+          }}
         />
       </div>
     );
@@ -3237,14 +3404,14 @@ export default function App() {
                   onToggleQueueBlock={handleToggleRepairQueueBlock}
                   onBulkSelectRepairBlocks={handleBulkSelectRepairBlocks}
                   onClearRepairQueue={handleClearRepairQueue}
-                  onOpenRemapWithQueue={() => openRecoveryTool('remap')}
+                  onOpenRemapWithQueue={() => openHardwareTool('remap')}
                   onTriggerBitCarving={lba => openRecoveryTool('carving', { targetLba: lba })}
                   onOpenHexInspector={lba => openRecoveryTool('hex', { targetLba: lba })}
                   onTraceLbaFile={lba => openRecoveryTool('tracer', { targetLba: lba })}
                   onCloneLbaRange={range => openRecoveryTool('cloner', { range })}
                   onOpenRemapForBlock={(blockId, lba) => {
                     setQueuedRepairBlockIds(prev => (prev.includes(blockId) ? prev : [...prev, blockId]));
-                    openRecoveryTool('remap', { targetLba: lba });
+                    openHardwareTool('remap', { targetLba: lba });
                   }}
                   onReprobeBlock={handleReprobeBlockPrecision}
                   isReprobingBlockId={isReprobingBlockId}
@@ -3329,7 +3496,7 @@ export default function App() {
                   setSurfaceScanSubTab('map');
                   handleStartScan();
                 }}
-                onOpenRemapModal={() => openRecoveryTool('remap')}
+                onOpenRemapModal={() => openHardwareTool('remap')}
                 onDegradationWarning={handleDegradationWarning}
               />
             )}
@@ -3397,7 +3564,7 @@ export default function App() {
                   isScanning={scanStatus === 'scanning'}
                   blocks={blocks}
                   onRepairSectors={handleRepairSectors}
-                  onOpenRemapModal={() => openRecoveryTool('remap')}
+                  onOpenRemapModal={() => openHardwareTool('remap')}
                   activeUsbPolicy={activeUsbPolicy}
                   isUsbPolicyManual={Boolean(usbPolicyOverrides[activeDrive.id])}
                   onOpenUsbMatrix={() => openExternalDeviceModal('matrix')}
@@ -3976,7 +4143,7 @@ export default function App() {
                     비트 카빙 수복
                   </button>
                   <button
-                    onClick={() => openRecoveryTool('remap')}
+                    onClick={() => openHardwareTool('remap')}
                     className="px-3 py-1.5 rounded-md bg-red-600 hover:bg-red-500 text-white font-bold transition-colors cursor-pointer"
                   >
                     S.M.A.R.T. 제로필 재할당
@@ -4015,7 +4182,7 @@ export default function App() {
               void handleRescanDrives();
             }}
             onOpenVendorModal={() => openHardwareTool('vendor')}
-            onOpenRemapModal={() => openRecoveryTool('remap')}
+            onOpenRemapModal={() => openHardwareTool('remap')}
             onOpenHardwareDetails={() => openHardwareTool('specs')}
             viewMode="health_only"
           />
@@ -4043,7 +4210,7 @@ export default function App() {
                 setSmartLogRefreshSignal(prev => prev + 1);
               }}
               onOpenVendorModal={() => openHardwareTool('vendor')}
-              onOpenRemapModal={() => openRecoveryTool('remap')}
+              onOpenRemapModal={() => openHardwareTool('remap')}
               onOpenHardwareDetails={() => openHardwareTool('specs')}
               onOpenFeaturesModal={() => openHardwareTool('features')}
               viewMode="smart_only"
@@ -4109,43 +4276,41 @@ export default function App() {
           </Suspense>
         )}
 
-        {/* Inline Recovery, Forensics & Archive Bit-Rot Workbench */}
+        {/* Inline Pure Forensic & Recovery Workbench */}
         {activeTab === 'recovery' && (
           <Suspense fallback={null}>
             <RecoveryWorkbench
               activeTool={activeRecoveryTool}
               onSelectTool={setActiveRecoveryTool}
+              uiMode={recoveryUiMode}
+              onChangeUiMode={handleChangeRecoveryUiMode}
+              readOnlyLocked={recoveryReadOnlyLock}
+              onToggleReadOnlyLock={handleToggleRecoveryReadOnlyLock}
+              onOpenHardwareMaintenanceTool={tool => openHardwareTool(tool)}
               activeDrive={activeDrive}
               drives={drives}
               scanningDriveIds={tasks.filter(t => t.status === 'running').map(t => t.driveId)}
               blocks={blocks}
               errorLogs={errorLogs}
               scanRecords={scanRecords}
-              badLbaHistory={scanRecords.flatMap(r => r.badLbaList || [])}
               locale={locale}
               hexInspectorTargetLba={hexInspectorTargetLba}
               bitCarvingTargetLba={bitCarvingTargetLba}
               fileTracerTargetLba={fileTracerTargetLba}
-              smartRemapTargetLba={smartRemapTargetLba}
-              queuedRepairBlockIds={queuedRepairBlockIds}
               lbaClonerRange={lbaClonerRange}
-              onSyncRepairQueue={setQueuedRepairBlockIds}
               onRepairSectors={handleRepairSectors}
               onOpenHexInspector={(lba) => openRecoveryTool('hex', { targetLba: lba })}
               onOpenLbaCloner={(range) => openRecoveryTool('cloner', { range })}
-              onOpenFileTracer={(lba) => openRecoveryTool('tracer', { targetLba: lba })}
-              onNotifyIntegrityAlert={(title, body, severity) => dispatchNotification(title, body, severity)}
-              onRefreshHardware={handleRescanDrives}
               onRescanDrives={handleRescanDrives}
               isRescanning={isRescanningDrives}
-              onOpenRecoveryWizard={() => handleOpenRecoveryWizard()}
+              onOpenRecoveryWizard={(options) => handleOpenRecoveryWizard(options)}
               onMountOpfsDiagnosticDrive={handleMountOpfsDiagnosticDrive}
               onMountLocalImage={() => localImageInputRef.current?.click()}
             />
           </Suspense>
         )}
 
-        {/* Tab 9: Inline Hardware & Watchdog Tools Workbench */}
+        {/* Tab 9: Inline Hardware, Maintenance & Watchdog Tools Workbench */}
         {activeTab === 'tools' && (
           <Suspense fallback={null}>
             <HardwareToolsWorkbench
@@ -4155,6 +4320,9 @@ export default function App() {
               activeDrive={activeDrive}
               selectedDriveId={selectedDriveId}
               telemetry={telemetry}
+              blocks={blocks}
+              errorLogs={errorLogs}
+              badLbaHistory={scanRecords.flatMap(r => r.badLbaList || [])}
               locale={locale}
               highestTemp={currentTemp}
               hasBadSector={badCount > 0}
@@ -4162,6 +4330,14 @@ export default function App() {
               usbPolicyOverrides={usbPolicyOverrides}
               watchdogRules={watchdogRules}
               watchdogEvents={watchdogEvents}
+              smartRemapTargetLba={smartRemapTargetLba}
+              queuedRepairBlockIds={queuedRepairBlockIds}
+              readOnlyLocked={recoveryReadOnlyLock}
+              onToggleReadOnlyLock={handleToggleRecoveryReadOnlyLock}
+              onUnlockReadOnly={handleUnlockRecoveryReadOnlyLock}
+              onSyncRepairQueue={setQueuedRepairBlockIds}
+              onRepairSectors={handleRepairSectors}
+              onNotifyIntegrityAlert={(title, body, severity) => dispatchNotification(title, body, severity)}
               onSelectDrive={handleDriveChange}
               onEjectDrive={handleEjectDrive}
               onRescanDrives={handleRescanDrives}
@@ -4173,8 +4349,10 @@ export default function App() {
               onClearWatchdogEvents={handleClearWatchdogEvents}
               onRunWatchdogNow={runWatchdogEvaluation}
               onOpenHexInspector={(lba = 0) => openRecoveryTool('hex', { targetLba: lba })}
-              onOpenRemapModal={() => openRecoveryTool('remap')}
-              onOpenSanitizeTrim={() => openRecoveryTool('sanitize')}
+              onOpenLbaCloner={(range) => openRecoveryTool('cloner', { range })}
+              onOpenFileTracer={(lba) => openRecoveryTool('tracer', { targetLba: lba })}
+              onOpenRemapModal={() => openHardwareTool('remap')}
+              onOpenSanitizeTrim={() => openHardwareTool('sanitize')}
               onMountOpfsDiagnosticDrive={handleMountOpfsDiagnosticDrive}
               onMountLocalImage={() => localImageInputRef.current?.click()}
             />
@@ -4259,7 +4437,7 @@ export default function App() {
             onOpenFullReport={(rec) => {
               setActiveReportRecord(rec);
             }}
-            onOpenRepair={() => openRecoveryTool('remap')}
+            onOpenRepair={() => openHardwareTool('remap')}
           />
         )}
 
@@ -4295,12 +4473,23 @@ export default function App() {
 
         <UserRecoveryWizardModal
           isOpen={isRecoveryWizardOpen}
-          isStandaloneWindow={true}
+          isStandaloneWindow={false}
           onClose={() => setIsRecoveryWizardOpen(false)}
           drives={drives}
           selectedDriveId={selectedDriveId}
           locale={locale}
           badSectorRanges={wizardBadSectorRanges}
+          uiMode={recoveryUiMode}
+          onChangeUiMode={handleChangeRecoveryUiMode}
+          readOnlyLocked={recoveryReadOnlyLock}
+          onToggleReadOnlyLock={handleToggleRecoveryReadOnlyLock}
+          presetScenario={wizardPresetScenario}
+          openUnlockOnLaunch={wizardOpenUnlockOnLaunch}
+          launchNonce={wizardLaunchNonce}
+          onOpenWorkbenchTool={tool => {
+            setIsRecoveryWizardOpen(false);
+            openRecoveryTool(tool);
+          }}
         />
       </Suspense>
 

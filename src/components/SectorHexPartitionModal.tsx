@@ -15,9 +15,11 @@ import {
   AlertTriangle,
   ArrowUpRight,
   ChevronUp,
-  ChevronDown
+  ChevronDown,
+  Lock
 } from 'lucide-react';
 import { DiskDrive, ParsedPartitionTable, RawSectorRangeResponse, VbrBootInfo } from '../types';
+import { detectVbrBootInfo } from '../utils/partitionParser';
 import { isTauriDesktopRuntime, queryTauriRawSectorRange } from '../utils/nativeDriveEngine';
 import {
   checkRecoveryDestSafetyNative,
@@ -42,6 +44,7 @@ interface SectorHexPartitionModalProps {
   recoveryDestPath?: string;
   overwriteGuardBlocked?: boolean;
   overwriteGuardReason?: string;
+  readOnlyLocked?: boolean;
   onBeforeRecoveryAction?: (actionLabel: string) => boolean;
 }
 
@@ -72,6 +75,7 @@ export const SectorHexPartitionModal: React.FC<SectorHexPartitionModalProps> = (
   recoveryDestPath,
   overwriteGuardBlocked = false,
   overwriteGuardReason,
+  readOnlyLocked = true,
   onBeforeRecoveryAction
 }) => {
   const [activeTab, setActiveTab] = useState<'hex' | 'partition'>('hex');
@@ -270,7 +274,13 @@ export const SectorHexPartitionModal: React.FC<SectorHexPartitionModalProps> = (
   }, [isOpen, bytes]);
 
   const entropyReport = nativeEntropy ?? syncEntropy;
-  const vbrInfo: VbrBootInfo | null = nativeVbr?.vbr ?? null;
+  const parsedLocalVbr = useMemo(
+    () => (bytes.length >= 512 ? detectVbrBootInfo(bytes.slice(0, 512)) : null),
+    [bytes]
+  );
+  const vbrInfo: VbrBootInfo | null = parsedLocalVbr?.encryptedKind
+    ? parsedLocalVbr
+    : nativeVbr?.vbr ?? parsedLocalVbr;
 
   const { matchedIndices, matchCount, matchOffsets, activeMatchByteIndices } = useMemo(() => {
     const { pattern } = parseSearchPattern(searchQuery);
@@ -748,57 +758,77 @@ export const SectorHexPartitionModal: React.FC<SectorHexPartitionModalProps> = (
                 </div>
               )}
 
-              {/* VBR / BPB Forensics Card if detected */}
+              {/* VBR / BPB or BitLocker / LUKS Forensics Card if detected */}
               {vbrInfo && (
-                <div className="p-3 rounded-lg border border-emerald-500/35 bg-emerald-50/90 dark:bg-emerald-950/30 space-y-2 text-[11px]">
-                  <div className="flex items-center justify-between gap-2 flex-wrap">
-                    <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300 font-bold">
-                      <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
-                      <span>VBR / BPB 부트 섹터 포렌식 디코딩: {vbrInfo.filesystem} ({vbrInfo.oemId})</span>
+                vbrInfo.encryptedKind ? (
+                  <div className="p-3 rounded-lg border border-amber-500/45 bg-amber-50/90 dark:bg-amber-950/35 space-y-1.5 text-[11px]">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2 text-amber-800 dark:text-amber-300 font-bold">
+                        <Lock className="w-4 h-4 text-amber-500 shrink-0" />
+                        <span>
+                          암호화 볼륨 헤더 감지: {vbrInfo.encryptedKind} ({vbrInfo.oemId})
+                        </span>
+                      </div>
+                      <span className="font-mono font-bold px-1.5 py-0.5 rounded text-[10px] bg-amber-500/20 text-amber-800 dark:text-amber-300">
+                        ENCRYPTED CONTAINER
+                      </span>
                     </div>
-                    <span
-                      className={`font-mono font-bold px-1.5 py-0.5 rounded text-[10px] ${
-                        vbrInfo.signatureValid
-                          ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
-                          : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
-                      }`}
-                    >
-                      {vbrInfo.signatureValid ? '0x55AA VALID' : '0x55AA MISSING'}
-                    </span>
+                    <p className="text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
+                      {vbrInfo.encryptedNote ||
+                        `${vbrInfo.encryptedKind} 암호화 파티션입니다. 복구 키 또는 암호로 잠금 해제한 뒤 파일 복구를 진행하세요.`}
+                    </p>
                   </div>
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono tabular-nums text-[10.5px]">
-                    <div className="px-2 py-1 rounded bg-white/80 dark:bg-slate-950/70 border border-emerald-500/20">
-                      <div className="text-[9.5px] font-sans text-slate-500">섹터 / 클러스터 크기</div>
-                      <div className="font-bold text-slate-900 dark:text-slate-100">
-                        {vbrInfo.bytesPerSector}B · {vbrInfo.clusterSizeBytes.toLocaleString()}B ({vbrInfo.sectorsPerCluster}s)
+                ) : (
+                  <div className="p-3 rounded-lg border border-emerald-500/35 bg-emerald-50/90 dark:bg-emerald-950/30 space-y-2 text-[11px]">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300 font-bold">
+                        <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
+                        <span>VBR / BPB 부트 섹터 포렌식 디코딩: {vbrInfo.filesystem} ({vbrInfo.oemId})</span>
                       </div>
+                      <span
+                        className={`font-mono font-bold px-1.5 py-0.5 rounded text-[10px] ${
+                          vbrInfo.signatureValid
+                            ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                        }`}
+                      >
+                        {vbrInfo.signatureValid ? '0x55AA VALID' : '0x55AA MISSING'}
+                      </span>
                     </div>
-                    <div className="px-2 py-1 rounded bg-white/80 dark:bg-slate-950/70 border border-emerald-500/20">
-                      <div className="text-[9.5px] font-sans text-slate-500">볼륨 총 섹터</div>
-                      <div className="font-bold text-slate-900 dark:text-slate-100">
-                        {nativeVbr?.totalSectors ? nativeVbr.totalSectors.toLocaleString() : '-'}
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono tabular-nums text-[10.5px]">
+                      <div className="px-2 py-1 rounded bg-white/80 dark:bg-slate-950/70 border border-emerald-500/20">
+                        <div className="text-[9.5px] font-sans text-slate-500">섹터 / 클러스터 크기</div>
+                        <div className="font-bold text-slate-900 dark:text-slate-100">
+                          {vbrInfo.bytesPerSector}B · {vbrInfo.clusterSizeBytes.toLocaleString()}B ({vbrInfo.sectorsPerCluster}s)
+                        </div>
                       </div>
-                    </div>
-                    <div className="px-2 py-1 rounded bg-white/80 dark:bg-slate-950/70 border border-emerald-500/20">
-                      <div className="text-[9.5px] font-sans text-slate-500">예약 섹터 (Reserved)</div>
-                      <div className="font-bold text-slate-900 dark:text-slate-100">
-                        {nativeVbr?.reservedSectors !== undefined ? nativeVbr.reservedSectors.toLocaleString() : '-'}
+                      <div className="px-2 py-1 rounded bg-white/80 dark:bg-slate-950/70 border border-emerald-500/20">
+                        <div className="text-[9.5px] font-sans text-slate-500">볼륨 총 섹터</div>
+                        <div className="font-bold text-slate-900 dark:text-slate-100">
+                          {nativeVbr?.totalSectors ? nativeVbr.totalSectors.toLocaleString() : '-'}
+                        </div>
                       </div>
-                    </div>
-                    <div className="px-2 py-1 rounded bg-white/80 dark:bg-slate-950/70 border border-emerald-500/20">
-                      <div className="text-[9.5px] font-sans text-slate-500">
-                        {nativeVbr?.mftStartLcn ? '$MFT 시작 LCN' : 'Root Cluster'}
+                      <div className="px-2 py-1 rounded bg-white/80 dark:bg-slate-950/70 border border-emerald-500/20">
+                        <div className="text-[9.5px] font-sans text-slate-500">예약 섹터 (Reserved)</div>
+                        <div className="font-bold text-slate-900 dark:text-slate-100">
+                          {nativeVbr?.reservedSectors !== undefined ? nativeVbr.reservedSectors.toLocaleString() : '-'}
+                        </div>
                       </div>
-                      <div className="font-bold text-emerald-700 dark:text-emerald-300">
-                        {nativeVbr?.mftStartLcn
-                          ? `LCN #${nativeVbr.mftStartLcn.toLocaleString()}`
-                          : nativeVbr?.rootCluster
-                          ? `Cluster #${nativeVbr.rootCluster.toLocaleString()}`
-                          : '-'}
+                      <div className="px-2 py-1 rounded bg-white/80 dark:bg-slate-950/70 border border-emerald-500/20">
+                        <div className="text-[9.5px] font-sans text-slate-500">
+                          {nativeVbr?.mftStartLcn ? '$MFT 시작 LCN' : 'Root Cluster'}
+                        </div>
+                        <div className="font-bold text-emerald-700 dark:text-emerald-300">
+                          {nativeVbr?.mftStartLcn
+                            ? `LCN #${nativeVbr.mftStartLcn.toLocaleString()}`
+                            : nativeVbr?.rootCluster
+                            ? `Cluster #${nativeVbr.rootCluster.toLocaleString()}`
+                            : '-'}
+                        </div>
                       </div>
                     </div>
                   </div>
-                </div>
+                )
               )}
 
               {/* Interactive Byte & Multi-Byte Endian Inspector Bar */}
@@ -1119,9 +1149,14 @@ export const SectorHexPartitionModal: React.FC<SectorHexPartitionModalProps> = (
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 flex items-center justify-between text-xs">
-          <span className="text-[11px] text-slate-500 dark:text-slate-400">
-            비파괴 읽기 전용(Read-Only) Win32 Direct PhysicalDrive IOCTL 검사기
+        <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/70 flex items-center justify-between gap-2 text-xs">
+          <span className="text-[11px] text-slate-500 dark:text-slate-400 inline-flex items-center gap-1.5">
+            {readOnlyLocked && <Lock className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" />}
+            <span>
+              {readOnlyLocked
+                ? '전역 읽기 전용 포렌식 잠금 활성 · 비파괴 Win32 Direct PhysicalDrive IOCTL 검사기'
+                : '비파괴 읽기 전용(Read-Only) Win32 Direct PhysicalDrive IOCTL 검사기'}
+            </span>
           </span>
           <button
             type="button"
