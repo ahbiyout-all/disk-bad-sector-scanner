@@ -57,6 +57,7 @@ import {
   PartitionPatchPlan
 } from '../utils/partitionEnhancements';
 import { PartitionRecoveryWorkbench } from './PartitionRecoveryWorkbench';
+import { SimpleExplorerFileView } from './SimpleExplorerFileView';
 import {
   checkRecoveryDestSafetyNative,
   DeepRecoverDllStatus,
@@ -447,6 +448,8 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
 
   // Portable Scan Document (.dsscan.json) Save/Load state
   const scanDocInputRef = useRef<HTMLInputElement | null>(null);
+  const logFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const latestLogsRef = useRef<string[]>([]);
   const [isSavingScanDoc, setIsSavingScanDoc] = useState<boolean>(false);
   const [loadedScanDocMeta, setLoadedScanDocMeta] = useState<{
     fileName: string;
@@ -536,6 +539,16 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       pauseControllerRef.current?.reset();
       abortControllerRef.current?.abort();
       exportAbortRef.current?.abort();
+      previewReqIdRef.current += 1;
+      setPreviewBytes(null);
+      setPreviewImageUrl(prev => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
+      setPreviewMediaUrl(prev => {
+        if (prev?.url) URL.revokeObjectURL(prev.url);
+        return null;
+      });
     }
   }, [isOpen]);
 
@@ -544,6 +557,11 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       pauseControllerRef.current?.reset();
       abortControllerRef.current?.abort();
       exportAbortRef.current?.abort();
+      if (logFlushTimerRef.current) {
+        clearTimeout(logFlushTimerRef.current);
+        logFlushTimerRef.current = null;
+      }
+      latestLogsRef.current = [];
       wipeAllDecryptedOverlays(unlockedOverlaysRef.current);
     };
   }, []);
@@ -890,9 +908,30 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     return resolveMediaTarget() !== null;
   };
 
+  const flushLogsNow = (logs?: string[]) => {
+    if (logFlushTimerRef.current) {
+      clearTimeout(logFlushTimerRef.current);
+      logFlushTimerRef.current = null;
+    }
+    const src = logs ?? latestLogsRef.current;
+    if (src.length > 1500) {
+      src.splice(0, src.length - 1500);
+    }
+    setExecutionLog([...src]);
+  };
+
   const appendLog = (logs: string[], msg: string) => {
     logs.push(msg);
-    setExecutionLog([...logs]);
+    if (logs.length > 1500) {
+      logs.splice(0, logs.length - 1500);
+    }
+    latestLogsRef.current = logs;
+    if (!logFlushTimerRef.current) {
+      logFlushTimerRef.current = setTimeout(() => {
+        logFlushTimerRef.current = null;
+        setExecutionLog([...latestLogsRef.current]);
+      }, 120);
+    }
   };
 
   const handleTogglePauseScan = () => {
@@ -903,7 +942,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       setExecutionLog(prev => [
         ...prev,
         en ? '[Scan Control] Scan resumed by user.' : '[스캔 제어] 사용자가 스캔을 재개했습니다.'
-      ]);
+      ].slice(-1500));
     } else {
       ctrl.pause();
       setExecutionLog(prev => [
@@ -911,7 +950,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
         en
           ? '[Scan Control] Scan paused. You may resume or inspect partial results.'
           : '[스캔 제어] 스캔이 일시정지되었습니다. 재개하거나 지금까지의 결과를 바로 확인할 수 있습니다.'
-      ]);
+      ].slice(-1500));
     }
   };
 
@@ -1708,6 +1747,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       appendLog(logs, `[Error] ${msg}`);
       setExecutionError(msg);
     } finally {
+      flushLogsNow();
       unsubPause();
       pauseControllerRef.current = null;
       setIsPaused(false);
@@ -1862,6 +1902,37 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     );
     setSelectedArtifactIds(safeIds);
   };
+
+  const handleSwitchResultViewMode = (nextMode: RecoveryUiMode) => {
+    setWizardUiMode(nextMode);
+    saveRecoveryUiMode(nextMode);
+    onChangeUiMode?.(nextMode);
+    if (nextMode === 'easy') {
+      // Clear expert-only filters that are hidden in Simple Explorer View
+      setSearchMode('plain');
+      setTriagePreset('all');
+      setGradeFilter('all');
+      setSourceFilter('all');
+      setSizeFilter('all');
+      setCustomMinKb('');
+      setCustomMaxKb('');
+      setTimeFilter('all');
+      setArtifactExtFilter('all');
+      setArtifactCollisionFilter('all');
+      setArtifactValidationFilter('all');
+      setHideNoiseArtifacts(false);
+    }
+  };
+
+  const handleResetSimpleFilters = () => {
+    setSelectedFolderPath('__ALL__');
+    setEntryStatusFilter('all');
+    setArtifactCategoryFilter('all');
+    setArtifactSearchQuery('');
+    setTriagePreset('all');
+  };
+
+  const datasetResetKey = `${resultSummary?.type || 'none'}-${recoveredArtifacts.length}-${recoveredArtifacts[0]?.id || 'empty'}`;
 
   const handleCancelExport = () => {
     exportAbortRef.current?.abort();
@@ -4471,6 +4542,18 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                           <span>
                             {executionError
                               ? executionError
+                              : wizardUiMode === 'easy'
+                              ? resultSummary?.type === 'lost_partition'
+                                ? en
+                                  ? `Found ${resultSummary.result.partitions.length} drive(s) — click a drive card below to browse your files.`
+                                  : `사라진 드라이브 ${resultSummary.result.partitions.length}개를 찾았습니다 — 아래 카드에서 파일을 열어볼 수 있습니다.`
+                                : gradeSummaryCounts.existingCount > 0
+                                ? en
+                                  ? `Found ${gradeSummaryCounts.recoveryTargetCount} deleted file(s) ready to preview & recover.`
+                                  : `복구할 수 있는 삭제 파일 ${gradeSummaryCounts.recoveryTargetCount}개를 찾았습니다. (현재 폴더 파일 ${gradeSummaryCounts.existingCount}개 포함)`
+                                : en
+                                ? `Scan complete: found ${completionSummaryData.recoveredFilesCount} file(s) ready to preview & save.`
+                                : `스캔 완료: 총 ${completionSummaryData.recoveredFilesCount}개의 파일을 찾았습니다. 아래에서 미리 보고 저장하세요.`
                               : gradeSummaryCounts.existingCount > 0
                               ? en
                                 ? `Analysis complete: ${gradeSummaryCounts.recoveryTargetCount} recovery target(s) · ${gradeSummaryCounts.existingCount} existing folder file(s)`
@@ -4480,7 +4563,37 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                               : `복구 분석 완료: 총 ${completionSummaryData.recoveredFilesCount}건 식별됨 · 아래 작업대에서 미리보기 및 추출`}
                           </span>
                         </div>
-                      <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <div
+                            role="group"
+                            aria-label={en ? 'Result view mode' : '결과 표시 방식'}
+                            className="inline-flex items-center p-0.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0D1322] text-[11px] font-semibold"
+                          >
+                            <button
+                              type="button"
+                              aria-pressed={wizardUiMode === 'easy'}
+                              onClick={() => handleSwitchResultViewMode('easy')}
+                              className={`px-2.5 py-1 rounded cursor-pointer transition-colors whitespace-nowrap ${
+                                wizardUiMode === 'easy'
+                                  ? 'bg-blue-600 text-white shadow-xs'
+                                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                              }`}
+                            >
+                              {en ? 'Simple View' : '간편 보기'}
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={wizardUiMode === 'expert'}
+                              onClick={() => handleSwitchResultViewMode('expert')}
+                              className={`px-2.5 py-1 rounded cursor-pointer transition-colors whitespace-nowrap ${
+                                wizardUiMode === 'expert'
+                                  ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 shadow-xs'
+                                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                              }`}
+                            >
+                              {en ? 'Expert Details' : '전문가 상세'}
+                            </button>
+                          </div>
                           <button
                             type="button"
                             onClick={() => void handleSaveScanDocument()}
@@ -4663,6 +4776,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                         )}
                         <PartitionRecoveryWorkbench
                           en={en}
+                          uiMode={wizardUiMode}
                           result={resultSummary.result}
                         canPatchImage={targetMode === 'file' || isBrowserMountedDrive(currentDrive)}
                         readOnlyLocked={readOnlyLocked}
@@ -4828,8 +4942,68 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                         </div>
                       )}
 
-                    {/* Step 4 Interactive File Workbench: Triage Presets, Advanced Filters, Folder Tree, Multi-Column Sort, Streaming Export + Multi-Format Preview */}
+                    {/* Step 4 Interactive File Workbench: Simple Explorer View (Default) OR Full Expert Forensic Workbench */}
                     {resultSummary?.type !== 'lost_partition' && gradedArtifacts.length > 0 ? (
+                      wizardUiMode === 'easy' ? (
+                        <SimpleExplorerFileView
+                          en={en}
+                          datasetResetKey={datasetResetKey}
+                          workbenchPaneHeightPx={workbenchPaneHeightPx}
+                          gradedArtifacts={gradedArtifacts}
+                          filteredArtifacts={filteredArtifacts}
+                          visibleRowLimit={visibleRowLimit}
+                          onShowMoreRows={() => setVisibleRowLimit(prev => prev + 200)}
+                          folderTree={folderTree}
+                          selectedFolderPath={selectedFolderPath}
+                          onSelectFolderPath={setSelectedFolderPath}
+                          expandedFolders={expandedFolders}
+                          onToggleExpandFolder={path =>
+                            setExpandedFolders(prev => {
+                              const next = new Set(prev);
+                              if (next.has(path)) next.delete(path);
+                              else next.add(path);
+                              return next;
+                            })
+                          }
+                          showFolderTree={showFolderTree}
+                          onToggleShowFolderTree={() => setShowFolderTree(prev => !prev)}
+                          selectedArtifactIds={selectedArtifactIds}
+                          onSetSelectedArtifactIds={setSelectedArtifactIds}
+                          entryStatusFilter={entryStatusFilter}
+                          onChangeEntryStatusFilter={setEntryStatusFilter}
+                          artifactCategoryFilter={artifactCategoryFilter}
+                          onChangeCategoryFilter={setArtifactCategoryFilter}
+                          artifactSearchQuery={artifactSearchQuery}
+                          onChangeSearchQuery={setArtifactSearchQuery}
+                          sortField={sortField}
+                          sortDir={sortDir}
+                          onChangeSort={(field, dir) => {
+                            setSortField(field);
+                            setSortDir(dir);
+                          }}
+                          onSelectSafeOnly={handleSelectSafeGradeOnly}
+                          onResetFilters={handleResetSimpleFilters}
+                          gradeSummaryCounts={gradeSummaryCounts}
+                          preserveFolderStructure={preserveFolderStructure}
+                          onChangePreserveFolderStructure={setPreserveFolderStructure}
+                          isExportingSelection={isExportingSelection}
+                          onSaveSelectedToFolder={() => void handleSaveSelectedToFolder()}
+                          onDownloadSelectedZip={() => void handleDownloadSelectedZip()}
+                          onPreviewArtifact={artifact => void handlePreviewArtifact(artifact)}
+                          onDownloadArtifact={artifact => void handleDownloadArtifact(artifact)}
+                          previewArtifact={previewArtifact}
+                          isLoadingPreview={isLoadingPreview}
+                          previewBytes={previewBytes}
+                          previewTruncatedHint={previewTruncatedHint}
+                          previewImageUrl={previewImageUrl}
+                          previewMediaUrl={previewMediaUrl}
+                          previewCrc32={previewCrc32}
+                          previewValidation={previewValidation}
+                          previewDerived={previewDerived}
+                          previewMode={previewMode}
+                          onChangePreviewMode={setPreviewMode}
+                        />
+                      ) : (
                       <div className="space-y-2">
                         {/* Row 1: Recoverability Triage Presets & Export Controls */}
                         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -6052,6 +6226,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                           </div>
                         </div>
                       </div>
+                      )
                     ) : (
                       (resultSummary?.type === 'deleted_files' || resultSummary?.type === 'formatted_drive') && (
                         <div className="p-4 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] text-xs text-slate-600 dark:text-slate-400">
@@ -6066,29 +6241,43 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                       )
                     )}
 
-                    <div className="border border-slate-800 rounded-md bg-slate-900 overflow-hidden">
-                      <div className="px-3 py-1.5 border-b border-slate-800 flex items-center justify-between text-[11px] font-mono text-slate-400">
-                        <span>
-                          {en ? `Execution Log (${executionLog.length} lines)` : `실행 로그 (${executionLog.length}줄)`}
-                        </span>
+                    {wizardUiMode === 'expert' || logExpanded ? (
+                      <div className="border border-slate-800 rounded-md bg-slate-900 overflow-hidden">
+                        <div className="px-3 py-1.5 border-b border-slate-800 flex items-center justify-between text-[11px] font-mono text-slate-400">
+                          <span>
+                            {en ? `Execution Log (${executionLog.length} lines)` : `실행 로그 (${executionLog.length}줄)`}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setLogExpanded(prev => !prev)}
+                            className="text-blue-400 hover:text-blue-300 cursor-pointer"
+                          >
+                            {logExpanded ? (en ? 'Compact' : '접기') : (en ? 'Expand Log' : '로그 크게 보기')}
+                          </button>
+                        </div>
+                        <div
+                          className={`p-3 text-slate-300 font-mono text-[11px] overflow-y-auto space-y-0.5 ${
+                            logExpanded ? 'max-h-72' : 'max-h-28'
+                          }`}
+                        >
+                          {executionLog.map((l, i) => (
+                            <div key={i}>{l}</div>
+                          ))}
+                        </div>
+                      </div>
+                    ) : executionLog.length > 0 ? (
+                      <div className="flex justify-end">
                         <button
                           type="button"
-                          onClick={() => setLogExpanded(prev => !prev)}
-                          className="text-blue-400 hover:text-blue-300 cursor-pointer"
+                          onClick={() => setLogExpanded(true)}
+                          className="text-[11px] text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 cursor-pointer"
                         >
-                          {logExpanded ? (en ? 'Compact' : '접기') : (en ? 'Expand Log' : '로그 크게 보기')}
+                          {en
+                            ? `Show scan activity log (${executionLog.length})`
+                            : `스캔 작업 기록 펼치기 (${executionLog.length}줄)`}
                         </button>
                       </div>
-                      <div
-                        className={`p-3 text-slate-300 font-mono text-[11px] overflow-y-auto space-y-0.5 ${
-                          logExpanded ? 'max-h-72' : 'max-h-28'
-                        }`}
-                      >
-                        {executionLog.map((l, i) => (
-                          <div key={i}>{l}</div>
-                        ))}
-                      </div>
-                    </div>
+                    ) : null}
                   </div>
                 )}
               </div>

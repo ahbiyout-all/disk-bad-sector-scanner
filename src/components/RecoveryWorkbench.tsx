@@ -947,78 +947,129 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
             })}
           </div>
 
-          {/* Quick Media / Saved Scan Document & Expert Mode Switch Strip */}
-          <section className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-md p-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <div className="flex items-start gap-2.5 min-w-0">
-              <FileText className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
-              <div className="space-y-0.5 text-xs min-w-0">
-                <div className="font-semibold text-slate-900 dark:text-slate-100">
-                  {en
-                    ? 'Quick Media & Saved Scan Restore'
-                    : '디스크 이미지 준비 및 저장된 스캔 문서 복구'}
+          {/* Quick Media / Encrypted Volume / Expert Mode Utility Strip */}
+          <section
+            aria-label={en ? 'Media Preparation & Advanced Options' : '이미지 준비 및 추가 복구 옵션'}
+            className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-md grid grid-cols-1 lg:grid-cols-3 divide-y lg:divide-y-0 lg:divide-x divide-slate-200 dark:divide-slate-800"
+          >
+            {/* Column 1: Media & Image Mounting */}
+            <div className="p-3.5 flex flex-col justify-between gap-2.5 min-w-0">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  <HardDrive className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                  <span>{en ? 'Disk & Image Source' : '디스크 · 이미지 연결'}</span>
                 </div>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                   {en
-                    ? 'Open a saved .dsscan.json report without re-scanning, mount a local .img/.dd image, or switch to Expert Tools for Hex & GPT, ddrescue Cloning, Bit Carving, and LBA File Tracing.'
-                    : '이전에 저장한 .dsscan.json 문서를 바로 불러오거나 로컬 이미지(.img/.dd)를 연결할 수 있습니다. Hex & GPT·ddrescue 클로닝·비트 카빙·파일 추적이 필요하면 전문가 모드로 전환하세요.'}
+                    ? 'Mount a local .img/.dd file, OPFS test image, or rescan drives'
+                    : '로컬 이미지(.img/.dd) 연결, OPFS 테스트 볼륨 및 장치 재검색'}
                 </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {onMountLocalImage && (
+                  <button
+                    type="button"
+                    onClick={onMountLocalImage}
+                    className="h-7 px-2.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <FolderOpen className="w-3 h-3 shrink-0" />
+                    <span>{en ? 'Load .img/.dd' : '로컬 이미지'}</span>
+                  </button>
+                )}
+                {onMountOpfsDiagnosticDrive && (
+                  <button
+                    type="button"
+                    onClick={() => void onMountOpfsDiagnosticDrive()}
+                    className="h-7 px-2.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <HardDrive className="w-3 h-3 shrink-0" />
+                    <span>{en ? '8MB Test Image' : '테스트 이미지'}</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => void onRescanDrives()}
+                  disabled={isRescanning}
+                  title={t(locale, 'nav.rescan')}
+                  className="h-7 px-2.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                >
+                  <RefreshCw className={`w-3 h-3 shrink-0 ${isRescanning ? 'animate-spin' : ''}`} />
+                  <span>{en ? 'Rescan' : '재검색'}</span>
+                </button>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-2 shrink-0">
-              {onMountLocalImage && (
+            {/* Column 2: Encrypted Volume Unlock & Saved Scan Document */}
+            <div className="p-3.5 flex flex-col justify-between gap-2.5 min-w-0">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  <KeyRound className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                  <span>{en ? 'Encrypted Volume & Scan File' : '암호화 해제 · 스캔 문서'}</span>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  {en
+                    ? 'Unlock BitLocker/LUKS drives or restore a .dsscan.json report'
+                    : 'BitLocker·LUKS 잠금 해제 및 저장된 .dsscan.json 불러오기'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {onOpenRecoveryWizard && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenRecoveryWizard({
+                        presetScenario: 'deleted_files',
+                        uiMode: 'easy',
+                        openVolumeUnlock: true
+                      })
+                    }
+                    className="h-7 px-2.5 rounded border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <KeyRound className="w-3 h-3 shrink-0" />
+                    <span>{en ? 'BitLocker / LUKS' : 'BitLocker · LUKS 복호화'}</span>
+                  </button>
+                )}
+                {onOpenRecoveryWizard && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onOpenRecoveryWizard({
+                        presetScenario: 'deleted_files',
+                        uiMode: 'easy'
+                      })
+                    }
+                    className="h-7 px-2.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-[11px] font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
+                  >
+                    <FileText className="w-3 h-3 shrink-0" />
+                    <span>{en ? 'Load .dsscan.json' : '스캔 문서 (.dsscan)'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Column 3: Expert Forensic Tools Switch */}
+            <div className="p-3.5 flex flex-col justify-between gap-2.5 min-w-0">
+              <div className="space-y-0.5">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  <Wrench className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                  <span>{en ? 'Expert Forensic Tools' : '저수준 전문가 도구 (4종)'}</span>
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                  {en
+                    ? 'Hex & GPT · ddrescue Cloning · Bit Carving · File Tracer'
+                    : 'Hex & GPT · ddrescue 클로닝 · 비트 카빙 · 파일 추적'}
+                </p>
+              </div>
+              <div className="flex items-center">
                 <button
                   type="button"
-                  onClick={onMountLocalImage}
-                  className="h-8 px-3 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
+                  onClick={() => handleModeSwitch('expert')}
+                  className="h-7 px-3 rounded border border-blue-600/40 bg-blue-600/10 hover:bg-blue-600/15 text-blue-700 dark:text-blue-300 text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
                 >
-                  <FolderOpen className="w-3.5 h-3.5" />
-                  <span>{en ? 'Load .img/.dd' : '로컬 이미지 마운트'}</span>
+                  <span>{en ? 'Switch to Expert Mode' : '전문가 도구로 전환'}</span>
+                  <ArrowRight className="w-3 h-3 shrink-0" />
                 </button>
-              )}
-              {onMountOpfsDiagnosticDrive && (
-                <button
-                  type="button"
-                  onClick={() => void onMountOpfsDiagnosticDrive()}
-                  className="h-8 px-3 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <HardDrive className="w-3.5 h-3.5" />
-                  <span>{en ? '8MB OPFS Test Image' : '진단용 이미지 마운트'}</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => void onRescanDrives()}
-                disabled={isRescanning}
-                className="h-8 px-3 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${isRescanning ? 'animate-spin' : ''}`} />
-                <span>{t(locale, 'nav.rescan')}</span>
-              </button>
-              {onOpenRecoveryWizard && (
-                <button
-                  type="button"
-                  onClick={() =>
-                    onOpenRecoveryWizard({
-                      presetScenario: 'deleted_files',
-                      uiMode: 'easy',
-                      openVolumeUnlock: true
-                    })
-                  }
-                  className="h-8 px-3 rounded border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-                >
-                  <KeyRound className="w-3.5 h-3.5" />
-                  <span>{en ? 'Unlock BitLocker / LUKS' : 'BitLocker · LUKS 복호화'}</span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => handleModeSwitch('expert')}
-                className="h-8 px-3 rounded border border-blue-600/40 bg-blue-600/10 hover:bg-blue-600/15 text-blue-700 dark:text-blue-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
-              >
-                <Wrench className="w-3.5 h-3.5" />
-                <span>{en ? 'Expert Tools (4)' : '전문가 도구 (4종)'}</span>
-              </button>
+              </div>
             </div>
           </section>
         </div>

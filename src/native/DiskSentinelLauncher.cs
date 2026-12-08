@@ -18,6 +18,7 @@ using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace DiskSentinel
@@ -31,9 +32,119 @@ namespace DiskSentinel
         private static bool _dllLoaded = false;
         private static bool _forensicsDllLoaded = false;
         private static bool _integrityDllLoaded = false;
+        private static IntPtr _hNativeDll = IntPtr.Zero;
+        private static IntPtr _hForensicsDll = IntPtr.Zero;
+        private static IntPtr _hIntegrityDll = IntPtr.Zero;
         private static bool _isElevated = false;
         private static long _lastHeartbeatTicks = DateTime.UtcNow.Ticks;
-        private static bool _keepRunning = true;
+        private static volatile bool _keepRunning = true;
+
+        private static readonly object _assetCacheLock = new object();
+        private static readonly Dictionary<string, byte[]> _staticAssetCache = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        private static readonly object _drivesCacheLock = new object();
+        private static string _cachedDrivesJson = null;
+        private static long _cachedDrivesTicks = 0;
+        private static readonly object _tempsCacheLock = new object();
+        private static string _cachedTempsJson = null;
+        private static long _cachedTempsTicks = 0;
+        private static readonly SemaphoreSlim _httpWorkerSlots = new SemaphoreSlim(16, 16);
+
+        private static class ProbeBufferPool
+        {
+            private struct PooledBlock
+            {
+                public IntPtr Ptr;
+                public int Capacity;
+            }
+
+            private const int MaxPooledBlocks = 16;
+            private const int MaxPooledCapacity = 1048576;
+            private static readonly object _poolLock = new object();
+            private static readonly List<PooledBlock> _blocks = new List<PooledBlock>(MaxPooledBlocks);
+
+            public static IntPtr Rent(int minBytes, out int actualCapacity)
+            {
+                if (minBytes < 64) minBytes = 64;
+                lock (_poolLock)
+                {
+                    int bestIdx = -1;
+                    int bestCap = int.MaxValue;
+                    for (int i = 0; i < _blocks.Count; i++)
+                    {
+                        int cap = _blocks[i].Capacity;
+                        if (cap >= minBytes && cap < bestCap)
+                        {
+                            bestCap = cap;
+                            bestIdx = i;
+                        }
+                    }
+                    if (bestIdx >= 0)
+                    {
+                        PooledBlock found = _blocks[bestIdx];
+                        _blocks.RemoveAt(bestIdx);
+                        actualCapacity = found.Capacity;
+                        return found.Ptr;
+                    }
+                }
+                actualCapacity = minBytes;
+                return Marshal.AllocHGlobal(minBytes);
+            }
+
+            public static void Return(IntPtr ptr, int capacity)
+            {
+                if (ptr == IntPtr.Zero) return;
+                if (capacity > MaxPooledCapacity)
+                {
+                    Marshal.FreeHGlobal(ptr);
+                    return;
+                }
+                lock (_poolLock)
+                {
+                    if (_blocks.Count >= MaxPooledBlocks)
+                    {
+                        int smallestIdx = 0;
+                        int smallestCap = _blocks[0].Capacity;
+                        for (int i = 1; i < _blocks.Count; i++)
+                        {
+                            if (_blocks[i].Capacity < smallestCap)
+                            {
+                                smallestCap = _blocks[i].Capacity;
+                                smallestIdx = i;
+                            }
+                        }
+                        if (capacity > smallestCap)
+                        {
+                            Marshal.FreeHGlobal(_blocks[smallestIdx].Ptr);
+                            _blocks.RemoveAt(smallestIdx);
+                        }
+                        else
+                        {
+                            Marshal.FreeHGlobal(ptr);
+                            return;
+                        }
+                    }
+                    PooledBlock item;
+                    item.Ptr = ptr;
+                    item.Capacity = capacity;
+                    _blocks.Add(item);
+                }
+            }
+
+            public static void Drain()
+            {
+                lock (_poolLock)
+                {
+                    for (int i = 0; i < _blocks.Count; i++)
+                    {
+                        if (_blocks[i].Ptr != IntPtr.Zero)
+                        {
+                            Marshal.FreeHGlobal(_blocks[i].Ptr);
+                        }
+                    }
+                    _blocks.Clear();
+                }
+            }
+        }
 
         #region Win32 & Native Core P/Invoke
 
@@ -53,6 +164,10 @@ namespace DiskSentinel
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern IntPtr LoadLibraryW(string lpLibFileName);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool FreeLibrary(IntPtr hModule);
 
         [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
         private static extern IntPtr CreateFileW(
@@ -386,7 +501,7 @@ namespace DiskSentinel
                         : "--elevated-attempt";
                     elevPsi.Verb = "runas";
                     elevPsi.UseShellExecute = true;
-                    Process.Start(elevPsi);
+                    using (Process elevProc = Process.Start(elevPsi)) { }
                     return;
                 }
                 catch (Win32Exception)
@@ -400,20 +515,20 @@ namespace DiskSentinel
             string dllPath = Path.Combine(baseDir, "DiskSentinelNativeCore.dll");
             if (File.Exists(dllPath))
             {
-                IntPtr hMod = LoadLibraryW(dllPath);
-                _dllLoaded = (hMod != IntPtr.Zero);
+                _hNativeDll = LoadLibraryW(dllPath);
+                _dllLoaded = (_hNativeDll != IntPtr.Zero);
             }
             string forensicsDllPath = Path.Combine(baseDir, "DiskSentinelForensics.dll");
             if (File.Exists(forensicsDllPath))
             {
-                IntPtr hFor = LoadLibraryW(forensicsDllPath);
-                _forensicsDllLoaded = (hFor != IntPtr.Zero);
+                _hForensicsDll = LoadLibraryW(forensicsDllPath);
+                _forensicsDllLoaded = (_hForensicsDll != IntPtr.Zero);
             }
             string integrityDllPath = Path.Combine(baseDir, "DiskSentinelIntegrity.dll");
             if (File.Exists(integrityDllPath))
             {
-                IntPtr hInt = LoadLibraryW(integrityDllPath);
-                _integrityDllLoaded = (hInt != IntPtr.Zero);
+                _hIntegrityDll = LoadLibraryW(integrityDllPath);
+                _integrityDllLoaded = (_hIntegrityDll != IntPtr.Zero);
             }
 
             string htmlPath = FindHtmlEntry(baseDir);
@@ -435,9 +550,18 @@ namespace DiskSentinel
                 {
                     string existingUrl = string.Format("http://127.0.0.1:{0}/", preferredPort);
                     Process existingEdge = LaunchEdgeAppWindow(existingUrl);
-                    if (existingEdge == null)
+                    if (existingEdge != null)
                     {
-                        try { Process.Start(existingUrl); } catch { }
+                        existingEdge.Dispose();
+                    }
+                    else
+                    {
+                        try
+                        {
+                            Process fallbackProc = Process.Start(existingUrl);
+                            if (fallbackProc != null) fallbackProc.Dispose();
+                        }
+                        catch { }
                     }
                     return;
                 }
@@ -454,59 +578,97 @@ namespace DiskSentinel
                 baseUrl = fallbackUrl;
             }
 
-            Interlocked.Exchange(ref _lastHeartbeatTicks, DateTime.UtcNow.Ticks);
-            Thread serverThread = new Thread(delegate() { RunHttpLoop(listener, htmlPath); });
-            serverThread.IsBackground = true;
-            serverThread.Start();
-
-            DateTime launchedAt = DateTime.UtcNow;
-            Process edgeProc = LaunchEdgeAppWindow(baseUrl);
-            bool waitHeartbeatFallback = (edgeProc == null);
-            if (edgeProc != null)
+            Thread serverThread = null;
+            try
             {
-                try
+                Interlocked.Exchange(ref _lastHeartbeatTicks, DateTime.UtcNow.Ticks);
+                serverThread = new Thread(delegate() { RunHttpLoop(listener, htmlPath); });
+                serverThread.IsBackground = true;
+                serverThread.Start();
+
+                DateTime launchedAt = DateTime.UtcNow;
+                bool waitHeartbeatFallback = false;
+                Process edgeProc = LaunchEdgeAppWindow(baseUrl);
+                if (edgeProc != null)
                 {
-                    edgeProc.WaitForExit();
+                    try
+                    {
+                        try
+                        {
+                            edgeProc.WaitForExit();
+                        }
+                        catch { }
+                        // If Edge handed the --app window off to an existing Edge process, edgeProc exits immediately.
+                        // Keep the 127.0.0.1 HTTP server alive via heartbeat fallback instead of refusing the connection.
+                        double runSeconds = (DateTime.UtcNow - launchedAt).TotalSeconds;
+                        if (runSeconds < 15.0)
+                        {
+                            waitHeartbeatFallback = true;
+                        }
+                    }
+                    finally
+                    {
+                        edgeProc.Dispose();
+                    }
                 }
-                catch { }
-                // If Edge handed the --app window off to an existing Edge process, edgeProc exits immediately.
-                // Keep the 127.0.0.1 HTTP server alive via heartbeat fallback instead of refusing the connection.
-                double runSeconds = (DateTime.UtcNow - launchedAt).TotalSeconds;
-                if (runSeconds < 15.0)
+                else
                 {
                     waitHeartbeatFallback = true;
-                }
-            }
-            else
-            {
-                // Default browser fallback: open default browser when Edge executable is unavailable
-                try { Process.Start(baseUrl); } catch { }
-            }
-
-            if (waitHeartbeatFallback)
-            {
-                while (_keepRunning)
-                {
-                    Thread.Sleep(2000);
-                    long elapsedSec = (DateTime.UtcNow.Ticks - Interlocked.Read(ref _lastHeartbeatTicks)) / TimeSpan.TicksPerSecond;
-                    if (elapsedSec > 300)
+                    // Default browser fallback: open default browser when Edge executable is unavailable
+                    try
                     {
-                        break;
+                        Process browserProc = Process.Start(baseUrl);
+                        if (browserProc != null) browserProc.Dispose();
+                    }
+                    catch { }
+                }
+
+                if (waitHeartbeatFallback)
+                {
+                    while (_keepRunning)
+                    {
+                        Thread.Sleep(2000);
+                        long elapsedSec = (DateTime.UtcNow.Ticks - Interlocked.Read(ref _lastHeartbeatTicks)) / TimeSpan.TicksPerSecond;
+                        if (elapsedSec > 300)
+                        {
+                            break;
+                        }
                     }
                 }
             }
-
-            _keepRunning = false;
-            try { listener.Stop(); } catch { }
+            finally
+            {
+                _keepRunning = false;
+                try { listener.Stop(); } catch { }
+                try { listener.Close(); } catch { }
+                if (serverThread != null)
+                {
+                    try { serverThread.Join(1000); } catch { }
+                }
+                try { _httpWorkerSlots.Dispose(); } catch { }
+                ProbeBufferPool.Drain();
+                lock (_assetCacheLock)
+                {
+                    _staticAssetCache.Clear();
+                }
+                _dllLoaded = false;
+                _forensicsDllLoaded = false;
+                _integrityDllLoaded = false;
+                if (_hNativeDll != IntPtr.Zero) { try { FreeLibrary(_hNativeDll); } catch { } _hNativeDll = IntPtr.Zero; }
+                if (_hForensicsDll != IntPtr.Zero) { try { FreeLibrary(_hForensicsDll); } catch { } _hForensicsDll = IntPtr.Zero; }
+                if (_hIntegrityDll != IntPtr.Zero) { try { FreeLibrary(_hIntegrityDll); } catch { } _hIntegrityDll = IntPtr.Zero; }
+            }
         }
 
         private static bool CheckIsAdministrator()
         {
             try
             {
-                WindowsIdentity id = WindowsIdentity.GetCurrent();
-                WindowsPrincipal principal = new WindowsPrincipal(id);
-                return principal.IsInRole(WindowsBuiltInRole.Administrator);
+                using (WindowsIdentity id = WindowsIdentity.GetCurrent())
+                {
+                    WindowsPrincipal principal = new WindowsPrincipal(id);
+                    return principal.IsInRole(WindowsBuiltInRole.Administrator);
+                }
             }
             catch
             {
@@ -583,10 +745,15 @@ namespace DiskSentinel
         private static int FindAvailablePort()
         {
             TcpListener tcp = new TcpListener(IPAddress.Loopback, 0);
-            tcp.Start();
-            int port = ((IPEndPoint)tcp.LocalEndpoint).Port;
-            tcp.Stop();
-            return port;
+            try
+            {
+                tcp.Start();
+                return ((IPEndPoint)tcp.LocalEndpoint).Port;
+            }
+            finally
+            {
+                try { tcp.Stop(); } catch { }
+            }
         }
 
         private static Process LaunchEdgeAppWindow(string url)
@@ -631,9 +798,18 @@ namespace DiskSentinel
         {
             string fileUrl = "file:///" + htmlPath.Replace('\\', '/');
             Process p = LaunchEdgeAppWindow(fileUrl);
-            if (p == null)
+            if (p != null)
             {
-                try { Process.Start(fileUrl); } catch { }
+                p.Dispose();
+            }
+            else
+            {
+                try
+                {
+                    Process browserProc = Process.Start(fileUrl);
+                    if (browserProc != null) browserProc.Dispose();
+                }
+                catch { }
             }
         }
 
@@ -647,16 +823,31 @@ namespace DiskSentinel
             byte[] htmlBytes = File.ReadAllBytes(htmlPath);
             while (_keepRunning && listener.IsListening)
             {
+                HttpListenerContext ctx = null;
                 try
                 {
-                    HttpListenerContext ctx = listener.GetContext();
-                    ThreadPool.QueueUserWorkItem(delegate(object state)
+                    ctx = listener.GetContext();
+                    _httpWorkerSlots.Wait();
+                    HttpListenerContext capturedCtx = ctx;
+                    ctx = null;
+                    Task.Factory.StartNew(delegate(object state)
                     {
-                        HandleRequest((HttpListenerContext)state, webRoot, htmlBytes);
-                    }, ctx);
+                        try
+                        {
+                            HandleRequest((HttpListenerContext)state, webRoot, htmlBytes);
+                        }
+                        finally
+                        {
+                            try { _httpWorkerSlots.Release(); } catch (ObjectDisposedException) { }
+                        }
+                    }, capturedCtx, TaskCreationOptions.None);
                 }
                 catch
                 {
+                    if (ctx != null)
+                    {
+                        try { ctx.Response.Close(); } catch { }
+                    }
                     break;
                 }
             }
@@ -746,11 +937,11 @@ namespace DiskSentinel
                 else if (path == "/api/native/drives")
                 {
                     Interlocked.Exchange(ref _lastHeartbeatTicks, DateTime.UtcNow.Ticks);
-                    WriteJsonResponse(res, BuildPhysicalDrivesJson());
+                    WriteJsonResponse(res, GetCachedPhysicalDrivesJson());
                 }
                 else if (path == "/api/native/temperatures")
                 {
-                    WriteJsonResponse(res, BuildTemperaturesJson());
+                    WriteJsonResponse(res, GetCachedTemperaturesJson());
                 }
                 else if (path == "/api/native/scan-block" || path == "/api/native/verify-block")
                 {
@@ -787,14 +978,33 @@ namespace DiskSentinel
                 }
                 else
                 {
-                    // Serve static bundle assets (e.g. /assets/*.js, /assets/*.css, icons) safely from webRoot
+                    // Serve static bundle assets (e.g. /assets/*.js, /assets/*.css, icons) safely from webRoot with bounded in-memory cache
                     string relPath = rawPath.TrimStart('/').Replace('/', Path.DirectorySeparatorChar);
                     if (!string.IsNullOrEmpty(relPath) && relPath.IndexOf("..", StringComparison.Ordinal) < 0 && relPath.IndexOf(':') < 0)
                     {
                         string candidate = Path.GetFullPath(Path.Combine(webRoot, relPath));
                         if (candidate.StartsWith(webRoot, StringComparison.OrdinalIgnoreCase) && File.Exists(candidate))
                         {
-                            byte[] fileBytes = File.ReadAllBytes(candidate);
+                            byte[] fileBytes = null;
+                            lock (_assetCacheLock)
+                            {
+                                _staticAssetCache.TryGetValue(candidate, out fileBytes);
+                            }
+                            if (fileBytes == null)
+                            {
+                                fileBytes = File.ReadAllBytes(candidate);
+                                if (fileBytes.Length <= 8 * 1024 * 1024)
+                                {
+                                    lock (_assetCacheLock)
+                                    {
+                                        if (_staticAssetCache.Count >= 64)
+                                        {
+                                            _staticAssetCache.Clear();
+                                        }
+                                        _staticAssetCache[candidate] = fileBytes;
+                                    }
+                                }
+                            }
                             res.ContentType = GetMimeType(candidate);
                             res.ContentLength64 = fileBytes.Length;
                             res.OutputStream.Write(fileBytes, 0, fileBytes.Length);
@@ -818,6 +1028,40 @@ namespace DiskSentinel
             finally
             {
                 try { res.OutputStream.Close(); } catch { }
+                try { res.OutputStream.Dispose(); } catch { }
+                try { res.Close(); } catch { }
+            }
+        }
+
+        private static string GetCachedPhysicalDrivesJson()
+        {
+            long nowTicks = DateTime.UtcNow.Ticks;
+            lock (_drivesCacheLock)
+            {
+                if (_cachedDrivesJson != null && (nowTicks - _cachedDrivesTicks) < TimeSpan.TicksPerMillisecond * 900L)
+                {
+                    return _cachedDrivesJson;
+                }
+                string fresh = BuildPhysicalDrivesJson();
+                _cachedDrivesJson = fresh;
+                _cachedDrivesTicks = DateTime.UtcNow.Ticks;
+                return fresh;
+            }
+        }
+
+        private static string GetCachedTemperaturesJson()
+        {
+            long nowTicks = DateTime.UtcNow.Ticks;
+            lock (_tempsCacheLock)
+            {
+                if (_cachedTempsJson != null && (nowTicks - _cachedTempsTicks) < TimeSpan.TicksPerMillisecond * 900L)
+                {
+                    return _cachedTempsJson;
+                }
+                string fresh = BuildTemperaturesJson();
+                _cachedTempsJson = fresh;
+                _cachedTempsTicks = DateTime.UtcNow.Ticks;
+                return fresh;
             }
         }
 
@@ -864,13 +1108,25 @@ namespace DiskSentinel
                 );
                 if (hVol == INVALID_HANDLE_VALUE) continue;
 
-                uint bytesRet = 0;
+                bool ok = false;
+                STORAGE_DEVICE_NUMBER sdn = new STORAGE_DEVICE_NUMBER();
                 int size = Marshal.SizeOf(typeof(STORAGE_DEVICE_NUMBER));
-                IntPtr ptr = Marshal.AllocHGlobal(size);
-                bool ok = DeviceIoControl(hVol, IOCTL_STORAGE_GET_DEVICE_NUMBER, IntPtr.Zero, 0, ptr, (uint)size, out bytesRet, IntPtr.Zero);
-                STORAGE_DEVICE_NUMBER sdn = (STORAGE_DEVICE_NUMBER)Marshal.PtrToStructure(ptr, typeof(STORAGE_DEVICE_NUMBER));
-                Marshal.FreeHGlobal(ptr);
-                CloseHandle(hVol);
+                IntPtr ptr = IntPtr.Zero;
+                try
+                {
+                    ptr = Marshal.AllocHGlobal(size);
+                    uint bytesRet = 0;
+                    ok = DeviceIoControl(hVol, IOCTL_STORAGE_GET_DEVICE_NUMBER, IntPtr.Zero, 0, ptr, (uint)size, out bytesRet, IntPtr.Zero);
+                    if (ok)
+                    {
+                        sdn = (STORAGE_DEVICE_NUMBER)Marshal.PtrToStructure(ptr, typeof(STORAGE_DEVICE_NUMBER));
+                    }
+                }
+                finally
+                {
+                    if (ptr != IntPtr.Zero) Marshal.FreeHGlobal(ptr);
+                    CloseHandle(hVol);
+                }
 
                 if (!ok) continue;
 
@@ -903,7 +1159,7 @@ namespace DiskSentinel
         private static string BuildPhysicalDrivesJson()
         {
             Dictionary<uint, List<VolumePartitionInfo>> volumeMap = GetVolumeMappings();
-            StringBuilder sb = new StringBuilder();
+            StringBuilder sb = new StringBuilder(4096);
             sb.Append("[");
             bool first = true;
 
@@ -934,105 +1190,110 @@ namespace DiskSentinel
                         IntPtr hDrive = DS_OpenDriveDirect(i, out outSec);
                         if (hDrive != IntPtr.Zero)
                         {
-                            found = true;
-                            if (outSec > 0) secSize = outSec;
-                            DSPhysicalDriveDetail detail;
-                            if (DS_GetDriveDetails(hDrive, out detail))
+                            try
                             {
-                                model = BytesToAscii(detail.model);
-                                serial = BytesToAscii(detail.serialNumber);
-                                firmware = BytesToAscii(detail.firmwareRev);
-                                bus = BytesToAscii(detail.busType);
-                                capBytes = detail.totalCapacityBytes;
-                                if (detail.sectorSize > 0) secSize = detail.sectorSize;
-                                if (detail.physicalSectorSize > 0) physSecSize = detail.physicalSectorSize;
-                                isSsd = detail.isSsd;
-                                isTrim = detail.isTrimSupported;
-                                if (detail.temperatureCelsius > 0 && detail.temperatureCelsius < 150)
+                                found = true;
+                                if (outSec > 0) secSize = outSec;
+                                DSPhysicalDriveDetail detail;
+                                if (DS_GetDriveDetails(hDrive, out detail))
                                 {
-                                    tempC = (int)detail.temperatureCelsius;
-                                }
-                            }
-
-                            DSSmartEntry[] entries = new DSSmartEntry[64];
-                            int entryCount = DS_GetSmartTelemetry(hDrive, entries, 64);
-                            if (entryCount > 0)
-                            {
-                                DSDriveHealthReport report;
-                                if (DS_EvaluateDriveReliability(entries, entryCount, out report))
-                                {
-                                    reliabilityScore = report.reliabilityScore;
-                                    if (tempC == 0 && report.temperatureCelsius > 0 && report.temperatureCelsius < 150)
+                                    model = BytesToAscii(detail.model);
+                                    serial = BytesToAscii(detail.serialNumber);
+                                    firmware = BytesToAscii(detail.firmwareRev);
+                                    bus = BytesToAscii(detail.busType);
+                                    capBytes = detail.totalCapacityBytes;
+                                    if (detail.sectorSize > 0) secSize = detail.sectorSize;
+                                    if (detail.physicalSectorSize > 0) physSecSize = detail.physicalSectorSize;
+                                    isSsd = detail.isSsd;
+                                    isTrim = detail.isTrimSupported;
+                                    if (detail.temperatureCelsius > 0 && detail.temperatureCelsius < 150)
                                     {
-                                        tempC = (int)report.temperatureCelsius;
+                                        tempC = (int)detail.temperatureCelsius;
                                     }
                                 }
 
-                                StringBuilder smartSb = new StringBuilder();
-                                smartSb.Append("[");
-                                for (int j = 0; j < entryCount; j++)
+                                DSSmartEntry[] entries = new DSSmartEntry[64];
+                                int entryCount = DS_GetSmartTelemetry(hDrive, entries, 64);
+                                if (entryCount > 0)
                                 {
-                                    if (j > 0) smartSb.Append(",");
-                                    DSSmartEntry se = entries[j];
-                                    if (se.attributeId == 0x09)
+                                    DSDriveHealthReport report;
+                                    if (DS_EvaluateDriveReliability(entries, entryCount, out report))
                                     {
-                                        powerOnHours = se.rawValue & 0xFFFFFFFF;
+                                        reliabilityScore = report.reliabilityScore;
+                                        if (tempC == 0 && report.temperatureCelsius > 0 && report.temperatureCelsius < 150)
+                                        {
+                                            tempC = (int)report.temperatureCelsius;
+                                        }
                                     }
-                                    string st = se.healthStatus == 0 ? "good" : (se.healthStatus == 1 ? "warning" : "critical");
-                                    smartSb.AppendFormat(
-                                        CultureInfo.InvariantCulture,
-                                        "{{\"id\":{0},\"name\":\"{1}\",\"current\":{2},\"worst\":{3},\"threshold\":{4},\"raw\":\"{5}\",\"rawHex\":\"0x{6:X12}\",\"status\":\"{7}\"}}",
-                                        se.attributeId,
-                                        JsonEscape(BytesToAscii(se.attributeName)),
-                                        se.currentValue,
-                                        se.worstValue,
-                                        se.thresholdValue,
-                                        se.rawValue,
-                                        se.rawValue & 0xFFFFFFFFFFFF,
-                                        st
-                                    );
-                                }
-                                smartSb.Append("]");
-                                smartJson = smartSb.ToString();
-                            }
 
-                            if (isSsd && string.Equals(bus, "NVMe", StringComparison.OrdinalIgnoreCase))
+                                    StringBuilder smartSb = new StringBuilder(1024);
+                                    smartSb.Append("[");
+                                    for (int j = 0; j < entryCount; j++)
+                                    {
+                                        if (j > 0) smartSb.Append(",");
+                                        DSSmartEntry se = entries[j];
+                                        if (se.attributeId == 0x09)
+                                        {
+                                            powerOnHours = se.rawValue & 0xFFFFFFFF;
+                                        }
+                                        string st = se.healthStatus == 0 ? "good" : (se.healthStatus == 1 ? "warning" : "critical");
+                                        smartSb.AppendFormat(
+                                            CultureInfo.InvariantCulture,
+                                            "{{\"id\":{0},\"name\":\"{1}\",\"current\":{2},\"worst\":{3},\"threshold\":{4},\"raw\":\"{5}\",\"rawHex\":\"0x{6:X12}\",\"status\":\"{7}\"}}",
+                                            se.attributeId,
+                                            JsonEscape(BytesToAscii(se.attributeName)),
+                                            se.currentValue,
+                                            se.worstValue,
+                                            se.thresholdValue,
+                                            se.rawValue,
+                                            se.rawValue & 0xFFFFFFFFFFFF,
+                                            st
+                                        );
+                                    }
+                                    smartSb.Append("]");
+                                    smartJson = smartSb.ToString();
+                                }
+
+                                if (isSsd && string.Equals(bus, "NVMe", StringComparison.OrdinalIgnoreCase))
+                                {
+                                    DSNvmeHealthLog nvme;
+                                    if (DS_GetNvmeDeepTelemetry(hDrive, out nvme))
+                                    {
+                                        if (nvme.temperatureCelsius > 0 && nvme.temperatureCelsius < 150)
+                                        {
+                                            tempC = nvme.temperatureCelsius;
+                                        }
+                                        powerOnHours = nvme.powerOnHours;
+                                        double nvmeScore = 100.0 - Math.Min(90.0, (double)nvme.percentageUsed);
+                                        if (nvme.mediaErrors > 0) nvmeScore -= Math.Min(45.0, (double)nvme.mediaErrors * 10.0);
+                                        if (nvme.availableSpare < nvme.availableSpareThreshold) nvmeScore -= 25.0;
+                                        reliabilityScore = Math.Max(0.0, Math.Min(100.0, nvmeScore));
+
+                                        nvmeJson = string.Format(
+                                            CultureInfo.InvariantCulture,
+                                            "{{\"percentageUsed\":{0},\"dataUnitsReadTb\":{1},\"dataUnitsWrittenTb\":{2},\"hostReadCommands\":{3},\"hostWriteCommands\":{4},\"controllerBusyTimeMinutes\":{5},\"powerCycles\":{6},\"powerOnHours\":{7},\"unsafeShutdowns\":{8},\"mediaErrors\":{9},\"numErrLogEntries\":{10},\"availableSpare\":{11},\"availableSpareThreshold\":{12},\"criticalWarning\":{13}}}",
+                                            nvme.percentageUsed,
+                                            nvme.dataUnitsReadTb,
+                                            nvme.dataUnitsWrittenTb,
+                                            nvme.hostReadCommands,
+                                            nvme.hostWriteCommands,
+                                            nvme.controllerBusyTimeMinutes,
+                                            nvme.powerCycles,
+                                            nvme.powerOnHours,
+                                            nvme.unsafeShutdowns,
+                                            nvme.mediaErrors,
+                                            nvme.numErrLogEntries,
+                                            nvme.availableSpare,
+                                            nvme.availableSpareThreshold,
+                                            nvme.criticalWarning
+                                        );
+                                    }
+                                }
+                            }
+                            finally
                             {
-                                DSNvmeHealthLog nvme;
-                                if (DS_GetNvmeDeepTelemetry(hDrive, out nvme))
-                                {
-                                    if (nvme.temperatureCelsius > 0 && nvme.temperatureCelsius < 150)
-                                    {
-                                        tempC = nvme.temperatureCelsius;
-                                    }
-                                    powerOnHours = nvme.powerOnHours;
-                                    double nvmeScore = 100.0 - Math.Min(90.0, (double)nvme.percentageUsed);
-                                    if (nvme.mediaErrors > 0) nvmeScore -= Math.Min(45.0, (double)nvme.mediaErrors * 10.0);
-                                    if (nvme.availableSpare < nvme.availableSpareThreshold) nvmeScore -= 25.0;
-                                    reliabilityScore = Math.Max(0.0, Math.Min(100.0, nvmeScore));
-
-                                    nvmeJson = string.Format(
-                                        CultureInfo.InvariantCulture,
-                                        "{{\"percentageUsed\":{0},\"dataUnitsReadTb\":{1},\"dataUnitsWrittenTb\":{2},\"hostReadCommands\":{3},\"hostWriteCommands\":{4},\"controllerBusyTimeMinutes\":{5},\"powerCycles\":{6},\"powerOnHours\":{7},\"unsafeShutdowns\":{8},\"mediaErrors\":{9},\"numErrLogEntries\":{10},\"availableSpare\":{11},\"availableSpareThreshold\":{12},\"criticalWarning\":{13}}}",
-                                        nvme.percentageUsed,
-                                        nvme.dataUnitsReadTb,
-                                        nvme.dataUnitsWrittenTb,
-                                        nvme.hostReadCommands,
-                                        nvme.hostWriteCommands,
-                                        nvme.controllerBusyTimeMinutes,
-                                        nvme.powerCycles,
-                                        nvme.powerOnHours,
-                                        nvme.unsafeShutdowns,
-                                        nvme.mediaErrors,
-                                        nvme.numErrLogEntries,
-                                        nvme.availableSpare,
-                                        nvme.availableSpareThreshold,
-                                        nvme.criticalWarning
-                                    );
-                                }
+                                DS_CloseDrive(hDrive);
                             }
-
-                            DS_CloseDrive(hDrive);
                         }
                     }
                     catch { }
@@ -1138,130 +1399,172 @@ namespace DiskSentinel
                 // 1. Capacity & Sector Size via IOCTL_DISK_GET_DRIVE_GEOMETRY_EX
                 uint bytesRet = 0;
                 IntPtr geomPtr = Marshal.AllocHGlobal(256);
-                if (DeviceIoControl(h, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, IntPtr.Zero, 0, geomPtr, 256, out bytesRet, IntPtr.Zero))
+                try
                 {
-                    DISK_GEOMETRY_EX geom = (DISK_GEOMETRY_EX)Marshal.PtrToStructure(geomPtr, typeof(DISK_GEOMETRY_EX));
-                    if (geom.DiskSize > 0) capBytes = (ulong)geom.DiskSize;
-                    if (geom.Geometry.BytesPerSector >= 512) secSize = geom.Geometry.BytesPerSector;
+                    if (DeviceIoControl(h, IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, IntPtr.Zero, 0, geomPtr, 256, out bytesRet, IntPtr.Zero))
+                    {
+                        DISK_GEOMETRY_EX geom = (DISK_GEOMETRY_EX)Marshal.PtrToStructure(geomPtr, typeof(DISK_GEOMETRY_EX));
+                        if (geom.DiskSize > 0) capBytes = (ulong)geom.DiskSize;
+                        if (geom.Geometry.BytesPerSector >= 512) secSize = geom.Geometry.BytesPerSector;
+                    }
                 }
-                Marshal.FreeHGlobal(geomPtr);
+                finally
+                {
+                    Marshal.FreeHGlobal(geomPtr);
+                }
 
                 if (capBytes == 0)
                 {
                     IntPtr lenPtr = Marshal.AllocHGlobal(8);
-                    if (DeviceIoControl(h, IOCTL_DISK_GET_LENGTH_INFO, IntPtr.Zero, 0, lenPtr, 8, out bytesRet, IntPtr.Zero))
+                    try
                     {
-                        long lenVal = Marshal.ReadInt64(lenPtr);
-                        if (lenVal > 0) capBytes = (ulong)lenVal;
+                        if (DeviceIoControl(h, IOCTL_DISK_GET_LENGTH_INFO, IntPtr.Zero, 0, lenPtr, 8, out bytesRet, IntPtr.Zero))
+                        {
+                            long lenVal = Marshal.ReadInt64(lenPtr);
+                            if (lenVal > 0) capBytes = (ulong)lenVal;
+                        }
                     }
-                    Marshal.FreeHGlobal(lenPtr);
+                    finally
+                    {
+                        Marshal.FreeHGlobal(lenPtr);
+                    }
                 }
 
                 // 2. Vendor, Model, Serial, BusType via IOCTL_STORAGE_QUERY_PROPERTY (StorageDeviceProperty = 0)
                 int qSize = 12;
                 IntPtr qPtr = Marshal.AllocHGlobal(qSize);
-                for (int b = 0; b < qSize; b++) Marshal.WriteByte(qPtr, b, 0);
-                IntPtr descBuf = Marshal.AllocHGlobal(2048);
-                if (DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, qPtr, (uint)qSize, descBuf, 2048, out bytesRet, IntPtr.Zero) &&
-                    bytesRet >= Marshal.SizeOf(typeof(STORAGE_DEVICE_DESCRIPTOR)))
+                try
                 {
-                    STORAGE_DEVICE_DESCRIPTOR desc = (STORAGE_DEVICE_DESCRIPTOR)Marshal.PtrToStructure(descBuf, typeof(STORAGE_DEVICE_DESCRIPTOR));
-                    string vendorStr = "";
-                    string prodStr = "";
-                    if (desc.VendorIdOffset > 0 && desc.VendorIdOffset < bytesRet)
+                    for (int b = 0; b < qSize; b++) Marshal.WriteByte(qPtr, b, 0);
+                    IntPtr descBuf = Marshal.AllocHGlobal(2048);
+                    try
                     {
-                        vendorStr = ReadAnsiZ(descBuf, (int)desc.VendorIdOffset, (int)bytesRet).Trim();
-                    }
-                    if (desc.ProductIdOffset > 0 && desc.ProductIdOffset < bytesRet)
-                    {
-                        prodStr = ReadAnsiZ(descBuf, (int)desc.ProductIdOffset, (int)bytesRet).Trim();
-                    }
-
-                    if (!string.IsNullOrEmpty(vendorStr) && !string.IsNullOrEmpty(prodStr))
-                    {
-                        if (prodStr.StartsWith(vendorStr, StringComparison.OrdinalIgnoreCase))
+                        if (DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, qPtr, (uint)qSize, descBuf, 2048, out bytesRet, IntPtr.Zero) &&
+                            bytesRet >= Marshal.SizeOf(typeof(STORAGE_DEVICE_DESCRIPTOR)))
                         {
-                            model = prodStr;
-                        }
-                        else
-                        {
-                            model = vendorStr + " " + prodStr;
-                        }
-                    }
-                    else if (!string.IsNullOrEmpty(prodStr))
-                    {
-                        model = prodStr;
-                    }
-                    else if (!string.IsNullOrEmpty(vendorStr))
-                    {
-                        model = vendorStr;
-                    }
+                            STORAGE_DEVICE_DESCRIPTOR desc = (STORAGE_DEVICE_DESCRIPTOR)Marshal.PtrToStructure(descBuf, typeof(STORAGE_DEVICE_DESCRIPTOR));
+                            string vendorStr = "";
+                            string prodStr = "";
+                            if (desc.VendorIdOffset > 0 && desc.VendorIdOffset < bytesRet)
+                            {
+                                vendorStr = ReadAnsiZ(descBuf, (int)desc.VendorIdOffset, (int)bytesRet).Trim();
+                            }
+                            if (desc.ProductIdOffset > 0 && desc.ProductIdOffset < bytesRet)
+                            {
+                                prodStr = ReadAnsiZ(descBuf, (int)desc.ProductIdOffset, (int)bytesRet).Trim();
+                            }
 
-                    if (desc.SerialNumberOffset > 0 && desc.SerialNumberOffset < bytesRet)
-                    {
-                        serial = ReadAnsiZ(descBuf, (int)desc.SerialNumberOffset, (int)bytesRet).Trim();
-                    }
-                    if (desc.ProductRevisionOffset > 0 && desc.ProductRevisionOffset < bytesRet)
-                    {
-                        firmware = ReadAnsiZ(descBuf, (int)desc.ProductRevisionOffset, (int)bytesRet).Trim();
-                    }
+                            if (!string.IsNullOrEmpty(vendorStr) && !string.IsNullOrEmpty(prodStr))
+                            {
+                                if (prodStr.StartsWith(vendorStr, StringComparison.OrdinalIgnoreCase))
+                                {
+                                    model = prodStr;
+                                }
+                                else
+                                {
+                                    model = vendorStr + " " + prodStr;
+                                }
+                            }
+                            else if (!string.IsNullOrEmpty(prodStr))
+                            {
+                                model = prodStr;
+                            }
+                            else if (!string.IsNullOrEmpty(vendorStr))
+                            {
+                                model = vendorStr;
+                            }
 
-                    switch (desc.BusType)
-                    {
-                        case 17: bus = "NVMe"; isSsd = true; break;
-                        case 11: bus = "SATA"; break;
-                        case 7: bus = "USB"; break;
-                        case 8: bus = "RAID"; break;
-                        case 3: bus = "ATA"; break;
-                        case 1:
-                        case 10: bus = "SCSI/SAS"; break;
-                        case 12: bus = "SD"; isSsd = true; break;
-                        case 13: bus = "MMC"; isSsd = true; break;
-                        case 16: bus = "Storage Spaces"; break;
-                        case 18: bus = "SCM"; isSsd = true; break;
-                        case 19: bus = "UFS"; isSsd = true; break;
-                        default: bus = "Standard Storage"; break;
-                    }
-                }
-                Marshal.FreeHGlobal(descBuf);
+                            if (desc.SerialNumberOffset > 0 && desc.SerialNumberOffset < bytesRet)
+                            {
+                                serial = ReadAnsiZ(descBuf, (int)desc.SerialNumberOffset, (int)bytesRet).Trim();
+                            }
+                            if (desc.ProductRevisionOffset > 0 && desc.ProductRevisionOffset < bytesRet)
+                            {
+                                firmware = ReadAnsiZ(descBuf, (int)desc.ProductRevisionOffset, (int)bytesRet).Trim();
+                            }
 
-                // 3. Seek Penalty (StorageDeviceSeekPenaltyProperty = 7; offset 8 is BOOLEAN IncursSeekPenalty)
-                Marshal.WriteInt32(qPtr, 0, 7);
-                IntPtr seekBuf = Marshal.AllocHGlobal(16);
-                if (DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, qPtr, (uint)qSize, seekBuf, 16, out bytesRet, IntPtr.Zero) && bytesRet >= 9)
-                {
-                    byte incursSeekPenalty = Marshal.ReadByte(seekBuf, 8);
-                    isSsd = (incursSeekPenalty == 0);
-                }
-                Marshal.FreeHGlobal(seekBuf);
-
-                // 4. TRIM Support (StorageDeviceTrimProperty = 8; offset 8 is BOOLEAN TrimEnabled)
-                Marshal.WriteInt32(qPtr, 0, 8);
-                IntPtr trimBuf = Marshal.AllocHGlobal(16);
-                if (DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, qPtr, (uint)qSize, trimBuf, 16, out bytesRet, IntPtr.Zero) && bytesRet >= 9)
-                {
-                    byte trimEnabled = Marshal.ReadByte(trimBuf, 8);
-                    isTrim = (trimEnabled != 0);
-                }
-                Marshal.FreeHGlobal(trimBuf);
-
-                // 5. Native OS Hardware Temperature (StorageDeviceTemperatureProperty = 14)
-                Marshal.WriteInt32(qPtr, 0, 14);
-                IntPtr tempBuf = Marshal.AllocHGlobal(128);
-                if (DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, qPtr, (uint)qSize, tempBuf, 128, out bytesRet, IntPtr.Zero) && bytesRet >= 28)
-                {
-                    short infoCount = Marshal.ReadInt16(tempBuf, 12);
-                    if (infoCount > 0)
-                    {
-                        short tVal = Marshal.ReadInt16(tempBuf, 26);
-                        if (tVal > 0 && tVal < 150)
-                        {
-                            tempC = tVal;
+                            switch (desc.BusType)
+                            {
+                                case 17: bus = "NVMe"; isSsd = true; break;
+                                case 11: bus = "SATA"; break;
+                                case 7: bus = "USB"; break;
+                                case 8: bus = "RAID"; break;
+                                case 3: bus = "ATA"; break;
+                                case 1:
+                                case 10: bus = "SCSI/SAS"; break;
+                                case 12: bus = "SD"; isSsd = true; break;
+                                case 13: bus = "MMC"; isSsd = true; break;
+                                case 16: bus = "Storage Spaces"; break;
+                                case 18: bus = "SCM"; isSsd = true; break;
+                                case 19: bus = "UFS"; isSsd = true; break;
+                                default: bus = "Standard Storage"; break;
+                            }
                         }
                     }
+                    finally
+                    {
+                        Marshal.FreeHGlobal(descBuf);
+                    }
+
+                    // 3. Seek Penalty (StorageDeviceSeekPenaltyProperty = 7; offset 8 is BOOLEAN IncursSeekPenalty)
+                    Marshal.WriteInt32(qPtr, 0, 7);
+                    IntPtr seekBuf = Marshal.AllocHGlobal(16);
+                    try
+                    {
+                        if (DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, qPtr, (uint)qSize, seekBuf, 16, out bytesRet, IntPtr.Zero) && bytesRet >= 9)
+                        {
+                            byte incursSeekPenalty = Marshal.ReadByte(seekBuf, 8);
+                            isSsd = (incursSeekPenalty == 0);
+                        }
+                    }
+                    finally
+                    {
+                        Marshal.FreeHGlobal(seekBuf);
+                    }
+
+                    // 4. TRIM Support (StorageDeviceTrimProperty = 8; offset 8 is BOOLEAN TrimEnabled)
+                    Marshal.WriteInt32(qPtr, 0, 8);
+                    IntPtr trimBuf = Marshal.AllocHGlobal(16);
+                    try
+                    {
+                        if (DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, qPtr, (uint)qSize, trimBuf, 16, out bytesRet, IntPtr.Zero) && bytesRet >= 9)
+                        {
+                            byte trimEnabled = Marshal.ReadByte(trimBuf, 8);
+                            isTrim = (trimEnabled != 0);
+                        }
+                    }
+                    finally
+                    {
+                        Marshal.FreeHGlobal(trimBuf);
+                    }
+
+                    // 5. Native OS Hardware Temperature (StorageDeviceTemperatureProperty = 14)
+                    Marshal.WriteInt32(qPtr, 0, 14);
+                    IntPtr tempBuf = Marshal.AllocHGlobal(128);
+                    try
+                    {
+                        if (DeviceIoControl(h, IOCTL_STORAGE_QUERY_PROPERTY, qPtr, (uint)qSize, tempBuf, 128, out bytesRet, IntPtr.Zero) && bytesRet >= 28)
+                        {
+                            short infoCount = Marshal.ReadInt16(tempBuf, 12);
+                            if (infoCount > 0)
+                            {
+                                short tVal = Marshal.ReadInt16(tempBuf, 26);
+                                if (tVal > 0 && tVal < 150)
+                                {
+                                    tempC = tVal;
+                                }
+                            }
+                        }
+                    }
+                    finally
+                    {
+                        Marshal.FreeHGlobal(tempBuf);
+                    }
                 }
-                Marshal.FreeHGlobal(tempBuf);
-                Marshal.FreeHGlobal(qPtr);
+                finally
+                {
+                    Marshal.FreeHGlobal(qPtr);
+                }
 
                 return true;
             }
@@ -1273,7 +1576,7 @@ namespace DiskSentinel
 
         private static string BuildTemperaturesJson()
         {
-            StringBuilder sb = new StringBuilder();
+            StringBuilder sb = new StringBuilder(512);
             sb.Append("[");
             bool first = true;
             bool usedDllTemps = false;
@@ -1287,25 +1590,31 @@ namespace DiskSentinel
                         IntPtr h = DS_OpenDriveDirect(i, out outSec);
                         if (h == IntPtr.Zero) continue;
                         int tempC = 0;
-                        DSPhysicalDriveDetail detail;
-                        if (DS_GetDriveDetails(h, out detail) && detail.temperatureCelsius > 0 && detail.temperatureCelsius < 150)
+                        try
                         {
-                            tempC = (int)detail.temperatureCelsius;
-                        }
-                        if (tempC == 0)
-                        {
-                            DSSmartEntry[] entries = new DSSmartEntry[32];
-                            int cnt = DS_GetSmartTelemetry(h, entries, 32);
-                            for (int j = 0; j < cnt; j++)
+                            DSPhysicalDriveDetail detail;
+                            if (DS_GetDriveDetails(h, out detail) && detail.temperatureCelsius > 0 && detail.temperatureCelsius < 150)
                             {
-                                if (entries[j].attributeId == 0xC2 || entries[j].attributeId == 0xBE)
+                                tempC = (int)detail.temperatureCelsius;
+                            }
+                            if (tempC == 0)
+                            {
+                                DSSmartEntry[] entries = new DSSmartEntry[32];
+                                int cnt = DS_GetSmartTelemetry(h, entries, 32);
+                                for (int j = 0; j < cnt; j++)
                                 {
-                                    int t = (int)(entries[j].rawValue & 0xFF);
-                                    if (t > 0 && t < 150) { tempC = t; break; }
+                                    if (entries[j].attributeId == 0xC2 || entries[j].attributeId == 0xBE)
+                                    {
+                                        int t = (int)(entries[j].rawValue & 0xFF);
+                                        if (t > 0 && t < 150) { tempC = t; break; }
+                                    }
                                 }
                             }
                         }
-                        DS_CloseDrive(h);
+                        finally
+                        {
+                            DS_CloseDrive(h);
+                        }
 
                         if (!first) sb.Append(",");
                         first = false;
@@ -1382,10 +1691,17 @@ namespace DiskSentinel
                     if (h != IntPtr.Zero)
                     {
                         DSBlockResult res;
-                        bool ok = isVerify
-                            ? DS_VerifyLbaBlock(h, lba, count, out res)
-                            : DS_ScanLbaBlock(h, lba, count, out res);
-                        DS_CloseDrive(h);
+                        bool ok = false;
+                        try
+                        {
+                            ok = isVerify
+                                ? DS_VerifyLbaBlock(h, lba, count, out res)
+                                : DS_ScanLbaBlock(h, lba, count, out res);
+                        }
+                        finally
+                        {
+                            DS_CloseDrive(h);
+                        }
                         if (ok || res.win32ErrorCode != 0)
                         {
                             return string.Format(
@@ -1444,18 +1760,27 @@ namespace DiskSentinel
                 long offset = (long)(lba * sectorSize);
                 long newPos;
                 int alignSize = Math.Max(4096, (int)sectorSize);
-                IntPtr buf = Marshal.AllocHGlobal((int)readBytes + alignSize);
-                IntPtr aligned = new IntPtr(((buf.ToInt64() + (alignSize - 1L)) / alignSize) * alignSize);
+                int bufCap = 0;
+                IntPtr buf = ProbeBufferPool.Rent((int)readBytes + alignSize, out bufCap);
+                bool readOk = false;
+                int winErr = 0;
+                double ms = 0.0;
+                try
+                {
+                    IntPtr aligned = new IntPtr(((buf.ToInt64() + (alignSize - 1L)) / alignSize) * alignSize);
+                    Stopwatch sw = Stopwatch.StartNew();
+                    bool seekOk = SetFilePointerEx(hRaw, offset, out newPos, 0);
+                    uint bytesRead = 0;
+                    readOk = seekOk && ReadFile(hRaw, aligned, readBytes, out bytesRead, IntPtr.Zero);
+                    sw.Stop();
+                    winErr = readOk ? 0 : Marshal.GetLastWin32Error();
+                    ms = sw.Elapsed.TotalMilliseconds;
+                }
+                finally
+                {
+                    ProbeBufferPool.Return(buf, bufCap);
+                }
 
-                Stopwatch sw = Stopwatch.StartNew();
-                bool seekOk = SetFilePointerEx(hRaw, offset, out newPos, 0);
-                uint bytesRead = 0;
-                bool readOk = seekOk && ReadFile(hRaw, aligned, readBytes, out bytesRead, IntPtr.Zero);
-                sw.Stop();
-                int winErr = readOk ? 0 : Marshal.GetLastWin32Error();
-                Marshal.FreeHGlobal(buf);
-
-                double ms = sw.Elapsed.TotalMilliseconds;
                 uint statusCode = !readOk ? 4U : (ms >= 150.0 ? 3U : (ms >= 50.0 ? 2U : (ms >= 10.0 ? 1U : 0U)));
                 return string.Format(
                     CultureInfo.InvariantCulture,
@@ -1492,7 +1817,8 @@ namespace DiskSentinel
 
         private static uint QueryHandleSectorSize(IntPtr hRaw)
         {
-            IntPtr geomBuf = Marshal.AllocHGlobal(64);
+            int geomCap = 0;
+            IntPtr geomBuf = ProbeBufferPool.Rent(64, out geomCap);
             try
             {
                 uint returned = 0;
@@ -1508,7 +1834,7 @@ namespace DiskSentinel
             catch { }
             finally
             {
-                Marshal.FreeHGlobal(geomBuf);
+                ProbeBufferPool.Return(geomBuf, geomCap);
             }
             return 512U;
         }
@@ -1520,8 +1846,15 @@ namespace DiskSentinel
             IntPtr h = DS_OpenDriveDirect(driveIndex, out outSec);
             if (h == IntPtr.Zero) return "{\"success\":false,\"recoveredStatus\":5}";
             uint status = 0;
-            bool ok = DS_AttemptSoftSectorRepair(h, lba, count, out status);
-            DS_CloseDrive(h);
+            bool ok = false;
+            try
+            {
+                ok = DS_AttemptSoftSectorRepair(h, lba, count, out status);
+            }
+            finally
+            {
+                DS_CloseDrive(h);
+            }
             return string.Format(
                 CultureInfo.InvariantCulture,
                 "{{\"success\":{0},\"recoveredStatus\":{1}}}",
@@ -1559,27 +1892,34 @@ namespace DiskSentinel
                 long offset = (long)(lba * sectorSize);
                 long newPos;
                 int alignSize = Math.Max(4096, (int)sectorSize);
-                IntPtr buf = Marshal.AllocHGlobal((int)alignedSize + alignSize);
-                IntPtr aligned = new IntPtr(((buf.ToInt64() + (alignSize - 1L)) / alignSize) * alignSize);
-                uint bytesRead = 0;
-                bool ok = SetFilePointerEx(hRaw, offset, out newPos, 0) &&
-                          ReadFile(hRaw, aligned, alignedSize, out bytesRead, IntPtr.Zero) &&
-                          bytesRead > 0;
+                int bufCap = 0;
+                IntPtr buf = ProbeBufferPool.Rent((int)alignedSize + alignSize, out bufCap);
                 byte[] data = null;
-                if (ok)
+                try
                 {
-                    uint count = Math.Min(Math.Max(512U, Math.Min(65536U, requestedSize)), bytesRead);
-                    data = new byte[count];
-                    Marshal.Copy(aligned, data, 0, (int)count);
+                    IntPtr aligned = new IntPtr(((buf.ToInt64() + (alignSize - 1L)) / alignSize) * alignSize);
+                    uint bytesRead = 0;
+                    bool ok = SetFilePointerEx(hRaw, offset, out newPos, 0) &&
+                              ReadFile(hRaw, aligned, alignedSize, out bytesRead, IntPtr.Zero) &&
+                              bytesRead > 0;
+                    if (ok)
+                    {
+                        uint count = Math.Min(Math.Max(512U, Math.Min(65536U, requestedSize)), bytesRead);
+                        data = new byte[count];
+                        Marshal.Copy(aligned, data, 0, (int)count);
+                    }
                 }
-                Marshal.FreeHGlobal(buf);
+                finally
+                {
+                    ProbeBufferPool.Return(buf, bufCap);
+                }
 
                 if (data == null)
                 {
                     return "{\"ok\":false,\"bytes\":[]}";
                 }
 
-                StringBuilder sb = new StringBuilder();
+                StringBuilder sb = new StringBuilder(data.Length * 4 + 32);
                 sb.Append("{\"ok\":true,\"bytes\":[");
                 for (int i = 0; i < data.Length; i++)
                 {
@@ -1624,20 +1964,27 @@ namespace DiskSentinel
                 long offset = (long)(lba * sectorSize);
                 long newPos;
                 int alignSize = Math.Max(4096, (int)sectorSize);
-                IntPtr buf = Marshal.AllocHGlobal((int)alignedSize + alignSize);
-                IntPtr aligned = new IntPtr(((buf.ToInt64() + (alignSize - 1L)) / alignSize) * alignSize);
-                uint bytesRead = 0;
-                bool ok = SetFilePointerEx(hRaw, offset, out newPos, 0) &&
-                          ReadFile(hRaw, aligned, alignedSize, out bytesRead, IntPtr.Zero) &&
-                          bytesRead > 0;
+                int bufCap = 0;
+                IntPtr buf = ProbeBufferPool.Rent((int)alignedSize + alignSize, out bufCap);
                 byte[] data = null;
-                if (ok)
+                try
                 {
-                    uint count = Math.Min(Math.Max(512U, Math.Min(65536U, requestedSize)), bytesRead);
-                    data = new byte[count];
-                    Marshal.Copy(aligned, data, 0, (int)count);
+                    IntPtr aligned = new IntPtr(((buf.ToInt64() + (alignSize - 1L)) / alignSize) * alignSize);
+                    uint bytesRead = 0;
+                    bool ok = SetFilePointerEx(hRaw, offset, out newPos, 0) &&
+                              ReadFile(hRaw, aligned, alignedSize, out bytesRead, IntPtr.Zero) &&
+                              bytesRead > 0;
+                    if (ok)
+                    {
+                        uint count = Math.Min(Math.Max(512U, Math.Min(65536U, requestedSize)), bytesRead);
+                        data = new byte[count];
+                        Marshal.Copy(aligned, data, 0, (int)count);
+                    }
                 }
-                Marshal.FreeHGlobal(buf);
+                finally
+                {
+                    ProbeBufferPool.Return(buf, bufCap);
+                }
 
                 if (data == null || data.Length == 0)
                 {
@@ -1700,14 +2047,16 @@ namespace DiskSentinel
 
         private static string ReadAnsiZ(IntPtr basePtr, int offset, int maxLen)
         {
-            List<byte> bytes = new List<byte>();
-            for (int i = offset; i < maxLen; i++)
+            if (offset >= maxLen || offset < 0) return "";
+            int len = 0;
+            while (offset + len < maxLen && Marshal.ReadByte(basePtr, offset + len) != 0)
             {
-                byte b = Marshal.ReadByte(basePtr, i);
-                if (b == 0) break;
-                bytes.Add(b);
+                len++;
             }
-            return Encoding.ASCII.GetString(bytes.ToArray());
+            if (len == 0) return "";
+            byte[] buf = new byte[len];
+            Marshal.Copy(new IntPtr(basePtr.ToInt64() + offset), buf, 0, len);
+            return Encoding.ASCII.GetString(buf);
         }
 
         private static string BytesToAscii(byte[] raw)

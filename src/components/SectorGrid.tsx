@@ -648,6 +648,23 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
     blockIndexById
   ]);
 
+  useEffect(() => {
+    if (!useDirectCanvas) {
+      const canvas = canvasRef.current;
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    }
+    return () => {
+      const canvas = canvasRef.current;
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    };
+  }, [useDirectCanvas]);
+
   const getBlockIndexFromCanvasEvent = React.useCallback(
     (clientX: number, clientY: number): number | null => {
       const canvas = canvasRef.current;

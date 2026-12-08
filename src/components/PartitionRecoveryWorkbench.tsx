@@ -12,6 +12,7 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
   Download,
   Eye,
   FolderOpen,
@@ -20,8 +21,10 @@ import {
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Wrench
 } from 'lucide-react';
+import { RecoveryUiMode } from '../types';
 import {
   RealPartitionRecoveryResult,
   RecoverabilityGrade,
@@ -30,9 +33,11 @@ import {
   triggerBlobDownload
 } from '../utils/realRecoveryEngine';
 import { PartitionPatchPlan } from '../utils/partitionEnhancements';
+import { getFriendlyPartitionInfo } from '../utils/recoveryDisplayLabels';
 
 export interface PartitionRecoveryWorkbenchProps {
   en: boolean;
+  uiMode?: RecoveryUiMode;
   result: RealPartitionRecoveryResult;
   canPatchImage: boolean;
   selectedPartitionIds: Set<string>;
@@ -76,6 +81,7 @@ function getGradeBoxStyle(grade?: RecoverabilityGrade): string {
 
 export const PartitionRecoveryWorkbench: React.FC<PartitionRecoveryWorkbenchProps> = ({
   en,
+  uiMode = 'easy',
   result,
   canPatchImage,
   selectedPartitionIds,
@@ -99,6 +105,7 @@ export const PartitionRecoveryWorkbench: React.FC<PartitionRecoveryWorkbenchProp
 }) => {
   const [filterMode, setFilterMode] = useState<'all' | 'optimal' | 'conflicts'>('all');
   const [inspectedPartitionId, setInspectedPartitionId] = useState<string | null>(null);
+  const [showSimpleAdvancedPatch, setShowSimpleAdvancedPatch] = useState<boolean>(false);
 
   const partitionsWithIds = useMemo(
     () =>
@@ -155,6 +162,459 @@ export const PartitionRecoveryWorkbench: React.FC<PartitionRecoveryWorkbenchProp
     () => partitionsWithIds.find(x => x.id === inspectedPartitionId) || null,
     [partitionsWithIds, inspectedPartitionId]
   );
+
+  if (uiMode === 'easy') {
+    const simpleVisiblePartitions =
+      filterMode === 'optimal'
+        ? partitionsWithIds.filter(x => x.partition.recommendedSelected)
+        : partitionsWithIds;
+
+    return (
+      <div className="space-y-3 text-xs">
+        {/* Simple Drive Explorer Header */}
+        <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] flex flex-wrap items-center justify-between gap-2.5">
+          <div className="space-y-0.5">
+            <div className="text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+              <HardDrive className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+              <span>
+                {en
+                  ? `Found ${partitionsWithIds.length} Lost Drive Candidate(s)`
+                  : `발견된 드라이브(파티션) ${partitionsWithIds.length}개`}
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {en
+                ? 'Click "Browse Files Inside" on any drive card below to view and recover your photos or documents.'
+                : '원하는 드라이브 카드의 "이 드라이브 안의 파일 보기"를 누르면 내부의 파일을 바로 확인하고 저장할 수 있습니다.'}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            {conflictCount > 0 && (
+              <div className="inline-flex items-center p-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1322] text-xs font-medium">
+                <button
+                  type="button"
+                  onClick={() => setFilterMode('all')}
+                  className={`px-2.5 py-1 rounded cursor-pointer transition-colors tabular-nums ${
+                    filterMode !== 'optimal'
+                      ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 font-semibold'
+                      : 'text-slate-600 dark:text-slate-300'
+                  }`}
+                >
+                  {en ? `All (${partitionsWithIds.length})` : `전체 (${partitionsWithIds.length})`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFilterMode('optimal')}
+                  className={`px-2.5 py-1 rounded cursor-pointer transition-colors tabular-nums ${
+                    filterMode === 'optimal'
+                      ? 'bg-emerald-600 text-white font-semibold'
+                      : 'text-emerald-700 dark:text-emerald-400'
+                  }`}
+                >
+                  {en ? `Recommended (${optimalCount})` : `추천 드라이브만 (${optimalCount})`}
+                </button>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={onSelectOptimalNonOverlapping}
+              className="px-2.5 py-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap"
+            >
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>{en ? 'Auto-Pick Safe Drives' : '추천 드라이브 자동 선택'}</span>
+            </button>
+          </div>
+        </div>
+
+        {/* BitLocker / LUKS Encrypted Volume Notice */}
+        {result.encryptedVolumes && result.encryptedVolumes.length > 0 && (
+          <div className="p-3 rounded-md border border-amber-500/40 bg-amber-500/10 flex items-start gap-2.5 text-xs">
+            <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <div className="space-y-1 min-w-0">
+              <div className="font-bold text-amber-800 dark:text-amber-300">
+                {en
+                  ? `Password-Protected Drive Detected (${result.encryptedVolumes.map(v => v.kind).join(', ')})`
+                  : `암호로 잠긴 드라이브가 감지됨 (${result.encryptedVolumes.map(v => v.kind).join(', ')})`}
+              </div>
+              <p className="text-[11px] text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
+                {en
+                  ? 'Unlock this drive with your recovery key or passphrase above to see files inside.'
+                  : '위 안내의 "복구 키·암호로 잠금 해제" 버튼을 눌러 잠금을 풀면 내부 파일을 열람할 수 있습니다.'}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Windows "This PC" Style Drive Cards Grid */}
+        {simpleVisiblePartitions.length === 0 ? (
+          <div className="p-8 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1322] text-center space-y-2">
+            <HardDrive className="w-9 h-9 mx-auto text-slate-300 dark:text-slate-700" />
+            <div className="text-sm font-semibold text-slate-700 dark:text-slate-200">
+              {en ? 'No lost drive candidates found' : '조건에 맞는 드라이브가 없습니다'}
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              {en
+                ? 'Try switching to Expert mode or running a deeper scan in Step 3.'
+                : '전체 보기 전환 또는 3단계에서 정밀 스캔으로 다시 탐색해 보세요.'}
+            </p>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {simpleVisiblePartitions.map(({ partition: p, id }) => {
+              const info = getFriendlyPartitionInfo(p, en);
+              const isSelected = selectedPartitionIds.has(id);
+              const isInspected = inspectedPartitionId === id;
+              const barPct =
+                p.grade === 'A'
+                  ? 96
+                  : p.grade === 'B'
+                  ? 82
+                  : p.grade === 'C'
+                  ? 58
+                  : p.grade === 'D'
+                  ? 34
+                  : 18;
+              const barColorClass = p.hasOverlapConflict
+                ? 'bg-amber-500'
+                : p.grade === 'A' || p.grade === 'B'
+                ? 'bg-blue-600'
+                : p.grade === 'C'
+                ? 'bg-amber-500'
+                : 'bg-red-500';
+
+              return (
+                <div
+                  key={id}
+                  className={`p-3.5 rounded-md border transition-colors flex flex-col justify-between gap-3 ${
+                    isSelected
+                      ? 'border-blue-500/70 bg-blue-50/30 dark:bg-blue-500/[0.06]'
+                      : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1322]'
+                  }`}
+                >
+                  <div className="space-y-2.5">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-start gap-2.5 min-w-0">
+                        <div className="w-10 h-10 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090D16] flex items-center justify-center shrink-0">
+                          <HardDrive className="w-5 h-5 text-blue-600 dark:text-blue-400" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
+                            {info.displayTitle}
+                          </div>
+                          <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                            {info.friendlyFormat}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="text-right shrink-0">
+                        <div className="text-sm font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                          {p.sizeFormatted}
+                        </div>
+                        <div className={`inline-flex items-center gap-1.5 text-[11px] font-medium ${info.healthTextClass}`}>
+                          <span className={`w-1.5 h-1.5 rounded-full ${info.healthDotClass}`} />
+                          <span>{info.healthLabel}</span>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Windows-style capacity/health bar */}
+                    <div className="h-1.5 w-full rounded bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                      <div
+                        className={`h-full rounded ${barColorClass}`}
+                        style={{ width: `${barPct}%` }}
+                      />
+                    </div>
+
+                    <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                      {info.healthDescription}
+                    </p>
+                  </div>
+
+                  <div className="pt-2.5 border-t border-slate-100 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2">
+                    <label className="inline-flex items-center gap-1.5 cursor-pointer text-xs text-slate-700 dark:text-slate-300">
+                      <input
+                        type="checkbox"
+                        checked={isSelected}
+                        onChange={() => onTogglePartitionId(id)}
+                        className="rounded border-slate-300 text-blue-600 cursor-pointer"
+                      />
+                      <span>{en ? 'Include in drive restore' : '드라이브 복원에 포함'}</span>
+                    </label>
+
+                    <div className="flex items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setInspectedPartitionId(prev => (prev === id ? null : id))
+                        }
+                        className={`px-2 py-1.5 rounded border text-xs font-medium cursor-pointer inline-flex items-center gap-1 ${
+                          isInspected
+                            ? 'border-blue-500 bg-blue-500/10 text-blue-600 dark:text-blue-300'
+                            : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        }`}
+                      >
+                        <Eye className="w-3.5 h-3.5" />
+                        <span>{en ? 'Details' : '세부 정보'}</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => onBrowsePartitionFiles(p)}
+                        className="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap"
+                      >
+                        <FolderOpen className="w-3.5 h-3.5" />
+                        <span>{en ? 'Browse Files Inside' : '이 드라이브 안의 파일 보기'}</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Selected Partition Technical Drawer (only if user clicked Details) */}
+        {inspectedItem && (
+          <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] space-y-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="font-semibold text-slate-900 dark:text-slate-100">
+                #{inspectedItem.partition.index} {inspectedItem.partition.filesystem} ·{' '}
+                <span className="font-mono text-[11px] text-slate-500">
+                  LBA {inspectedItem.partition.startLba.toLocaleString()}~
+                  {inspectedItem.partition.endLba.toLocaleString()}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setInspectedPartitionId(null)}
+                className="px-2 py-1 rounded text-xs text-slate-500 hover:text-slate-900 dark:hover:text-slate-200 cursor-pointer"
+              >
+                {en ? 'Close' : '닫기'}
+              </button>
+            </div>
+            {inspectedItem.partition.gradeBreakdown && (
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-[11px] tabular-nums">
+                <div className="p-2 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                  <div className="text-slate-500 text-[10px]">{en ? 'Table / CRC32' : '테이블 · CRC32'}</div>
+                  <div className="font-bold text-slate-900 dark:text-slate-100">
+                    {inspectedItem.partition.gradeBreakdown.tableIntegrity} / 25
+                  </div>
+                </div>
+                <div className="p-2 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                  <div className="text-slate-500 text-[10px]">{en ? 'Boot / Superblock' : 'VBR · 슈퍼블록'}</div>
+                  <div className="font-bold text-slate-900 dark:text-slate-100">
+                    {inspectedItem.partition.gradeBreakdown.bootOrSuperblock} / 25
+                  </div>
+                </div>
+                <div className="p-2 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                  <div className="text-slate-500 text-[10px]">{en ? '4K Align & Bounds' : '4K 정렬 · 범위'}</div>
+                  <div className="font-bold text-slate-900 dark:text-slate-100">
+                    {inspectedItem.partition.gradeBreakdown.alignmentAndBounds} / 25
+                  </div>
+                </div>
+                <div className="p-2 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+                  <div className="text-slate-500 text-[10px]">{en ? 'Root Metadata' : '루트 메타 검증'}</div>
+                  <div className="font-bold text-slate-900 dark:text-slate-100">
+                    {inspectedItem.partition.gradeBreakdown.fsRootAccessibility} / 25
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Simplified Partition Table Restore Card + Collapsible Technical Diff */}
+        <div className="p-3.5 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1322] space-y-2.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <div className="font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5 text-sm">
+                <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <span>
+                  {en ? 'Restore Selected Drive Layout' : '선택한 드라이브 구조 안전하게 되살리기'}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                {en
+                  ? 'Save a backup copy first, then apply the restored drive table safely. (Browsing files above does not change your disk.)'
+                  : '먼저 백업을 저장한 뒤 체크한 드라이브 구조를 복원할 수 있습니다. (단순히 내부 파일만 꺼내 보실 때는 변경이 필요 없습니다.)'}
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setShowSimpleAdvancedPatch(prev => !prev)}
+              className="text-xs font-medium text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 inline-flex items-center gap-1 cursor-pointer"
+            >
+              <span>
+                {en
+                  ? 'Technical Details (LBA · Sector Diff)'
+                  : '상세 기술 정보 보기 (LBA · 섹터 Diff)'}
+              </span>
+              <ChevronDown
+                className={`w-3.5 h-3.5 transition-transform ${
+                  showSimpleAdvancedPatch ? 'rotate-180' : ''
+                }`}
+              />
+            </button>
+          </div>
+
+          {selectedHasOverlap && (
+            <div className="p-2.5 rounded border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold">
+              <span className="inline-flex items-center gap-1.5">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>
+                  {en
+                    ? 'Two selected drives overlap the same space. Pick only one or auto-select recommended drives.'
+                    : '선택한 드라이브 중 영역이 서로 겹치는 항목이 있습니다. 하나만 고르거나 자동 선택을 눌러 주세요.'}
+                </span>
+              </span>
+              <button
+                type="button"
+                onClick={onSelectOptimalNonOverlapping}
+                className="px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-500 text-white font-bold cursor-pointer whitespace-nowrap"
+              >
+                {en ? 'Auto-Pick Safe Drives' : '겹치지 않게 자동 선택'}
+              </button>
+            </div>
+          )}
+
+          {patchPlan && patchPlan.diffRows.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer text-xs text-slate-700 dark:text-slate-200 font-medium">
+                <input
+                  type="checkbox"
+                  checked={backupConfirmed || diffAckChecked}
+                  onChange={e => onToggleDiffAck(e.target.checked)}
+                  className="rounded border-slate-300 text-emerald-600"
+                />
+                <span>
+                  {en
+                    ? 'I understand this updates the drive partition layout'
+                    : '드라이브 구조 복원 내용을 확인했습니다'}
+                </span>
+              </label>
+
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={onDownloadBackupSnapshot}
+                  className="px-3 py-1.5 rounded border border-blue-500/40 bg-blue-500/10 hover:bg-blue-500/20 text-blue-700 dark:text-blue-300 text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>
+                    {backupConfirmed
+                      ? en ? '1. Backup Saved ✓' : '1. 복구 전 백업 저장됨 ✓'
+                      : en ? '1. Save Safety Backup' : '1. 복구 전 안전 백업 저장'}
+                  </span>
+                </button>
+
+                {readOnlyLocked ? (
+                  <span className="inline-flex items-center gap-2 text-xs text-amber-700 dark:text-amber-300 font-semibold">
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    <span>{en ? 'Read-Only Protection On' : '읽기 전용 보호 켜짐'}</span>
+                    {onUnlockReadOnly && (
+                      <button
+                        type="button"
+                        onClick={onUnlockReadOnly}
+                        className="px-2.5 py-1 rounded bg-amber-600 hover:bg-amber-500 text-white font-bold cursor-pointer"
+                      >
+                        {en ? 'Allow Write' : '보호 해제'}
+                      </button>
+                    )}
+                  </span>
+                ) : canPatchImage ? (
+                  <button
+                    type="button"
+                    disabled={
+                      isApplyingPatch ||
+                      selectedPartitionIds.size === 0 ||
+                      selectedHasOverlap ||
+                      (!backupConfirmed && !diffAckChecked)
+                    }
+                    onClick={() => void onApplyVerifiedPatch()}
+                    className="px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap"
+                  >
+                    <Wrench className="w-3.5 h-3.5" />
+                    <span>
+                      {isApplyingPatch
+                        ? en ? 'Restoring...' : '복원 적용 중...'
+                        : en ? '2. Restore Drive Layout' : '2. 드라이브 구조 복원 적용'}
+                    </span>
+                  </button>
+                ) : (
+                  <span className="text-xs text-amber-600 dark:text-amber-400 font-medium">
+                    {en
+                      ? 'Direct drive write is protected; recover files using "Browse Files Inside" above.'
+                      : '실제 디스크 보호를 위해 쓰기가 차단되어 있습니다. 위 "이 드라이브 안의 파일 보기"로 파일을 안전하게 저장하세요.'}
+                  </span>
+                )}
+
+                {hasSessionRollback && canPatchImage && !readOnlyLocked && (
+                  <button
+                    type="button"
+                    disabled={isApplyingPatch}
+                    onClick={() => void onRollbackPatchedImage()}
+                    className="px-2.5 py-1.5 rounded border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-xs font-bold cursor-pointer inline-flex items-center gap-1"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>{en ? 'Undo Restore' : '되돌리기'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {showSimpleAdvancedPatch && (
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2 text-[11px] font-mono text-slate-600 dark:text-slate-300">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  {result.scheme} · {result.sectorSize} B/sec ·{' '}
+                  {totalMediaSectors.toLocaleString()} LBA · GPT {patchTargetScheme}
+                </span>
+                <div className="inline-flex items-center gap-1.5 font-sans">
+                  <button
+                    type="button"
+                    onClick={() => onChangePatchTargetScheme('GPT')}
+                    className={`px-2 py-0.5 rounded border cursor-pointer ${
+                      patchTargetScheme === 'GPT'
+                        ? 'border-blue-500 bg-blue-600 text-white'
+                        : 'border-slate-300 dark:border-slate-700'
+                    }`}
+                  >
+                    GPT
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangePatchTargetScheme('MBR')}
+                    className={`px-2 py-0.5 rounded border cursor-pointer ${
+                      patchTargetScheme === 'MBR'
+                        ? 'border-blue-500 bg-blue-600 text-white'
+                        : 'border-slate-300 dark:border-slate-700'
+                    }`}
+                  >
+                    MBR
+                  </button>
+                </div>
+              </div>
+              {patchPlan && patchPlan.diffRows.length > 0 && (
+                <div className="space-y-1">
+                  {patchPlan.diffRows.map(row => (
+                    <div key={row.region} className="p-1.5 rounded bg-slate-50 dark:bg-[#090D16] border border-slate-200 dark:border-slate-800">
+                      <div className="font-semibold">
+                        {row.region} ({row.lbaRange}) — {row.beforeSummary} → {row.afterSummary}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-3 text-xs">

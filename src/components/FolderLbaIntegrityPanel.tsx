@@ -486,23 +486,25 @@ export const FolderLbaIntegrityPanel: React.FC<FolderLbaIntegrityPanelProps> = (
     <div className="space-y-3">
       {/* Header & Watch Controls */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 sm:p-4 space-y-3">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-          <div className="space-y-0.5">
-            <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2 flex-wrap">
-              <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
-              <span>{t(locale, 'integrity.title')}</span>
-              <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded border border-blue-500/30 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300">
-                {integrityEngine?.nativeDllLoaded
-                  ? `DiskSentinelIntegrity.dll (${integrityEngine.selfTestPassed ? 'KAT OK' : 'WARN'})`
-                  : 'DSI Integrity Parity'}
-              </span>
-            </h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {t(locale, 'integrity.subtitle')}
-            </p>
+        <div className="space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2 pb-2.5 border-b border-slate-200 dark:border-slate-800">
+            <div className="space-y-0.5 min-w-0">
+              <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
+                <span className="truncate">{t(locale, 'integrity.title')}</span>
+              </h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                {t(locale, 'integrity.subtitle')}
+              </p>
+            </div>
+            <span className="text-[11px] font-mono font-semibold text-blue-600 dark:text-blue-400 whitespace-nowrap shrink-0 sm:pt-0.5">
+              {integrityEngine?.nativeDllLoaded
+                ? `DiskSentinelIntegrity.dll (${integrityEngine.selfTestPassed ? 'KAT OK' : 'WARN'})`
+                : 'DSI Integrity Parity'}
+            </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <input
               ref={folderPickerRef}
               type="file"
@@ -528,52 +530,59 @@ export const FolderLbaIntegrityPanel: React.FC<FolderLbaIntegrityPanelProps> = (
                 });
               }}
             />
-            <button
-              type="button"
-              onClick={() => void handlePickNative(true)}
-              disabled={isProbing}
-              className="min-h-[40px] px-3 py-2 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
-            >
-              <FolderPlus className="w-3.5 h-3.5 text-blue-500" />
-              <span>{t(locale, 'integrity.addFolder')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void handlePickNative(false)}
-              disabled={isProbing}
-              className="min-h-[40px] px-3 py-2 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
-            >
-              <FilePlus className="w-3.5 h-3.5 text-sky-500" />
-              <span>{t(locale, 'integrity.addFiles')}</span>
-            </button>
-            {!tauriAvailable && activeDrive && isBrowserMountedDrive(activeDrive) && (
+
+            <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                onClick={() => void handleAddRoots([`image://${activeDrive.id}`])}
+                onClick={() => void handlePickNative(true)}
                 disabled={isProbing}
-                className="min-h-[40px] px-3 py-2 rounded-md border border-blue-500/40 bg-blue-50 dark:bg-blue-950/30 hover:bg-blue-100 dark:hover:bg-blue-900/40 text-xs font-semibold text-blue-700 dark:text-blue-300 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+                className="h-8 px-2.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
               >
-                <Binary className="w-3.5 h-3.5" />
-                <span>{locale === 'en' ? 'Hash Mounted Image' : '장착 이미지 부트/파티션 손상 점검'}</span>
+                <FolderPlus className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                <span>{t(locale, 'integrity.addFolder')}</span>
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => void runProbeForRoots(watchRoots, false)}
-              disabled={isProbing || watchRoots.length === 0}
-              className="min-h-[40px] px-3 py-2 rounded-md bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${isProbing ? 'animate-spin' : ''}`} />
-              <span>{t(locale, 'integrity.verifyNow')}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => void runProbeForRoots(watchRoots, true)}
-              disabled={isProbing || watchRoots.length === 0}
-              className="min-h-[40px] px-3 py-2 rounded-md border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40"
-            >
-              <span>{t(locale, 'integrity.refreshBaseline')}</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => void handlePickNative(false)}
+                disabled={isProbing}
+                className="h-8 px-2.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-800 dark:text-slate-200 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+              >
+                <FilePlus className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                <span>{t(locale, 'integrity.addFiles')}</span>
+              </button>
+              {!tauriAvailable && activeDrive && isBrowserMountedDrive(activeDrive) && (
+                <button
+                  type="button"
+                  onClick={() => void handleAddRoots([`image://${activeDrive.id}`])}
+                  disabled={isProbing}
+                  title={locale === 'en' ? 'Hash MBR/GPT & VBR regions of mounted disk image' : '장착된 디스크 이미지의 부트/파티션 영역 해시 등록'}
+                  className="h-8 px-2.5 rounded-md border border-blue-500/40 bg-blue-50 dark:bg-blue-950/30 hover:bg-blue-100 dark:hover:bg-blue-900/40 text-xs font-semibold text-blue-700 dark:text-blue-300 inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-50"
+                >
+                  <Binary className="w-3.5 h-3.5 shrink-0" />
+                  <span>{locale === 'en' ? 'Mounted Image Boot/GPT' : '장착 이미지 영역'}</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => void runProbeForRoots(watchRoots, false)}
+                disabled={isProbing || watchRoots.length === 0}
+                className="h-8 px-3 rounded-md bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 shrink-0 ${isProbing ? 'animate-spin' : ''}`} />
+                <span>{t(locale, 'integrity.verifyNow')}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void runProbeForRoots(watchRoots, true)}
+                disabled={isProbing || watchRoots.length === 0}
+                className="h-8 px-3 rounded-md border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer disabled:opacity-40"
+              >
+                <span>{t(locale, 'integrity.refreshBaseline')}</span>
+              </button>
+            </div>
           </div>
         </div>
 

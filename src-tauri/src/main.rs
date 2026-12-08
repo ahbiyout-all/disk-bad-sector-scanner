@@ -80,6 +80,12 @@ fn invalidate_pooled_drive(drive_index: u32) {
     }
 }
 
+fn drain_all_pooled_drives() {
+    if let Ok(mut map) = drive_handle_pool().lock() {
+        map.clear();
+    }
+}
+
 #[inline]
 fn is_stale_handle_win32_error(code: u32) -> bool {
     // ERROR_INVALID_HANDLE (6), ERROR_NOT_READY (21), ERROR_DEV_NOT_EXIST (55),
@@ -117,36 +123,39 @@ fn encode_base64(input: &[u8]) -> String {
 }
 
 #[tauri::command]
-fn read_raw_sector(drive_index: u32, lba: u64, size: u32) -> Result<Vec<u8>, String> {
-    let pooled = acquire_pooled_drive(drive_index)?;
-    let guard = pooled.lock().map_err(|_| "Drive handle mutex poisoned".to_string())?;
-    let mut buffer = vec![0u8; size as usize];
-    let mut bytes_read: u32 = 0;
-    let mut w32_err: u32 = 0;
-    let ok = unsafe {
-        DS_ReadRawSectorWithError(
-            guard.raw,
-            lba,
-            buffer.as_mut_ptr(),
-            size,
-            &mut bytes_read,
-            &mut w32_err,
-        )
-    };
+async fn read_raw_sector(drive_index: u32, lba: u64, size: u32) -> Result<Vec<u8>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let pooled = acquire_pooled_drive(drive_index)?;
+        let guard = pooled.lock().map_err(|_| "Drive handle mutex poisoned".to_string())?;
+        let mut buffer = vec![0u8; size as usize];
+        let mut bytes_read: u32 = 0;
+        let mut w32_err: u32 = 0;
+        let ok = unsafe {
+            DS_ReadRawSectorWithError(
+                guard.raw,
+                lba,
+                buffer.as_mut_ptr(),
+                size,
+                &mut bytes_read,
+                &mut w32_err,
+            )
+        };
 
-    if !ok {
-        drop(guard);
-        if is_stale_handle_win32_error(w32_err) {
-            invalidate_pooled_drive(drive_index);
+        if !ok {
+            drop(guard);
+            if is_stale_handle_win32_error(w32_err) {
+                invalidate_pooled_drive(drive_index);
+            }
+            return Err(format!("Read operation returned failure (Win32 error {})", w32_err));
         }
-        return Err(format!("Read operation returned failure (Win32 error {})", w32_err));
-    }
 
-    Ok(buffer)
+        Ok(buffer)
+    })
+    .await
+    .map_err(|e| format!("Raw sector read task failed: {}", e))?
 }
 
-#[tauri::command]
-fn scan_lba_block(drive_index: u32, lba: u64, sector_count: u64) -> Result<serde_json::Value, String> {
+fn scan_lba_block_sync(drive_index: u32, lba: u64, sector_count: u64) -> Result<serde_json::Value, String> {
     let pooled = acquire_pooled_drive(drive_index)?;
     let guard = pooled.lock().map_err(|_| "Drive handle mutex poisoned".to_string())?;
 
@@ -188,6 +197,13 @@ fn scan_lba_block(drive_index: u32, lba: u64, sector_count: u64) -> Result<serde
     }))
 }
 
+#[tauri::command]
+async fn scan_lba_block(drive_index: u32, lba: u64, sector_count: u64) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || scan_lba_block_sync(drive_index, lba, sector_count))
+        .await
+        .map_err(|e| format!("LBA block scan task failed: {}", e))?
+}
+
 #[derive(serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct BatchScanItem {
@@ -219,7 +235,7 @@ struct BatchScanItemResult {
 }
 
 #[tauri::command]
-fn scan_lba_batch(
+async fn scan_lba_batch(
     drive_index: u32,
     items: Vec<BatchScanItem>,
     verify_mode: bool,
@@ -229,104 +245,112 @@ fn scan_lba_batch(
         return Ok(Vec::new());
     }
 
-    let pooled = acquire_pooled_drive(drive_index)?;
-    let guard = pooled.lock().map_err(|_| "Drive handle mutex poisoned".to_string())?;
-    let mut results = Vec::with_capacity(items.len().min(128));
+    tauri::async_runtime::spawn_blocking(move || {
+        let pooled = acquire_pooled_drive(drive_index)?;
+        let guard = pooled.lock().map_err(|_| "Drive handle mutex poisoned".to_string())?;
+        let mut results = Vec::with_capacity(items.len().min(128));
 
-    let pol = policy.unwrap_or_default();
-    let use_policy = pol.slow_threshold_ms.is_some()
-        || pol.critical_threshold_ms.is_some()
-        || pol.max_retries.is_some()
-        || pol.retry_delay_ms.is_some();
-    let slow_ms = pol.slow_threshold_ms.unwrap_or(50).max(5);
-    let crit_ms = pol.critical_threshold_ms.unwrap_or(slow_ms.saturating_mul(3)).max(slow_ms + 5);
-    let retries = pol.max_retries.unwrap_or(1).min(5);
-    let retry_delay_ms = pol.retry_delay_ms.unwrap_or(40).min(2000);
-    let cooldown_every = pol.cooldown_every_n_blocks.unwrap_or(0);
-    let cooldown_ms = pol.cooldown_ms.unwrap_or(0).min(500);
+        let pol = policy.unwrap_or_default();
+        let use_policy = pol.slow_threshold_ms.is_some()
+            || pol.critical_threshold_ms.is_some()
+            || pol.max_retries.is_some()
+            || pol.retry_delay_ms.is_some();
+        let slow_ms = pol.slow_threshold_ms.unwrap_or(50).max(5);
+        let crit_ms = pol.critical_threshold_ms.unwrap_or(slow_ms.saturating_mul(3)).max(slow_ms + 5);
+        let retries = pol.max_retries.unwrap_or(1).min(5);
+        let retry_delay_ms = pol.retry_delay_ms.unwrap_or(40).min(2000);
+        let cooldown_every = pol.cooldown_every_n_blocks.unwrap_or(0);
+        let cooldown_ms = pol.cooldown_ms.unwrap_or(0).min(500);
 
-    let mut stale_detected = false;
-    for (idx, item) in items.into_iter().take(128).enumerate() {
-        let mut total_latency_ms = 0.0;
-        let mut final_result: DSBlockResult = unsafe { std::mem::zeroed() };
-        let mut remaining = item.sector_count.max(1);
-        let mut current_lba = item.lba;
+        let mut stale_detected = false;
+        for (idx, item) in items.into_iter().take(128).enumerate() {
+            let mut total_latency_ms = 0.0;
+            let mut final_result: DSBlockResult = unsafe { std::mem::zeroed() };
+            let mut remaining = item.sector_count.max(1);
+            let mut current_lba = item.lba;
 
-        while remaining > 0 {
-            let chunk = remaining.min(u32::MAX as u64) as u32;
-            let mut chunk_res: DSBlockResult = unsafe { std::mem::zeroed() };
-            let ok = if verify_mode {
-                unsafe { DS_VerifyLbaBlock(guard.raw, current_lba, chunk, &mut chunk_res) }
-            } else if use_policy {
-                unsafe {
-                    DS_ScanLbaBlockWithPolicy(
-                        guard.raw,
-                        current_lba,
-                        chunk,
-                        slow_ms,
-                        crit_ms,
-                        retries,
-                        retry_delay_ms,
-                        &mut chunk_res,
-                    )
+            while remaining > 0 {
+                let chunk = remaining.min(u32::MAX as u64) as u32;
+                let mut chunk_res: DSBlockResult = unsafe { std::mem::zeroed() };
+                let ok = if verify_mode {
+                    unsafe { DS_VerifyLbaBlock(guard.raw, current_lba, chunk, &mut chunk_res) }
+                } else if use_policy {
+                    unsafe {
+                        DS_ScanLbaBlockWithPolicy(
+                            guard.raw,
+                            current_lba,
+                            chunk,
+                            slow_ms,
+                            crit_ms,
+                            retries,
+                            retry_delay_ms,
+                            &mut chunk_res,
+                        )
+                    }
+                } else {
+                    unsafe { DS_ScanLbaBlock(guard.raw, current_lba, chunk, &mut chunk_res) }
+                };
+                total_latency_ms += chunk_res.latency_ms;
+                final_result = chunk_res;
+                if !ok {
+                    if is_stale_handle_win32_error(final_result.win32_error_code) {
+                        stale_detected = true;
+                    }
+                    break;
                 }
-            } else {
-                unsafe { DS_ScanLbaBlock(guard.raw, current_lba, chunk, &mut chunk_res) }
-            };
-            total_latency_ms += chunk_res.latency_ms;
-            final_result = chunk_res;
-            if !ok {
-                if is_stale_handle_win32_error(final_result.win32_error_code) {
-                    stale_detected = true;
-                }
-                break;
+                current_lba = current_lba.saturating_add(chunk as u64);
+                remaining -= chunk as u64;
             }
-            current_lba = current_lba.saturating_add(chunk as u64);
-            remaining -= chunk as u64;
+
+            if cooldown_every > 0 && cooldown_ms > 0 && (idx as u32 + 1) % cooldown_every == 0 {
+                std::thread::sleep(std::time::Duration::from_millis(cooldown_ms as u64));
+            }
+
+            results.push(BatchScanItemResult {
+                block_id: item.block_id,
+                start_lba: item.lba,
+                sector_count: item.sector_count,
+                latency_ms: total_latency_ms,
+                status_code: final_result.status_code,
+                win32_error_code: final_result.win32_error_code,
+            });
         }
 
-        if cooldown_every > 0 && cooldown_ms > 0 && (idx as u32 + 1) % cooldown_every == 0 {
-            std::thread::sleep(std::time::Duration::from_millis(cooldown_ms as u64));
+        drop(guard);
+        if stale_detected {
+            invalidate_pooled_drive(drive_index);
         }
 
-        results.push(BatchScanItemResult {
-            block_id: item.block_id,
-            start_lba: item.lba,
-            sector_count: item.sector_count,
-            latency_ms: total_latency_ms,
-            status_code: final_result.status_code,
-            win32_error_code: final_result.win32_error_code,
-        });
-    }
-
-    drop(guard);
-    if stale_detected {
-        invalidate_pooled_drive(drive_index);
-    }
-
-    Ok(results)
+        Ok(results)
+    })
+    .await
+    .map_err(|e| format!("Batch scan task failed: {}", e))?
 }
 
 #[tauri::command]
-fn attempt_sector_repair(drive_index: u32, lba: u64, count: u32) -> Result<serde_json::Value, String> {
-    invalidate_pooled_drive(drive_index);
-    let mut sector_size: u32 = 512;
-    let handle = unsafe { DS_OpenDriveDirect(drive_index, &mut sector_size) };
-    if handle.is_null() {
-        return Err(format!("Failed to open physical drive {}", drive_index));
-    }
+async fn attempt_sector_repair(drive_index: u32, lba: u64, count: u32) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        invalidate_pooled_drive(drive_index);
+        let mut sector_size: u32 = 512;
+        let handle = unsafe { DS_OpenDriveDirect(drive_index, &mut sector_size) };
+        if handle.is_null() {
+            return Err(format!("Failed to open physical drive {}", drive_index));
+        }
 
-    let t0 = std::time::Instant::now();
-    let mut recovered_status: u32 = 0;
-    let ok = unsafe { DS_AttemptSoftSectorRepair(handle, lba, count, &mut recovered_status) };
-    let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-    unsafe { DS_CloseDrive(handle) };
+        let t0 = std::time::Instant::now();
+        let mut recovered_status: u32 = 0;
+        let ok = unsafe { DS_AttemptSoftSectorRepair(handle, lba, count, &mut recovered_status) };
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        unsafe { DS_CloseDrive(handle) };
 
-    Ok(serde_json::json!({
-        "success": ok,
-        "recoveredStatus": recovered_status,
-        "latencyMs": (elapsed_ms * 1000.0).round() / 1000.0
-    }))
+        Ok(serde_json::json!({
+            "success": ok,
+            "recoveredStatus": recovered_status,
+            "latencyMs": (elapsed_ms * 1000.0).round() / 1000.0
+        }))
+    })
+    .await
+    .map_err(|e| format!("Sector repair task failed: {}", e))?
 }
 
 #[derive(Clone)]
@@ -866,29 +890,33 @@ async fn get_physical_drives() -> Result<Vec<serde_json::Value>, String> {
 }
 
 #[tauri::command]
-fn eject_physical_drive(drive_index: u32) -> Result<serde_json::Value, String> {
-    let (is_sys, mounted_vols) = is_os_system_drive(drive_index);
-    if is_sys {
-        return Ok(serde_json::json!({
-            "success": false,
-            "win32ErrorCode": 5,
-            "message": format!(
-                "OS 시스템/부트 드라이브(PhysicalDrive{}, 볼륨: {})는 안전상 분리할 수 없습니다.",
-                drive_index,
-                if mounted_vols.is_empty() { "N/A".to_string() } else { mounted_vols.join(", ") }
-            )
-        }));
-    }
+async fn eject_physical_drive(drive_index: u32) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (is_sys, mounted_vols) = is_os_system_drive(drive_index);
+        if is_sys {
+            return Ok(serde_json::json!({
+                "success": false,
+                "win32ErrorCode": 5,
+                "message": format!(
+                    "OS 시스템/부트 드라이브(PhysicalDrive{}, 볼륨: {})는 안전상 분리할 수 없습니다.",
+                    drive_index,
+                    if mounted_vols.is_empty() { "N/A".to_string() } else { mounted_vols.join(", ") }
+                )
+            }));
+        }
 
-    // Release any cached physical disk HANDLE before locking/dismounting volumes and invoking PnP eject
-    invalidate_pooled_drive(drive_index);
+        // Release any cached physical disk HANDLE before locking/dismounting volumes and invoking PnP eject
+        invalidate_pooled_drive(drive_index);
 
-    let (success, message, win32_err) = ds_eject_physical_drive_win32(drive_index, &mounted_vols);
-    Ok(serde_json::json!({
-        "success": success,
-        "win32ErrorCode": win32_err,
-        "message": message
-    }))
+        let (success, message, win32_err) = ds_eject_physical_drive_win32(drive_index, &mounted_vols);
+        Ok(serde_json::json!({
+            "success": success,
+            "win32ErrorCode": win32_err,
+            "message": message
+        }))
+    })
+    .await
+    .map_err(|e| format!("Drive eject task failed: {}", e))?
 }
 
 #[tauri::command]
@@ -1005,7 +1033,19 @@ fn compute_shannon_entropy_bits(buf: &[u8]) -> f64 {
 }
 
 #[tauri::command]
-fn probe_fake_capacity_checkpoints(
+async fn probe_fake_capacity_checkpoints(
+    drive_index: u32,
+    write_verify_mode: bool,
+    allow_destructive_write: bool,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        probe_fake_capacity_checkpoints_sync(drive_index, write_verify_mode, allow_destructive_write)
+    })
+    .await
+    .map_err(|e| format!("Fake capacity probe task failed: {}", e))?
+}
+
+fn probe_fake_capacity_checkpoints_sync(
     drive_index: u32,
     write_verify_mode: bool,
     allow_destructive_write: bool,
@@ -1246,213 +1286,237 @@ fn probe_fake_capacity_checkpoints(
 }
 
 #[tauri::command]
-fn scan_multiple_drives_parallel(targets: Vec<serde_json::Value>) -> Result<Vec<serde_json::Value>, String> {
-    let mut native_targets = Vec::new();
-    for t in targets {
-        native_targets.push(DSMultiDriveScanTarget {
-            drive_index: t["driveIndex"].as_u64().unwrap_or(0) as u32,
-            start_lba: t["startLba"].as_u64().unwrap_or(0),
-            sector_count: t["sectorCount"].as_u64().unwrap_or(0),
-            burst_step: t["burstStep"].as_u64().unwrap_or(256) as u32,
-        });
-    }
-
-    let mut summaries = vec![unsafe { std::mem::zeroed::<DSMultiDriveScanSummary>() }; native_targets.len()];
-    let ok = unsafe {
-        DS_ScanMultipleDrivesParallel(
-            native_targets.as_ptr(),
-            native_targets.len() as u32,
-            summaries.as_mut_ptr(),
-            0, // auto concurrency
-        )
-    };
-
-    if !ok {
-        return Err("Parallel scan failed".to_string());
-    }
-
-    let result = summaries.iter().map(|s| {
-        serde_json::json!({
-            "driveIndex": s.drive_index,
-            "totalSectorsScanned": s.total_sectors_scanned,
-            "badSectorsFound": s.bad_sectors_found,
-            "elapsedMs": s.elapsed_ms,
-            "avgLatencyMs": s.avg_latency_ms,
-            "isCompleted": s.is_completed,
-            "statusCode": s.status_code
-        })
-    }).collect();
-
-    Ok(result)
-}
-
-#[tauri::command]
-fn execute_bit_carving(drive_index: u32, lba: u64, cluster_span: u32) -> Result<serde_json::Value, String> {
-    let mut sector_size: u32 = 512;
-    let handle = unsafe { DS_OpenDriveDirect(drive_index, &mut sector_size) };
-    if handle.is_null() {
-        return Err(format!("Failed to open physical drive {}", drive_index));
-    }
-
-    let mut carved: DSCarvedSectorResult = unsafe { std::mem::zeroed() };
-    let ok = unsafe { DS_ExecuteBitCarvingRecovery(handle, lba, cluster_span, &mut carved) };
-    unsafe { DS_CloseDrive(handle) };
-
-    if !ok {
-        return Err("Raw sector read or bit carving failed".to_string());
-    }
-
-    let sig_name = String::from_utf8_lossy(&carved.signature_name)
-        .trim_matches(char::from(0))
-        .to_string();
-    let hex_preview: Vec<u8> = carved.hex_preview.to_vec();
-
-    Ok(serde_json::json!({
-        "sourceLba": carved.source_lba,
-        "signatureType": carved.signature_type,
-        "signatureName": sig_name,
-        "carvedSizeBytes": carved.carved_size_bytes,
-        "eccRecoveredBits": carved.ecc_recovered_bits,
-        "isSalvaged": carved.is_salvaged,
-        "hexPreview": hex_preview
-    }))
-}
-
-#[tauri::command]
-fn run_tray_guardian_check(poll_interval_sec: u32, temp_threshold_c: u32, alert_on_pending_sector: bool) -> Result<serde_json::Value, String> {
-    unsafe {
-        DS_ConfigureTrayGuardian(poll_interval_sec, temp_threshold_c, alert_on_pending_sector);
-    }
-    let mut status: DSTrayGuardianStatus = unsafe { std::mem::zeroed() };
-    let ok = unsafe { DS_RunTrayGuardianCheck(&mut status) };
-    if !ok {
-        return Err("Guardian poll failed".to_string());
-    }
-    let msg = String::from_utf8_lossy(&status.last_alert_message)
-        .trim_matches(char::from(0))
-        .to_string();
-
-    Ok(serde_json::json!({
-        "isMonitoringActive": status.is_monitoring_active,
-        "pollIntervalSec": status.poll_interval_sec,
-        "monitoredDriveCount": status.monitored_drive_count,
-        "highestTempCelsius": if status.highest_temp_celsius > 0 { serde_json::json!(status.highest_temp_celsius) } else { serde_json::Value::Null },
-        "criticalAlertTriggered": status.critical_alert_triggered,
-        "warningDriveIndex": status.warning_drive_index,
-        "lastAlertCode": status.last_alert_code,
-        "lastAlertMessage": msg
-    }))
-}
-
-#[tauri::command]
-fn verify_lba_block(drive_index: u32, lba: u64, sector_count: u64) -> Result<serde_json::Value, String> {
-    let pooled = acquire_pooled_drive(drive_index)?;
-    let guard = pooled.lock().map_err(|_| "Drive handle mutex poisoned".to_string())?;
-
-    let mut total_latency_ms = 0.0;
-    let mut final_result: DSBlockResult = unsafe { std::mem::zeroed() };
-    let mut remaining = sector_count.max(1);
-    let mut current_lba = lba;
-    let mut all_ok = true;
-
-    while remaining > 0 {
-        let chunk = remaining.min(u32::MAX as u64) as u32;
-        let mut chunk_res: DSBlockResult = unsafe { std::mem::zeroed() };
-        let ok = unsafe { DS_VerifyLbaBlock(guard.raw, current_lba, chunk, &mut chunk_res) };
-        total_latency_ms += chunk_res.latency_ms;
-        final_result = chunk_res;
-        if !ok {
-            all_ok = false;
-            break;
+async fn scan_multiple_drives_parallel(targets: Vec<serde_json::Value>) -> Result<Vec<serde_json::Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut native_targets = Vec::new();
+        for t in targets {
+            native_targets.push(DSMultiDriveScanTarget {
+                drive_index: t["driveIndex"].as_u64().unwrap_or(0) as u32,
+                start_lba: t["startLba"].as_u64().unwrap_or(0),
+                sector_count: t["sectorCount"].as_u64().unwrap_or(0),
+                burst_step: t["burstStep"].as_u64().unwrap_or(256) as u32,
+            });
         }
-        current_lba = current_lba.saturating_add(chunk as u64);
-        remaining -= chunk as u64;
-    }
 
-    drop(guard);
-    if !all_ok && is_stale_handle_win32_error(final_result.win32_error_code) {
-        invalidate_pooled_drive(drive_index);
-    }
+        let mut summaries = vec![unsafe { std::mem::zeroed::<DSMultiDriveScanSummary>() }; native_targets.len()];
+        let ok = unsafe {
+            DS_ScanMultipleDrivesParallel(
+                native_targets.as_ptr(),
+                native_targets.len() as u32,
+                summaries.as_mut_ptr(),
+                0, // auto concurrency
+            )
+        };
 
-    if !all_ok && final_result.status_code == 0 && final_result.win32_error_code == 0 {
-        return Err("Verify operation returned failure".to_string());
-    }
+        if !ok {
+            return Err("Parallel scan failed".to_string());
+        }
 
-    Ok(serde_json::json!({
-        "startLba": lba,
-        "sectorCount": sector_count,
-        "latencyMs": total_latency_ms,
-        "statusCode": final_result.status_code,
-        "win32ErrorCode": final_result.win32_error_code
-    }))
+        let result = summaries.iter().map(|s| {
+            serde_json::json!({
+                "driveIndex": s.drive_index,
+                "totalSectorsScanned": s.total_sectors_scanned,
+                "badSectorsFound": s.bad_sectors_found,
+                "elapsedMs": s.elapsed_ms,
+                "avgLatencyMs": s.avg_latency_ms,
+                "isCompleted": s.is_completed,
+                "statusCode": s.status_code
+            })
+        }).collect();
+
+        Ok(result)
+    })
+    .await
+    .map_err(|e| format!("Parallel drive scan task failed: {}", e))?
 }
 
 #[tauri::command]
-fn run_smart_self_test(drive_index: u32, test_type: String) -> Result<serde_json::Value, String> {
-    let mut sector_size: u32 = 512;
-    let handle = unsafe { DS_OpenDriveDirect(drive_index, &mut sector_size) };
-    if handle.is_null() {
-        return Err(format!("Failed to open physical drive {}", drive_index));
-    }
+async fn execute_bit_carving(drive_index: u32, lba: u64, cluster_span: u32) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut sector_size: u32 = 512;
+        let handle = unsafe { DS_OpenDriveDirect(drive_index, &mut sector_size) };
+        if handle.is_null() {
+            return Err(format!("Failed to open physical drive {}", drive_index));
+        }
 
-    let code: u32 = match test_type.as_str() {
-        "short" => 1,
-        "extended" => 2,
-        "conveyance" => 3,
-        "abort" => 127,
-        _ => 1,
-    };
+        let mut carved: DSCarvedSectorResult = unsafe { std::mem::zeroed() };
+        let ok = unsafe { DS_ExecuteBitCarvingRecovery(handle, lba, cluster_span, &mut carved) };
+        unsafe { DS_CloseDrive(handle) };
 
-    let ok = unsafe { DS_StartSmartSelfTest(handle, code) };
-    unsafe { DS_CloseDrive(handle) };
+        if !ok {
+            return Err("Raw sector read or bit carving failed".to_string());
+        }
 
-    Ok(serde_json::json!({
-        "supported": ok,
-        "accepted": ok,
-        "testType": test_type,
-        "code": code,
-        "executionCode": code,
-        "statusText": if ok { format!("SMART {} self-test command accepted by controller", test_type) } else { "Controller rejected or does not support SMART self-test pass-through".to_string() }
-    }))
+        let sig_name = String::from_utf8_lossy(&carved.signature_name)
+            .trim_matches(char::from(0))
+            .to_string();
+        let hex_preview: Vec<u8> = carved.hex_preview.to_vec();
+
+        Ok(serde_json::json!({
+            "sourceLba": carved.source_lba,
+            "signatureType": carved.signature_type,
+            "signatureName": sig_name,
+            "carvedSizeBytes": carved.carved_size_bytes,
+            "eccRecoveredBits": carved.ecc_recovered_bits,
+            "isSalvaged": carved.is_salvaged,
+            "hexPreview": hex_preview
+        }))
+    })
+    .await
+    .map_err(|e| format!("Bit carving task failed: {}", e))?
 }
 
 #[tauri::command]
-fn get_smart_self_test_status(drive_index: u32) -> Result<serde_json::Value, String> {
-    let mut sector_size: u32 = 512;
-    let handle = unsafe { DS_OpenDriveDirect(drive_index, &mut sector_size) };
-    if handle.is_null() {
-        return Err(format!("Failed to open physical drive {}", drive_index));
-    }
+async fn run_tray_guardian_check(poll_interval_sec: u32, temp_threshold_c: u32, alert_on_pending_sector: bool) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        unsafe {
+            DS_ConfigureTrayGuardian(poll_interval_sec, temp_threshold_c, alert_on_pending_sector);
+        }
+        let mut status: DSTrayGuardianStatus = unsafe { std::mem::zeroed() };
+        let ok = unsafe { DS_RunTrayGuardianCheck(&mut status) };
+        if !ok {
+            return Err("Guardian poll failed".to_string());
+        }
+        let msg = String::from_utf8_lossy(&status.last_alert_message)
+            .trim_matches(char::from(0))
+            .to_string();
 
-    let mut exec_code: u32 = 0;
-    let mut progress_pct: u32 = 0;
-    let ok = unsafe { DS_GetSmartSelfTestStatus(handle, &mut exec_code, &mut progress_pct) };
-    unsafe { DS_CloseDrive(handle) };
+        Ok(serde_json::json!({
+            "isMonitoringActive": status.is_monitoring_active,
+            "pollIntervalSec": status.poll_interval_sec,
+            "monitoredDriveCount": status.monitored_drive_count,
+            "highestTempCelsius": if status.highest_temp_celsius > 0 { serde_json::json!(status.highest_temp_celsius) } else { serde_json::Value::Null },
+            "criticalAlertTriggered": status.critical_alert_triggered,
+            "warningDriveIndex": status.warning_drive_index,
+            "lastAlertCode": status.last_alert_code,
+            "lastAlertMessage": msg
+        }))
+    })
+    .await
+    .map_err(|e| format!("Tray guardian check failed: {}", e))?
+}
 
-    if !ok {
-        return Err("S.M.A.R.T. self-test status unsupported on this controller".to_string());
-    }
+#[tauri::command]
+async fn verify_lba_block(drive_index: u32, lba: u64, sector_count: u64) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let pooled = acquire_pooled_drive(drive_index)?;
+        let guard = pooled.lock().map_err(|_| "Drive handle mutex poisoned".to_string())?;
 
-    let nibble = (exec_code >> 4) & 0x0F;
-    let in_progress = nibble == 0x0F;
-    let status = if in_progress {
-        "running"
-    } else if nibble == 0x00 {
-        "completed"
-    } else if nibble == 0x01 {
-        "aborted"
-    } else {
-        "failed"
-    };
+        let mut total_latency_ms = 0.0;
+        let mut final_result: DSBlockResult = unsafe { std::mem::zeroed() };
+        let mut remaining = sector_count.max(1);
+        let mut current_lba = lba;
+        let mut all_ok = true;
 
-    Ok(serde_json::json!({
-        "supported": true,
-        "inProgress": in_progress,
-        "executionCode": exec_code,
-        "progressPct": progress_pct,
-        "status": status,
-        "statusText": format!("SMART Self-Test: {} ({}%)", status, progress_pct)
-    }))
+        while remaining > 0 {
+            let chunk = remaining.min(u32::MAX as u64) as u32;
+            let mut chunk_res: DSBlockResult = unsafe { std::mem::zeroed() };
+            let ok = unsafe { DS_VerifyLbaBlock(guard.raw, current_lba, chunk, &mut chunk_res) };
+            total_latency_ms += chunk_res.latency_ms;
+            final_result = chunk_res;
+            if !ok {
+                all_ok = false;
+                break;
+            }
+            current_lba = current_lba.saturating_add(chunk as u64);
+            remaining -= chunk as u64;
+        }
+
+        drop(guard);
+        if !all_ok && is_stale_handle_win32_error(final_result.win32_error_code) {
+            invalidate_pooled_drive(drive_index);
+        }
+
+        if !all_ok && final_result.status_code == 0 && final_result.win32_error_code == 0 {
+            return Err("Verify operation returned failure".to_string());
+        }
+
+        Ok(serde_json::json!({
+            "startLba": lba,
+            "sectorCount": sector_count,
+            "latencyMs": total_latency_ms,
+            "statusCode": final_result.status_code,
+            "win32ErrorCode": final_result.win32_error_code
+        }))
+    })
+    .await
+    .map_err(|e| format!("LBA verify task failed: {}", e))?
+}
+
+#[tauri::command]
+async fn run_smart_self_test(drive_index: u32, test_type: String) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut sector_size: u32 = 512;
+        let handle = unsafe { DS_OpenDriveDirect(drive_index, &mut sector_size) };
+        if handle.is_null() {
+            return Err(format!("Failed to open physical drive {}", drive_index));
+        }
+
+        let code: u32 = match test_type.as_str() {
+            "short" => 1,
+            "extended" => 2,
+            "conveyance" => 3,
+            "abort" => 127,
+            _ => 1,
+        };
+
+        let ok = unsafe { DS_StartSmartSelfTest(handle, code) };
+        unsafe { DS_CloseDrive(handle) };
+
+        Ok(serde_json::json!({
+            "supported": ok,
+            "accepted": ok,
+            "testType": test_type,
+            "code": code,
+            "executionCode": code,
+            "statusText": if ok { format!("SMART {} self-test command accepted by controller", test_type) } else { "Controller rejected or does not support SMART self-test pass-through".to_string() }
+        }))
+    })
+    .await
+    .map_err(|e| format!("SMART self-test task failed: {}", e))?
+}
+
+#[tauri::command]
+async fn get_smart_self_test_status(drive_index: u32) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut sector_size: u32 = 512;
+        let handle = unsafe { DS_OpenDriveDirect(drive_index, &mut sector_size) };
+        if handle.is_null() {
+            return Err(format!("Failed to open physical drive {}", drive_index));
+        }
+
+        let mut exec_code: u32 = 0;
+        let mut progress_pct: u32 = 0;
+        let ok = unsafe { DS_GetSmartSelfTestStatus(handle, &mut exec_code, &mut progress_pct) };
+        unsafe { DS_CloseDrive(handle) };
+
+        if !ok {
+            return Err("S.M.A.R.T. self-test status unsupported on this controller".to_string());
+        }
+
+        let nibble = (exec_code >> 4) & 0x0F;
+        let in_progress = nibble == 0x0F;
+        let status = if in_progress {
+            "running"
+        } else if nibble == 0x00 {
+            "completed"
+        } else if nibble == 0x01 {
+            "aborted"
+        } else {
+            "failed"
+        };
+
+        Ok(serde_json::json!({
+            "supported": true,
+            "inProgress": in_progress,
+            "executionCode": exec_code,
+            "progressPct": progress_pct,
+            "status": status,
+            "statusText": format!("SMART Self-Test: {} ({}%)", status, progress_pct)
+        }))
+    })
+    .await
+    .map_err(|e| format!("SMART self-test status task failed: {}", e))?
 }
 
 #[tauri::command]
@@ -1529,7 +1593,13 @@ async fn poll_drive_temperatures(drive_indices: Option<Vec<u32>>) -> Result<Vec<
 }
 
 #[tauri::command]
-fn get_drive_identify_data(drive_index: u32) -> Result<serde_json::Value, String> {
+async fn get_drive_identify_data(drive_index: u32) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || get_drive_identify_data_sync(drive_index))
+        .await
+        .map_err(|e| format!("Identify drive task failed: {}", e))?
+}
+
+fn get_drive_identify_data_sync(drive_index: u32) -> Result<serde_json::Value, String> {
     let mut sector_size: u32 = 512;
     let handle = unsafe { DS_OpenDriveDirect(drive_index, &mut sector_size) };
     if handle.is_null() {
@@ -1577,7 +1647,13 @@ fn get_drive_identify_data(drive_index: u32) -> Result<serde_json::Value, String
 }
 
 #[tauri::command]
-fn get_drive_features(drive_index: u32) -> Result<serde_json::Value, String> {
+async fn get_drive_features(drive_index: u32) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || get_drive_features_sync(drive_index))
+        .await
+        .map_err(|e| format!("Drive features query failed: {}", e))?
+}
+
+fn get_drive_features_sync(drive_index: u32) -> Result<serde_json::Value, String> {
     let mut sector_size: u32 = 512;
     let handle = unsafe { DS_OpenDriveDirect(drive_index, &mut sector_size) };
     if handle.is_null() {
@@ -1698,142 +1774,172 @@ fn get_drive_features(drive_index: u32) -> Result<serde_json::Value, String> {
 }
 
 #[tauri::command]
-fn set_drive_aam(drive_index: u32, enable: bool, level: u8) -> Result<serde_json::Value, String> {
-    let mut sector_size: u32 = 512;
-    let handle = unsafe { DS_OpenDriveDirect(drive_index, &mut sector_size) };
-    if handle.is_null() {
-        return Err(format!("Failed to open physical drive {}", drive_index));
-    }
-    let clamped = level.clamp(0x80, 0xFE);
-    let subcmd = if enable { 0x42 } else { 0xC2 };
-    let val = if enable { clamped } else { 0 };
-    let ok = unsafe { DS_AtaSetFeature(handle, subcmd, val) };
-    unsafe { DS_CloseDrive(handle) };
-
-    Ok(serde_json::json!({
-        "success": ok,
-        "message": if ok {
-            if enable { format!("AAM 소음 관리 레벨을 0x{:02X}({})로 설정했습니다.", clamped, clamped) }
-            else { "AAM(자동 소음 관리) 기능을 비활성화했습니다.".to_string() }
-        } else {
-            "디스크 컨트롤러가 AAM SET FEATURES 명령을 거부했거나 지원하지 않습니다.".to_string()
+async fn set_drive_aam(drive_index: u32, enable: bool, level: u8) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut sector_size: u32 = 512;
+        let handle = unsafe { DS_OpenDriveDirect(drive_index, &mut sector_size) };
+        if handle.is_null() {
+            return Err(format!("Failed to open physical drive {}", drive_index));
         }
-    }))
+        let clamped = level.clamp(0x80, 0xFE);
+        let subcmd = if enable { 0x42 } else { 0xC2 };
+        let val = if enable { clamped } else { 0 };
+        let ok = unsafe { DS_AtaSetFeature(handle, subcmd, val) };
+        unsafe { DS_CloseDrive(handle) };
+
+        Ok(serde_json::json!({
+            "success": ok,
+            "message": if ok {
+                if enable { format!("AAM 소음 관리 레벨을 0x{:02X}({})로 설정했습니다.", clamped, clamped) }
+                else { "AAM(자동 소음 관리) 기능을 비활성화했습니다.".to_string() }
+            } else {
+                "디스크 컨트롤러가 AAM SET FEATURES 명령을 거부했거나 지원하지 않습니다.".to_string()
+            }
+        }))
+    })
+    .await
+    .map_err(|e| format!("AAM update failed: {}", e))?
 }
 
 #[tauri::command]
-fn set_drive_apm(drive_index: u32, enable: bool, level: u8) -> Result<serde_json::Value, String> {
-    let mut sector_size: u32 = 512;
-    let handle = unsafe { DS_OpenDriveDirect(drive_index, &mut sector_size) };
-    if handle.is_null() {
-        return Err(format!("Failed to open physical drive {}", drive_index));
-    }
-    let clamped = level.clamp(0x01, 0xFE);
-    let subcmd = if enable { 0x05 } else { 0x85 };
-    let val = if enable { clamped } else { 0 };
-    let ok = unsafe { DS_AtaSetFeature(handle, subcmd, val) };
-    unsafe { DS_CloseDrive(handle) };
-
-    Ok(serde_json::json!({
-        "success": ok,
-        "message": if ok {
-            if enable { format!("APM 전원 관리 레벨을 0x{:02X}({})로 설정했습니다.", clamped, clamped) }
-            else { "APM(고급 전원 관리) 기능을 비활성화했습니다.".to_string() }
-        } else {
-            "디스크 컨트롤러가 APM SET FEATURES 명령을 거부했거나 지원하지 않습니다.".to_string()
+async fn set_drive_apm(drive_index: u32, enable: bool, level: u8) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut sector_size: u32 = 512;
+        let handle = unsafe { DS_OpenDriveDirect(drive_index, &mut sector_size) };
+        if handle.is_null() {
+            return Err(format!("Failed to open physical drive {}", drive_index));
         }
-    }))
+        let clamped = level.clamp(0x01, 0xFE);
+        let subcmd = if enable { 0x05 } else { 0x85 };
+        let val = if enable { clamped } else { 0 };
+        let ok = unsafe { DS_AtaSetFeature(handle, subcmd, val) };
+        unsafe { DS_CloseDrive(handle) };
+
+        Ok(serde_json::json!({
+            "success": ok,
+            "message": if ok {
+                if enable { format!("APM 전원 관리 레벨을 0x{:02X}({})로 설정했습니다.", clamped, clamped) }
+                else { "APM(고급 전원 관리) 기능을 비활성화했습니다.".to_string() }
+            } else {
+                "디스크 컨트롤러가 APM SET FEATURES 명령을 거부했거나 지원하지 않습니다.".to_string()
+            }
+        }))
+    })
+    .await
+    .map_err(|e| format!("APM update failed: {}", e))?
 }
 
 #[tauri::command]
-fn set_drive_write_cache(drive_index: u32, enable: bool) -> Result<serde_json::Value, String> {
-    let mut sector_size: u32 = 512;
-    let handle = unsafe { DS_OpenDriveDirect(drive_index, &mut sector_size) };
-    if handle.is_null() {
-        return Err(format!("Failed to open physical drive {}", drive_index));
-    }
-    let subcmd = if enable { 0x02 } else { 0x82 };
-    let ok = unsafe { DS_AtaSetFeature(handle, subcmd, 0) };
-    unsafe { DS_CloseDrive(handle) };
-
-    Ok(serde_json::json!({
-        "success": ok,
-        "message": if ok {
-            if enable { "휘발성 쓰기 캐시(Write Cache)를 활성화했습니다.".to_string() }
-            else { "휘발성 쓰기 캐시(Write Cache)를 비활성화했습니다.".to_string() }
-        } else {
-            "컨트롤러가 Write Cache 제어 명령을 지원하지 않습니다.".to_string()
+async fn set_drive_write_cache(drive_index: u32, enable: bool) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut sector_size: u32 = 512;
+        let handle = unsafe { DS_OpenDriveDirect(drive_index, &mut sector_size) };
+        if handle.is_null() {
+            return Err(format!("Failed to open physical drive {}", drive_index));
         }
-    }))
+        let subcmd = if enable { 0x02 } else { 0x82 };
+        let ok = unsafe { DS_AtaSetFeature(handle, subcmd, 0) };
+        unsafe { DS_CloseDrive(handle) };
+
+        Ok(serde_json::json!({
+            "success": ok,
+            "message": if ok {
+                if enable { "휘발성 쓰기 캐시(Write Cache)를 활성화했습니다.".to_string() }
+                else { "휘발성 쓰기 캐시(Write Cache)를 비활성화했습니다.".to_string() }
+            } else {
+                "컨트롤러가 Write Cache 제어 명령을 지원하지 않습니다.".to_string()
+            }
+        }))
+    })
+    .await
+    .map_err(|e| format!("Write cache update failed: {}", e))?
 }
 
 #[tauri::command]
-fn set_drive_read_look_ahead(drive_index: u32, enable: bool) -> Result<serde_json::Value, String> {
-    let mut sector_size: u32 = 512;
-    let handle = unsafe { DS_OpenDriveDirect(drive_index, &mut sector_size) };
-    if handle.is_null() {
-        return Err(format!("Failed to open physical drive {}", drive_index));
-    }
-    let subcmd = if enable { 0xAA } else { 0x55 };
-    let ok = unsafe { DS_AtaSetFeature(handle, subcmd, 0) };
-    unsafe { DS_CloseDrive(handle) };
-
-    Ok(serde_json::json!({
-        "success": ok,
-        "message": if ok {
-            if enable { "미리 읽기(Read Look-Ahead)를 활성화했습니다.".to_string() }
-            else { "미리 읽기(Read Look-Ahead)를 비활성화했습니다.".to_string() }
-        } else {
-            "컨트롤러가 Read Look-Ahead 제어 명령을 지원하지 않습니다.".to_string()
+async fn set_drive_read_look_ahead(drive_index: u32, enable: bool) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut sector_size: u32 = 512;
+        let handle = unsafe { DS_OpenDriveDirect(drive_index, &mut sector_size) };
+        if handle.is_null() {
+            return Err(format!("Failed to open physical drive {}", drive_index));
         }
-    }))
+        let subcmd = if enable { 0xAA } else { 0x55 };
+        let ok = unsafe { DS_AtaSetFeature(handle, subcmd, 0) };
+        unsafe { DS_CloseDrive(handle) };
+
+        Ok(serde_json::json!({
+            "success": ok,
+            "message": if ok {
+                if enable { "미리 읽기(Read Look-Ahead)를 활성화했습니다.".to_string() }
+                else { "미리 읽기(Read Look-Ahead)를 비활성화했습니다.".to_string() }
+            } else {
+                "컨트롤러가 Read Look-Ahead 제어 명령을 지원하지 않습니다.".to_string()
+            }
+        }))
+    })
+    .await
+    .map_err(|e| format!("Read look-ahead update failed: {}", e))?
 }
 
 #[tauri::command]
-fn set_drive_standby_timer(drive_index: u32, timer_code: u8) -> Result<serde_json::Value, String> {
-    let mut sector_size: u32 = 512;
-    let handle = unsafe { DS_OpenDriveDirect(drive_index, &mut sector_size) };
-    if handle.is_null() {
-        return Err(format!("Failed to open physical drive {}", drive_index));
-    }
-    // ATA IDLE command (0xE3) programs the auto-spindown standby timer without immediate spindown
-    let ok = unsafe { DS_AtaPowerCommand(handle, 0xE3, timer_code) };
-    unsafe { DS_CloseDrive(handle) };
-
-    Ok(serde_json::json!({
-        "success": ok,
-        "message": if ok {
-            if timer_code == 0 { "스탠바이 자동 절전 타이머를 해제했습니다.".to_string() }
-            else { format!("스탠바이 절전 타이머 코드(0x{:02X})를 드라이브에 적용했습니다.", timer_code) }
-        } else {
-            "컨트롤러가 ATA IDLE 타이머 설정 명령(0xE3)을 거부했습니다.".to_string()
+async fn set_drive_standby_timer(drive_index: u32, timer_code: u8) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut sector_size: u32 = 512;
+        let handle = unsafe { DS_OpenDriveDirect(drive_index, &mut sector_size) };
+        if handle.is_null() {
+            return Err(format!("Failed to open physical drive {}", drive_index));
         }
-    }))
+        // ATA IDLE command (0xE3) programs the auto-spindown standby timer without immediate spindown
+        let ok = unsafe { DS_AtaPowerCommand(handle, 0xE3, timer_code) };
+        unsafe { DS_CloseDrive(handle) };
+
+        Ok(serde_json::json!({
+            "success": ok,
+            "message": if ok {
+                if timer_code == 0 { "스탠바이 자동 절전 타이머를 해제했습니다.".to_string() }
+                else { format!("스탠바이 절전 타이머 코드(0x{:02X})를 드라이브에 적용했습니다.", timer_code) }
+            } else {
+                "컨트롤러가 ATA IDLE 타이머 설정 명령(0xE3)을 거부했습니다.".to_string()
+            }
+        }))
+    })
+    .await
+    .map_err(|e| format!("Standby timer update failed: {}", e))?
 }
 
 #[tauri::command]
-fn spindown_drive_now(drive_index: u32) -> Result<serde_json::Value, String> {
-    let mut sector_size: u32 = 512;
-    let handle = unsafe { DS_OpenDriveDirect(drive_index, &mut sector_size) };
-    if handle.is_null() {
-        return Err(format!("Failed to open physical drive {}", drive_index));
-    }
-    // ATA STANDBY IMMEDIATE (0xE0)
-    let ok = unsafe { DS_AtaPowerCommand(handle, 0xE0, 0) };
-    unsafe { DS_CloseDrive(handle) };
-
-    Ok(serde_json::json!({
-        "success": ok,
-        "message": if ok {
-            "즉시 스핀다운(STANDBY IMMEDIATE 0xE0) 명령을 전송했습니다.".to_string()
-        } else {
-            "즉시 스핀다운 명령이 컨트롤러 또는 OS에 의해 차단되었습니다.".to_string()
+async fn spindown_drive_now(drive_index: u32) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut sector_size: u32 = 512;
+        let handle = unsafe { DS_OpenDriveDirect(drive_index, &mut sector_size) };
+        if handle.is_null() {
+            return Err(format!("Failed to open physical drive {}", drive_index));
         }
-    }))
+        // ATA STANDBY IMMEDIATE (0xE0)
+        let ok = unsafe { DS_AtaPowerCommand(handle, 0xE0, 0) };
+        unsafe { DS_CloseDrive(handle) };
+
+        Ok(serde_json::json!({
+            "success": ok,
+            "message": if ok {
+                "즉시 스핀다운(STANDBY IMMEDIATE 0xE0) 명령을 전송했습니다.".to_string()
+            } else {
+                "즉시 스핀다운 명령이 컨트롤러 또는 OS에 의해 차단되었습니다.".to_string()
+            }
+        }))
+    })
+    .await
+    .map_err(|e| format!("Spindown command failed: {}", e))?
 }
 
 #[tauri::command]
-fn get_smart_extended_logs(drive_index: u32) -> Result<serde_json::Value, String> {
+async fn get_smart_extended_logs(drive_index: u32) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || get_smart_extended_logs_sync(drive_index))
+        .await
+        .map_err(|e| format!("Extended SMART logs query failed: {}", e))?
+}
+
+fn get_smart_extended_logs_sync(drive_index: u32) -> Result<serde_json::Value, String> {
     let mut sector_size: u32 = 512;
     let handle = unsafe { DS_OpenDriveDirect(drive_index, &mut sector_size) };
     if handle.is_null() {
@@ -2062,131 +2168,143 @@ fn get_smart_extended_logs(drive_index: u32) -> Result<serde_json::Value, String
 }
 
 #[tauri::command]
-fn read_raw_sector_range(drive_index: u32, start_lba: u64, sector_count: u32) -> Result<serde_json::Value, String> {
-    let pooled = acquire_pooled_drive(drive_index)?;
-    let guard = pooled.lock().map_err(|_| "Drive handle mutex poisoned".to_string())?;
+async fn read_raw_sector_range(drive_index: u32, start_lba: u64, sector_count: u32) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let pooled = acquire_pooled_drive(drive_index)?;
+        let guard = pooled.lock().map_err(|_| "Drive handle mutex poisoned".to_string())?;
 
-    let safe_sec_size = guard.sector_size.max(512);
-    let safe_count = sector_count.clamp(1, 64);
-    let total_bytes = (safe_count as usize).saturating_mul(safe_sec_size as usize).min(256 * 1024);
-    let mut buffer = vec![0u8; total_bytes];
-    let mut bytes_read: u32 = 0;
-    let mut w32_err: u32 = 0;
+        let safe_sec_size = guard.sector_size.max(512);
+        let safe_count = sector_count.clamp(1, 64);
+        let total_bytes = (safe_count as usize).saturating_mul(safe_sec_size as usize).min(256 * 1024);
+        let mut buffer = vec![0u8; total_bytes];
+        let mut bytes_read: u32 = 0;
+        let mut w32_err: u32 = 0;
 
-    let ok = unsafe {
-        DS_ReadRawSectorWithError(
-            guard.raw,
-            start_lba,
-            buffer.as_mut_ptr(),
-            total_bytes as u32,
-            &mut bytes_read,
-            &mut w32_err,
-        )
-    };
-    drop(guard);
+        let ok = unsafe {
+            DS_ReadRawSectorWithError(
+                guard.raw,
+                start_lba,
+                buffer.as_mut_ptr(),
+                total_bytes as u32,
+                &mut bytes_read,
+                &mut w32_err,
+            )
+        };
+        drop(guard);
 
-    if !ok {
-        if is_stale_handle_win32_error(w32_err) {
-            invalidate_pooled_drive(drive_index);
+        if !ok {
+            if is_stale_handle_win32_error(w32_err) {
+                invalidate_pooled_drive(drive_index);
+            }
+            return Err(format!(
+                "Failed to read {} sector(s) at LBA {} (Win32 error {})",
+                safe_count, start_lba, w32_err
+            ));
         }
-        return Err(format!(
-            "Failed to read {} sector(s) at LBA {} (Win32 error {})",
-            safe_count, start_lba, w32_err
-        ));
-    }
 
-    Ok(serde_json::json!({
-        "driveIndex": drive_index,
-        "startLba": start_lba,
-        "sectorCount": safe_count,
-        "sectorSize": safe_sec_size,
-        "bytes": buffer
-    }))
+        Ok(serde_json::json!({
+            "driveIndex": drive_index,
+            "startLba": start_lba,
+            "sectorCount": safe_count,
+            "sectorSize": safe_sec_size,
+            "bytes": buffer
+        }))
+    })
+    .await
+    .map_err(|e| format!("Raw sector range task failed: {}", e))?
 }
 
 #[tauri::command]
-fn read_raw_sector_range_b64(drive_index: u32, start_lba: u64, sector_count: u32) -> Result<serde_json::Value, String> {
-    let pooled = acquire_pooled_drive(drive_index)?;
-    let guard = pooled.lock().map_err(|_| "Drive handle mutex poisoned".to_string())?;
+async fn read_raw_sector_range_b64(drive_index: u32, start_lba: u64, sector_count: u32) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let pooled = acquire_pooled_drive(drive_index)?;
+        let guard = pooled.lock().map_err(|_| "Drive handle mutex poisoned".to_string())?;
 
-    let safe_sec_size = guard.sector_size.max(512);
-    let max_sectors = (4 * 1024 * 1024 / safe_sec_size).max(1).min(2048);
-    let safe_count = sector_count.clamp(1, max_sectors);
-    let total_bytes = (safe_count as usize).saturating_mul(safe_sec_size as usize);
-    let mut buffer = vec![0u8; total_bytes];
-    let mut bytes_read: u32 = 0;
-    let mut w32_err: u32 = 0;
+        let safe_sec_size = guard.sector_size.max(512);
+        let max_sectors = (4 * 1024 * 1024 / safe_sec_size).max(1).min(2048);
+        let safe_count = sector_count.clamp(1, max_sectors);
+        let total_bytes = (safe_count as usize).saturating_mul(safe_sec_size as usize);
+        let mut buffer = vec![0u8; total_bytes];
+        let mut bytes_read: u32 = 0;
+        let mut w32_err: u32 = 0;
 
-    let ok = unsafe {
-        DS_ReadRawSectorWithError(
-            guard.raw,
-            start_lba,
-            buffer.as_mut_ptr(),
-            total_bytes as u32,
-            &mut bytes_read,
-            &mut w32_err,
-        )
-    };
-    drop(guard);
+        let ok = unsafe {
+            DS_ReadRawSectorWithError(
+                guard.raw,
+                start_lba,
+                buffer.as_mut_ptr(),
+                total_bytes as u32,
+                &mut bytes_read,
+                &mut w32_err,
+            )
+        };
+        drop(guard);
 
-    if !ok {
-        if is_stale_handle_win32_error(w32_err) {
-            invalidate_pooled_drive(drive_index);
+        if !ok {
+            if is_stale_handle_win32_error(w32_err) {
+                invalidate_pooled_drive(drive_index);
+            }
+            return Err(format!(
+                "Failed to read {} sector(s) at LBA {} (Win32 error {})",
+                safe_count, start_lba, w32_err
+            ));
         }
-        return Err(format!(
-            "Failed to read {} sector(s) at LBA {} (Win32 error {})",
-            safe_count, start_lba, w32_err
-        ));
-    }
 
-    Ok(serde_json::json!({
-        "driveIndex": drive_index,
-        "startLba": start_lba,
-        "sectorCount": safe_count,
-        "sectorSize": safe_sec_size,
-        "bytesBase64": encode_base64(&buffer)
-    }))
+        Ok(serde_json::json!({
+            "driveIndex": drive_index,
+            "startLba": start_lba,
+            "sectorCount": safe_count,
+            "sectorSize": safe_sec_size,
+            "bytesBase64": encode_base64(&buffer)
+        }))
+    })
+    .await
+    .map_err(|e| format!("Raw sector range b64 task failed: {}", e))?
 }
 
 #[tauri::command]
-fn run_lba_benchmark_sample(
+async fn run_lba_benchmark_sample(
     drive_index: u32,
     start_lba: u64,
     block_bytes: u32,
     mode: u32,
     iterations: u32,
 ) -> Result<serde_json::Value, String> {
-    let pooled = acquire_pooled_drive(drive_index)?;
-    let guard = pooled.lock().map_err(|_| "Drive handle mutex poisoned".to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let pooled = acquire_pooled_drive(drive_index)?;
+        let guard = pooled.lock().map_err(|_| "Drive handle mutex poisoned".to_string())?;
 
-    let mut bench: DSLbaBenchmarkResult = unsafe { std::mem::zeroed() };
-    let ok = unsafe {
-        DS_RunLbaBenchmarkProbe(guard.raw, start_lba, block_bytes, mode, iterations, &mut bench)
-    };
-    drop(guard);
+        let mut bench: DSLbaBenchmarkResult = unsafe { std::mem::zeroed() };
+        let ok = unsafe {
+            DS_RunLbaBenchmarkProbe(guard.raw, start_lba, block_bytes, mode, iterations, &mut bench)
+        };
+        drop(guard);
 
-    if !ok {
-        if is_stale_handle_win32_error(bench.win32_error_code) {
-            invalidate_pooled_drive(drive_index);
+        if !ok {
+            if is_stale_handle_win32_error(bench.win32_error_code) {
+                invalidate_pooled_drive(drive_index);
+            }
+            return Err(format!(
+                "Benchmark I/O probe failed at LBA {} (Win32 error {})",
+                start_lba, bench.win32_error_code
+            ));
         }
-        return Err(format!(
-            "Benchmark I/O probe failed at LBA {} (Win32 error {})",
-            start_lba, bench.win32_error_code
-        ));
-    }
 
-    Ok(serde_json::json!({
-        "startLba": bench.start_lba,
-        "blockBytes": bench.block_bytes,
-        "iterations": bench.iterations,
-        "throughputMbSec": bench.throughput_mb_sec,
-        "iops": bench.iops,
-        "avgLatencyMs": bench.avg_latency_ms,
-        "minLatencyMs": bench.min_latency_ms,
-        "p99LatencyMs": bench.p99_latency_ms,
-        "statusCode": bench.status_code,
-        "win32ErrorCode": bench.win32_error_code
-    }))
+        Ok(serde_json::json!({
+            "startLba": bench.start_lba,
+            "blockBytes": bench.block_bytes,
+            "iterations": bench.iterations,
+            "throughputMbSec": bench.throughput_mb_sec,
+            "iops": bench.iops,
+            "avgLatencyMs": bench.avg_latency_ms,
+            "minLatencyMs": bench.min_latency_ms,
+            "p99LatencyMs": bench.p99_latency_ms,
+            "statusCode": bench.status_code,
+            "win32ErrorCode": bench.win32_error_code
+        }))
+    })
+    .await
+    .map_err(|e| format!("Benchmark sample task failed: {}", e))?
 }
 
 fn is_os_system_drive(drive_index: u32) -> (bool, Vec<String>) {
@@ -2215,7 +2333,7 @@ fn is_os_system_drive(drive_index: u32) -> (bool, Vec<String>) {
 }
 
 #[tauri::command]
-fn copy_lba_range_to_file(
+async fn copy_lba_range_to_file(
     drive_index: u32,
     start_lba: u64,
     sector_count: u32,
@@ -2223,118 +2341,130 @@ fn copy_lba_range_to_file(
     dest_byte_offset: u64,
     fill_zero_only: bool,
 ) -> Result<serde_json::Value, String> {
-    let trimmed_path = output_path.trim();
-    if trimmed_path.is_empty() {
-        return Err("출력 이미지 파일 경로가 비어 있습니다.".to_string());
-    }
-
-    let (_, mounted_vols) = is_os_system_drive(drive_index);
-    if trimmed_path.len() >= 2 && trimmed_path.as_bytes()[1] == b':' {
-        let out_letter = format!("{}:", trimmed_path.chars().next().unwrap_or(' ').to_ascii_uppercase());
-        if mounted_vols.iter().any(|v| v.trim().to_uppercase() == out_letter) {
-            return Err(format!(
-                "안전 가드 차단: 대상 디스크(PhysicalDrive{})에 마운트된 볼륨({})과 동일한 드라이브에는 이미지 파일을 저장할 수 없습니다.",
-                drive_index, out_letter
-            ));
+    tauri::async_runtime::spawn_blocking(move || {
+        let trimmed_path = output_path.trim();
+        if trimmed_path.is_empty() {
+            return Err("출력 이미지 파일 경로가 비어 있습니다.".to_string());
         }
-    }
 
-    if let Some(parent) = std::path::Path::new(trimmed_path).parent() {
-        if !parent.as_os_str().is_empty() && !parent.exists() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("출력 폴더 생성 실패: {}", e))?;
+        let (_, mounted_vols) = is_os_system_drive(drive_index);
+        if trimmed_path.len() >= 2 && trimmed_path.as_bytes()[1] == b':' {
+            let out_letter = format!("{}:", trimmed_path.chars().next().unwrap_or(' ').to_ascii_uppercase());
+            if mounted_vols.iter().any(|v| v.trim().to_uppercase() == out_letter) {
+                return Err(format!(
+                    "안전 가드 차단: 대상 디스크(PhysicalDrive{})에 마운트된 볼륨({})과 동일한 드라이브에는 이미지 파일을 저장할 수 없습니다.",
+                    drive_index, out_letter
+                ));
+            }
         }
-    }
 
-    let path_bytes = trimmed_path.as_bytes();
-    let safe_sectors = sector_count.clamp(1, 8192);
-    let mut bytes_written: u64 = 0;
-    let mut status_code: u32 = 4;
-    let mut win32_error: u32 = 0;
+        if let Some(parent) = std::path::Path::new(trimmed_path).parent() {
+            if !parent.as_os_str().is_empty() && !parent.exists() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("출력 폴더 생성 실패: {}", e))?;
+            }
+        }
 
-    if fill_zero_only {
+        let path_bytes = trimmed_path.as_bytes();
+        let safe_sectors = sector_count.clamp(1, 8192);
+        let mut bytes_written: u64 = 0;
+        let mut status_code: u32 = 4;
+        let mut win32_error: u32 = 0;
+
+        if fill_zero_only {
+            let ok = unsafe {
+                DS_CopyLbaRangeChunk(
+                    std::ptr::null_mut(),
+                    start_lba,
+                    safe_sectors,
+                    path_bytes.as_ptr(),
+                    path_bytes.len() as u32,
+                    dest_byte_offset,
+                    true,
+                    &mut bytes_written,
+                    &mut status_code,
+                    &mut win32_error,
+                )
+            };
+            return Ok(serde_json::json!({
+                "success": ok,
+                "startLba": start_lba,
+                "sectorCount": safe_sectors,
+                "bytesWritten": bytes_written,
+                "statusCode": status_code,
+                "win32ErrorCode": win32_error
+            }));
+        }
+
+        let mut sector_size: u32 = 512;
+        let handle = unsafe { DS_OpenDriveDirect(drive_index, &mut sector_size) };
+        if handle.is_null() {
+            return Err(format!("Failed to open physical drive {}", drive_index));
+        }
+
         let ok = unsafe {
             DS_CopyLbaRangeChunk(
-                std::ptr::null_mut(),
+                handle,
                 start_lba,
                 safe_sectors,
                 path_bytes.as_ptr(),
                 path_bytes.len() as u32,
                 dest_byte_offset,
-                true,
+                false,
                 &mut bytes_written,
                 &mut status_code,
                 &mut win32_error,
             )
         };
-        return Ok(serde_json::json!({
+        unsafe { DS_CloseDrive(handle) };
+
+        Ok(serde_json::json!({
             "success": ok,
             "startLba": start_lba,
             "sectorCount": safe_sectors,
+            "sectorSize": sector_size.max(512),
             "bytesWritten": bytes_written,
             "statusCode": status_code,
             "win32ErrorCode": win32_error
-        }));
-    }
-
-    let mut sector_size: u32 = 512;
-    let handle = unsafe { DS_OpenDriveDirect(drive_index, &mut sector_size) };
-    if handle.is_null() {
-        return Err(format!("Failed to open physical drive {}", drive_index));
-    }
-
-    let ok = unsafe {
-        DS_CopyLbaRangeChunk(
-            handle,
-            start_lba,
-            safe_sectors,
-            path_bytes.as_ptr(),
-            path_bytes.len() as u32,
-            dest_byte_offset,
-            false,
-            &mut bytes_written,
-            &mut status_code,
-            &mut win32_error,
-        )
-    };
-    unsafe { DS_CloseDrive(handle) };
-
-    Ok(serde_json::json!({
-        "success": ok,
-        "startLba": start_lba,
-        "sectorCount": safe_sectors,
-        "sectorSize": sector_size.max(512),
-        "bytesWritten": bytes_written,
-        "statusCode": status_code,
-        "win32ErrorCode": win32_error
-    }))
+        }))
+    })
+    .await
+    .map_err(|e| format!("LBA copy task failed: {}", e))?
 }
 
 #[tauri::command]
-fn save_lba_clone_map(map_path: String, json_content: String) -> Result<bool, String> {
-    let trimmed = map_path.trim();
-    if trimmed.is_empty() {
-        return Err("맵 파일 경로가 비어 있습니다.".to_string());
-    }
-    if let Some(parent) = std::path::Path::new(trimmed).parent() {
-        if !parent.as_os_str().is_empty() && !parent.exists() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("맵 폴더 생성 실패: {}", e))?;
+async fn save_lba_clone_map(map_path: String, json_content: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let trimmed = map_path.trim();
+        if trimmed.is_empty() {
+            return Err("맵 파일 경로가 비어 있습니다.".to_string());
         }
-    }
-    std::fs::write(trimmed, json_content.as_bytes())
-        .map_err(|e| format!("복제 맵 저장 실패: {}", e))?;
-    Ok(true)
+        if let Some(parent) = std::path::Path::new(trimmed).parent() {
+            if !parent.as_os_str().is_empty() && !parent.exists() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("맵 폴더 생성 실패: {}", e))?;
+            }
+        }
+        std::fs::write(trimmed, json_content.as_bytes())
+            .map_err(|e| format!("복제 맵 저장 실패: {}", e))?;
+        Ok(true)
+    })
+    .await
+    .map_err(|e| format!("Save clone map task failed: {}", e))?
 }
 
 #[tauri::command]
-fn load_lba_clone_map(map_path: String) -> Result<String, String> {
-    let trimmed = map_path.trim();
-    if trimmed.is_empty() {
-        return Err("맵 파일 경로가 비어 있습니다.".to_string());
-    }
-    std::fs::read_to_string(trimmed)
-        .map_err(|e| format!("복제 맵 불러오기 실패: {}", e))
+async fn load_lba_clone_map(map_path: String) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let trimmed = map_path.trim();
+        if trimmed.is_empty() {
+            return Err("맵 파일 경로가 비어 있습니다.".to_string());
+        }
+        std::fs::read_to_string(trimmed)
+            .map_err(|e| format!("복제 맵 불러오기 실패: {}", e))
+    })
+    .await
+    .map_err(|e| format!("Load clone map task failed: {}", e))?
 }
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -2629,7 +2759,7 @@ fn update_ddrescue_interval_local(
 }
 
 #[tauri::command]
-fn start_ddrescue_backup(
+async fn start_ddrescue_backup(
     drive_index: u32,
     range_start_lba: u64,
     range_end_lba: u64,
@@ -2640,6 +2770,7 @@ fn start_ddrescue_backup(
     zero_fill_bad: bool,
     resume_intervals_json: Option<String>,
 ) -> Result<DdrescueBackendSnapshot, String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<DdrescueBackendSnapshot, String> {
     let trimmed_out = output_path.trim().to_string();
     if trimmed_out.is_empty() {
         return Err("출력 이미지 파일 경로가 비어 있습니다.".to_string());
@@ -3146,6 +3277,9 @@ fn start_ddrescue_backup(
     });
 
     Ok(initial_snapshot)
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))?
 }
 
 #[tauri::command]
@@ -3192,7 +3326,13 @@ fn query_windows_disable_delete_notify() -> Option<bool> {
 }
 
 #[tauri::command]
-fn inspect_sanitize_capabilities(drive_index: u32) -> Result<serde_json::Value, String> {
+async fn inspect_sanitize_capabilities(drive_index: u32) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || inspect_sanitize_capabilities_sync(drive_index))
+        .await
+        .map_err(|e| format!("Sanitize inspection failed: {}", e))?
+}
+
+fn inspect_sanitize_capabilities_sync(drive_index: u32) -> Result<serde_json::Value, String> {
     let (is_sys, mounted_vols) = is_os_system_drive(drive_index);
     let mut sector_size: u32 = 512;
     let handle = unsafe { DS_OpenDriveDirect(drive_index, &mut sector_size) };
@@ -3250,7 +3390,20 @@ fn inspect_sanitize_capabilities(drive_index: u32) -> Result<serde_json::Value, 
 }
 
 #[tauri::command]
-fn execute_sanitize_or_trim(
+async fn execute_sanitize_or_trim(
+    drive_index: u32,
+    action: String,
+    confirmation_serial: Option<String>,
+    volume_letter: Option<String>,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        execute_sanitize_or_trim_sync(drive_index, action, confirmation_serial, volume_letter)
+    })
+    .await
+    .map_err(|e| format!("Sanitize/TRIM task failed: {}", e))?
+}
+
+fn execute_sanitize_or_trim_sync(
     drive_index: u32,
     action: String,
     confirmation_serial: Option<String>,
@@ -3781,7 +3934,8 @@ fn eval_smart_trend_rust(
 }
 
 #[tauri::command]
-fn inspect_predictive_dll_status() -> serde_json::Value {
+async fn inspect_predictive_dll_status() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || -> serde_json::Value {
     #[cfg(windows)]
     {
         if let Some(dll) = get_predictive_dll() {
@@ -3826,10 +3980,14 @@ fn inspect_predictive_dll_status() -> serde_json::Value {
         "weibullSelfTestError": weibull_err,
         "olsSelfTestR2": r2
     })
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))
 }
 
 #[tauri::command]
-fn compute_predictive_weibull_rul(input: PredictiveWeibullArgs) -> Result<serde_json::Value, String> {
+async fn compute_predictive_weibull_rul(input: PredictiveWeibullArgs) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<serde_json::Value, String> {
     #[cfg(windows)]
     {
         if let Some(dll) = get_predictive_dll() {
@@ -3961,13 +4119,17 @@ fn compute_predictive_weibull_rul(input: PredictiveWeibullArgs) -> Result<serde_
         "riskGradeCode": grade,
         "primaryRiskFactor": primary_driver
     }))
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))?
 }
 
 #[tauri::command]
-fn analyze_acoustic_seek_profile(
+async fn analyze_acoustic_seek_profile(
     samples: Vec<PredictiveAcousticSampleArg>,
     media_type: u32,
 ) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<serde_json::Value, String> {
     #[cfg(windows)]
     {
         if let Some(dll) = get_predictive_dll() {
@@ -4155,10 +4317,14 @@ fn analyze_acoustic_seek_profile(
         "acousticInstabilityScore": score,
         "diagnosticSummary": summary
     }))
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))?
 }
 
 #[tauri::command]
-fn evaluate_thermal_wear_stress(input: PredictiveThermalArgs) -> Result<serde_json::Value, String> {
+async fn evaluate_thermal_wear_stress(input: PredictiveThermalArgs) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<serde_json::Value, String> {
     #[cfg(windows)]
     {
         if let Some(dll) = get_predictive_dll() {
@@ -4260,15 +4426,19 @@ fn evaluate_thermal_wear_stress(input: PredictiveThermalArgs) -> Result<serde_js
         "thermalGradeCode": grade,
         "thermalSummary": summary
     }))
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))?
 }
 
 #[tauri::command]
-fn project_smart_degradation_trend(
+async fn project_smart_degradation_trend(
     points: Vec<PredictiveHistoryPointArg>,
     warning_threshold: f64,
     critical_threshold: f64,
     lower_is_worse: bool,
 ) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<serde_json::Value, String> {
     #[cfg(windows)]
     {
         if let Some(dll) = get_predictive_dll() {
@@ -4328,6 +4498,9 @@ fn project_smart_degradation_trend(
         "projectedDaysToWarning": days_warn,
         "projectedDaysToCritical": days_crit
     }))
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))?
 }
 
 // ===========================================================================
@@ -4618,7 +4791,8 @@ struct ForensicsExtentInputArg {
 }
 
 #[tauri::command]
-fn inspect_forensics_dll_status() -> serde_json::Value {
+async fn inspect_forensics_dll_status() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || -> serde_json::Value {
     #[cfg(windows)]
     {
         if let Some(dll) = get_forensics_dll() {
@@ -4650,14 +4824,18 @@ fn inspect_forensics_dll_status() -> serde_json::Value {
         "crc32SelfTestValue": check_crc,
         "crc32SelfTestPassed": check_crc == 0xCBF43926
     })
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))
 }
 
 #[tauri::command]
-fn analyze_forensics_sector_zscore(
+async fn analyze_forensics_sector_zscore(
     samples: Vec<ForensicsTelemetrySampleArg>,
     baseline_expected_ms: f64,
     max_block_id_gap: u32,
 ) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<serde_json::Value, String> {
     #[cfg(windows)]
     {
         if let Some(dll) = get_forensics_dll() {
@@ -4953,14 +5131,18 @@ fn analyze_forensics_sector_zscore(
         "degradationRiskScore": score,
         "zones": zones_out
     }))
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))?
 }
 
 #[tauri::command]
-fn compute_forensics_extent_heatmap(
+async fn compute_forensics_extent_heatmap(
     extents: Vec<ForensicsExtentInputArg>,
     bad_lbas: Vec<u64>,
     cell_count: u32,
 ) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<serde_json::Value, String> {
     let safe_cells = cell_count.clamp(1, 4096);
     #[cfg(windows)]
     {
@@ -5079,10 +5261,14 @@ fn compute_forensics_extent_heatmap(
         "cellBadCounts": counts,
         "cellDensityPct": densities
     }))
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))?
 }
 
 #[tauri::command]
-fn compute_forensics_sector_entropy(bytes: Vec<u8>) -> Result<serde_json::Value, String> {
+async fn compute_forensics_sector_entropy(bytes: Vec<u8>) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<serde_json::Value, String> {
     if bytes.is_empty() {
         return Err("Empty sector buffer".to_string());
     }
@@ -5184,10 +5370,14 @@ fn compute_forensics_sector_entropy(bytes: Vec<u8>) -> Result<serde_json::Value,
         "isAllFF": is_ff,
         "classificationLabel": label
     }))
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))?
 }
 
 #[tauri::command]
-fn inspect_forensics_partition_table(bytes: Vec<u8>, sector_size: u32) -> Result<serde_json::Value, String> {
+async fn inspect_forensics_partition_table(bytes: Vec<u8>, sector_size: u32) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<serde_json::Value, String> {
     if bytes.len() < 512 {
         return Err("Buffer smaller than 512 bytes".to_string());
     }
@@ -5425,10 +5615,14 @@ fn inspect_forensics_partition_table(bytes: Vec<u8>, sector_size: u32) -> Result
         "schemeName": "RAW/UNFORMATTED",
         "partitions": []
     }))
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))?
 }
 
 #[tauri::command]
-fn inspect_forensics_vbr_sector(bytes: Vec<u8>) -> Result<serde_json::Value, String> {
+async fn inspect_forensics_vbr_sector(bytes: Vec<u8>) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<serde_json::Value, String> {
     if bytes.len() < 512 {
         return Ok(serde_json::json!({ "detected": false }));
     }
@@ -5541,6 +5735,9 @@ fn inspect_forensics_vbr_sector(bytes: Vec<u8>) -> Result<serde_json::Value, Str
     }
 
     Ok(serde_json::json!({ "detected": false }))
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))?
 }
 
 // ===========================================================================
@@ -5809,7 +6006,8 @@ struct RecoveryDdrescueIntervalArg {
 }
 
 #[tauri::command]
-fn inspect_recovery_dll_status() -> serde_json::Value {
+async fn inspect_recovery_dll_status() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || -> serde_json::Value {
     #[cfg(windows)]
     {
         if let Some(dll) = get_recovery_dll() {
@@ -5842,10 +6040,14 @@ fn inspect_recovery_dll_status() -> serde_json::Value {
         "selfTestCrc32": crc,
         "selfTestPrngSample": sample.to_string()
     })
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))
 }
 
 #[tauri::command]
-fn analyze_recovery_carve_buffer(bytes: Vec<u8>) -> Result<serde_json::Value, String> {
+async fn analyze_recovery_carve_buffer(bytes: Vec<u8>) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<serde_json::Value, String> {
     if bytes.is_empty() {
         return Err("Empty recovery inspection buffer".to_string());
     }
@@ -6078,10 +6280,13 @@ fn analyze_recovery_carve_buffer(bytes: Vec<u8>) -> Result<serde_json::Value, St
         "fileExtension": ext,
         "footerMarker": footer_marker
     }))
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))?
 }
 
 #[tauri::command]
-fn parse_recovery_mft_batch(
+async fn parse_recovery_mft_batch(
     mft_bytes: Vec<u8>,
     mft_record_size: u32,
     first_record_index: u32,
@@ -6090,6 +6295,7 @@ fn parse_recovery_mft_batch(
     target_lba: u64,
     target_lcn: u64,
 ) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<serde_json::Value, String> {
     let rec_size = mft_record_size.max(512) as usize;
     let sec_size = sector_size.max(512) as usize;
     if mft_bytes.len() < rec_size {
@@ -6329,16 +6535,20 @@ fn parse_recovery_mft_batch(
         "engineSource": "rust-parity-fallback",
         "matchedRecords": out_recs
     }))
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))?
 }
 
 #[tauri::command]
-fn generate_recovery_wipe_pattern(
+async fn generate_recovery_wipe_pattern(
     buffer_length: u32,
     pattern_mode: u32,
     constant_byte: u8,
     seed_str: String,
     lba_offset: u64,
 ) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<serde_json::Value, String> {
     let len = buffer_length.clamp(64, 65536) as usize;
     let seed64 = seed_str.trim().parse::<u64>().unwrap_or(0x2026_0406_0001);
     let mut buf = vec![0u8; len];
@@ -6392,16 +6602,20 @@ fn generate_recovery_wipe_pattern(
         "previewBytes": buf[..len.min(64)].to_vec(),
         "bytes": buf
     }))
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))?
 }
 
 #[tauri::command]
-fn verify_recovery_wipe_buffer(
+async fn verify_recovery_wipe_buffer(
     bytes: Vec<u8>,
     pattern_mode: u32,
     constant_byte: u8,
     seed_str: String,
     lba_offset: u64,
 ) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<serde_json::Value, String> {
     if bytes.is_empty() {
         return Err("Empty wipe verification buffer".to_string());
     }
@@ -6473,13 +6687,17 @@ fn verify_recovery_wipe_buffer(
         "firstMismatchOffset": first_off,
         "crc32": dsf_crc32_ieee_rust(&bytes)
     }))
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))?
 }
 
 #[tauri::command]
-fn plan_recovery_ddrescue_intervals(
+async fn plan_recovery_ddrescue_intervals(
     intervals: Vec<RecoveryDdrescueIntervalArg>,
     chunk_sectors: u32,
 ) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<serde_json::Value, String> {
     let status_to_code = |s: &str| -> u32 {
         match s {
             "non_tried" => 0,
@@ -6631,6 +6849,9 @@ fn plan_recovery_ddrescue_intervals(
         "badSectors": bad,
         "intervals": coalesced
     }))
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))?
 }
 
 fn run_cli_batch_mode(args: &[String]) -> i32 {
@@ -6732,7 +6953,7 @@ fn run_cli_batch_mode(args: &[String]) -> i32 {
                 for step in 0..sample_points {
                     let probe_lba = (step * total_sectors) / sample_points.max(1);
                     verify_samples += 1;
-                    if let Ok(res) = scan_lba_block(idx as u32, probe_lba, 64.min(total_sectors - probe_lba).max(1)) {
+                    if let Ok(res) = scan_lba_block_sync(idx as u32, probe_lba, 64.min(total_sectors - probe_lba).max(1)) {
                         let code = res["statusCode"].as_u64().unwrap_or(4);
                         if code >= 4 {
                             bad_lbas_detected += 1;
@@ -7799,7 +8020,8 @@ struct IntegrityWatchdogRuleArg {
 }
 
 #[tauri::command]
-fn inspect_integrity_dll_status() -> serde_json::Value {
+async fn inspect_integrity_dll_status() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || -> serde_json::Value {
     #[cfg(windows)]
     {
         if let Some(dll) = get_integrity_dll() {
@@ -7843,10 +8065,14 @@ fn inspect_integrity_dll_status() -> serde_json::Value {
         "selfTestFnv1a64": fnv.to_string(),
         "sha256KatHex": kat_hex
     })
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))
 }
 
 #[tauri::command]
-fn compute_integrity_digest(bytes: Vec<u8>) -> serde_json::Value {
+async fn compute_integrity_digest(bytes: Vec<u8>) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || -> serde_json::Value {
     #[cfg(windows)]
     {
         if let Some(dll) = get_integrity_dll() {
@@ -7879,10 +8105,13 @@ fn compute_integrity_digest(bytes: Vec<u8>) -> serde_json::Value {
         "fnv1a64": fnv1a64.to_string(),
         "sha256Hex": sha256_hex
     })
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))
 }
 
 #[tauri::command]
-fn evaluate_extent_integrity(
+async fn evaluate_extent_integrity(
     extents: Vec<IntegrityExtentIntervalArg>,
     bad_lbas: Vec<u64>,
     slow_lbas: Vec<u64>,
@@ -7890,7 +8119,8 @@ fn evaluate_extent_integrity(
     is_unreadable: bool,
     is_missing: bool,
     has_sha256: bool,
-) -> serde_json::Value {
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || -> serde_json::Value {
     #[cfg(windows)]
     {
         if let Some(dll) = get_integrity_dll() {
@@ -8030,10 +8260,13 @@ fn evaluate_extent_integrity(
         "badHits": bad_hits,
         "slowHits": slow_hits
     })
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))
 }
 
 #[tauri::command]
-fn compute_scan_smart_diff(
+async fn compute_scan_smart_diff(
     timestamp_a_ms: i64,
     timestamp_b_ms: i64,
     bad_sectors_a: u32,
@@ -8045,7 +8278,8 @@ fn compute_scan_smart_diff(
     avg_read_latency_ms_a: f64,
     avg_read_latency_ms_b: f64,
     attrs: Vec<IntegritySmartAttrArg>,
-) -> serde_json::Value {
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || -> serde_json::Value {
     #[cfg(windows)]
     {
         if let Some(dll) = get_integrity_dll() {
@@ -8182,14 +8416,18 @@ fn compute_scan_smart_diff(
         "regressionScore": reg_score,
         "attrRows": row_json
     })
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))
 }
 
 #[tauri::command]
-fn evaluate_fleet_watchdog(
+async fn evaluate_fleet_watchdog(
     drives: Vec<IntegrityWatchdogDriveArg>,
     rules: Vec<IntegrityWatchdogRuleArg>,
     now_ms: i64,
-) -> serde_json::Value {
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || -> serde_json::Value {
     #[cfg(windows)]
     {
         if let Some(dll) = get_integrity_dll() {
@@ -8382,6 +8620,9 @@ fn evaluate_fleet_watchdog(
         "triggers": triggers,
         "quickScanDriveIndices": qs_targets
     })
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))
 }
 
 // ---------------------------------------------------------------------------
@@ -8844,15 +9085,16 @@ fn collect_target_files(input_paths: &[String], max_files: usize) -> Vec<(String
 }
 
 #[tauri::command]
-fn probe_paths_lba_integrity(
+async fn probe_paths_lba_integrity(
     paths: Vec<String>,
     max_files: Option<u32>,
     max_file_bytes: Option<u64>,
 ) -> Result<Vec<serde_json::Value>, String> {
-    let limit_files = max_files.unwrap_or(200).clamp(1, 1000) as usize;
-    let limit_bytes = max_file_bytes.unwrap_or(512 * 1024 * 1024);
-    let candidates = collect_target_files(&paths, limit_files);
-    let mut out = Vec::with_capacity(candidates.len());
+    tauri::async_runtime::spawn_blocking(move || {
+        let limit_files = max_files.unwrap_or(200).clamp(1, 1000) as usize;
+        let limit_bytes = max_file_bytes.unwrap_or(512 * 1024 * 1024);
+        let candidates = collect_target_files(&paths, limit_files);
+        let mut out = Vec::with_capacity(candidates.len());
 
     for (path_str, exists) in candidates {
         let path = std::path::Path::new(&path_str);
@@ -8923,10 +9165,12 @@ fn probe_paths_lba_integrity(
     }
 
     Ok(out)
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))?
 }
 
-#[tauri::command]
-fn pick_integrity_paths(pick_folder: bool) -> Result<Vec<String>, String> {
+fn pick_integrity_paths_sync(pick_folder: bool) -> Result<Vec<String>, String> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
@@ -9079,6 +9323,13 @@ fn pick_integrity_paths(pick_folder: bool) -> Result<Vec<String>, String> {
     }
 }
 
+#[tauri::command]
+async fn pick_integrity_paths(pick_folder: bool) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || pick_integrity_paths_sync(pick_folder))
+        .await
+        .map_err(|e| format!("Worker thread failed: {}", e))?
+}
+
 // ---------------------------------------------------------------------------
 // System Tray Guardian & Native OS Notifications
 // ---------------------------------------------------------------------------
@@ -9101,7 +9352,8 @@ fn sync_tray_guardian_state(tooltip: String, minimize_on_close: bool) -> Result<
 }
 
 #[tauri::command]
-fn send_native_os_notification(title: String, body: String, severity: String) -> Result<bool, String> {
+async fn send_native_os_notification(title: String, body: String, severity: String) -> Result<bool, String> {
+    tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -9147,6 +9399,9 @@ fn send_native_os_notification(title: String, body: String, severity: String) ->
         let _ = (title, body, severity);
         Ok(false)
     }
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))?
 }
 
 // ===========================================================================
@@ -9340,7 +9595,8 @@ fn get_deep_recover_dll() -> Option<&'static DeepRecoverDllDispatch> {
 }
 
 #[tauri::command]
-fn inspect_deep_recover_dll_status() -> serde_json::Value {
+async fn inspect_deep_recover_dll_status() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || -> serde_json::Value {
     #[cfg(windows)]
     {
         if let Some(dll) = get_deep_recover_dll() {
@@ -9369,16 +9625,23 @@ fn inspect_deep_recover_dll_status() -> serde_json::Value {
         "supportedSignatureCount": 24,
         "selfTestCrc32": crc
     })
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))
 }
 
 #[tauri::command]
-fn pick_recovery_output_dir() -> Result<Option<String>, String> {
-    let picked = pick_integrity_paths(true)?;
-    Ok(picked.into_iter().next())
+async fn pick_recovery_output_dir() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let picked = pick_integrity_paths_sync(true)?;
+        Ok(picked.into_iter().next())
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))?
 }
 
 #[tauri::command]
-fn deep_recover_scan_media(
+async fn deep_recover_scan_media(
     target_path: String,
     mode: String,
     depth_mode: u32,
@@ -9387,8 +9650,9 @@ fn deep_recover_scan_media(
     lba_start_hint: Option<u64>,
     lba_end_hint: Option<u64>,
 ) -> Result<serde_json::Value, String> {
-    #[cfg(windows)]
-    {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        {
         if let Some(dll) = get_deep_recover_dll() {
             let mut c_path = target_path.as_bytes().to_vec();
             c_path.push(0);
@@ -9491,10 +9755,13 @@ fn deep_recover_scan_media(
         "scannedUnits": 0,
         "artifacts": []
     }))
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))?
 }
 
 #[tauri::command]
-fn deep_recover_extract_artifact_to_path(
+async fn deep_recover_extract_artifact_to_path(
     target_path: String,
     dest_file_path: String,
     fs_kind: u32,
@@ -9510,8 +9777,9 @@ fn deep_recover_extract_artifact_to_path(
     mft_record_number: u32,
     runs: Vec<serde_json::Value>,
 ) -> Result<u64, String> {
-    #[cfg(windows)]
-    {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        {
         if let Some(dll) = get_deep_recover_dll() {
             let mut c_target = target_path.as_bytes().to_vec();
             c_target.push(0);
@@ -9553,10 +9821,13 @@ fn deep_recover_extract_artifact_to_path(
         cluster_heap_sector, first_cluster, mft_record_number, runs,
     );
     Err("DiskSentinelDeepRecover.dll not loaded on this platform; using web stream extraction.".to_string())
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))?
 }
 
 #[tauri::command]
-fn deep_recover_read_artifact_bytes(
+async fn deep_recover_read_artifact_bytes(
     target_path: String,
     fs_kind: u32,
     source_kind: u32,
@@ -9571,8 +9842,9 @@ fn deep_recover_read_artifact_bytes(
     mft_record_number: u32,
     runs: Vec<serde_json::Value>,
 ) -> Result<Vec<u8>, String> {
-    #[cfg(windows)]
-    {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        {
         if let Some(dll) = get_deep_recover_dll() {
             let mut c_target = target_path.as_bytes().to_vec();
             c_target.push(0);
@@ -9623,10 +9895,13 @@ fn deep_recover_read_artifact_bytes(
         cluster_heap_sector, first_cluster, mft_record_number, runs,
     );
     Err("DiskSentinelDeepRecover.dll unavailable for buffer extraction.".to_string())
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))?
 }
 
 #[tauri::command]
-fn deep_recover_read_artifact_with_report(
+async fn deep_recover_read_artifact_with_report(
     target_path: String,
     fs_kind: u32,
     source_kind: u32,
@@ -9642,8 +9917,9 @@ fn deep_recover_read_artifact_with_report(
     runs: Vec<serde_json::Value>,
     extension: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    #[cfg(windows)]
-    {
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(windows)]
+        {
         if let Some(dll) = get_deep_recover_dll() {
             let mut c_target = target_path.as_bytes().to_vec();
             c_target.push(0);
@@ -9719,6 +9995,9 @@ fn deep_recover_read_artifact_with_report(
         cluster_heap_sector, first_cluster, mft_record_number, runs, extension,
     );
     Err("DiskSentinelDeepRecover.dll unavailable for buffer extraction.".to_string())
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))?
 }
 
 #[cfg(windows)]
@@ -9950,20 +10229,24 @@ fn evaluate_same_drive_overwrite_safety(
 }
 
 #[tauri::command]
-fn check_recovery_dest_safety(
+async fn check_recovery_dest_safety(
     source_target_path: String,
     dest_dir_path: String,
-) -> serde_json::Value {
-    let (is_same_drive, src_disk, dst_disk, dst_vol, reason) =
-        evaluate_same_drive_overwrite_safety(&source_target_path, &dest_dir_path);
-    serde_json::json!({
-        "safe": !is_same_drive,
-        "isSameDrive": is_same_drive,
-        "sourceDiskNumber": src_disk,
-        "destDiskNumber": dst_disk,
-        "destVolume": dst_vol,
-        "reason": reason,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || -> serde_json::Value {
+        let (is_same_drive, src_disk, dst_disk, dst_vol, reason) =
+            evaluate_same_drive_overwrite_safety(&source_target_path, &dest_dir_path);
+        serde_json::json!({
+            "safe": !is_same_drive,
+            "isSameDrive": is_same_drive,
+            "sourceDiskNumber": src_disk,
+            "destDiskNumber": dst_disk,
+            "destVolume": dst_vol,
+            "reason": reason,
+        })
     })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))
 }
 
 fn resolve_confined_recovery_dest(
@@ -10068,27 +10351,31 @@ fn resolve_confined_recovery_dest(
 }
 
 #[tauri::command]
-fn write_recovered_file_to_dir(
+async fn write_recovered_file_to_dir(
     dir_path: String,
     file_name: String,
     bytes: Vec<u8>,
     relative_subpath: Option<String>,
     source_target_hint: Option<String>,
 ) -> Result<String, String> {
-    if let Some(ref src_hint) = source_target_hint {
-        let (is_same_drive, _, _, _, reason) = evaluate_same_drive_overwrite_safety(src_hint, &dir_path);
-        if is_same_drive {
-            return Err(format!("동일 드라이브 덮어쓰기 차단: {}", reason));
+    tauri::async_runtime::spawn_blocking(move || {
+        if let Some(ref src_hint) = source_target_hint {
+            let (is_same_drive, _, _, _, reason) = evaluate_same_drive_overwrite_safety(src_hint, &dir_path);
+            if is_same_drive {
+                return Err(format!("동일 드라이브 덮어쓰기 차단: {}", reason));
+            }
         }
-    }
 
-    let dest = resolve_confined_recovery_dest(&dir_path, &file_name, relative_subpath)?;
-    std::fs::write(&dest, &bytes).map_err(|e| format!("파일 기록 실패: {}", e))?;
-    Ok(dest.to_string_lossy().to_string())
+        let dest = resolve_confined_recovery_dest(&dir_path, &file_name, relative_subpath)?;
+        std::fs::write(&dest, &bytes).map_err(|e| format!("파일 기록 실패: {}", e))?;
+        Ok(dest.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))?
 }
 
 #[tauri::command]
-fn write_recovered_file_chunk_to_dir(
+async fn write_recovered_file_chunk_to_dir(
     dir_path: String,
     file_name: String,
     bytes: Vec<u8>,
@@ -10096,33 +10383,37 @@ fn write_recovered_file_chunk_to_dir(
     relative_subpath: Option<String>,
     source_target_hint: Option<String>,
 ) -> Result<String, String> {
-    use std::io::Write;
-    if let Some(ref src_hint) = source_target_hint {
-        let (is_same_drive, _, _, _, reason) = evaluate_same_drive_overwrite_safety(src_hint, &dir_path);
-        if is_same_drive {
-            return Err(format!("동일 드라이브 덮어쓰기 차단: {}", reason));
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::io::Write;
+        if let Some(ref src_hint) = source_target_hint {
+            let (is_same_drive, _, _, _, reason) = evaluate_same_drive_overwrite_safety(src_hint, &dir_path);
+            if is_same_drive {
+                return Err(format!("동일 드라이브 덮어쓰기 차단: {}", reason));
+            }
         }
-    }
 
-    let dest = resolve_confined_recovery_dest(&dir_path, &file_name, relative_subpath)?;
+        let dest = resolve_confined_recovery_dest(&dir_path, &file_name, relative_subpath)?;
 
-    let mut file = if append {
-        std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&dest)
-            .map_err(|e| format!("스트리밍 파일 열기 실패: {}", e))?
-    } else {
-        std::fs::OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .open(&dest)
-            .map_err(|e| format!("스트리밍 파일 생성 실패: {}", e))?
-    };
+        let mut file = if append {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&dest)
+                .map_err(|e| format!("스트리밍 파일 열기 실패: {}", e))?
+        } else {
+            std::fs::OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&dest)
+                .map_err(|e| format!("스트리밍 파일 생성 실패: {}", e))?
+        };
 
-    file.write_all(&bytes).map_err(|e| format!("스트리밍 청크 기록 실패: {}", e))?;
-    Ok(dest.to_string_lossy().to_string())
+        file.write_all(&bytes).map_err(|e| format!("스트리밍 청크 기록 실패: {}", e))?;
+        Ok(dest.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))?
 }
 
 #[tauri::command]
@@ -10242,13 +10533,30 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if window.label() == "main"
-                    && MINIMIZE_TO_TRAY.load(std::sync::atomic::Ordering::Relaxed)
-                {
-                    api.prevent_close();
-                    let _ = window.hide();
+            match event {
+                tauri::WindowEvent::CloseRequested { api, .. } => {
+                    if window.label() == "main"
+                        && MINIMIZE_TO_TRAY.load(std::sync::atomic::Ordering::Relaxed)
+                    {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
                 }
+                tauri::WindowEvent::Destroyed => {
+                    if window.label() == "main" {
+                        use tauri::Manager;
+                        if let Some(wiz) = window.app_handle().get_webview_window("recovery-wizard") {
+                            let _ = wiz.close();
+                        }
+                        if let Ok(guard) = ddrescue_runtime().lock() {
+                            if let Some(ref cancel) = guard.cancel_flag {
+                                cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+                            }
+                        }
+                        drain_all_pooled_drives();
+                    }
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -10326,6 +10634,25 @@ fn main() {
             open_recovery_wizard_window,
             close_recovery_wizard_window
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Disk Bad Sector Scanner tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building Disk Bad Sector Scanner tauri application")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                use tauri::Manager;
+                for (_, wv) in app_handle.webview_windows() {
+                    let _ = wv.close();
+                }
+                if let Ok(guard) = ddrescue_runtime().lock() {
+                    if let Some(ref cancel) = guard.cancel_flag {
+                        cancel.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+                drain_all_pooled_drives();
+                if let Some(lock) = TRAY_ICON_HANDLE.get() {
+                    if let Ok(mut guard) = lock.lock() {
+                        *guard = None;
+                    }
+                }
+            }
+        });
 }

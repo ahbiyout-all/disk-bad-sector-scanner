@@ -120,7 +120,8 @@ import {
   invokeTauriOpenRecoveryWizardWindow,
   invokeTauriCloseRecoveryWizardWindow,
   isSystemOrBootDrive,
-  getDriveIndexFromId
+  getDriveIndexFromId,
+  resolveMediaScanChunkSectors
 } from './utils/nativeDriveEngine';
 import { parsePartitionTableFromRawBytes } from './utils/partitionParser';
 import { calculateHardwareVitals } from './utils/hardwareTelemetry';
@@ -868,7 +869,7 @@ export default function App() {
       methodContext: 'S.M.A.R.T. Sector Remapping Engine'
     };
 
-    setErrorLogs(prev => [newLog, ...prev]);
+    setErrorLogs(prev => [newLog, ...prev].slice(0, 200));
     soundManager.playSuccess();
     void handleRescanDrives();
   }, [handleRescanDrives]);
@@ -1448,7 +1449,7 @@ export default function App() {
       }
       if (b.status === 'unscanned') continue;
       subProbes += b.probeSampleCount ?? 1;
-      sectorsScanned += b.sectorsSwept ?? Math.min(128, Math.max(1, b.endLba - b.lba + 1));
+      sectorsScanned += b.sectorsSwept ?? Math.min(activeDrive ? resolveMediaScanChunkSectors(activeDrive, activeTask?.methodId, activeUsbPolicy) : 1024, Math.max(1, b.endLba - b.lba + 1));
       if (b.anomalyVerdict === 'confirmed') confirmed++;
       else if (b.anomalyVerdict === 'transient_spike') transient++;
       else if (b.anomalyVerdict === 'crc_mismatch') crcMismatch++;
@@ -1536,7 +1537,7 @@ export default function App() {
           description: `🚨 [과열 경고] 현재 저장장치 내부 온도가 ${currentTemp.toFixed(1)}°C에 도달하여 안전 임계치(60.0°C)를 초과했습니다! 수명 단축 및 스로틀링 유발 위험이 있습니다.`,
           methodContext: 'Hardware Thermal Monitor'
         };
-        setErrorLogs(prev => [newLog, ...prev]);
+        setErrorLogs(prev => [newLog, ...prev].slice(0, 200));
 
         dispatchNotification(
           '🔥 디스크 과열 위험 경고!',
@@ -1582,7 +1583,7 @@ export default function App() {
     setResumableCheckpoint(loadScanCheckpoint(activeDrive.id));
   }, [activeDrive?.id]);
 
-  // Save resumable checkpoints on unload for running/paused tasks
+  // Save resumable checkpoints & release audio resources on unload/unmount
   useEffect(() => {
     const handleBeforeUnload = () => {
       for (const task of tasksRef.current) {
@@ -1590,9 +1591,13 @@ export default function App() {
           saveScanCheckpoint(buildCheckpointFromTask(task));
         }
       }
+      soundManager.dispose();
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
-    return () => window.removeEventListener('beforeunload', handleBeforeUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload);
+      soundManager.dispose();
+    };
   }, []);
 
   // Poll OS Physical Drive Temperatures every 4s in Tauri Desktop runtime
@@ -1655,11 +1660,14 @@ export default function App() {
   }, [isTauriRuntime, isThermalPolling, handlePollTemperatures]);
 
   // S.M.A.R.T. Self-Test Runner & Polling
+  const smartSelfTestByDriveRef = useRef(smartSelfTestByDrive);
+  smartSelfTestByDriveRef.current = smartSelfTestByDrive;
+
   const handlePollSmartSelfTest = useCallback(async (targetDriveId?: string) => {
     const driveIdToPoll = targetDriveId || activeDriveRef.current?.id;
     if (!driveIdToPoll || !driveIdToPoll.startsWith('drive-tauri-physical-')) return;
     const driveIndex = parseInt(driveIdToPoll.replace('drive-tauri-physical-', ''), 10);
-    const prevEntry = smartSelfTestByDrive[driveIdToPoll];
+    const prevEntry = smartSelfTestByDriveRef.current[driveIdToPoll];
     const existingType = prevEntry?.testType || null;
     const status = await queryTauriSmartSelfTestStatus(driveIndex, driveIdToPoll, existingType);
     setSmartSelfTestByDrive(prev => ({
@@ -1672,7 +1680,7 @@ export default function App() {
     ) {
       setSmartLogRefreshSignal(prev => prev + 1);
     }
-  }, [smartSelfTestByDrive]);
+  }, []);
 
   const handleRunSmartSelfTest = useCallback(async (testType: SmartSelfTestType | 'abort') => {
     const target = activeDriveRef.current;
@@ -1700,19 +1708,22 @@ export default function App() {
     }
   }, [handlePollSmartSelfTest]);
 
+  const hasRunningSmartSelfTest = (Object.values(smartSelfTestByDrive) as SmartSelfTestState[]).some(
+    s => s.status === 'running'
+  );
   useEffect(() => {
-    const runningEntries = (Object.values(smartSelfTestByDrive) as SmartSelfTestState[]).filter(
-      s => s.status === 'running'
-    );
-    if (runningEntries.length === 0) return;
+    if (!hasRunningSmartSelfTest) return;
 
     const timer = setInterval(() => {
+      const runningEntries = (Object.values(smartSelfTestByDriveRef.current) as SmartSelfTestState[]).filter(
+        s => s.status === 'running'
+      );
       for (const entry of runningEntries) {
         void handlePollSmartSelfTest(entry.driveId);
       }
     }, 3000);
     return () => clearInterval(timer);
-  }, [smartSelfTestByDrive, handlePollSmartSelfTest]);
+  }, [hasRunningSmartSelfTest, handlePollSmartSelfTest]);
 
   // Elapsed timer loop for all running tasks
   const hasRunningTask = tasks.some(t => t.status === 'running');
@@ -1740,15 +1751,15 @@ export default function App() {
   }, [hasRunningTask]);
 
   // Promote queued tasks whenever no task is currently running for their driveId
+  const taskQueueStatusKey = tasks.map(t => `${t.id}:${t.driveId}:${t.status}`).join('|');
   useEffect(() => {
-    const hasPromotable = tasks.some(t => {
-      if (t.status !== 'queued') return false;
-      const busyDrive = tasks.some(other => other.driveId === t.driveId && other.status === 'running');
-      return !busyDrive;
-    });
-    if (!hasPromotable) return;
-
     setTasks(prev => {
+      const hasPromotable = prev.some(t => {
+        if (t.status !== 'queued') return false;
+        const busyDrive = prev.some(other => other.driveId === t.driveId && other.status === 'running');
+        return !busyDrive;
+      });
+      if (!hasPromotable) return prev;
       const busyDrives = new Set(prev.filter(t => t.status === 'running').map(t => t.driveId));
       return prev.map(t => {
         if (t.status === 'queued' && !busyDrives.has(t.driveId)) {
@@ -1758,7 +1769,7 @@ export default function App() {
         return t;
       });
     });
-  }, [tasks]);
+  }, [taskQueueStatusKey]);
 
   // Multi-Task Concurrent Execution Loop (parallel across drives, strictly serialized per drive)
   useEffect(() => {
@@ -1770,7 +1781,7 @@ export default function App() {
       return;
     }
 
-    const stepInterval = Math.max(4, Math.floor(30 / scanSpeedMultiplier));
+    const stepInterval = Math.max(4, Math.floor(16 / scanSpeedMultiplier));
     let isCancelled = false;
 
     const finalizeTask = async (finishedTask: DiagnosticTask) => {
@@ -1801,7 +1812,7 @@ export default function App() {
         finishedTask.precisionOptions?.precisionLevel,
         { startBlock: finishedTask.startBlock, endBlock: finishedTask.endBlock }
       );
-      setScanRecords(prev => [newRecord, ...prev]);
+      setScanRecords(prev => [newRecord, ...prev].slice(0, 200));
       setCompletedSummaryRecord(newRecord);
     };
 
@@ -1974,7 +1985,7 @@ export default function App() {
               let resolvedErrorCode = probeResult.errorCode;
 
               batchSubProbes += probeResult.probeSampleCount ?? 1;
-              batchSectorsSwept += probeResult.sectorsSwept ?? Math.min(128, Math.max(1, targetBlock.endLba - targetBlock.lba + 1));
+              batchSectorsSwept += probeResult.sectorsSwept ?? Math.min(resolveMediaScanChunkSectors(targetDrive, task.methodId, taskUsbPolicy), Math.max(1, targetBlock.endLba - targetBlock.lba + 1));
               if (probeResult.anomalyVerdict === 'confirmed') batchConfirmed++;
               else if (probeResult.anomalyVerdict === 'transient_spike') batchTransient++;
               else if (probeResult.anomalyVerdict === 'crc_mismatch') batchCrcMismatch++;
@@ -2126,15 +2137,36 @@ export default function App() {
                     };
                   });
                   const lastItem = resolvedItems[resolvedItems.length - 1];
+                  const validBatchSpeeds = resolvedItems
+                    .map(item => item.throughputMbSec)
+                    .filter(v => Number.isFinite(v) && v > 0);
+                  const batchAvgSpeed =
+                    validBatchSpeeds.length > 0
+                      ? Number((validBatchSpeeds.reduce((acc, v) => acc + v, 0) / validBatchSpeeds.length).toFixed(1))
+                      : 0;
+                  const nextSpeedMbPerSec =
+                    batchAvgSpeed > 0
+                      ? t.speedMbPerSec > 0
+                        ? Number((t.speedMbPerSec * 0.4 + batchAvgSpeed * 0.6).toFixed(1))
+                        : batchAvgSpeed
+                      : t.speedMbPerSec;
+                  const MAX_LBA_TRACE_POINTS = 6000;
+                  const mergedTrace =
+                    t.lbaTrace.length + appendedTrace.length > MAX_LBA_TRACE_POINTS
+                      ? [
+                          ...t.lbaTrace.slice(-Math.max(0, MAX_LBA_TRACE_POINTS - appendedTrace.length)),
+                          ...appendedTrace
+                        ]
+                      : [...t.lbaTrace, ...appendedTrace];
                   const updatedTask: DiagnosticTask = {
                     ...t,
                     blocks: nextBlocks,
                     buckets: nextBuckets,
-                    lbaTrace: [...t.lbaTrace, ...appendedTrace],
+                    lbaTrace: mergedTrace,
                     completedSteps: t.completedSteps + resolvedItems.length,
                     currentBlockIndex: lastItem.idx,
                     currentLba: lastItem.pinpointedLba ?? lastItem.targetBlockLba,
-                    speedMbPerSec: lastItem.throughputMbSec > 0 ? lastItem.throughputMbSec : t.speedMbPerSec,
+                    speedMbPerSec: nextSpeedMbPerSec,
                     subProbesExecuted: (t.subProbesExecuted ?? 0) + batchSubProbes,
                     confirmedAnomalyCount: (t.confirmedAnomalyCount ?? 0) + batchConfirmed,
                     transientSpikeCount: (t.transientSpikeCount ?? 0) + batchTransient,
@@ -2193,7 +2225,7 @@ export default function App() {
             description: guard.reason || '안전 가드: 물리 드라이브에는 Erase 작업을 시작할 수 없습니다.',
             methodContext: 'Safe Erase Guard'
           };
-          setErrorLogs(prev => [warnLog, ...prev]);
+          setErrorLogs(prev => [warnLog, ...prev].slice(0, 200));
           return;
         }
       }
@@ -2350,7 +2382,7 @@ export default function App() {
                   const bk = classifyResponseBucket(nb.status, nb.responseTimeMs);
                   nextBuckets[bk] = nextBuckets[bk] + 1;
                   nextSubProbes += nb.probeSampleCount ?? 1;
-                  nextSectorsScanned += nb.sectorsSwept ?? Math.min(128, Math.max(1, nb.endLba - nb.lba + 1));
+                  nextSectorsScanned += nb.sectorsSwept ?? Math.min(resolveMediaScanChunkSectors(activeDrive, activeTask?.methodId, activeUsbPolicy), Math.max(1, nb.endLba - nb.lba + 1));
                   if (nb.anomalyVerdict === 'confirmed') nextConfirmed++;
                   else if (nb.anomalyVerdict === 'transient_spike') nextTransient++;
                   else if (nb.anomalyVerdict === 'crc_mismatch') nextCrcMismatch++;
@@ -2448,7 +2480,7 @@ export default function App() {
         description: ev.message,
         methodContext: `Watchdog (${ev.ruleName})`
       }));
-      setErrorLogs(prev => [...alertLogs, ...prev]);
+      setErrorLogs(prev => [...alertLogs, ...prev].slice(0, 200));
 
       const hasCritical = evalRes.triggeredEvents.some(e => e.severity === 'critical');
       if (hasCritical) {

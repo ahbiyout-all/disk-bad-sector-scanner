@@ -131,6 +131,11 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
       setCarvedPayloadBytes(null);
       setSweepHits([]);
       setPreviewMode('auto');
+    } else {
+      setResult(null);
+      setCarveReport(null);
+      setCarvedPayloadBytes(null);
+      setSweepHits([]);
     }
   }, [isOpen, initialLba, drive?.id]);
 

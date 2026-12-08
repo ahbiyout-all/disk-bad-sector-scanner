@@ -25,6 +25,8 @@
 - **BitLocker (`-FVE-FS-`) · Linux LUKS v1/v2 휘발성 복호화 엔진 및 UI 통합 (`volumeCryptoDecryptor.ts`, `VolumeUnlockModal.tsx`, `recoveryMediaIo.ts`, `partitionScanner.ts`, `lbaTraceAndClone.ts`, `UserRecoveryWizardModal.tsx`, `RecoveryWorkbench.tsx`, `App.tsx`)**:
   - FIPS 197 AES·IEEE 1619 XTS-AES·AES-CBC·RFC 3610 AES-CCM·SHA-256 1,048,576라운드 키 스트레칭(Mod-11 48자리 복구 키/UTF-16LE 암호/`.BEK`) 및 LUKS1/LUKS2(JSON 메타데이터·PBKDF2·4,000-stripe `AF_merge`·`mkDigest` 검증·Argon2 전용 진단)를 순수 TypeScript로 구현.
   - `RawMediaTarget`의 `decrypted_overlay` 변형(`unwrapBaseMediaTarget`, `plaintextPrefixBytes`, `payloadOffsetBytes` 정렬)으로 파티션/삭제/카빙/LBA 추적 전 경로가 복호화된 평문 파일시스템을 투명하게 읽도록 통합하고, 잠금 해제 모달(`VolumeUnlockModal`)·명령 팔레트(`tool-unlock-encrypted`)·복구 탭/마법사 진입 버튼·메모리 소거(`wipeAllDecryptedOverlays`)를 구축.
+- **표면 검사 속도 측정(MB/s) 저평가 심층 감사 및 교정 (`nativeDriveEngine.ts`, `App.tsx`, `src/native/rust/src/lib.rs`, `tests/binarySurfaceSpeed.test.ts`)**:
+  - 비-USB 드라이브 64 KiB(`128`섹터) 하드코딩 청크, `Math.max(0.05, latencyMs)` 클램프(1,250 MB/s 상한 병목), `multi_point` 직렬 IPC 호출 및 산술 평균 왜곡, `App.tsx` 단건 마지막 블록 속도 덮어쓰기 및 30ms 루프 대기, Rust `DS_ScanLbaBlock` 뮤텍스/시크 포함 타이머 선배치를 일괄 수정하고 `binarySurfaceSpeed.test.ts` 단위 테스트(5개 케이스) 추가.
 
 ### 2026-12-05 (v4.6.8 자아성찰 심층 감사 · 오류/보안 수정 · 전 계층 버전 동기화 및 문서 일괄 현행화)
 - **LBA 지도 줌/팬 상태 정합성 및 DOM 재사용 최적화 (`SectorGrid.tsx`)**:

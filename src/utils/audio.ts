@@ -72,6 +72,15 @@ class SoundManager {
       osc.connect(gain);
       gain.connect(this.ctx.destination);
 
+      osc.onended = () => {
+        try {
+          osc.disconnect();
+          gain.disconnect();
+        } catch {
+          // Ignore disconnect errors
+        }
+      };
+
       osc.start();
       osc.stop(this.ctx.currentTime + 0.2);
     } catch {
@@ -99,6 +108,15 @@ class SoundManager {
 
       osc.connect(gain);
       gain.connect(this.ctx.destination);
+
+      osc.onended = () => {
+        try {
+          osc.disconnect();
+          gain.disconnect();
+        } catch {
+          // Ignore disconnect errors
+        }
+      };
 
       osc.start();
       osc.stop(this.ctx.currentTime + 0.08);
@@ -128,6 +146,15 @@ class SoundManager {
 
       osc.connect(gain);
       gain.connect(this.ctx.destination);
+
+      osc.onended = () => {
+        try {
+          osc.disconnect();
+          gain.disconnect();
+        } catch {
+          // Ignore disconnect errors
+        }
+      };
 
       osc.start();
       osc.stop(this.ctx.currentTime + 0.04);
@@ -162,6 +189,15 @@ class SoundManager {
         osc.connect(gain);
         gain.connect(this.ctx!.destination);
 
+        osc.onended = () => {
+          try {
+            osc.disconnect();
+            gain.disconnect();
+          } catch {
+            // Ignore disconnect errors
+          }
+        };
+
         osc.start(now + index * 0.1);
         osc.stop(now + index * 0.1 + 0.35);
       });
@@ -192,10 +228,33 @@ class SoundManager {
       osc.connect(gain);
       gain.connect(this.ctx.destination);
 
+      osc.onended = () => {
+        try {
+          osc.disconnect();
+          gain.disconnect();
+        } catch {
+          // Ignore disconnect errors
+        }
+      };
+
       osc.start();
       osc.stop(this.ctx.currentTime + duration);
     } catch {
       // Ignore
+    }
+  }
+
+  public dispose() {
+    if (this.ctx) {
+      try {
+        if (this.ctx.state !== 'closed') {
+          void this.ctx.close();
+        }
+      } catch {
+        // Ignore AudioContext close error
+      } finally {
+        this.ctx = null;
+      }
     }
   }
 }

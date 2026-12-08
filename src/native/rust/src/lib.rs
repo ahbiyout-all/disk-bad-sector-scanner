@@ -855,8 +855,6 @@ pub unsafe extern "system" fn DS_ScanLbaBlock(
         return false;
     }
 
-    let start = Instant::now();
-
     #[cfg(windows)]
     {
         use windows_sys::Win32::Foundation::GetLastError;
@@ -923,11 +921,13 @@ pub unsafe extern "system" fn DS_ScanLbaBlock(
         let mut cursor = byte_offset_u64;
         let mut read_ok = if seek_ok != 0 { 1 } else { 0 };
         let mut last_err: u32 = 0;
+        let mut latency_ms: f64 = 0.0;
 
         if seek_ok == 0 {
             ctx.offset_valid.store(false, Ordering::Relaxed);
             last_err = GetLastError();
         } else {
+            let io_start = Instant::now();
             while remaining > 0 {
                 let chunk_bytes = remaining.min(ctx.max_transfer_bytes.max(sec_size) as u64) as u32;
                 let mut bytes_read: u32 = 0;
@@ -947,6 +947,7 @@ pub unsafe extern "system" fn DS_ScanLbaBlock(
                 cursor = cursor.saturating_add(chunk_bytes as u64);
                 remaining -= chunk_bytes as u64;
             }
+            latency_ms = io_start.elapsed().as_secs_f64() * 1000.0;
             if read_ok != 0 {
                 ctx.last_byte_offset.store(cursor, Ordering::Relaxed);
                 ctx.offset_valid.store(true, Ordering::Relaxed);
@@ -954,9 +955,6 @@ pub unsafe extern "system" fn DS_ScanLbaBlock(
         }
         drop(fallback_buf);
         drop(scratch_guard);
-
-        let elapsed = start.elapsed();
-        let latency_ms = elapsed.as_secs_f64() * 1000.0;
 
         let res = &mut *out_result;
         res.start_lba = lba;

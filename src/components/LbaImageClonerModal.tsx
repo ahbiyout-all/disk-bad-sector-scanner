@@ -138,6 +138,12 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      cloneStopRequestedRef.current = true;
+      if (pollTimerRef.current) {
+        clearInterval(pollTimerRef.current);
+        pollTimerRef.current = null;
+      }
+      clonedBytesRef.current = null;
     };
   }, []);
 
@@ -235,10 +241,13 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) {
+      cloneStopRequestedRef.current = true;
       if (pollTimerRef.current) {
         clearInterval(pollTimerRef.current);
         pollTimerRef.current = null;
       }
+      clonedBytesRef.current = null;
+      setHasDownloadableImage(false);
       return;
     }
 

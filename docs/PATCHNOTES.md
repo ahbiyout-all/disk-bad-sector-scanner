@@ -39,6 +39,10 @@ All notable changes to this project will be documented in this file. This projec
   - `loadRecoveryReadOnlyLock()`이 미설정/초기 실행 시 `false`로 풀리던 문제를 기본 잠금(`true`)으로 교정하고, `LbaFileTracerModal`의 `Repair Selected` 제로필 섹터 쓰기 경로에 `readOnlyLocked` 차단 가드 및 잠금 해제 동선을 연결.
   - 메인 앱 내 웹 오버레이 `UserRecoveryWizardModal`에 잘못 고정되어 있던 `isStandaloneWindow={true}`를 `false`로 수정해 창 크기 조절·최대화·배경 클릭 닫기 기능을 복구.
   - `verifyStartAndRoot`가 BitLocker/LUKS 암호화 볼륨에 `fsRootVerified: true`를 부여하던 과대 점수를 차단하고, `scanDeletedFilesReal`/`scanSignatureCarvingReal`/`.dsscan.json` 및 마법사 4단계 결과 화면에서 암호문 카빙 스킵 및 BitLocker/LUKS 잠금 해제 안내 배너를 일관되게 표시.
+- **표면 검사 읽기 속도(MB/s) 저평가 현상 원인 점검 및 측정 엔진 보정 (`nativeDriveEngine.ts`, `App.tsx`, `src/native/rust/src/lib.rs`, `tests/binarySurfaceSpeed.test.ts`)**:
+  - 비-USB(NVMe·SATA SSD·HDD) 경로에 하드코딩되어 있던 64 KiB(`128`섹터) 고정 프로브 청크를 매체 DMA 버퍼에 맞춰 **NVMe 2 MiB(4,096섹터)·SSD 1 MiB(2,048섹터)·HDD 512 KiB(1,024섹터)**(`4Kn` 섹터 크기 비례 보정 포함)로 상향해 시스템콜/IPC 오버헤드 지배 현상을 제거.
+  - TS 지연 시간 `Math.max(0.05, ...)` 하한 클램프(64 KiB 기준 최대 `1,250 MB/s` 상한 병목)를 제거하고 `computeThroughputMbSec`(전송 바이트 합산 / 실측 I/O 시간 합산) 및 `multi_point`/`exhaustive_drill` 배치 `scan_lba_batch` IPC 경로, 실시간 배치 평균+EMA 속도 평활화, 루프 주기(`16ms`) 단축을 적용.
+  - Rust 네이티브 `DS_ScanLbaBlock`의 `Instant::now()` 측정 시작점을 DMA 뮤텍스 락·버퍼 할당·`SetFilePointerEx` 이후 실제 `ReadFile` 루프 직전으로 이동해 C++ 엔진(`DiskSentinelEngine.cpp`)과 I/O 순수 지연 측정 기준을 일치시킴.
 - **버전 무결성 & CI 검증 강화 (`src-tauri/app.manifest`, `.github/workflows/ci.yml`, 전 계층 `4.6.9`)**:
   - 누락되어 있던 `src-tauri/app.manifest` 어셈블리 버전을 동기화(`4.6.9.0`)하고 `ci.yml` 교차 버전 검증 항목에 편입하며 전 매니페스트·런처·인스톨러·문서를 **`v4.6.9`**로 통합.
 

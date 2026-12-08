@@ -906,22 +906,25 @@ export async function executeRealPhysicalSectorProbe(
     }
     const startLba = (BigInt(blockIndex) * BigInt(drive.totalSectors)) / BigInt(Math.max(1, totalBlocks));
     const startLbaNum = Math.min(drive.totalSectors - 1, Number(startLba));
-    const sectorCount = Math.max(1, Math.min(128, drive.totalSectors - startLbaNum));
+    const targetChunk = resolveMediaScanChunkSectors(drive, methodId);
+    const sectorCount = Math.max(1, Math.min(targetChunk, drive.totalSectors - startLbaNum));
     const secBytes = drive.hardwareSpecs?.logicalSectorSize || 512;
 
     try {
       const res = await queryTauriScanBlock(driveIndex, startLbaNum, sectorCount);
       if (res) {
-        const latencyMs = Number(res.latencyMs ?? 0);
+        const rawLatencyMs = Number(res.latencyMs ?? 0);
+        const latencyMs = res.statusCode >= 4 ? -1 : Math.max(0.001, rawLatencyMs);
         const status: 'good' | 'normal' | 'slow' | 'critical' | 'bad' =
           res.statusCode === 0 ? (latencyMs < 10 ? 'good' : 'normal') :
           res.statusCode === 1 ? 'normal' :
           res.statusCode === 2 ? 'slow' :
           res.statusCode === 3 ? 'critical' : 'bad';
 
-        const throughputMbSec = latencyMs > 0
-          ? Number((((sectorCount * secBytes) / (1024 * 1024)) / (latencyMs / 1000)).toFixed(1))
-          : 0;
+        const throughputMbSec =
+          status !== 'bad'
+            ? computeThroughputMbSec(sectorCount * secBytes, latencyMs)
+            : 0;
 
         return {
           status,
@@ -964,11 +967,12 @@ export async function executeRealPhysicalSectorProbe(
     const secBytes = entry.sectorSize;
     const startLba = (BigInt(blockIndex) * BigInt(drive.totalSectors)) / BigInt(Math.max(1, totalBlocks));
     const startLbaNum = Math.min(drive.totalSectors - 1, Number(startLba));
-    const sectorCount = Math.max(1, Math.min(128, drive.totalSectors - startLbaNum));
+    const targetChunk = resolveMediaScanChunkSectors(drive, methodId);
+    const sectorCount = Math.max(1, Math.min(targetChunk, drive.totalSectors - startLbaNum));
     const t0 = performance.now();
     const bytes = await readMountedBrowserImageRange(drive.id, startLbaNum * secBytes, sectorCount * secBytes);
     const t1 = performance.now();
-    const latencyMs = Math.max(0.05, Number((t1 - t0).toFixed(3)));
+    const latencyMs = Math.max(0.005, Number((t1 - t0).toFixed(3)));
     if (bytes.length === 0) {
       return {
         status: 'bad',
@@ -978,7 +982,7 @@ export async function executeRealPhysicalSectorProbe(
         zoneTag
       };
     }
-    const throughputMbSec = Number((((bytes.length) / (1024 * 1024)) / (latencyMs / 1000)).toFixed(1));
+    const throughputMbSec = computeThroughputMbSec(bytes.length, latencyMs, 0.005);
     const status: 'good' | 'normal' | 'slow' | 'critical' | 'bad' =
       latencyMs < 15 ? 'good' : latencyMs < 50 ? 'normal' : latencyMs < 150 ? 'slow' : 'critical';
     return {
@@ -1486,9 +1490,9 @@ export async function executeHddScanBlockProbe(
     const latencyMs =
       typeof repairRes.latencyMs === 'number' && repairRes.latencyMs > 0
         ? repairRes.latencyMs
-        : Math.max(0.05, Number((performance.now() - t0).toFixed(3)));
+        : Math.max(0.005, Number((performance.now() - t0).toFixed(3)));
     const throughputMbSec = ok
-      ? Number((((sectorCount * secBytes) / (1024 * 1024)) / (latencyMs / 1000)).toFixed(1))
+      ? computeThroughputMbSec(sectorCount * secBytes, latencyMs, 0.005)
       : 0;
 
     if (!ok) {
@@ -1529,20 +1533,23 @@ export async function executeHddScanBlockProbe(
     }
     const startLba = (BigInt(blockIndex) * BigInt(drive.totalSectors)) / BigInt(Math.max(1, totalBlocks));
     const startLbaNum = Math.min(drive.totalSectors - 1, Number(startLba));
-    const sectorCount = Math.max(1, Math.min(128, drive.totalSectors - startLbaNum));
+    const targetChunk = resolveMediaScanChunkSectors(drive, methodId);
+    const sectorCount = Math.max(1, Math.min(targetChunk, drive.totalSectors - startLbaNum));
     const secBytes = drive.hardwareSpecs?.logicalSectorSize || 512;
 
     const verifyRes = await queryTauriVerifyBlock(driveIndex, startLbaNum, sectorCount);
     if (verifyRes) {
-      const latencyMs = Number(verifyRes.latencyMs ?? 0);
+      const rawLatencyMs = Number(verifyRes.latencyMs ?? 0);
+      const latencyMs = verifyRes.statusCode >= 4 ? -1 : Math.max(0.001, rawLatencyMs);
       const status: 'good' | 'normal' | 'slow' | 'critical' | 'bad' =
         verifyRes.statusCode === 0 ? (latencyMs < 10 ? 'good' : 'normal') :
         verifyRes.statusCode === 1 ? 'normal' :
         verifyRes.statusCode === 2 ? 'slow' :
         verifyRes.statusCode === 3 ? 'critical' : 'bad';
-      const throughputMbSec = latencyMs > 0
-        ? Number((((sectorCount * secBytes) / (1024 * 1024)) / (latencyMs / 1000)).toFixed(1))
-        : 0;
+      const throughputMbSec =
+        status !== 'bad'
+          ? computeThroughputMbSec(sectorCount * secBytes, latencyMs)
+          : 0;
 
       return {
         status,
@@ -1566,6 +1573,43 @@ export interface HddScanBlockProbeResult {
   errorCode?: string;
   checksum?: string;
   zoneTag?: 'Outer Track' | 'Middle Zone' | 'Inner Track' | 'MBR/FAT Area' | 'NAND Die Ch1' | 'NAND Die Ch2' | 'UASP Stream';
+}
+
+/**
+ * Computes throughput in binary MB/s (MiB/s) without artificial 50us latency caps.
+ */
+export function computeThroughputMbSec(
+  bytesTransferred: number,
+  latencyMs: number,
+  minLatencyFloorMs = 0.001
+): number {
+  if (!Number.isFinite(bytesTransferred) || bytesTransferred <= 0) return 0;
+  if (!Number.isFinite(latencyMs) || latencyMs < 0) return 0;
+  const safeMs = Math.max(minLatencyFloorMs, latencyMs);
+  return Number(((bytesTransferred / (1024 * 1024)) / (safeMs / 1000)).toFixed(1));
+}
+
+/**
+ * Resolves optimal sequential DMA probe chunk size (in logical sectors) matched to
+ * C++/Rust MaximumTransferLength so syscall/IPC overhead does not throttle NVMe/SSD speeds.
+ */
+export function resolveMediaScanChunkSectors(
+  drive: DiskDrive,
+  methodId?: SpecializedScanMethodId,
+  usbPolicy?: UsbSurfaceScanPolicy
+): number {
+  if (usbPolicy) {
+    return Math.max(1, Math.min(4096, usbPolicy.chunkSectors));
+  }
+  const secBytes = Math.max(512, drive.hardwareSpecs?.logicalSectorSize || 512);
+  const targetBytes =
+    drive.type === 'NVMe' || methodId?.startsWith('nvme')
+      ? 2 * 1024 * 1024 // 2 MiB (4096 x 512B) — matches DMA burst buffer for PCIe NVMe
+      : drive.type === 'SSD' || methodId?.startsWith('ssd')
+      ? 1024 * 1024 // 1 MiB (2048 x 512B) — saturates SATA III (~550 MB/s)
+      : 512 * 1024; // 512 KiB (1024 x 512B) — balances HDD outer/inner track read speed & latency
+  const computed = Math.max(128, Math.round(targetBytes / secBytes));
+  return Math.min(4096, computed);
 }
 
 function computeZoneTagForBlock(
@@ -1654,9 +1698,7 @@ export async function executeHddScanBlockBatch(
     const secBytes = drive.hardwareSpecs?.logicalSectorSize || 512;
     const safeTotalBlocks = Math.max(1, totalBlocks);
     const verifyMode = testType === 'verify';
-    const targetChunkSectors = effectivePolicy
-      ? Math.max(1, Math.min(4096, effectivePolicy.chunkSectors))
-      : 128;
+    const targetChunkSectors = resolveMediaScanChunkSectors(drive, methodId, effectivePolicy);
 
     const items = blockIndices.slice(0, 128).map(blockIndex => {
       const startLba = (BigInt(blockIndex) * BigInt(drive.totalSectors)) / BigInt(safeTotalBlocks);
@@ -1697,17 +1739,19 @@ export async function executeHddScanBlockBatch(
               : items[i];
           const blockIndex = typeof res?.blockId === 'number' ? res.blockId : (fallbackItem?.blockId ?? i);
           const sectorCount = typeof res?.sectorCount === 'number' ? res.sectorCount : (fallbackItem?.sectorCount ?? targetChunkSectors);
-          const latencyMs = Number(res?.latencyMs ?? 0);
+          const rawLatencyMs = Number(res?.latencyMs ?? 0);
           const statusCode = Number(res?.statusCode ?? 4);
           const win32ErrorCode = Number(res?.win32ErrorCode ?? 0);
+          const latencyMs = statusCode >= 4 ? -1 : Math.max(0.001, rawLatencyMs);
           const status: 'good' | 'normal' | 'slow' | 'critical' | 'bad' =
             statusCode === 0 ? (effectivePolicy || latencyMs < 10 ? 'good' : 'normal') :
             statusCode === 1 ? 'normal' :
             statusCode === 2 ? 'slow' :
             statusCode === 3 ? 'critical' : 'bad';
-          const throughputMbSec = latencyMs > 0
-            ? Number((((sectorCount * secBytes) / (1024 * 1024)) / (latencyMs / 1000)).toFixed(1))
-            : 0;
+          const throughputMbSec =
+            status !== 'bad'
+              ? computeThroughputMbSec(sectorCount * secBytes, latencyMs)
+              : 0;
 
           return {
             blockIndex,
@@ -1878,7 +1922,7 @@ async function probeSubLbaWindow(
       const t0 = performance.now();
       const raw = await queryTauriRawSectorBytes(drive, clampedStart, crcSectors);
       const t1 = performance.now();
-      const latencyMs = Math.max(0.05, Number((t1 - t0).toFixed(3)));
+      const latencyMs = Math.max(0.005, Number((t1 - t0).toFixed(3)));
       if (!raw.supported || raw.bytes.length === 0) {
         return {
           lba: clampedStart,
@@ -1891,7 +1935,7 @@ async function probeSubLbaWindow(
         };
       }
       const crc32Hex = computeBufferCrc32Hex(raw.bytes);
-      const throughputMbSec = Number(((raw.bytes.length / (1024 * 1024)) / (latencyMs / 1000)).toFixed(1));
+      const throughputMbSec = computeThroughputMbSec(raw.bytes.length, latencyMs, 0.005);
       return {
         lba: clampedStart,
         endLba: clampedStart + crcSectors - 1,
@@ -1910,13 +1954,14 @@ async function probeSubLbaWindow(
           ? await queryTauriVerifyBlock(driveIndex, clampedStart, clampedCount)
           : await queryTauriScanBlock(driveIndex, clampedStart, clampedCount);
       if (res) {
-        const latencyMs = Math.max(0.05, Number(res.latencyMs ?? 0));
+        const rawLatencyMs = Number(res.latencyMs ?? 0);
         const statusCode = Number(res.statusCode ?? 4);
+        const latencyMs = statusCode >= 4 ? -1 : Math.max(0.001, rawLatencyMs);
         const status: SubWindowProbeOutcome['status'] =
           statusCode >= 4 ? 'bad' : classifyLatencyWithThresholds(latencyMs, thresholds);
         const throughputMbSec =
-          latencyMs > 0
-            ? Number((((clampedCount * secBytes) / (1024 * 1024)) / (latencyMs / 1000)).toFixed(1))
+          status !== 'bad'
+            ? computeThroughputMbSec(clampedCount * secBytes, latencyMs)
             : 0;
         return {
           lba: clampedStart,
@@ -1972,7 +2017,7 @@ async function probeSubLbaWindow(
       browserCount * imgSecBytes
     );
     const t1 = performance.now();
-    const latencyMs = Math.max(0.05, Number((t1 - t0).toFixed(3)));
+    const latencyMs = Math.max(0.005, Number((t1 - t0).toFixed(3)));
     if (bytes.length === 0) {
       return {
         lba: clampedStart,
@@ -1985,7 +2030,7 @@ async function probeSubLbaWindow(
       };
     }
     const crc32Hex = computeBufferCrc32Hex(bytes);
-    const throughputMbSec = Number(((bytes.length / (1024 * 1024)) / (latencyMs / 1000)).toFixed(1));
+    const throughputMbSec = computeThroughputMbSec(bytes.length, latencyMs, 0.005);
     return {
       lba: clampedStart,
       endLba: clampedStart + browserCount - 1,
@@ -2241,7 +2286,7 @@ export function estimateSurfaceCoverageMetrics(
   const secBytes = drive.hardwareSpecs?.logicalSectorSize || 512;
 
   const isFullSurface = precisionOptions.precisionLevel === 'full_surface';
-  const chunkSectors = usbPolicy ? Math.max(1, Math.min(4096, usbPolicy.chunkSectors)) : 128;
+  const chunkSectors = resolveMediaScanChunkSectors(drive, undefined, usbPolicy);
   const samples =
     precisionOptions.precisionLevel === 'exhaustive_drill'
       ? Math.max(3, precisionOptions.subSamplesPerBlock)
@@ -2387,14 +2432,15 @@ async function sweepFullBlockPrecision(
             for (let i = 0; i < batchRes.length; i++) {
               const res = batchRes[i];
               const w = slice[i] ?? slice[0];
-              const latencyMs = Math.max(0.05, Number(res?.latencyMs ?? 0));
+              const rawLatencyMs = Number(res?.latencyMs ?? 0);
               const statusCode = Number(res?.statusCode ?? 4);
               const win32ErrorCode = Number(res?.win32ErrorCode ?? 0);
+              const latencyMs = statusCode >= 4 ? -1 : Math.max(0.001, rawLatencyMs);
               const status: SubWindowProbeOutcome['status'] =
                 statusCode >= 4 ? 'bad' : classifyLatencyWithThresholds(latencyMs, thresholds);
               const throughputMbSec =
-                latencyMs > 0
-                  ? Number((((w.sectorCount * secBytes) / (1024 * 1024)) / (latencyMs / 1000)).toFixed(1))
+                status !== 'bad'
+                  ? computeThroughputMbSec(w.sectorCount * secBytes, latencyMs)
                   : 0;
               updateAggregate({
                 lba: w.lba,
@@ -2456,7 +2502,7 @@ async function sweepFullBlockPrecision(
       const t0 = performance.now();
       const bytes = await readMountedBrowserImageRange(drive.id, bCursor * imgSecBytes, count * imgSecBytes);
       const t1 = performance.now();
-      const latencyMs = Math.max(0.05, Number((t1 - t0).toFixed(3)));
+      const latencyMs = Math.max(0.005, Number((t1 - t0).toFixed(3)));
       if (bytes.length === 0) {
         updateAggregate({
           lba: bCursor,
@@ -2469,7 +2515,7 @@ async function sweepFullBlockPrecision(
         });
       } else {
         const crc32Hex = precisionOptions.enableCrcStabilityCheck ? computeBufferCrc32Hex(bytes) : undefined;
-        const throughputMbSec = Number(((bytes.length / (1024 * 1024)) / (latencyMs / 1000)).toFixed(1));
+        const throughputMbSec = computeThroughputMbSec(bytes.length, latencyMs, 0.005);
         updateAggregate({
           lba: bCursor,
           endLba: bCursor + count - 1,
@@ -2513,10 +2559,7 @@ async function sweepFullBlockPrecision(
     minLatencyMs >= 0 && maxLatencyMs >= 0
       ? Number(Math.max(0, maxLatencyMs - minLatencyMs).toFixed(3))
       : 0;
-  const sweepThroughput =
-    totalIoMs > 0
-      ? Number(((totalBytesSwept / (1024 * 1024)) / (totalIoMs / 1000)).toFixed(1))
-      : 0;
+  const sweepThroughput = computeThroughputMbSec(totalBytesSwept, totalIoMs);
 
   let finalStatus = resolvedWorst.status;
   let finalLatencyMs =
@@ -2601,9 +2644,7 @@ export async function executePrecisionBlockBatch(
 
   const thresholds = resolveEffectiveLatencyThresholds(drive, methodId, usbPolicy, precisionOptions);
   const effectivePolicy = usbPolicy ?? resolveUsbSurfaceScanPolicy(drive, methodId);
-  const chunkSectors = effectivePolicy
-    ? Math.max(1, Math.min(4096, effectivePolicy.chunkSectors))
-    : 128;
+  const chunkSectors = resolveMediaScanChunkSectors(drive, methodId, effectivePolicy);
 
   if (testType === 'erase') {
     const eraseRes = await executeHddScanBlockBatch(
@@ -2683,7 +2724,7 @@ export async function executePrecisionBlockBatch(
       const reclassifiedStatus: PrecisionBlockProbeResult['status'] =
         r.status === 'bad'
           ? 'bad'
-          : classifyLatencyWithThresholds(Math.max(0.05, r.latencyMs), thresholds);
+          : classifyLatencyWithThresholds(Math.max(0.001, r.latencyMs), thresholds);
 
       let finalResult: PrecisionBlockProbeResult = {
         ...r,
@@ -2745,9 +2786,9 @@ export async function executePrecisionBlockBatch(
   }
 
   // Multi-point (3-pt / 5-pt) & Browser Mounted / CRC-Verified Precision Probing
-  const results: PrecisionBlockProbeResult[] = [];
-  for (const blk of blocksToProbe) {
-    if (shouldAbort?.()) break;
+  const secBytes = Math.max(512, drive.hardwareSpecs?.logicalSectorSize || 512);
+  const safeTotalSectors = Math.max(1, drive.totalSectors || 1);
+  const perBlockSamplePlans = blocksToProbe.map(blk => {
     const sampleLbas = buildSampleLbasForBlock(blk, samplesPerBlock, chunkSectors);
     if (
       typeof blk.pinpointedLba === 'number' &&
@@ -2757,19 +2798,134 @@ export async function executePrecisionBlockBatch(
     ) {
       sampleLbas.unshift(blk.pinpointedLba);
     }
-    const outcomes: SubWindowProbeOutcome[] = [];
+    return { blk, sampleLbas };
+  });
 
-    for (const sLba of sampleLbas) {
-      if (shouldAbort?.()) break;
-      const outcome = await probeSubLbaWindow(
-        drive,
-        sLba,
-        chunkSectors,
-        testType,
-        thresholds,
-        precisionOptions.enableCrcStabilityCheck
-      );
-      outcomes.push(outcome);
+  // Fast batched Tauri IPC path for multi-point probes without CRC double-read
+  const batchedOutcomesByBlock = new Map<number, SubWindowProbeOutcome[]>();
+  if (
+    !precisionOptions.enableCrcStabilityCheck &&
+    drive.id.startsWith('drive-tauri-physical-') &&
+    isTauriDesktopRuntime()
+  ) {
+    const driveIndex = getDriveIndexFromId(drive);
+    if (driveIndex !== null) {
+      const verifyMode = testType === 'verify';
+      const nativePolicyArg = effectivePolicy
+        ? {
+            slowThresholdMs: effectivePolicy.slowThresholdMs,
+            criticalThresholdMs: effectivePolicy.criticalThresholdMs,
+            maxRetries: effectivePolicy.maxRetries,
+            retryDelayMs: effectivePolicy.retryDelayMs,
+            cooldownEveryNBlocks: effectivePolicy.cooldownEveryNBlocks,
+            cooldownMs: effectivePolicy.cooldownMs
+          }
+        : null;
+
+      const flatRequests: Array<{
+        blockId: number;
+        sampleIdx: number;
+        lba: number;
+        sectorCount: number;
+      }> = [];
+      for (const plan of perBlockSamplePlans) {
+        plan.sampleLbas.forEach((sLba, sIdx) => {
+          const clampedStart = Math.max(0, Math.min(safeTotalSectors - 1, Math.floor(sLba)));
+          const sectorCount = Math.max(1, Math.min(chunkSectors, safeTotalSectors - clampedStart));
+          flatRequests.push({
+            blockId: plan.blk.id,
+            sampleIdx: sIdx,
+            lba: clampedStart,
+            sectorCount
+          });
+        });
+      }
+
+      let batchFailed = false;
+      for (let off = 0; off < flatRequests.length; off += 128) {
+        if (shouldAbort?.()) break;
+        const slice = flatRequests.slice(off, off + 128);
+        const items = slice.map((r, i) => ({
+          blockId: off + i,
+          lba: r.lba,
+          sectorCount: r.sectorCount
+        }));
+        try {
+          const batchRes = await (window as any).__TAURI__.core.invoke('scan_lba_batch', {
+            driveIndex,
+            items,
+            verifyMode,
+            policy: nativePolicyArg
+          });
+          if (!Array.isArray(batchRes) || batchRes.length === 0) {
+            batchFailed = true;
+            break;
+          }
+          for (let i = 0; i < slice.length; i++) {
+            const req = slice[i];
+            const res = batchRes[i];
+            if (!res) continue;
+            const rawLatencyMs = Number(res?.latencyMs ?? 0);
+            const statusCode = Number(res?.statusCode ?? 4);
+            const win32ErrorCode = Number(res?.win32ErrorCode ?? 0);
+            const latencyMs = statusCode >= 4 ? -1 : Math.max(0.001, rawLatencyMs);
+            const status: SubWindowProbeOutcome['status'] =
+              statusCode >= 4 ? 'bad' : classifyLatencyWithThresholds(latencyMs, thresholds);
+            const throughputMbSec =
+              status !== 'bad'
+                ? computeThroughputMbSec(req.sectorCount * secBytes, latencyMs)
+                : 0;
+            const list = batchedOutcomesByBlock.get(req.blockId) ?? [];
+            list.push({
+              lba: req.lba,
+              endLba: req.lba + req.sectorCount - 1,
+              sectorCount: req.sectorCount,
+              status,
+              latencyMs,
+              throughputMbSec,
+              errorCode:
+                statusCode >= 4
+                  ? `${verifyMode ? 'VERIFY_WIN32_' : 'WIN32_ERROR_'}${win32ErrorCode}`
+                  : undefined,
+              checksum:
+                status !== 'bad'
+                  ? verifyMode
+                    ? 'IOCTL_DISK_VERIFY_OK'
+                    : 'WIN32_IO_OK'
+                  : undefined
+            });
+            batchedOutcomesByBlock.set(req.blockId, list);
+          }
+        } catch {
+          batchFailed = true;
+          break;
+        }
+      }
+      if (batchFailed) {
+        batchedOutcomesByBlock.clear();
+      }
+    }
+  }
+
+  const results: PrecisionBlockProbeResult[] = [];
+  for (const { blk, sampleLbas } of perBlockSamplePlans) {
+    if (shouldAbort?.()) break;
+
+    let outcomes = batchedOutcomesByBlock.get(blk.id);
+    if (!outcomes || outcomes.length === 0) {
+      outcomes = [];
+      for (const sLba of sampleLbas) {
+        if (shouldAbort?.()) break;
+        const outcome = await probeSubLbaWindow(
+          drive,
+          sLba,
+          chunkSectors,
+          testType,
+          thresholds,
+          precisionOptions.enableCrcStabilityCheck
+        );
+        outcomes.push(outcome);
+      }
     }
     if (outcomes.length === 0) break;
 
@@ -2777,10 +2933,12 @@ export async function executePrecisionBlockBatch(
     let minLat = Infinity;
     let maxLat = 0;
     let validLatSum = 0;
+    let validBytesSum = 0;
     let validCount = 0;
-    let tpSum = 0;
+    let sectorsSweptBlock = 0;
 
     for (const o of outcomes) {
+      sectorsSweptBlock += o.sectorCount;
       if (STATUS_SEVERITY[o.status] > STATUS_SEVERITY[worstOutcome.status]) {
         worstOutcome = o;
       } else if (
@@ -2793,8 +2951,8 @@ export async function executePrecisionBlockBatch(
         if (o.latencyMs < minLat) minLat = o.latencyMs;
         if (o.latencyMs > maxLat) maxLat = o.latencyMs;
         validLatSum += o.latencyMs;
+        validBytesSum += o.sectorCount * secBytes;
         validCount++;
-        tpSum += o.throughputMbSec;
       }
     }
 
@@ -2805,7 +2963,10 @@ export async function executePrecisionBlockBatch(
       minLatencyMs >= 0 && maxLatencyMs >= 0
         ? Number(Math.max(0, maxLatencyMs - minLatencyMs).toFixed(3))
         : 0;
-    const avgThroughput = validCount > 0 ? Number((tpSum / validCount).toFixed(1)) : 0;
+    const avgThroughput =
+      validCount > 0 && validLatSum > 0
+        ? computeThroughputMbSec(validBytesSum, validLatSum)
+        : 0;
 
     let finalStatus = worstOutcome.status;
     // Report worst latency when anomaly occurred, otherwise average across samples for clean stability
@@ -2869,10 +3030,7 @@ export async function executePrecisionBlockBatch(
       pinpointedEndLba,
       pinpointNote,
       crc32Hex,
-      sectorsSwept: Math.min(
-        Math.max(1, blk.endLba - blk.lba + 1),
-        outcomes.reduce((acc, o) => acc + o.sectorCount, 0)
-      )
+      sectorsSwept: Math.min(sectorsSweptBlock, Math.max(1, blk.endLba - blk.lba + 1))
     });
   }
 
@@ -3909,15 +4067,15 @@ export async function queryTauriLbaBenchmarkSample(
       const t0 = performance.now();
       const buf = await readMountedBrowserImageRange(drive.id, byteOff, reqBytes);
       const t1 = performance.now();
-      lats.push(Math.max(0.05, t1 - t0));
+      lats.push(Math.max(0.005, t1 - t0));
       readBytes = buf.length;
     }
     const sorted = [...lats].sort((a, b) => a - b);
     const avgLatencyMs = lats.reduce((a, b) => a + b, 0) / lats.length;
     const minLatencyMs = sorted[0];
     const p99LatencyMs = sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * 0.99))];
-    const throughputMbSec = Number(((readBytes / (1024 * 1024)) / Math.max(0.0001, avgLatencyMs / 1000)).toFixed(1));
-    const iops = Math.max(1, Math.round(1000 / Math.max(0.05, avgLatencyMs)));
+    const throughputMbSec = computeThroughputMbSec(readBytes, avgLatencyMs, 0.005);
+    const iops = Math.max(1, Math.round(1000 / Math.max(0.005, avgLatencyMs)));
     return {
       supported: true,
       startLba: safeLba,

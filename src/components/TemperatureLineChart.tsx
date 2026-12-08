@@ -36,27 +36,33 @@ export const TemperatureLineChart: React.FC<TemperatureLineChartProps> = ({
   );
 
   const lastDriveIdRef = useRef(drive.id);
+  const currentTempRef = useRef<number | null>(currentTemperature);
+  currentTempRef.current = currentTemperature;
+  const hasTempSensor = currentTemperature !== null;
 
   // Reset timeline on drive switch
   useEffect(() => {
     if (lastDriveIdRef.current !== drive.id) {
       lastDriveIdRef.current = drive.id;
+      const t = currentTempRef.current;
       setHistory(
-        currentTemperature !== null
-          ? [{ timeOffsetSeconds: 0, temperature: Number(currentTemperature.toFixed(1)), timestamp: Date.now() }]
+        t !== null
+          ? [{ timeOffsetSeconds: 0, temperature: Number(t.toFixed(1)), timestamp: Date.now() }]
           : []
       );
     }
-  }, [drive.id, currentTemperature]);
+  }, [drive.id]);
 
   // Append genuine polled thermal readings every 4 seconds when hardware sensor is present
   useEffect(() => {
-    if (currentTemperature === null) {
+    if (!hasTempSensor) {
       setHistory([]);
       return;
     }
 
     const timer = setInterval(() => {
+      const sampledTemp = currentTempRef.current;
+      if (sampledTemp === null) return;
       setHistory(prev => {
         const now = Date.now();
         const updated = prev
@@ -68,7 +74,7 @@ export const TemperatureLineChart: React.FC<TemperatureLineChartProps> = ({
 
         updated.push({
           timeOffsetSeconds: 0,
-          temperature: Number(currentTemperature.toFixed(1)),
+          temperature: Number(sampledTemp.toFixed(1)),
           timestamp: now
         });
         return updated;
@@ -76,7 +82,7 @@ export const TemperatureLineChart: React.FC<TemperatureLineChartProps> = ({
     }, 4000);
 
     return () => clearInterval(timer);
-  }, [currentTemperature, WINDOW_SECONDS]);
+  }, [hasTempSensor, WINDOW_SECONDS]);
 
   const stats = useMemo(() => {
     if (currentTemperature === null || history.length === 0) {

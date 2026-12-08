@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AppLocale, DiskDrive } from '../types';
 import { t } from '../utils/i18n';
 import { downloadFleetCsv, downloadFleetJson } from '../utils/scanDiff';
@@ -91,6 +91,16 @@ export const FleetOverviewDashboard: React.FC<FleetOverviewDashboardProps> = ({
   const [sortAsc, setSortAsc] = useState<boolean>(true);
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const exportNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (exportNoticeTimerRef.current) {
+        clearTimeout(exportNoticeTimerRef.current);
+        exportNoticeTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const summary = useMemo(() => {
     const internalCount = drives.filter(d => !d.isExternal).length;
@@ -163,16 +173,25 @@ export const FleetOverviewDashboard: React.FC<FleetOverviewDashboardProps> = ({
       ? checkedIds.filter(id => drives.some(d => d.id === id))
       : filteredDrives.map(d => d.id);
 
+  const showExportNotice = (message: string) => {
+    setExportNotice(message);
+    if (exportNoticeTimerRef.current) {
+      clearTimeout(exportNoticeTimerRef.current);
+    }
+    exportNoticeTimerRef.current = setTimeout(() => {
+      exportNoticeTimerRef.current = null;
+      setExportNotice(null);
+    }, 3000);
+  };
+
   const handleExportCsv = () => {
     const file = downloadFleetCsv(filteredDrives);
-    setExportNotice(locale === 'en' ? `Saved ${file}` : `${file} 저장 완료`);
-    setTimeout(() => setExportNotice(null), 3000);
+    showExportNotice(locale === 'en' ? `Saved ${file}` : `${file} 저장 완료`);
   };
 
   const handleExportJson = () => {
     const file = downloadFleetJson(filteredDrives);
-    setExportNotice(locale === 'en' ? `Saved ${file}` : `${file} 저장 완료`);
-    setTimeout(() => setExportNotice(null), 3000);
+    showExportNotice(locale === 'en' ? `Saved ${file}` : `${file} 저장 완료`);
   };
 
   return (
