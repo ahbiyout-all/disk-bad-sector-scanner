@@ -7,7 +7,14 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { RecoveredFileArtifact } from '../src/utils/realRecoveryEngine';
+import {
+  beginMediaIoMeter,
+  endMediaIoMeter,
+  RawMediaTarget,
+  recordMediaIoSample,
+  RecoveredFileArtifact,
+  snapshotMediaIoStats
+} from '../src/utils/realRecoveryEngine';
 import {
   compileArtifactSearchMatcher,
   deduplicateRecoveredArtifacts,
@@ -226,5 +233,55 @@ describe('Filename Enrichment, Deduplication, Scan Document & Export Helpers', (
     // Special __Unallocated_Carved sorts after normal folders
     assert.equal(tree.children[0].name, 'Photos');
     assert.equal(tree.children[1].name, '__Unallocated_Carved');
+
+    // Drive-letter & trailing-slash normalization + case-insensitive folder merging
+    assert.equal(
+      extractArtifactParentFolder(makeArtifact({ name: 'a.pdf', path: 'C:\\Docs\\a.pdf' })),
+      '\\Docs'
+    );
+    assert.equal(
+      extractArtifactParentFolder(makeArtifact({ name: 'backup.db', path: 'D:\\backup.db\\' })),
+      '\\'
+    );
+    const caseTree = buildRecoveryFolderTree([
+      makeArtifact({ id: 'c1', name: 'a.png', path: '\\Photos\\a.png', entryStatus: 'deleted' }),
+      makeArtifact({ id: 'c2', name: 'b.png', path: '\\photos\\b.png', entryStatus: 'existing' })
+    ]);
+    assert.equal(caseTree.children.length, 1);
+    assert.equal(caseTree.children[0].totalCount, 2);
+    assert.equal(caseTree.children[0].recoveryTargetCount, 1);
+    assert.equal(caseTree.children[0].existingCount, 1);
+  });
+
+  it('tracks pause-aware SI MB/s disk scan speed across nested I/O meter scopes', () => {
+    const target: RawMediaTarget = {
+      kind: 'hex_buffer',
+      bytes: new Uint8Array(1024),
+      label: 'meter-test'
+    };
+
+    beginMediaIoMeter(target);
+    beginMediaIoMeter(target); // nested scope (e.g. carving inside deleted scan)
+
+    // Two 1,000,000-byte reads 5ms apart -> 2 MB over ~6ms window
+    recordMediaIoSample(target, 1_000_000, 2, 1000);
+    recordMediaIoSample(target, 1_000_000, 2, 1005);
+    const snap1 = snapshotMediaIoStats(target, 1006);
+    assert.equal(snap1.totalBytes, 2_000_000);
+    assert.ok(snap1.speedMbSec > 200 && snap1.speedMbSec < 350, `Expected ~285 MB/s, got ${snap1.speedMbSec}`);
+
+    // Simulate a 5000ms pause followed by two 500,000-byte reads 5ms apart (~200 MB/s post-resume)
+    recordMediaIoSample(target, 500_000, 2.5, 6005);
+    recordMediaIoSample(target, 500_000, 2.5, 6010);
+    const snap2 = snapshotMediaIoStats(target, 6012);
+    assert.equal(snap2.totalBytes, 3_000_000);
+    assert.ok(snap2.speedMbSec >= 100 && snap2.speedMbSec <= 250, `Pause gap must not drag speed near zero, got ${snap2.speedMbSec}`);
+
+    // Nested end preserves active meter until outer end
+    endMediaIoMeter(target);
+    assert.equal(snapshotMediaIoStats(target, 6012).totalBytes, 3_000_000);
+    endMediaIoMeter(target);
+    assert.equal(snapshotMediaIoStats(target, 6012).totalBytes, 0);
   });
 });
+

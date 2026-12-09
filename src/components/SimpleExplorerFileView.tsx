@@ -7,7 +7,7 @@
  * @license Apache-2.0
  */
 
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
   CheckCircle2,
@@ -112,6 +112,7 @@ export interface SimpleExplorerFileViewProps {
   onChangeSort: (field: 'grade' | 'name' | 'size' | 'deletedAt', dir: 'asc' | 'desc') => void;
   onSelectSafeOnly: () => void;
   onResetFilters: () => void;
+  onClearContentFiltersKeepFolder?: () => void;
   gradeSummaryCounts: {
     total: number;
     safeCount: number;
@@ -195,6 +196,45 @@ function getFileTypeVisual(extRaw: string, category: string) {
   };
 }
 
+function getArtifactOriginVisual(artifact: RecoveredFileArtifact, isExisting: boolean) {
+  if (isExisting) {
+    return {
+      cardClass:
+        'border-emerald-300/75 dark:border-emerald-500/30 bg-emerald-50/25 dark:bg-emerald-950/10 hover:border-emerald-400 dark:hover:border-emerald-500/50',
+      rowClass: 'hover:bg-emerald-500/[0.06]',
+      nameClass: 'text-emerald-800 dark:text-emerald-300 font-medium',
+      stageClass: 'bg-emerald-50/40 dark:bg-emerald-950/20'
+    };
+  }
+  const isCarved =
+    artifact.entryStatus === 'carved' || artifact.collisionState === 'carved_unallocated';
+  if (artifact.recycleBinRecovered) {
+    return {
+      cardClass:
+        'border-sky-300/80 dark:border-sky-500/35 bg-sky-50/35 dark:bg-sky-950/15 hover:border-sky-400 dark:hover:border-sky-400/60',
+      rowClass: 'hover:bg-sky-500/[0.07]',
+      nameClass: 'text-sky-700 dark:text-sky-300 font-semibold',
+      stageClass: 'bg-sky-50/50 dark:bg-sky-950/25'
+    };
+  }
+  if (isCarved) {
+    return {
+      cardClass:
+        'border-amber-300/80 dark:border-amber-500/35 bg-amber-50/35 dark:bg-amber-950/15 hover:border-amber-400 dark:hover:border-amber-400/60',
+      rowClass: 'hover:bg-amber-500/[0.07]',
+      nameClass: 'text-amber-800 dark:text-amber-300 font-semibold',
+      stageClass: 'bg-amber-50/50 dark:bg-amber-950/25'
+    };
+  }
+  return {
+    cardClass:
+      'border-rose-300/80 dark:border-rose-500/40 bg-rose-50/35 dark:bg-rose-950/15 hover:border-rose-400 dark:hover:border-rose-400/60',
+    rowClass: 'hover:bg-rose-500/[0.07]',
+    nameClass: 'text-rose-700 dark:text-rose-300 font-semibold',
+    stageClass: 'bg-rose-50/50 dark:bg-rose-950/25'
+  };
+}
+
 export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
   en,
   datasetResetKey,
@@ -223,6 +263,7 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
   onChangeSort,
   onSelectSafeOnly,
   onResetFilters,
+  onClearContentFiltersKeepFolder,
   gradeSummaryCounts,
   preserveFolderStructure,
   onChangePreserveFolderStructure,
@@ -245,11 +286,54 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
 }) => {
   const [explorerLayout, setExplorerLayout] = useState<'grid' | 'list'>('grid');
   const [showTechDetails, setShowTechDetails] = useState<boolean>(false);
+  const centerListScrollRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (centerListScrollRef.current) {
+      centerListScrollRef.current.scrollTop = 0;
+    }
+  }, [selectedFolderPath]);
 
   const visibleSlice = useMemo(
     () => filteredArtifacts.slice(0, visibleRowLimit),
     [filteredArtifacts, visibleRowLimit]
   );
+
+  const validDatasetIds = useMemo(
+    () => new Set(gradedArtifacts.map(a => a.id)),
+    [gradedArtifacts]
+  );
+
+  const selectedTotalCount = useMemo(() => {
+    let count = 0;
+    for (const id of selectedArtifactIds) {
+      if (validDatasetIds.has(id)) count++;
+    }
+    return count;
+  }, [selectedArtifactIds, validDatasetIds]);
+
+  const selectedInViewCount = useMemo(() => {
+    let count = 0;
+    for (const a of filteredArtifacts) {
+      if (selectedArtifactIds.has(a.id)) count++;
+    }
+    return count;
+  }, [filteredArtifacts, selectedArtifactIds]);
+
+  const unfilteredFolderCount = useMemo(() => {
+    if (selectedFolderPath === '__ALL__') return gradedArtifacts.length;
+    const selectedLower = selectedFolderPath.toLowerCase();
+    let count = 0;
+    for (const a of gradedArtifacts) {
+      const parentLower = extractArtifactParentFolder(a).toLowerCase();
+      if (selectedLower === '\\') {
+        if (parentLower === '\\') count++;
+      } else if (parentLower === selectedLower || parentLower.startsWith(`${selectedLower}\\`)) {
+        count++;
+      }
+    }
+    return count;
+  }, [gradedArtifacts, selectedFolderPath]);
 
   const thumbnailEntries = useArtifactThumbnails(
     visibleSlice,
@@ -311,21 +395,47 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
   const renderFolderTreeNode = (node: FolderTreeNode): React.ReactNode => {
     const hasKids = node.children.length > 0;
     const isExpanded = expandedFolders.has(node.path);
-    const isSelected = selectedFolderPath === node.path;
+    const isSelected = selectedFolderPath.toLowerCase() === node.path.toLowerCase();
     const countHere = node.path === '\\' ? node.directCount : node.totalCount;
     const recHere = node.path === '\\' ? node.directRecoveryCount : node.recoveryTargetCount;
+    const existHere = node.path === '\\' ? node.directExistingCount : node.existingCount;
     const label = getFriendlyFolderName(node.path, node.name, en);
+    const isRecycle = node.name.toLowerCase() === '$recycle.bin';
+    const isCarvedSpecial = node.isSpecial;
+    const onlyDeleted = recHere > 0 && existHere === 0;
+    const onlyExisting = recHere === 0 && existHere > 0;
+    const mixedItems = recHere > 0 && existHere > 0;
+
+    const rowStateClass = isSelected
+      ? 'bg-blue-600 text-white font-semibold'
+      : isRecycle
+      ? 'text-sky-700 dark:text-sky-300 hover:bg-sky-500/10 font-medium'
+      : isCarvedSpecial
+      ? 'text-amber-700 dark:text-amber-300 hover:bg-amber-500/10 font-medium'
+      : onlyDeleted
+      ? 'text-rose-700 dark:text-rose-300 hover:bg-rose-500/10 font-medium'
+      : onlyExisting
+      ? 'text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10'
+      : 'text-slate-800 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800/70 font-medium';
+
+    const iconColorClass = isSelected
+      ? 'text-white'
+      : isRecycle
+      ? 'text-sky-500 dark:text-sky-400'
+      : isCarvedSpecial
+      ? 'text-amber-500 dark:text-amber-400'
+      : onlyDeleted
+      ? 'text-rose-500 dark:text-rose-400'
+      : onlyExisting
+      ? 'text-emerald-600 dark:text-emerald-400'
+      : 'text-amber-500 dark:text-amber-400';
 
     return (
       <div key={node.path}>
         <div
           onClick={() => onSelectFolderPath(node.path)}
           style={{ paddingLeft: `${Math.min(node.depth, 4) * 10 + 6}px` }}
-          className={`flex items-center gap-1.5 px-2 py-1.5 rounded cursor-pointer transition-colors ${
-            isSelected
-              ? 'bg-blue-600 text-white font-semibold'
-              : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
-          }`}
+          className={`flex items-center gap-1.5 px-2 py-1.5 rounded cursor-pointer transition-colors ${rowStateClass}`}
         >
           {hasKids ? (
             <button
@@ -347,26 +457,50 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
             <span className="w-4 shrink-0" />
           )}
 
-          {node.name.toLowerCase() === '$recycle.bin' ? (
-            <Trash2 className="w-3.5 h-3.5 shrink-0 opacity-85" />
+          {isRecycle ? (
+            <Trash2 className={`w-3.5 h-3.5 shrink-0 ${iconColorClass}`} />
           ) : isExpanded && hasKids ? (
-            <FolderOpen className="w-3.5 h-3.5 shrink-0 opacity-85" />
+            <FolderOpen className={`w-3.5 h-3.5 shrink-0 ${iconColorClass}`} />
           ) : (
-            <Folder className="w-3.5 h-3.5 shrink-0 opacity-85" />
+            <Folder className={`w-3.5 h-3.5 shrink-0 ${iconColorClass}`} />
           )}
 
           <span className="truncate flex-1 text-xs">{label}</span>
 
-          <span
-            className={`tabular-nums text-[11px] shrink-0 ${
-              isSelected ? 'text-blue-100' : 'text-slate-400 dark:text-slate-500'
-            }`}
-          >
-            {gradeSummaryCounts.existingCount > 0 && recHere > 0
-              ? en
-                ? `${recHere}/${countHere}`
-                : `${recHere}삭제`
-              : countHere}
+          <span className="tabular-nums text-[11px] shrink-0">
+            {mixedItems ? (
+              isSelected ? (
+                <span className="text-blue-100">
+                  {en ? `${recHere}/${countHere}` : `${recHere}삭제/${existHere}`}
+                </span>
+              ) : (
+                <span>
+                  <span className="text-rose-600 dark:text-rose-400 font-semibold">
+                    {en ? recHere : `${recHere}삭제`}
+                  </span>
+                  <span className="text-slate-400 mx-0.5">/</span>
+                  <span className="text-emerald-600 dark:text-emerald-400">{existHere}</span>
+                </span>
+              )
+            ) : (
+              <span
+                className={
+                  isSelected
+                    ? 'text-blue-100'
+                    : onlyDeleted
+                    ? 'text-rose-600 dark:text-rose-400 font-semibold'
+                    : isCarvedSpecial
+                    ? 'text-amber-600 dark:text-amber-400 font-semibold'
+                    : isRecycle
+                    ? 'text-sky-600 dark:text-sky-400 font-semibold'
+                    : 'text-emerald-600 dark:text-emerald-400'
+                }
+              >
+                {onlyDeleted && gradeSummaryCounts.existingCount > 0 && !en
+                  ? `${recHere}삭제`
+                  : countHere}
+              </span>
+            )}
           </span>
         </div>
         {hasKids && isExpanded && (
@@ -388,77 +522,80 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
 
   return (
     <div className="space-y-2.5">
-      {/* Row 1: Primary User Filters + Safe Selection + Recovery Actions */}
-      <div className="flex flex-wrap items-center justify-between gap-2 p-2.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#090D16]">
-        <div className="flex flex-wrap items-center gap-2">
-          {gradeSummaryCounts.existingCount > 0 && (
-            <div className="inline-flex items-center p-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1322] text-xs font-semibold">
-              <button
-                type="button"
-                onClick={() => onChangeEntryStatusFilter('recovery_target')}
-                className={`px-2.5 py-1 rounded cursor-pointer transition-colors whitespace-nowrap tabular-nums ${
-                  entryStatusFilter === 'recovery_target'
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                {en
-                  ? `Deleted (${gradeSummaryCounts.recoveryTargetCount})`
-                  : `복구할 삭제 파일 (${gradeSummaryCounts.recoveryTargetCount})`}
-              </button>
-              <button
-                type="button"
-                onClick={() => onChangeEntryStatusFilter('existing')}
-                className={`px-2.5 py-1 rounded cursor-pointer transition-colors whitespace-nowrap tabular-nums ${
-                  entryStatusFilter === 'existing'
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                {en
-                  ? `Existing (${gradeSummaryCounts.existingCount})`
-                  : `현재 있는 파일 (${gradeSummaryCounts.existingCount})`}
-              </button>
-              <button
-                type="button"
-                onClick={() => onChangeEntryStatusFilter('all')}
-                className={`px-2.5 py-1 rounded cursor-pointer transition-colors whitespace-nowrap tabular-nums ${
-                  entryStatusFilter === 'all'
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                {en
-                  ? `All (${gradeSummaryCounts.total})`
-                  : `모두 (${gradeSummaryCounts.total})`}
-              </button>
-            </div>
-          )}
+      {/* Row 1: Fixed 2-Tier Filters + Selection & Recovery Actions (Prevents wrap jitter during live scan) */}
+      <div className="p-2.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#090D16] flex flex-col gap-2">
+        {/* Tier 1: Status & Category Filters + Auto-Select Healthy */}
+        <div className="flex items-center justify-between gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 flex-1 overflow-x-auto">
+            {gradeSummaryCounts.existingCount > 0 && (
+              <div className="inline-flex items-center p-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1322] text-xs font-semibold shrink-0">
+                <button
+                  type="button"
+                  onClick={() => onChangeEntryStatusFilter('recovery_target')}
+                  className={`px-2.5 py-1 rounded cursor-pointer transition-colors whitespace-nowrap tabular-nums ${
+                    entryStatusFilter === 'recovery_target'
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {en
+                    ? `Deleted (${gradeSummaryCounts.recoveryTargetCount})`
+                    : `복구할 삭제 파일 (${gradeSummaryCounts.recoveryTargetCount})`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeEntryStatusFilter('existing')}
+                  className={`px-2.5 py-1 rounded cursor-pointer transition-colors whitespace-nowrap tabular-nums ${
+                    entryStatusFilter === 'existing'
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {en
+                    ? `Existing (${gradeSummaryCounts.existingCount})`
+                    : `현재 있는 파일 (${gradeSummaryCounts.existingCount})`}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onChangeEntryStatusFilter('all')}
+                  className={`px-2.5 py-1 rounded cursor-pointer transition-colors whitespace-nowrap tabular-nums ${
+                    entryStatusFilter === 'all'
+                      ? 'bg-blue-600 text-white shadow-xs'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {en
+                    ? `All (${gradeSummaryCounts.total})`
+                    : `모두 (${gradeSummaryCounts.total})`}
+                </button>
+              </div>
+            )}
 
-          {/* File Category Quick Filter */}
-          <div className="inline-flex flex-wrap items-center p-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1322] text-xs font-medium">
-            {activeCategoryButtons.map(btn => (
-              <button
-                key={btn.id}
-                type="button"
-                onClick={() => onChangeCategoryFilter(btn.id)}
-                className={`px-2.5 py-1 rounded cursor-pointer transition-colors whitespace-nowrap ${
-                  artifactCategoryFilter === btn.id
-                    ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 font-semibold'
-                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                {btn.label}
-              </button>
-            ))}
+            {/* File Category Quick Filter */}
+            <div className="inline-flex items-center p-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1322] text-xs font-medium shrink-0">
+              {activeCategoryButtons.map(btn => (
+                <button
+                  key={btn.id}
+                  type="button"
+                  onClick={() => onChangeCategoryFilter(btn.id)}
+                  className={`px-2.5 py-1 rounded cursor-pointer transition-colors whitespace-nowrap ${
+                    artifactCategoryFilter === btn.id
+                      ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 font-semibold'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {btn.label}
+                </button>
+              ))}
+            </div>
           </div>
 
           <button
             type="button"
             onClick={onSelectSafeOnly}
-            className="px-2.5 py-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap"
+            className="px-2.5 py-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 tabular-nums"
           >
-            <Sparkles className="w-3.5 h-3.5" />
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
             <span>
               {en
                 ? `Auto-Select Healthy (${gradeSummaryCounts.safeCount})`
@@ -467,10 +604,10 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
           </button>
         </div>
 
-        {/* Recovery CTA */}
-        <div className="flex flex-wrap items-center gap-2">
+        {/* Tier 2: Folder Structure Option & Recovery Export CTAs */}
+        <div className="flex items-center justify-between gap-2 min-w-0 pt-1.5 border-t border-slate-200/70 dark:border-slate-800/80">
           <label
-            className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer px-2 py-1"
+            className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300 cursor-pointer px-1 py-1 whitespace-nowrap shrink-0"
             title={
               en
                 ? 'Recreate original folder hierarchy when saving files'
@@ -485,62 +622,64 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
             />
             <span>{en ? 'Keep Folders' : '원래 폴더대로 저장'}</span>
           </label>
-          <button
-            type="button"
-            disabled={isExportingSelection || filteredArtifacts.length === 0}
-            onClick={onSaveSelectedToFolder}
-            className="px-3.5 py-1.5 rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-          >
-            <FolderOpen className="w-3.5 h-3.5" />
-            <span>
-              {en
-                ? `Recover Selected (${selectedArtifactIds.size || filteredArtifacts.length})`
-                : `선택 파일 복구하기 (${selectedArtifactIds.size || filteredArtifacts.length})`}
-            </span>
-          </button>
-          <button
-            type="button"
-            disabled={isExportingSelection || filteredArtifacts.length === 0}
-            onClick={onDownloadSelectedZip}
-            className="px-3 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0D1322] hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-          >
-            <Archive className="w-3.5 h-3.5" />
-            <span>{en ? 'Save as ZIP' : 'ZIP으로 저장'}</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              disabled={isExportingSelection || (selectedTotalCount === 0 && filteredArtifacts.length === 0)}
+              onClick={onSaveSelectedToFolder}
+              className="px-3.5 py-1.5 rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 tabular-nums"
+            >
+              <FolderOpen className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                {en
+                  ? `Recover Selected (${selectedTotalCount || filteredArtifacts.length})`
+                  : `선택 파일 복구하기 (${selectedTotalCount || filteredArtifacts.length})`}
+              </span>
+            </button>
+            <button
+              type="button"
+              disabled={isExportingSelection || (selectedTotalCount === 0 && filteredArtifacts.length === 0)}
+              onClick={onDownloadSelectedZip}
+              className="px-3 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0D1322] hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+            >
+              <Archive className="w-3.5 h-3.5 shrink-0" />
+              <span>{en ? 'Save as ZIP' : 'ZIP으로 저장'}</span>
+            </button>
+          </div>
         </div>
       </div>
 
-      {/* Row 2: Explorer Breadcrumb + Simple Search + Sort + Grid/List Switch */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1322]">
+      {/* Row 2: Explorer Breadcrumb + Simple Search + Sort + Grid/List Switch (Fixed single line) */}
+      <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1322] min-w-0">
         <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-x-auto">
           <button
             type="button"
             onClick={onToggleShowFolderTree}
             title={en ? 'Show/hide folder panel' : '폴더 창 열기/닫기'}
-            className={`px-2 py-1 rounded border text-xs font-medium inline-flex items-center gap-1 cursor-pointer shrink-0 ${
+            className={`px-2 py-1 rounded border text-xs font-medium inline-flex items-center gap-1 cursor-pointer shrink-0 whitespace-nowrap ${
               showFolderTree
                 ? 'border-blue-500/50 bg-blue-500/10 text-blue-600 dark:text-blue-400'
                 : 'border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300'
             }`}
           >
-            <FolderTree className="w-3.5 h-3.5" />
+            <FolderTree className="w-3.5 h-3.5 shrink-0" />
             <span className="hidden sm:inline">{en ? 'Folders' : '폴더 목록'}</span>
           </button>
 
           <nav
             aria-label={en ? 'Folder location' : '폴더 경로'}
-            className="flex items-center gap-1 text-xs min-w-0"
+            className="flex items-center gap-1 text-xs min-w-0 shrink-0"
           >
             <button
               type="button"
               onClick={() => onSelectFolderPath('__ALL__')}
-              className={`px-2 py-1 rounded inline-flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+              className={`px-2 py-1 rounded inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
                 selectedFolderPath === '__ALL__'
                   ? 'bg-slate-100 dark:bg-slate-800 font-semibold text-slate-900 dark:text-slate-100'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
-              <HardDrive className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
+              <HardDrive className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
               <span>{en ? 'All Found Files' : '찾은 모든 파일'}</span>
             </button>
             {breadcrumbSegments.map((seg, idx) => (
@@ -549,7 +688,7 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
                 <button
                   type="button"
                   onClick={() => onSelectFolderPath(seg.path)}
-                  className={`px-1.5 py-1 rounded truncate max-w-[160px] cursor-pointer ${
+                  className={`px-1.5 py-1 rounded truncate max-w-[160px] cursor-pointer shrink-0 ${
                     idx === breadcrumbSegments.length - 1
                       ? 'bg-slate-100 dark:bg-slate-800 font-semibold text-slate-900 dark:text-slate-100'
                       : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
@@ -562,7 +701,7 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
           </nav>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex items-center gap-2 shrink-0">
           <div className="relative w-44 sm:w-52">
             <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
             <input
@@ -584,7 +723,7 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
               onChangeSort(f, d);
             }}
             aria-label={en ? 'Sort files' : '정렬 방식'}
-            className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090D16] text-xs"
+            className="px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090D16] text-xs shrink-0"
           >
             <option value="grade:desc">{en ? 'Best Chance First' : '복구 잘 되는 순'}</option>
             <option value="deletedAt:desc">{en ? 'Most Recent First' : '최근 삭제 · 수정 순'}</option>
@@ -592,7 +731,7 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
             <option value="name:asc">{en ? 'Name (A–Z)' : '이름 순'}</option>
           </select>
 
-          <div className="inline-flex items-center p-0.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-[#090D16]">
+          <div className="inline-flex items-center p-0.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-[#090D16] shrink-0">
             <button
               type="button"
               onClick={() => setExplorerLayout('grid')}
@@ -635,7 +774,7 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
                 {gradedArtifacts.length.toLocaleString()}
               </span>
             </div>
-            <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5">
+            <div className="flex-1 overflow-y-auto [scrollbar-gutter:stable] p-1.5 space-y-0.5">
               <button
                 type="button"
                 onClick={() => onSelectFolderPath('__ALL__')}
@@ -655,6 +794,24 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
               </button>
               {renderFolderTreeNode(folderTree)}
             </div>
+            <div className="px-2.5 py-1.5 border-t border-slate-200 dark:border-slate-800 bg-white/70 dark:bg-[#0D1322] flex flex-wrap items-center gap-x-3 gap-y-1 text-[10px] text-slate-600 dark:text-slate-400">
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-rose-500 shrink-0" />
+                <span>{en ? 'Deleted' : '삭제됨'}</span>
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-amber-500 shrink-0" />
+                <span>{en ? 'Deep Scan/Mixed' : '정밀탐색·혼합'}</span>
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-sky-500 shrink-0" />
+                <span>{en ? 'Recycle Bin' : '휴지통'}</span>
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
+                <span>{en ? 'Existing' : '현재 폴더'}</span>
+              </span>
+            </div>
           </div>
         )}
 
@@ -665,38 +822,49 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
             showFolderTree ? 'lg:col-span-5' : 'lg:col-span-7'
           } border border-slate-200 dark:border-slate-800 rounded-md bg-white dark:bg-[#0D1322] flex flex-col min-h-[260px] overflow-hidden`}
         >
-          {/* Sub-header selection counter */}
+          {/* Sub-header selection counter (scoped accurately to currently displayed items) */}
           <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-[#090D16] flex items-center justify-between gap-2 text-xs">
-            <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700 dark:text-slate-200 font-medium">
+            <label className="inline-flex items-center gap-2 cursor-pointer text-slate-700 dark:text-slate-200 font-medium min-w-0">
               <input
                 type="checkbox"
                 checked={allVisibleSelected}
                 onChange={handleToggleSelectAllVisible}
-                className="rounded border-slate-300 text-blue-600 cursor-pointer"
+                className="rounded border-slate-300 text-blue-600 cursor-pointer shrink-0"
               />
-              <span className="tabular-nums">
+              <span className="tabular-nums truncate">
                 {en
                   ? `Showing ${filteredArtifacts.length.toLocaleString()} item(s)`
                   : `표시된 파일 ${filteredArtifacts.length.toLocaleString()}개`}
-                {selectedArtifactIds.size > 0 && (
+                {(selectedInViewCount > 0 || selectedTotalCount > 0) && (
                   <span className="text-blue-600 dark:text-blue-400 font-semibold ml-1.5">
-                    · {en ? `${selectedArtifactIds.size} selected` : `${selectedArtifactIds.size}개 선택됨`}
+                    ·{' '}
+                    {en
+                      ? `${selectedInViewCount.toLocaleString()} selected`
+                      : `${selectedInViewCount.toLocaleString()}개 선택됨`}
+                    {selectedTotalCount !== selectedInViewCount && (
+                      <span className="text-slate-500 dark:text-slate-400 font-normal ml-1">
+                        ({en ? `Total ${selectedTotalCount.toLocaleString()}` : `전체 ${selectedTotalCount.toLocaleString()}개`})
+                      </span>
+                    )}
                   </span>
                 )}
               </span>
             </label>
-            {selectedArtifactIds.size > 0 && (
+            {selectedTotalCount > 0 && (
               <button
                 type="button"
                 onClick={() => onSetSelectedArtifactIds(new Set())}
-                className="text-[11px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                className="text-[11px] text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer whitespace-nowrap shrink-0"
               >
                 {en ? 'Clear selection' : '선택 해제'}
               </button>
             )}
           </div>
 
-          <div className="flex-1 overflow-y-auto p-2.5">
+          <div
+            ref={centerListScrollRef}
+            className="flex-1 overflow-y-auto [scrollbar-gutter:stable] p-2.5"
+          >
             {filteredArtifacts.length === 0 ? (
               <div className="h-full min-h-[180px] flex flex-col items-center justify-center text-center p-6 space-y-3">
                 <FolderOpen className="w-10 h-10 text-slate-300 dark:text-slate-700" />
@@ -705,19 +873,39 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
                     {en ? 'No matching files in this view' : '이 조건에 맞는 파일이 없습니다'}
                   </div>
                   <p className="text-xs text-slate-500 dark:text-slate-400">
-                    {en
+                    {selectedFolderPath !== '__ALL__' && unfilteredFolderCount > 0
+                      ? en
+                        ? `This folder contains ${unfilteredFolderCount.toLocaleString()} file(s), hidden by your active category, status, or search filter.`
+                        : `선택한 폴더에 ${unfilteredFolderCount.toLocaleString()}개의 파일이 있지만 현재 검색어·분류 필터에 가려져 있습니다.`
+                      : en
                       ? 'Try switching folders or resetting your active search and category filters.'
                       : '다른 폴더를 선택하거나 검색어·분류 필터를 초기화해 보세요.'}
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={onResetFilters}
-                  className="px-3 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>{en ? 'Show All Files' : '조건 초기화하고 전체 보기'}</span>
-                </button>
+                <div className="flex flex-wrap items-center justify-center gap-2">
+                  {selectedFolderPath !== '__ALL__' && unfilteredFolderCount > 0 && onClearContentFiltersKeepFolder && (
+                    <button
+                      type="button"
+                      onClick={onClearContentFiltersKeepFolder}
+                      className="px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-500 text-xs font-semibold text-white inline-flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <FolderOpen className="w-3.5 h-3.5" />
+                      <span>
+                        {en
+                          ? `Show ${unfilteredFolderCount.toLocaleString()} File(s) in This Folder`
+                          : `이 폴더 파일 ${unfilteredFolderCount.toLocaleString()}개 바로 보기`}
+                      </span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={onResetFilters}
+                    className="px-3 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-200 inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>{en ? 'Show All Files' : '조건 초기화하고 전체 보기'}</span>
+                  </button>
+                </div>
               </div>
             ) : explorerLayout === 'grid' ? (
               <div className="space-y-3">
@@ -727,6 +915,7 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
                     const isPreviewed = previewArtifact?.id === f.id;
                     const gradeInfo = getFriendlyGradeInfo(f.recoverabilityGrade, en);
                     const originInfo = getFriendlyFileOriginInfo(f, en);
+                    const originVisual = getArtifactOriginVisual(f, originInfo.isExisting);
                     const visual = getFileTypeVisual(f.extension, f.category);
                     const VisualIcon = visual.Icon;
                     const thumb = thumbnailEntries[f.id];
@@ -741,14 +930,14 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
                         onClick={() => onPreviewArtifact(f)}
                         className={`group rounded-md border overflow-hidden cursor-pointer transition-colors flex flex-col ${
                           isPreviewed
-                            ? 'border-blue-500 ring-1 ring-blue-500 bg-blue-50/40 dark:bg-blue-500/10'
-                            : checked
-                            ? 'border-blue-500/60 bg-blue-500/[0.04]'
-                            : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1322] hover:border-slate-300 dark:hover:border-slate-700'
+                            ? 'border-blue-500 ring-2 ring-blue-500/70 bg-blue-50/40 dark:bg-blue-500/10'
+                            : originVisual.cardClass
                         }`}
                       >
                         {/* Thumbnail / File Icon Stage */}
-                        <div className="relative h-24 bg-slate-50 dark:bg-[#090D16] border-b border-slate-200 dark:border-slate-800 flex items-center justify-center overflow-hidden">
+                        <div
+                          className={`relative h-24 border-b border-slate-200/80 dark:border-slate-800 flex items-center justify-center overflow-hidden ${originVisual.stageClass}`}
+                        >
                           {showImageThumb ? (
                             <img
                               src={thumb.url}
@@ -805,15 +994,15 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
                         </div>
 
                         {/* Card Details */}
-                        <div className="p-2 space-y-1 flex-1 flex flex-col justify-between">
+                        <div className="p-2 space-y-1 flex-1 flex flex-col justify-between min-h-[76px]">
                           <div>
                             <div
-                              className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate"
+                              className={`text-xs truncate leading-4 ${originVisual.nameClass}`}
                               title={f.name}
                             >
                               {f.name}
                             </div>
-                            <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate">
+                            <div className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums truncate leading-4">
                               {f.sizeFormatted}
                               {f.deletedTimestampIso || f.modifiedTimestampIso
                                 ? ` · ${(f.deletedTimestampIso || f.modifiedTimestampIso || '').slice(0, 10)}`
@@ -822,12 +1011,13 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
                           </div>
 
                           <div className="pt-1 border-t border-slate-100 dark:border-slate-800/80 space-y-0.5">
-                            <div className={`inline-flex items-center gap-1.5 text-[11px] font-medium ${gradeInfo.textClass}`}>
+                            <div className={`inline-flex items-center gap-1.5 text-[11px] font-medium leading-4 ${gradeInfo.textClass}`}>
                               <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${gradeInfo.dotClass}`} />
                               <span className="truncate">{gradeInfo.shortLabel}</span>
                             </div>
-                            <div className={`text-[10px] truncate ${originInfo.textClass}`}>
-                              {originInfo.label}
+                            <div className={`inline-flex items-center gap-1 text-[10px] font-medium truncate leading-3.5 ${originInfo.textClass}`}>
+                              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${originInfo.dotClass}`} />
+                              <span className="truncate">{originInfo.label}</span>
                             </div>
                           </div>
                         </div>
@@ -857,6 +1047,7 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
                   const isPreviewed = previewArtifact?.id === f.id;
                   const gradeInfo = getFriendlyGradeInfo(f.recoverabilityGrade, en);
                   const originInfo = getFriendlyFileOriginInfo(f, en);
+                  const originVisual = getArtifactOriginVisual(f, originInfo.isExisting);
                   const visual = getFileTypeVisual(f.extension, f.category);
                   const VisualIcon = visual.Icon;
 
@@ -866,8 +1057,8 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
                       onClick={() => onPreviewArtifact(f)}
                       className={`px-2 py-2 flex items-center gap-2.5 cursor-pointer transition-colors rounded ${
                         isPreviewed
-                          ? 'bg-blue-500/10'
-                          : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                          ? 'bg-blue-500/10 ring-1 ring-inset ring-blue-500/40'
+                          : originVisual.rowClass
                       }`}
                     >
                       <div onClick={e => e.stopPropagation()}>
@@ -890,11 +1081,14 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
                       </div>
 
                       <div className="min-w-0 flex-1">
-                        <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                        <div className={`text-xs truncate ${originVisual.nameClass}`}>
                           {f.name}
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate flex items-center gap-1.5">
-                          <span className={originInfo.textClass}>{originInfo.label}</span>
+                          <span className={`inline-flex items-center gap-1 font-medium ${originInfo.textClass}`}>
+                            <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${originInfo.dotClass}`} />
+                            <span>{originInfo.label}</span>
+                          </span>
                           <span aria-hidden="true">·</span>
                           <span className={`inline-flex items-center gap-1 ${gradeInfo.textClass}`}>
                             <span className={`w-1.5 h-1.5 rounded-full ${gradeInfo.dotClass}`} />
@@ -990,7 +1184,7 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
             )}
           </div>
 
-          <div className="flex-1 min-h-0 overflow-y-auto p-3 flex flex-col gap-2.5">
+          <div className="flex-1 min-h-0 overflow-y-auto [scrollbar-gutter:stable] p-3 flex flex-col gap-2.5">
             {isLoadingPreview ? (
               <div className="flex-1 flex flex-col items-center justify-center text-center gap-2 text-slate-500 py-8">
                 <div className="w-6 h-6 border-2 border-slate-300 dark:border-slate-700 border-t-blue-600 rounded-full animate-spin" />
@@ -1133,12 +1327,20 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
               <div className="flex-1 flex flex-col items-center justify-center text-center gap-2 p-4 rounded border border-dashed border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1322]">
                 <FileCheck className="w-8 h-8 text-slate-400" />
                 <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
-                  {en
+                  {previewBytes.length === 0
+                    ? en
+                      ? 'File payload is empty (0 B) or overwritten'
+                      : '파일 내용이 비어 있거나(0 B) 덮어쓰여져 미리볼 수 없습니다'
+                    : en
                     ? 'Visual preview is unavailable for this format'
                     : '이 파일 형식은 미리보기를 지원하지 않습니다'}
                 </div>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {en
+                  {previewBytes.length === 0
+                    ? en
+                      ? 'No readable bytes could be extracted for this item.'
+                      : '추출 가능한 데이터 블록이 남아 있지 않은 항목입니다.'
+                    : en
                     ? 'You can still recover and open it using the Save button above.'
                     : '미리보기 없이도 상단의 "이 파일 저장" 버튼으로 바로 복구할 수 있습니다.'}
                 </p>

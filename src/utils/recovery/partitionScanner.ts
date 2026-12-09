@@ -28,7 +28,10 @@ import {
 import { enrichPartitionsWithGradingAndConflicts } from "../partitionEnhancements";
 import { ScanPauseController } from "../recoveryEnhancements";
 import {
+  beginMediaIoMeter,
+  createScopedProgressReporter,
   EncryptedVolumeNotice,
+  endMediaIoMeter,
   formatByteSize,
   getMediaSectorSize,
   getMediaTotalBytes,
@@ -48,6 +51,29 @@ import {
 } from "./recoveryMediaIo";
 
 export async function scanLostPartitionsReal(
+  target: RawMediaTarget,
+  onLog?: (msg: string) => void,
+  onProgress?: RecoveryProgressCallback,
+  signal?: AbortSignal,
+  pauseController?: ScanPauseController,
+  options?: PartitionScanOptions
+): Promise<RealPartitionRecoveryResult> {
+  beginMediaIoMeter(target);
+  try {
+    return await scanLostPartitionsRealImpl(
+      target,
+      onLog,
+      createScopedProgressReporter(target, onProgress),
+      signal,
+      pauseController,
+      options
+    );
+  } finally {
+    endMediaIoMeter(target);
+  }
+}
+
+async function scanLostPartitionsRealImpl(
   target: RawMediaTarget,
   onLog?: (msg: string) => void,
   onProgress?: RecoveryProgressCallback,

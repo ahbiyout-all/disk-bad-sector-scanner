@@ -34,9 +34,12 @@ import {
   ArtifactCollisionState,
   ArtifactEntryStatus,
   ArtifactValidationState,
+  beginMediaIoMeter,
   classifyExtensionCategory,
+  createScopedProgressReporter,
   decodeUtf16LeSegment,
   EncryptedVolumeNotice,
+  endMediaIoMeter,
   findSequence,
   formatByteSize,
   getMediaSectorSize,
@@ -180,21 +183,43 @@ function formatCollisionLabel(state: ArtifactCollisionState, conflictPct = 0): s
   return 'Recoverable (Intact)';
 }
 
+export type ScanDeletedFilesRealOptions = {
+  fileFilterType?: string;
+  scanDepth?: ScanDepthMode;
+  includeUnallocatedCarving?: boolean;
+  includeJournalAnalysis?: boolean;
+  lbaStart?: number;
+  lbaEnd?: number;
+  badSectorRanges?: Array<{ startLba: number; endLba: number }>;
+  pauseController?: ScanPauseController;
+  onLog?: (msg: string) => void;
+  onProgress?: RecoveryProgressCallback;
+  signal?: AbortSignal;
+};
+
 export async function scanDeletedFilesReal(
   target: RawMediaTarget,
-  options: {
-    fileFilterType?: string;
-    scanDepth?: ScanDepthMode;
-    includeUnallocatedCarving?: boolean;
-    includeJournalAnalysis?: boolean;
-    lbaStart?: number;
-    lbaEnd?: number;
-    badSectorRanges?: Array<{ startLba: number; endLba: number }>;
-    pauseController?: ScanPauseController;
-    onLog?: (msg: string) => void;
-    onProgress?: RecoveryProgressCallback;
-    signal?: AbortSignal;
-  } = {}
+  options: ScanDeletedFilesRealOptions = {}
+): Promise<{
+  files: RecoveredFileArtifact[];
+  totalEntriesScanned: number;
+  detectedFilesystem: string;
+  encryptedVolumes?: EncryptedVolumeNotice[];
+}> {
+  beginMediaIoMeter(target);
+  try {
+    return await scanDeletedFilesRealImpl(target, {
+      ...options,
+      onProgress: createScopedProgressReporter(target, options.onProgress)
+    });
+  } finally {
+    endMediaIoMeter(target);
+  }
+}
+
+async function scanDeletedFilesRealImpl(
+  target: RawMediaTarget,
+  options: ScanDeletedFilesRealOptions = {}
 ): Promise<{
   files: RecoveredFileArtifact[];
   totalEntriesScanned: number;
@@ -268,6 +293,7 @@ export async function scanDeletedFilesReal(
         );
         const rawDepth = depth === 'full' ? 2 : depth === 'deep' ? 1 : 0;
         const depthFlags = rawDepth | (!includeCarve ? 0x100 : 0) | (!includeJournal ? 0x200 : 0);
+        const nativeScanT0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
         const nativeRes = await runNativeDeepRecoverScan({
           targetPath: physPath,
           mode: 'deleted',
@@ -277,6 +303,10 @@ export async function scanDeletedFilesReal(
           lbaStartHint: lbaBoundStart > 0 ? lbaBoundStart : undefined,
           lbaEndHint: lbaBoundEnd > 0 ? lbaBoundEnd : undefined
         });
+        const nativeScanElapsedMs = Math.max(
+          10,
+          (typeof performance !== 'undefined' ? performance.now() : Date.now()) - nativeScanT0
+        );
         if (nativeRes && nativeRes.engineSource === 'native-deep-recover-dll' && nativeRes.artifacts.length > 0 && !options.signal?.aborted) {
           for (const na of nativeRes.artifacts) {
             const ext = na.extension || (na.fileName.includes('.') ? na.fileName.split('.').pop()!.toLowerCase() : 'bin');
@@ -448,8 +478,15 @@ export async function scanDeletedFilesReal(
               : nativeRes.artifacts.some(a => a.fsKind === 3)
               ? 'exFAT'
               : 'Native Multi-FS';
+          const estNativeBytes = Math.max(
+            nativeRes.scannedUnits * Math.max(sectorSize, 1024),
+            finalNative.reduce((acc, a) => acc + Math.min(a.sizeBytes, 4096), 0)
+          );
+          const nativeSpeedMbSec = Number(
+            ((estNativeBytes / 1_000_000) / (nativeScanElapsedMs / 1000)).toFixed(1)
+          );
           options.onLog?.(
-            `[DeepRecover DLL] Completed native scan: ${nativeRes.scannedUnits.toLocaleString()} entries, ${finalNative.length} artifact(s) ready.`
+            `[DeepRecover DLL] Completed native scan: ${nativeRes.scannedUnits.toLocaleString()} entries, ${finalNative.length} artifact(s) ready (${nativeSpeedMbSec.toFixed(1)} MB/s).`
           );
           options.onProgress?.({
             percent: 100,
@@ -457,6 +494,8 @@ export async function scanDeletedFilesReal(
             processedUnits: nativeRes.scannedUnits,
             totalUnits: nativeRes.scannedUnits,
             foundCount: finalNative.length,
+            scannedBytes: estNativeBytes,
+            scanSpeedMbSec: nativeSpeedMbSec,
             partialFiles: finalNative
           });
           return {

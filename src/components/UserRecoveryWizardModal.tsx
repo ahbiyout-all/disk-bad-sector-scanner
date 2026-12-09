@@ -229,12 +229,15 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   const [executionError, setExecutionError] = useState<string | null>(null);
   const [resultSummary, setResultSummary] = useState<WizardResultSummary | null>(null);
   const [recoveredArtifacts, setRecoveredArtifacts] = useState<RecoveredFileArtifact[]>([]);
+  const [scanSessionNonce, setScanSessionNonce] = useState<number>(0);
   const [progressPct, setProgressPct] = useState<number>(0);
   const [progressStatusText, setProgressStatusText] = useState<string>('');
   const [progressDetail, setProgressDetail] = useState<{
     processedUnits?: number;
     totalUnits?: number;
     foundCount?: number;
+    scannedBytes?: number;
+    scanSpeedMbSec?: number;
   }>({});
   const abortControllerRef = useRef<AbortController | null>(null);
   const pauseControllerRef = useRef<ScanPauseController | null>(null);
@@ -705,10 +708,11 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       }
 
       if (selectedFolderPath !== '__ALL__') {
-        const parent = extractArtifactParentFolder(a);
-        if (selectedFolderPath === '\\') {
-          if (parent !== '\\') return false;
-        } else if (parent !== selectedFolderPath && !parent.startsWith(`${selectedFolderPath}\\`)) {
+        const parentLower = extractArtifactParentFolder(a).toLowerCase();
+        const selectedLower = selectedFolderPath.toLowerCase();
+        if (selectedLower === '\\') {
+          if (parentLower !== '\\') return false;
+        } else if (parentLower !== selectedLower && !parentLower.startsWith(`${selectedLower}\\`)) {
           return false;
         }
       }
@@ -1020,6 +1024,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     setExecutionError(null);
     setResultSummary(null);
     setRecoveredArtifacts([]);
+    setScanSessionNonce(n => n + 1);
     setProgressPct(0);
     setProgressStatusText('');
     setProgressDetail({});
@@ -1168,6 +1173,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     setExecutionLog([]);
     setResultSummary(null);
     setRecoveredArtifacts([]);
+    setScanSessionNonce(n => n + 1);
     setLoadedScanDocMeta(null);
     setSavedPartitionWorkbench(null);
     setSelectedPartitionIds(new Set());
@@ -1251,11 +1257,13 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       if (controller.signal.aborted) return;
       setProgressPct(Math.max(0, Math.min(100, Math.round(info.percent))));
       setProgressStatusText(info.statusText);
-      setProgressDetail({
+      setProgressDetail(prev => ({
         processedUnits: info.processedUnits,
         totalUnits: info.totalUnits,
-        foundCount: info.foundCount
-      });
+        foundCount: info.foundCount,
+        scannedBytes: info.scannedBytes ?? prev.scannedBytes,
+        scanSpeedMbSec: info.scanSpeedMbSec !== undefined ? info.scanSpeedMbSec : prev.scanSpeedMbSec
+      }));
       if (info.partialFiles && info.partialFiles.length > 0) {
         const incoming = info.partialFiles;
         const newlySeen: RecoveredFileArtifact[] = [];
@@ -1266,23 +1274,28 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
           }
         }
         setRecoveredArtifacts(incoming);
-        if (newlySeen.length > 0) {
-          const recoveryOnlyNew = newlySeen.filter(f => !isExistingFolderFile(f));
-          if (recoveryOnlyNew.length > 0) {
-            setSelectedArtifactIds(prev => {
-              const next = new Set(prev);
-              for (const f of recoveryOnlyNew) next.add(f.id);
-              return next;
-            });
+        const incomingIds = new Set(incoming.map(f => f.id));
+        const recoveryOnlyNew = newlySeen.filter(f => !isExistingFolderFile(f));
+        setSelectedArtifactIds(prev => {
+          let changed = false;
+          const next = new Set<string>();
+          for (const id of prev) {
+            if (incomingIds.has(id)) next.add(id);
+            else changed = true;
           }
+          for (const f of recoveryOnlyNew) {
+            if (!next.has(f.id)) {
+              next.add(f.id);
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+        if (newlySeen.length > 0) {
           setExpandedFolders(prev => {
+            if (prev.has('\\')) return prev;
             const next = new Set(prev);
             next.add('\\');
-            for (const f of newlySeen) {
-              const parent = extractArtifactParentFolder(f);
-              const segs = parent.split('\\').filter(Boolean);
-              if (segs.length >= 1) next.add(`\\${segs[0]}`);
-            }
             return next;
           });
         }
@@ -1679,6 +1692,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       if (artifacts.length > 0) {
         const recoveryTargets = artifacts.filter(a => !isExistingFolderFile(a));
         const finalUnseen = artifacts.filter(a => !streamedSeenIds.has(a.id));
+        const finalIds = new Set(artifacts.map(a => a.id));
         setSelectedArtifactIds(prev => {
           if (streamedSeenIds.size === 0) {
             const preferred = recoveryTargets.length > 0 ? recoveryTargets : artifacts;
@@ -1691,19 +1705,30 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
           if (prev.size === 0 && unseenPreferred.length === 0 && recoveryTargets.length === 0) {
             return new Set(artifacts.map(a => a.id));
           }
-          if (unseenPreferred.length === 0) return prev;
-          const next = new Set(prev);
-          for (const a of unseenPreferred) next.add(a.id);
-          return next;
+          let changed = false;
+          const next = new Set<string>();
+          for (const id of prev) {
+            if (finalIds.has(id)) next.add(id);
+            else changed = true;
+          }
+          for (const a of unseenPreferred) {
+            if (!next.has(a.id)) {
+              next.add(a.id);
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
         });
-        const expandSet = new Set<string>(['\\']);
-        for (const a of artifacts) {
-          const parent = extractArtifactParentFolder(a);
-          const segs = parent.split('\\').filter(Boolean);
-          if (segs.length >= 1) expandSet.add(`\\${segs[0]}`);
-          if (segs.length >= 2) expandSet.add(`\\${segs[0]}\\${segs[1]}`);
-        }
-        setExpandedFolders(expandSet);
+        setExpandedFolders(prev => {
+          const expandSet = new Set<string>(prev);
+          expandSet.add('\\');
+          for (const a of artifacts) {
+            const parent = extractArtifactParentFolder(a);
+            const segs = parent.split('\\').filter(Boolean);
+            if (segs.length >= 1) expandSet.add(`\\${segs[0]}`);
+          }
+          return expandSet;
+        });
         if (!previewArtifactId) {
           void handlePreviewArtifact(recoveryTargets[0] || artifacts[0]);
         }
@@ -1932,7 +1957,53 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     setTriagePreset('all');
   };
 
-  const datasetResetKey = `${resultSummary?.type || 'none'}-${recoveredArtifacts.length}-${recoveredArtifacts[0]?.id || 'empty'}`;
+  const handleClearContentFiltersKeepFolder = () => {
+    setEntryStatusFilter('all');
+    setArtifactCategoryFilter('all');
+    setArtifactSearchQuery('');
+    setTriagePreset('all');
+  };
+
+  const prevFolderSelectionRef = useRef<string>(selectedFolderPath);
+  useEffect(() => {
+    const folderChanged = prevFolderSelectionRef.current !== selectedFolderPath;
+    if (folderChanged) {
+      prevFolderSelectionRef.current = selectedFolderPath;
+    }
+    if (!isOpen || step !== 4 || resultSummary?.type === 'lost_partition') {
+      return;
+    }
+    if (filteredArtifacts.length === 0) {
+      if (folderChanged) {
+        previewReqIdRef.current += 1;
+        setPreviewArtifactId(null);
+        setPreviewBytes(null);
+        setPreviewTruncatedHint(false);
+        setPreviewCrc32(null);
+        setPreviewValidation(null);
+      }
+      return;
+    }
+    const stillVisible = Boolean(
+      previewArtifactId && filteredArtifacts.some(a => a.id === previewArtifactId)
+    );
+    if ((folderChanged && !stillVisible) || (!previewArtifactId && selectedFolderPath !== '__ALL__')) {
+      const preferred =
+        filteredArtifacts.find(a => !isExistingFolderFile(a)) || filteredArtifacts[0];
+      if (preferred && preferred.id !== previewArtifactId) {
+        void handlePreviewArtifact(preferred);
+      }
+    }
+  }, [
+    isOpen,
+    step,
+    resultSummary?.type,
+    selectedFolderPath,
+    filteredArtifacts,
+    previewArtifactId
+  ]);
+
+  const datasetResetKey = `${scanSessionNonce}-${resultSummary?.type || 'none'}-${loadedScanDocMeta?.fileName || 'live'}`;
 
   const handleCancelExport = () => {
     exportAbortRef.current?.abort();
@@ -2593,6 +2664,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     setExecutionError(null);
     setExportNotice(null);
     setRecoveredArtifacts([]);
+    setScanSessionNonce(n => n + 1);
     setSelectedArtifactIds(new Set());
     setPreviewArtifactId(null);
     setPreviewBytes(null);
@@ -2623,11 +2695,13 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
           if (controller.signal.aborted) return;
           setProgressPct(Math.max(0, Math.min(100, Math.round(info.percent))));
           setProgressStatusText(info.statusText);
-          setProgressDetail({
+          setProgressDetail(prev => ({
             processedUnits: info.processedUnits,
             totalUnits: info.totalUnits,
-            foundCount: info.foundCount
-          });
+            foundCount: info.foundCount,
+            scannedBytes: info.scannedBytes ?? prev.scannedBytes,
+            scanSpeedMbSec: info.scanSpeedMbSec !== undefined ? info.scanSpeedMbSec : prev.scanSpeedMbSec
+          }));
           if (info.partialFiles && info.partialFiles.length > 0) {
             const incoming = info.partialFiles;
             const newlySeen: RecoveredFileArtifact[] = [];
@@ -2638,16 +2712,23 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
               }
             }
             setRecoveredArtifacts(incoming);
-            if (newlySeen.length > 0) {
-              const recoveryOnlyNew = newlySeen.filter(f => !isExistingFolderFile(f));
-              if (recoveryOnlyNew.length > 0) {
-                setSelectedArtifactIds(prev => {
-                  const next = new Set(prev);
-                  for (const f of recoveryOnlyNew) next.add(f.id);
-                  return next;
-                });
+            const incomingIds = new Set(incoming.map(f => f.id));
+            const recoveryOnlyNew = newlySeen.filter(f => !isExistingFolderFile(f));
+            setSelectedArtifactIds(prev => {
+              let changed = false;
+              const next = new Set<string>();
+              for (const id of prev) {
+                if (incomingIds.has(id)) next.add(id);
+                else changed = true;
               }
-            }
+              for (const f of recoveryOnlyNew) {
+                if (!next.has(f.id)) {
+                  next.add(f.id);
+                  changed = true;
+                }
+              }
+              return changed ? next : prev;
+            });
           }
         },
         signal: controller.signal,
@@ -2712,6 +2793,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   const handleReturnToPartitionWorkbench = () => {
     if (!savedPartitionWorkbench || isExecuting) return;
     setRecoveredArtifacts([]);
+    setScanSessionNonce(n => n + 1);
     setSelectedArtifactIds(new Set());
     setPreviewArtifactId(null);
     setPreviewBytes(null);
@@ -2910,6 +2992,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       }
 
       setRecoveredArtifacts(hydratedArtifacts);
+      setScanSessionNonce(n => n + 1);
       setResultSummary(hydratedSummary);
       setSavedPartitionWorkbench(null);
       setLastAppliedPartitionPlan(null);
@@ -2972,7 +3055,6 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
         const parent = extractArtifactParentFolder(a);
         const segs = parent.split('\\').filter(Boolean);
         if (segs.length >= 1) expandSet.add(`\\${segs[0]}`);
-        if (segs.length >= 2) expandSet.add(`\\${segs[0]}\\${segs[1]}`);
       }
       setExpandedFolders(expandSet);
       setSelectedFolderPath('__ALL__');
@@ -3395,7 +3477,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
           </div>
 
           {/* Wizard Body */}
-          <div className="flex-1 min-h-0 overflow-y-auto p-5 sm:p-6 space-y-5 text-slate-800 dark:text-slate-200 text-xs sm:text-sm select-text">
+          <div className="flex-1 min-h-0 overflow-y-auto [scrollbar-gutter:stable] p-5 sm:p-6 space-y-5 text-slate-800 dark:text-slate-200 text-xs sm:text-sm select-text">
             {hasPreservedResults && !isExecuting && step < 4 && (
               <div className="p-2.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 flex flex-wrap items-center justify-between gap-2 text-xs">
                 <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-300 font-semibold min-w-0">
@@ -4381,6 +4463,27 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                           </strong>
                         </span>
                       )}
+                      <span
+                        title={
+                          en
+                            ? 'Standard SI disk scan throughput (1 MB/s = 1,000,000 B/s)'
+                            : '표준 SI 디스크 검색 속도 (1 MB/s = 1,000,000 B/s)'
+                        }
+                      >
+                        {en ? 'Disk Speed:' : '디스크 검색 속도:'}{' '}
+                        <strong className="text-cyan-600 dark:text-cyan-400">
+                          {progressDetail.scanSpeedMbSec && progressDetail.scanSpeedMbSec > 0
+                            ? `${progressDetail.scanSpeedMbSec.toFixed(1)} MB/s`
+                            : en
+                            ? 'Measuring'
+                            : '측정 중'}
+                        </strong>
+                        {progressDetail.scannedBytes && progressDetail.scannedBytes > 0 ? (
+                          <span className="text-slate-400 dark:text-slate-500 ml-1">
+                            ({formatByteSize(progressDetail.scannedBytes)})
+                          </span>
+                        ) : null}
+                      </span>
                       {progressDetail.processedUnits !== undefined && (
                         <span>
                           {en ? 'Processed:' : '처리 단위:'}{' '}
@@ -4446,7 +4549,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                   </div>
                 ) : (
                   <div className="space-y-4">
-                    {/* Unified Banner (Live Streaming Progress OR Completion Status) */}
+                    {/* Unified Banner (Fixed 2-Tier Live Streaming Progress OR Completion Status) */}
                     {isExecuting ? (
                       <div
                         className={`p-3 rounded-md border space-y-2 ${
@@ -4455,39 +4558,82 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                             : 'border-blue-500/30 bg-blue-500/10'
                         }`}
                       >
-                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                        {/* Tier 1: Single-line scan status + percentage */}
+                        <div className="flex items-center justify-between gap-3 min-w-0 h-5 text-xs">
                           <div
-                            className={`flex items-center gap-2 font-semibold ${
+                            className={`flex items-center gap-2 font-semibold min-w-0 flex-1 ${
                               isPaused
                                 ? 'text-amber-700 dark:text-amber-300'
                                 : 'text-blue-700 dark:text-blue-300'
                             }`}
                           >
                             <Cpu className={`w-4 h-4 shrink-0 ${isPaused ? '' : 'animate-spin'}`} />
-                            <span className="font-mono tabular-nums">
+                            <span
+                              title={progressStatusText}
+                              className="font-mono tabular-nums truncate"
+                            >
                               {isPaused ? (en ? '[PAUSED] ' : '[일시정지] ') : ''}
-                              {progressStatusText} ({progressPct}%)
+                              {progressStatusText}
                             </span>
                           </div>
-                          <div className="flex flex-wrap items-center gap-2.5 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                            <span>
-                              {en ? 'Elapsed:' : '진행 시간:'} <strong className="text-slate-900 dark:text-slate-100">{formatTimeDisplay(scanElapsedSec)}</strong>
+                          <span
+                            className={`font-mono font-bold tabular-nums shrink-0 ${
+                              isPaused
+                                ? 'text-amber-700 dark:text-amber-300'
+                                : 'text-blue-700 dark:text-blue-300'
+                            }`}
+                          >
+                            {progressPct}%
+                          </span>
+                        </div>
+                        {/* Tier 2: Single-line telemetry stats + fixed action buttons */}
+                        <div className="flex items-center justify-between gap-3 min-w-0">
+                          <div className="flex items-center gap-3 min-w-0 flex-1 overflow-hidden whitespace-nowrap text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                            <span className="shrink-0">
+                              {en ? 'Elapsed:' : '진행 시간:'}{' '}
+                              <strong className="text-slate-900 dark:text-slate-100">
+                                {formatTimeDisplay(scanElapsedSec)}
+                              </strong>
                             </span>
-                            {scanEstimatedRemainingSec > 0 && (
-                              <span>
-                                {en ? 'ETA:' : '예상 남은 시간:'}{' '}
-                                <strong className="text-amber-600 dark:text-amber-400">
-                                  {en ? '~' : '약 '}
-                                  {formatTimeDisplay(scanEstimatedRemainingSec)}
-                                </strong>
-                              </span>
-                            )}
-                            <span>
+                            <span className="shrink-0">
+                              {en ? 'ETA:' : '남은 시간:'}{' '}
+                              <strong className="text-amber-600 dark:text-amber-400">
+                                {scanEstimatedRemainingSec > 0
+                                  ? `${en ? '~' : '약 '}${formatTimeDisplay(scanEstimatedRemainingSec)}`
+                                  : en
+                                  ? 'Estimating'
+                                  : '계산 중'}
+                              </strong>
+                            </span>
+                            <span
+                              className="shrink-0"
+                              title={
+                                progressDetail.scannedBytes && progressDetail.scannedBytes > 0
+                                  ? en
+                                    ? `Scanned ${formatByteSize(progressDetail.scannedBytes)} (SI 1 MB/s = 1,000,000 B/s)`
+                                    : `누적 스캔 ${formatByteSize(progressDetail.scannedBytes)} (표준 SI 1 MB/s = 1,000,000 B/s)`
+                                  : en
+                                  ? 'Standard SI disk scan throughput (1 MB/s = 1,000,000 B/s)'
+                                  : '표준 SI 디스크 검색 속도 (1 MB/s = 1,000,000 B/s)'
+                              }
+                            >
+                              {en ? 'Speed:' : '검색 속도:'}{' '}
+                              <strong className="text-cyan-600 dark:text-cyan-400">
+                                {progressDetail.scanSpeedMbSec && progressDetail.scanSpeedMbSec > 0
+                                  ? `${progressDetail.scanSpeedMbSec.toFixed(1)} MB/s`
+                                  : en
+                                  ? 'Measuring'
+                                  : '측정 중'}
+                              </strong>
+                            </span>
+                            <span className="shrink-0">
                               {en ? 'Live Found:' : '실시간 식별:'}{' '}
                               <strong className="text-emerald-600 dark:text-emerald-400">
                                 {gradedArtifacts.length.toLocaleString()}
                               </strong>
                             </span>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
                             <button
                               type="button"
                               onClick={handleTogglePauseScan}
@@ -4533,13 +4679,13 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                             : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
                         }`}
                       >
-                        <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2 min-w-0 flex-1">
                           {executionError ? (
                             <AlertTriangle className="w-5 h-5 shrink-0" />
                           ) : (
                             <CheckCircle2 className="w-5 h-5 shrink-0" />
                           )}
-                          <span>
+                          <span className="truncate">
                             {executionError
                               ? executionError
                               : wizardUiMode === 'easy'
@@ -4562,8 +4708,27 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                               ? `Analysis complete: ${completionSummaryData.recoveredFilesCount} item(s) ready · Preview & export below`
                               : `복구 분석 완료: 총 ${completionSummaryData.recoveredFilesCount}건 식별됨 · 아래 작업대에서 미리보기 및 추출`}
                           </span>
+                          {!executionError &&
+                            progressDetail.scanSpeedMbSec !== undefined &&
+                            progressDetail.scanSpeedMbSec > 0 &&
+                            (activeScenario === 'deleted_files' ||
+                              activeScenario === 'formatted_drive' ||
+                              activeScenario === 'lost_partition') && (
+                              <span
+                                className="shrink-0 text-[11px] font-mono tabular-nums text-emerald-700/90 dark:text-emerald-300/90"
+                                title={
+                                  progressDetail.scannedBytes && progressDetail.scannedBytes > 0
+                                    ? en
+                                      ? `Total scanned: ${formatByteSize(progressDetail.scannedBytes)}`
+                                      : `누적 스캔량: ${formatByteSize(progressDetail.scannedBytes)}`
+                                    : undefined
+                                }
+                              >
+                                · {en ? 'Speed' : '검색 속도'} {progressDetail.scanSpeedMbSec.toFixed(1)} MB/s
+                              </span>
+                            )}
                         </div>
-                        <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex flex-wrap items-center gap-2 shrink-0">
                           <div
                             role="group"
                             aria-label={en ? 'Result view mode' : '결과 표시 방식'}
@@ -4983,6 +5148,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                           }}
                           onSelectSafeOnly={handleSelectSafeGradeOnly}
                           onResetFilters={handleResetSimpleFilters}
+                          onClearContentFiltersKeepFolder={handleClearContentFiltersKeepFolder}
                           gradeSummaryCounts={gradeSummaryCounts}
                           preserveFolderStructure={preserveFolderStructure}
                           onChangePreserveFolderStructure={setPreserveFolderStructure}
@@ -5397,7 +5563,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                                   {gradedArtifacts.length}
                                 </span>
                               </div>
-                              <div className="flex-1 overflow-y-auto p-1.5 space-y-0.5 text-xs">
+                              <div className="flex-1 overflow-y-auto [scrollbar-gutter:stable] p-1.5 space-y-0.5 text-xs">
                                 <button
                                   type="button"
                                   onClick={() => setSelectedFolderPath('__ALL__')}
@@ -5431,6 +5597,9 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                                           ? 'Root (\\)'
                                           : '루트 (\\)'
                                         : node.name;
+                                    const hasDeletedHere = recCount > 0;
+                                    const onlyDeletedHere = hasDeletedHere && existCount === 0;
+                                    const onlyExistingHere = !hasDeletedHere && existCount > 0;
                                     return (
                                       <div key={node.path}>
                                         <div
@@ -5438,7 +5607,11 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                                             isSelected
                                               ? 'bg-blue-600 text-white font-semibold'
                                               : node.isSpecial
-                                              ? 'text-amber-700 dark:text-amber-300 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
+                                              ? 'text-amber-700 dark:text-amber-300 hover:bg-amber-500/10'
+                                              : onlyDeletedHere
+                                              ? 'text-rose-700 dark:text-rose-300 hover:bg-rose-500/10 font-medium'
+                                              : onlyExistingHere
+                                              ? 'text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10'
                                               : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
                                           }`}
                                           style={{ paddingLeft: `${Math.min(node.depth, 4) * 10 + 6}px` }}
@@ -5468,9 +5641,33 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                                             <span className="w-4 shrink-0" />
                                           )}
                                           {isExpanded && hasKids ? (
-                                            <FolderOpen className="w-3.5 h-3.5 shrink-0 opacity-85" />
+                                            <FolderOpen
+                                              className={`w-3.5 h-3.5 shrink-0 ${
+                                                isSelected
+                                                  ? 'text-white'
+                                                  : node.isSpecial
+                                                  ? 'text-amber-500'
+                                                  : onlyDeletedHere
+                                                  ? 'text-rose-500 dark:text-rose-400'
+                                                  : onlyExistingHere
+                                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                                  : 'text-amber-500 dark:text-amber-400'
+                                              }`}
+                                            />
                                           ) : (
-                                            <Folder className="w-3.5 h-3.5 shrink-0 opacity-85" />
+                                            <Folder
+                                              className={`w-3.5 h-3.5 shrink-0 ${
+                                                isSelected
+                                                  ? 'text-white'
+                                                  : node.isSpecial
+                                                  ? 'text-amber-500'
+                                                  : onlyDeletedHere
+                                                  ? 'text-rose-500 dark:text-rose-400'
+                                                  : onlyExistingHere
+                                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                                  : 'text-amber-500 dark:text-amber-400'
+                                              }`}
+                                            />
                                           )}
                                           <span className="truncate flex-1 font-mono text-[11px]">{label}</span>
                                           <span className="tabular-nums text-[10px] shrink-0">
@@ -5526,7 +5723,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                             style={{ height: `${workbenchPaneHeightPx}px` }}
                             className={`${
                               showFolderTree ? 'lg:col-span-5' : 'lg:col-span-7'
-                            } border border-slate-200 dark:border-slate-800 rounded-md overflow-hidden min-h-[260px] overflow-y-auto`}
+                            } border border-slate-200 dark:border-slate-800 rounded-md overflow-hidden min-h-[260px] overflow-y-auto [scrollbar-gutter:stable]`}
                           >
                             <table className="w-full text-left text-xs font-mono">
                               <thead className="bg-slate-100 dark:bg-[#0B101D] text-slate-500 sticky top-0 z-10">

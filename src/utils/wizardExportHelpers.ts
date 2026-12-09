@@ -30,7 +30,7 @@ export function sanitizeExportSegment(seg: string): string {
 }
 
 export function extractArtifactParentFolder(artifact: RecoveredFileArtifact): string {
-  const raw = (artifact.path || '').replace(/\//g, '\\').replace(/\\+/g, '\\').trim();
+  let raw = (artifact.path || '').replace(/\//g, '\\').replace(/\\+/g, '\\').trim();
   if (
     !raw ||
     raw.startsWith('LBA ') ||
@@ -46,9 +46,11 @@ export function extractArtifactParentFolder(artifact: RecoveredFileArtifact): st
   ) {
     return '\\__Unallocated_Carved';
   }
-  let normalized = raw.startsWith('\\') ? raw : `\\${raw}`;
+  // Strip Windows drive letter prefix like C:\ or \C:\ so root files do not form a fake drive folder
+  raw = raw.replace(/^\\?[A-Za-z]:(?=\\|$)/, '');
+  let normalized = (raw.startsWith('\\') ? raw : `\\${raw}`).replace(/\\+$/, '') || '\\';
   const lowerPath = normalized.toLowerCase();
-  const lowerName = (artifact.name || '').toLowerCase();
+  const lowerName = (artifact.name || '').trim().toLowerCase();
   if (lowerName && lowerPath.endsWith(`\\${lowerName}`)) {
     normalized = normalized.slice(0, normalized.length - lowerName.length - 1);
   }
@@ -120,7 +122,8 @@ export function resolveUniqueExportPath(
 export function buildRecoveryFolderTree(artifacts: RecoveredFileArtifact[]): FolderTreeNode {
   const nodeMap = new Map<string, FolderTreeNode>();
   const getOrCreate = (folderPath: string): FolderTreeNode => {
-    const existing = nodeMap.get(folderPath);
+    const mapKey = folderPath.toLowerCase();
+    const existing = nodeMap.get(mapKey);
     if (existing) return existing;
     const parts = folderPath.split('\\').filter(Boolean);
     const name = folderPath === '\\' ? '\\' : parts[parts.length - 1] || '\\';
@@ -142,11 +145,11 @@ export function buildRecoveryFolderTree(artifacts: RecoveredFileArtifact[]): Fol
       isSpecial,
       children: []
     };
-    nodeMap.set(folderPath, created);
+    nodeMap.set(mapKey, created);
     if (folderPath !== '\\') {
       const parentPath = parts.length <= 1 ? '\\' : `\\${parts.slice(0, -1).join('\\')}`;
       const parentNode = getOrCreate(parentPath);
-      if (!parentNode.children.some(c => c.path === folderPath)) {
+      if (!parentNode.children.some(c => c.path.toLowerCase() === mapKey)) {
         parentNode.children.push(created);
       }
     }
@@ -174,7 +177,7 @@ export function buildRecoveryFolderTree(artifacts: RecoveredFileArtifact[]): Fol
     let accum = '';
     for (const seg of parts) {
       accum += `\\${seg}`;
-      const ancestor = nodeMap.get(accum);
+      const ancestor = nodeMap.get(accum.toLowerCase());
       if (ancestor) {
         ancestor.totalCount++;
         if (hasConflict) ancestor.conflictCount++;

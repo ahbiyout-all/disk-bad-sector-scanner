@@ -21,11 +21,14 @@ import {
 } from "../recoveryEnhancements";
 import { computeCrc32Ieee } from "../storedZip";
 import {
+  beginMediaIoMeter,
   classifyExtensionCategory,
+  createScopedProgressReporter,
   detectAsciiSubstr,
   detectTrimmedPayloadEnd,
   detectUtf16LeAsciiNeedle,
   EncryptedVolumeNotice,
+  endMediaIoMeter,
   estimateJpegEnd,
   estimatePngEnd,
   findSequence,
@@ -56,22 +59,44 @@ interface CarverMatch {
   footerVerified: boolean;
 }
 
+export type ScanSignatureCarvingOptions = {
+  fileFilterType?: string;
+  maxScanBytes?: number;
+  maxFiles?: number;
+  lbaStart?: number;
+  lbaEnd?: number;
+  badSectorRanges?: Array<{ startLba: number; endLba: number }>;
+  encryptedVolumeSpans?: Array<{ startLba: number; endLba: number; kind?: 'BitLocker' | 'LUKS'; note?: string }>;
+  skipPrecheckEncryptedSpans?: boolean;
+  pauseController?: ScanPauseController;
+  onLog?: (msg: string) => void;
+  onProgress?: RecoveryProgressCallback;
+  signal?: AbortSignal;
+};
+
 export async function scanSignatureCarvingReal(
   target: RawMediaTarget,
-  options: {
-    fileFilterType?: string;
-    maxScanBytes?: number;
-    maxFiles?: number;
-    lbaStart?: number;
-    lbaEnd?: number;
-    badSectorRanges?: Array<{ startLba: number; endLba: number }>;
-    encryptedVolumeSpans?: Array<{ startLba: number; endLba: number; kind?: 'BitLocker' | 'LUKS'; note?: string }>;
-    skipPrecheckEncryptedSpans?: boolean;
-    pauseController?: ScanPauseController;
-    onLog?: (msg: string) => void;
-    onProgress?: RecoveryProgressCallback;
-    signal?: AbortSignal;
-  } = {}
+  options: ScanSignatureCarvingOptions = {}
+): Promise<{
+  files: RecoveredFileArtifact[];
+  scannedBytes: number;
+  sectorsScanned: number;
+  encryptedVolumes?: EncryptedVolumeNotice[];
+}> {
+  beginMediaIoMeter(target);
+  try {
+    return await scanSignatureCarvingRealImpl(target, {
+      ...options,
+      onProgress: createScopedProgressReporter(target, options.onProgress)
+    });
+  } finally {
+    endMediaIoMeter(target);
+  }
+}
+
+async function scanSignatureCarvingRealImpl(
+  target: RawMediaTarget,
+  options: ScanSignatureCarvingOptions = {}
 ): Promise<{
   files: RecoveredFileArtifact[];
   scannedBytes: number;

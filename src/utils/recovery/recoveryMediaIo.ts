@@ -269,11 +269,159 @@ export interface RecoveryProgressInfo {
   processedUnits?: number;
   totalUnits?: number;
   foundCount?: number;
+  scannedBytes?: number;
+  scanSpeedMbSec?: number;
   partialFiles?: RecoveredFileArtifact[];
   partialPartitions?: RecoveredPartitionArtifact[];
 }
 
 export type RecoveryProgressCallback = (info: RecoveryProgressInfo) => void;
+
+const BYTES_PER_SI_MB = 1_000_000;
+
+interface MediaIoSample {
+  ts: number;
+  bytes: number;
+  ioMs: number;
+}
+
+interface MediaIoMeterState {
+  depth: number;
+  totalBytes: number;
+  totalIoMs: number;
+  activeWallMs: number;
+  lastSampleTs: number;
+  samples: MediaIoSample[];
+}
+
+const mediaIoMeterMap = new WeakMap<RawMediaTarget, MediaIoMeterState>();
+
+function nowClockMs(): number {
+  return typeof performance !== 'undefined' && typeof performance.now === 'function'
+    ? performance.now()
+    : Date.now();
+}
+
+export function beginMediaIoMeter(target: RawMediaTarget): void {
+  const existing = mediaIoMeterMap.get(target);
+  if (existing) {
+    existing.depth += 1;
+    return;
+  }
+  mediaIoMeterMap.set(target, {
+    depth: 1,
+    totalBytes: 0,
+    totalIoMs: 0,
+    activeWallMs: 0,
+    lastSampleTs: 0,
+    samples: []
+  });
+}
+
+export function endMediaIoMeter(target: RawMediaTarget): void {
+  const existing = mediaIoMeterMap.get(target);
+  if (!existing) return;
+  existing.depth -= 1;
+  if (existing.depth <= 0) {
+    mediaIoMeterMap.delete(target);
+  }
+}
+
+export function recordMediaIoSample(
+  target: RawMediaTarget,
+  bytesRead: number,
+  ioMs: number,
+  timestampMs = nowClockMs()
+): void {
+  const meter = mediaIoMeterMap.get(target);
+  if (!meter || bytesRead <= 0) return;
+  const safeIoMs = Math.max(0.05, Number.isFinite(ioMs) ? ioMs : 0.05);
+  meter.totalBytes += bytesRead;
+  meter.totalIoMs += safeIoMs;
+  if (meter.lastSampleTs > 0) {
+    const gap = Math.max(0, timestampMs - meter.lastSampleTs);
+    meter.activeWallMs += gap <= 800 ? gap : safeIoMs;
+  } else {
+    meter.activeWallMs += safeIoMs;
+  }
+  meter.lastSampleTs = timestampMs;
+
+  meter.samples.push({ ts: timestampMs, bytes: bytesRead, ioMs: safeIoMs });
+  // Keep sliding window of recent samples (last 2.5s and capped at 256 samples)
+  const cutoff = timestampMs - 2500;
+  while (meter.samples.length > 256 || (meter.samples.length > 1 && meter.samples[0].ts < cutoff)) {
+    meter.samples.shift();
+  }
+}
+
+export function snapshotMediaIoStats(
+  target: RawMediaTarget,
+  nowTs = nowClockMs()
+): { totalBytes: number; speedMbSec: number } {
+  const meter = mediaIoMeterMap.get(target);
+  if (!meter || meter.totalBytes <= 0) {
+    return { totalBytes: 0, speedMbSec: 0 };
+  }
+
+  // Extract continuous post-pause window from recent samples (reset window across >1200ms pause gaps)
+  const cutoff = nowTs - 2500;
+  let startIdx = 0;
+  for (let i = 0; i < meter.samples.length; i++) {
+    if (meter.samples[i].ts < cutoff) {
+      startIdx = i + 1;
+      continue;
+    }
+    if (i > startIdx && meter.samples[i].ts - meter.samples[i - 1].ts > 1200) {
+      startIdx = i;
+    }
+  }
+  const activeSamples = meter.samples.slice(startIdx);
+
+  if (activeSamples.length >= 2) {
+    let windowBytes = 0;
+    let windowSpanMs = Math.max(0.5, activeSamples[0].ioMs);
+    for (let i = 0; i < activeSamples.length; i++) {
+      windowBytes += activeSamples[i].bytes;
+      if (i > 0) {
+        const delta = Math.max(0, activeSamples[i].ts - activeSamples[i - 1].ts);
+        windowSpanMs += delta <= 800 ? delta : activeSamples[i].ioMs;
+      }
+    }
+    const speedMbSec = Number(((windowBytes / BYTES_PER_SI_MB) / (Math.max(1, windowSpanMs) / 1000)).toFixed(1));
+    return { totalBytes: meter.totalBytes, speedMbSec };
+  }
+
+  if (activeSamples.length === 1) {
+    const s = activeSamples[0];
+    const spanMs = Math.max(10, s.ioMs);
+    const speedMbSec = Number(((s.bytes / BYTES_PER_SI_MB) / (spanMs / 1000)).toFixed(1));
+    return { totalBytes: meter.totalBytes, speedMbSec };
+  }
+
+  const totalSpanMs = Math.max(20, meter.activeWallMs, meter.totalIoMs);
+  const avgMbSec = Number(((meter.totalBytes / BYTES_PER_SI_MB) / (totalSpanMs / 1000)).toFixed(1));
+  return { totalBytes: meter.totalBytes, speedMbSec: avgMbSec };
+}
+
+export function createScopedProgressReporter(
+  target: RawMediaTarget,
+  onProgress?: RecoveryProgressCallback
+): RecoveryProgressCallback | undefined {
+  if (!onProgress) return undefined;
+  return (info: RecoveryProgressInfo) => {
+    const io = snapshotMediaIoStats(target);
+    onProgress({
+      ...info,
+      scannedBytes: info.scannedBytes ?? (io.totalBytes > 0 ? io.totalBytes : undefined),
+      scanSpeedMbSec:
+        info.scanSpeedMbSec !== undefined
+          ? info.scanSpeedMbSec
+          : io.speedMbSec > 0
+          ? io.speedMbSec
+          : undefined
+    });
+  };
+}
 
 
 export const yieldToUi = (): Promise<void> => new Promise(resolve => setTimeout(resolve, 0));
@@ -321,6 +469,16 @@ export async function readMediaByteRange(
   const safeOffset = Math.max(0, Math.floor(byteOffset));
   const safeLength = Math.max(0, Math.floor(length));
   if (safeLength === 0) return new Uint8Array(0);
+
+  const trackIo = mediaIoMeterMap.has(target);
+  const ioT0 = trackIo ? nowClockMs() : 0;
+  const finishRead = (bytes: Uint8Array): Uint8Array => {
+    if (trackIo && bytes.length > 0) {
+      const tEnd = nowClockMs();
+      recordMediaIoSample(target, bytes.length, tEnd - ioT0, tEnd);
+    }
+    return bytes;
+  };
 
   if (target.kind === 'decrypted_overlay') {
     const totalMedia = getMediaTotalBytes(target.baseTarget);
@@ -393,19 +551,19 @@ export async function readMediaByteRange(
       pos = spanEnd;
     }
 
-    return out;
+    return finishRead(out);
   }
 
   if (target.kind === 'hex_buffer') {
     if (safeOffset >= target.bytes.length) return new Uint8Array(0);
-    return target.bytes.slice(safeOffset, Math.min(target.bytes.length, safeOffset + safeLength));
+    return finishRead(target.bytes.slice(safeOffset, Math.min(target.bytes.length, safeOffset + safeLength)));
   }
 
   if (target.kind === 'local_file') {
     if (safeOffset >= target.file.size) return new Uint8Array(0);
     const end = Math.min(target.file.size, safeOffset + safeLength);
     const buf = await target.file.slice(safeOffset, end).arrayBuffer();
-    return new Uint8Array(buf);
+    return finishRead(new Uint8Array(buf));
   }
 
   // tauri_drive or browser-mounted disk image
@@ -436,7 +594,7 @@ export async function readMediaByteRange(
   }
 
   if (written <= intraSkip) return new Uint8Array(0);
-  return out.slice(intraSkip, Math.min(written, intraSkip + safeLength));
+  return finishRead(out.slice(intraSkip, Math.min(written, intraSkip + safeLength)));
 }
 
 export async function readFaultTolerantRange(
