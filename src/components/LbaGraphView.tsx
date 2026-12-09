@@ -209,7 +209,10 @@ export const LbaGraphView: React.FC<LbaGraphViewProps> = React.memo(({
           <span className="text-slate-500 dark:text-slate-400">
             피크 <strong className={stats.peakLatency >= 100 ? 'text-orange-500' : 'text-slate-900 dark:text-slate-100'}>{stats.peakLatency}ms</strong>
           </span>
-          <span className="text-slate-500 dark:text-slate-400 hidden sm:inline">
+          <span
+            className="text-slate-500 dark:text-slate-400 hidden sm:inline"
+            title="표준 SI 십진 단위 (1 MB/s = 1,000,000 B/s — HDD 100~200 / SATA2 200~250 / SATA3 400~550 / NVMe 500+ MB/s)"
+          >
             평균 속도 <strong className="text-emerald-600 dark:text-emerald-400">{stats.avgThroughput} MB/s</strong>
           </span>
 
@@ -228,6 +231,7 @@ export const LbaGraphView: React.FC<LbaGraphViewProps> = React.memo(({
             <button
               type="button"
               onClick={() => setMetric('throughput')}
+              title="표준 SI 십진 단위 MB/s (1,000,000 bytes/s)"
               className={`px-2 py-0.5 text-[10px] font-sans font-semibold cursor-pointer flex items-center gap-1 ${
                 metric === 'throughput'
                   ? 'bg-blue-600 text-white'

@@ -593,7 +593,8 @@ export async function measureNativeDriveIoBenchmark(drive: DiskDrive): Promise<N
       };
     }
     const secBytes = entry.sectorSize;
-    const burstBytes = Math.min(65536, entry.file.size);
+    const targetChunkSectors = resolveMediaScanChunkSectors(drive);
+    const burstBytes = Math.min(targetChunkSectors * secBytes, entry.file.size);
     const latenciesMs: number[] = [];
     const probedBytes: number[] = [];
     for (let i = 0; i < 6; i++) {
@@ -609,7 +610,7 @@ export async function measureNativeDriveIoBenchmark(drive: DiskDrive): Promise<N
     if (latenciesMs.length > 0) {
       const avgLat = latenciesMs.reduce((a, b) => a + b, 0) / latenciesMs.length;
       const avgBytes = probedBytes.reduce((a, b) => a + b, 0) / probedBytes.length;
-      const readMbSec = Number(((avgBytes / (1024 * 1024)) / Math.max(0.0001, avgLat / 1000)).toFixed(1));
+      const readMbSec = computeThroughputMbSec(avgBytes, avgLat, 0.005);
       const latencyUs = Math.max(1, Math.round(avgLat * 1000));
       const iops4k = Math.max(1, Math.round(1000 / Math.max(0.05, avgLat)));
       return {
@@ -620,7 +621,7 @@ export async function measureNativeDriveIoBenchmark(drive: DiskDrive): Promise<N
         measuredLatencyUs: latencyUs,
         measuredRandom4kIops: iops4k,
         osPlatform,
-        probeNote: `Browser File.slice()/OPFS 실측 (${latenciesMs.length}개 LBA 버스트 평균)`
+        probeNote: `Browser File.slice()/OPFS 실측 (${latenciesMs.length}개 LBA 버스트 평균, SI MB/s)`
       };
     }
   }
@@ -653,13 +654,14 @@ export async function measureNativeDriveIoBenchmark(drive: DiskDrive): Promise<N
   }
 
   const secBytes = drive.hardwareSpecs?.logicalSectorSize || 512;
-  const maxSectorBurst = 128; // up to 64KB burst per probe
+  const maxSectorBurst = resolveMediaScanChunkSectors(drive); // Media-matched DMA burst (up to 2MB NVMe / 1MB SSD / 512KB HDD)
+  const strideSectors = Math.max(2048, maxSectorBurst);
   const sampleCount = 6;
   const latenciesMs: number[] = [];
   const probedBytes: number[] = [];
 
   for (let i = 0; i < sampleCount; i++) {
-    const sampleLba = Math.min(drive.totalSectors - 1, i * 2048);
+    const sampleLba = Math.min(drive.totalSectors - 1, i * strideSectors);
     if (sampleLba < 0 || sampleLba >= drive.totalSectors) continue;
     const burstSectors = Math.max(1, Math.min(maxSectorBurst, drive.totalSectors - sampleLba));
     const res = await queryTauriScanBlock(driveIndex, sampleLba, burstSectors);
@@ -685,7 +687,7 @@ export async function measureNativeDriveIoBenchmark(drive: DiskDrive): Promise<N
 
   const avgLatencyMs = latenciesMs.reduce((a, b) => a + b, 0) / latenciesMs.length;
   const avgBurstBytes = probedBytes.reduce((a, b) => a + b, 0) / probedBytes.length;
-  const readMbSec = Number(((avgBurstBytes / (1024 * 1024)) / Math.max(0.0001, avgLatencyMs / 1000)).toFixed(1));
+  const readMbSec = computeThroughputMbSec(avgBurstBytes, avgLatencyMs, 0.001);
   const latencyUs = Math.max(1, Math.round(avgLatencyMs * 1000));
   const iops4k = Math.max(1, Math.round(1000 / Math.max(0.01, avgLatencyMs)));
 
@@ -697,7 +699,7 @@ export async function measureNativeDriveIoBenchmark(drive: DiskDrive): Promise<N
     measuredLatencyUs: latencyUs,
     measuredRandom4kIops: iops4k,
     osPlatform,
-    probeNote: `Tauri Win32 IOCTL 실측 (${latenciesMs.length}개 LBA 버스트 평균)`
+    probeNote: `Tauri Win32 IOCTL 실측 (${latenciesMs.length}개 LBA 버스트 평균, SI MB/s)`
   };
 }
 
@@ -1042,7 +1044,7 @@ export async function executeRealZeroFillRepairBlock(
     const verifiedZeros = readBack.length > 0 && readBack.every(b => b === 0);
     const latencyMs = Math.max(0.05, Number((t1 - t0).toFixed(3)));
     const throughputMbSec = wr.ok
-      ? Number(((wr.bytesWritten / (1024 * 1024)) / (latencyMs / 1000)).toFixed(1))
+      ? computeThroughputMbSec(wr.bytesWritten, latencyMs, 0.005)
       : 0;
     return {
       success: wr.ok && verifiedZeros,
@@ -1068,7 +1070,7 @@ export async function executeRealZeroFillRepairBlock(
         ? repairRes.latencyMs
         : Math.max(0.01, Number((t1 - t0).toFixed(3)));
     const throughputMbSec = success
-      ? Number(((bytesWrittenTotal / (1024 * 1024)) / (latencyMs / 1000)).toFixed(1))
+      ? computeThroughputMbSec(bytesWrittenTotal, latencyMs, 0.005)
       : 0;
 
     return {
@@ -1576,7 +1578,14 @@ export interface HddScanBlockProbeResult {
 }
 
 /**
- * Computes throughput in binary MB/s (MiB/s) without artificial 50us latency caps.
+ * Standard decimal megabyte (1,000,000 bytes/sec = SI MB/s), matching
+ * HDD (100~200 MB/s), SATA II (200~250 MB/s), SATA III (400~550 MB/s),
+ * NVMe (500+ MB/s) manufacturer specs and storage benchmark tools.
+ */
+export const BYTES_PER_DECIMAL_MB = 1_000_000;
+
+/**
+ * Computes throughput in standard SI decimal MB/s (1,000,000 bytes/s) without artificial 50us latency caps.
  */
 export function computeThroughputMbSec(
   bytesTransferred: number,
@@ -1586,7 +1595,40 @@ export function computeThroughputMbSec(
   if (!Number.isFinite(bytesTransferred) || bytesTransferred <= 0) return 0;
   if (!Number.isFinite(latencyMs) || latencyMs < 0) return 0;
   const safeMs = Math.max(minLatencyFloorMs, latencyMs);
-  return Number(((bytesTransferred / (1024 * 1024)) / (safeMs / 1000)).toFixed(1));
+  return Number(((bytesTransferred / BYTES_PER_DECIMAL_MB) / (safeMs / 1000)).toFixed(1));
+}
+
+/**
+ * Returns a human-readable general SI MB/s reference speed band for the given drive interface.
+ */
+export function resolveTypicalSpeedBandLabel(drive: DiskDrive): string {
+  const linkProbe = drive.hardwareSpecs?.linkProbe;
+  const ifaceUpper = `${drive.interface || ''} ${drive.hardwareSpecs?.busInterfaceSpeed || ''} ${drive.usbProtocol || ''}`.toUpperCase();
+  if (drive.type === 'NVMe' || ifaceUpper.includes('NVME') || ifaceUpper.includes('PCIE')) {
+    return 'NVMe 일반 500+ MB/s';
+  }
+  if (drive.type === 'SSD') {
+    if (linkProbe?.sataCurrentGen === 2 || /SATA\s*II\b|SATA2|3\s*GBPS|3\.0\s*GBPS/i.test(ifaceUpper)) {
+      return 'SATA2 일반 200~250 MB/s';
+    }
+    return 'SATA3 일반 400~550 MB/s';
+  }
+  if (drive.type === 'HDD') {
+    return 'HDD 일반 100~200 MB/s';
+  }
+  if (drive.type === 'EXTERNAL_SSD') {
+    if (drive.connectionType === 'thunderbolt' || ifaceUpper.includes('USB4')) {
+      return 'NVMe/USB4 일반 500+ MB/s';
+    }
+    return '외장 SSD 일반 400~550+ MB/s';
+  }
+  if (drive.type === 'EXTERNAL_HDD') {
+    return '외장 HDD 일반 100~180 MB/s';
+  }
+  if (drive.isUsb2 || /USB\s*2\.0/i.test(ifaceUpper)) {
+    return 'USB 2.0 일반 25~40 MB/s';
+  }
+  return '표준 SI 단위 (1MB = 1,000,000B)';
 }
 
 /**
@@ -2310,7 +2352,7 @@ export function estimateSurfaceCoverageMetrics(
       ? 75
       : 145; // Typical 1TB+ HDD average sequential throughput (~145 MB/s)
 
-  const readSeconds = estimatedReadBytes / (1024 * 1024) / sustainedMbPerSec;
+  const readSeconds = estimatedReadBytes / BYTES_PER_DECIMAL_MB / sustainedMbPerSec;
   const seekOverheadPerProbeSec =
     drive.type === 'NVMe' || drive.type === 'SSD'
       ? 0.0004

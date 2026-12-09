@@ -840,7 +840,7 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
 
           const elapsedMs = Math.max(1, Date.now() - startedAt);
           const bytesWritten = finishedSectors * sectorSize;
-          const throughputMbSec = bytesWritten / (1024 * 1024) / (elapsedMs / 1000);
+          const throughputMbSec = bytesWritten / 1_000_000 / (elapsedMs / 1000);
           const remainingCurrentSeg =
             rem > 0 ? [{ startLba: cursor, sectorCount: rem, status: 'non_tried' as const, attempts: 0 }] : [];
           const remainingOtherSegs = pendingWork.slice(segIdx + 1).map(p => ({
@@ -950,7 +950,7 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
         totalRetryAttempts: 0,
         bytesWritten: finalBytesWritten,
         elapsedMs: finalElapsedMs,
-        throughputMbSec: finalBytesWritten / (1024 * 1024) / (finalElapsedMs / 1000),
+        throughputMbSec: finalBytesWritten / 1_000_000 / (finalElapsedMs / 1000),
         intervals: coalescedFinal,
         recentEvents: []
       };

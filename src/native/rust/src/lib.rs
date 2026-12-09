@@ -1064,6 +1064,8 @@ pub unsafe extern "system" fn DS_ScanLbaBlockWithPolicy(
         };
 
         let start = Instant::now();
+        let mut io_start = start;
+        let mut used_pure_io_timer = false;
         let mut read_ok = false;
         let mut last_err: u32 = 0;
 
@@ -1093,6 +1095,12 @@ pub unsafe extern "system" fn DS_ScanLbaBlockWithPolicy(
                 last_err = GetLastError();
                 read_ok = false;
             } else {
+                if attempt == 0 {
+                    io_start = Instant::now();
+                    used_pure_io_timer = true;
+                } else {
+                    used_pure_io_timer = false;
+                }
                 let mut remaining = total_bytes;
                 let mut cursor = byte_offset_u64;
                 read_ok = true;
@@ -1131,10 +1139,15 @@ pub unsafe extern "system" fn DS_ScanLbaBlockWithPolicy(
             }
         }
 
+        let measured_elapsed = if used_pure_io_timer && read_ok {
+            io_start.elapsed()
+        } else {
+            start.elapsed()
+        };
         drop(fallback_buf);
         drop(scratch_guard);
 
-        let latency_ms = start.elapsed().as_secs_f64() * 1000.0;
+        let latency_ms = measured_elapsed.as_secs_f64() * 1000.0;
         let res = &mut *out_result;
         res.start_lba = lba;
         res.sector_count = safe_count as u64;
@@ -3487,7 +3500,7 @@ pub unsafe extern "system" fn DS_RunLbaBenchmarkProbe(
                 }
             };
 
-            let t0 = Instant::now();
+            let t_rnd = Instant::now();
             ctx.offset_valid.store(false, Ordering::Relaxed);
             let seek_ok = SetFilePointerEx(
                 ctx.raw_handle as _,
@@ -3496,6 +3509,7 @@ pub unsafe extern "system" fn DS_RunLbaBenchmarkProbe(
                 FILE_BEGIN,
             );
 
+            let t_seq = Instant::now();
             let mut bytes_read: u32 = 0;
             let read_ok = if seek_ok != 0 {
                 ReadFile(
@@ -3508,7 +3522,11 @@ pub unsafe extern "system" fn DS_RunLbaBenchmarkProbe(
             } else {
                 0
             };
-            let elapsed_ms = (t0.elapsed().as_secs_f64() * 1000.0).max(0.001);
+            let elapsed_ms = if mode == 0 {
+                (t_seq.elapsed().as_secs_f64() * 1000.0).max(0.001)
+            } else {
+                (t_rnd.elapsed().as_secs_f64() * 1000.0).max(0.001)
+            };
 
             if read_ok == 0 || bytes_read == 0 {
                 last_err = GetLastError();
@@ -3529,7 +3547,7 @@ pub unsafe extern "system" fn DS_RunLbaBenchmarkProbe(
         let p99_ms = latencies.get(p99_idx.min(latencies.len().saturating_sub(1))).copied().unwrap_or(avg_ms);
 
         let total_sec = (sum_ms / 1000.0).max(0.000_001);
-        let throughput_mb_sec = ((total_bytes_transferred as f64) / (1024.0 * 1024.0)) / total_sec;
+        let throughput_mb_sec = ((total_bytes_transferred as f64) / 1_000_000.0) / total_sec;
         let iops = (latencies.len() as f64) / total_sec;
 
         res.block_bytes = aligned_len as u32;

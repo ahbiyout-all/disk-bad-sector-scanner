@@ -11,10 +11,12 @@ import assert from 'node:assert/strict';
 
 import type { DiskDrive, UsbSurfaceScanPolicy } from '../src/types';
 import {
+  BYTES_PER_DECIMAL_MB,
   computeThroughputMbSec,
   DEFAULT_SURFACE_PRECISION_OPTIONS,
   estimateSurfaceCoverageMetrics,
-  resolveMediaScanChunkSectors
+  resolveMediaScanChunkSectors,
+  resolveTypicalSpeedBandLabel
 } from '../src/utils/nativeDriveEngine';
 
 function makeTestDrive(
@@ -87,13 +89,20 @@ function makeTestDrive(
 }
 
 describe('Surface Scan Speed & Chunk Sizing Audit', () => {
-  it('computes high-speed NVMe throughput accurately without legacy 50us (1,250 MB/s) cap', () => {
-    // 2 MiB read in 0.400 ms = 5,000.0 MiB/s
-    assert.equal(computeThroughputMbSec(2 * 1024 * 1024, 0.4), 5000);
-    // 64 KiB read in 0.010 ms = 6,250.0 MiB/s (previously capped at 1,250.0 MB/s by 0.05ms floor)
-    assert.equal(computeThroughputMbSec(64 * 1024, 0.01), 6250);
-    // 512 KiB read in 2.5 ms = 200.0 MiB/s (typical HDD sequential outer track)
-    assert.equal(computeThroughputMbSec(512 * 1024, 2.5), 200);
+  it('computes SI decimal MB/s (1,000,000 bytes/s) aligned with HDD, SATA2, SATA3, and NVMe specs', () => {
+    assert.equal(BYTES_PER_DECIMAL_MB, 1_000_000);
+    // NVMe (500+ MB/s): 2 MiB read in 0.400 ms = 5,242.9 SI MB/s; 2,000,000 bytes in 0.400 ms = 5,000.0 SI MB/s
+    assert.equal(computeThroughputMbSec(2 * 1024 * 1024, 0.4), 5242.9);
+    assert.equal(computeThroughputMbSec(2_000_000, 0.4), 5000);
+    // 64 KiB read in 0.010 ms = 6,553.6 SI MB/s (no 50us / 1,250 MB/s legacy clamp)
+    assert.equal(computeThroughputMbSec(64 * 1024, 0.01), 6553.6);
+    // SATA3 (400~550 MB/s): 1 MiB read in 2.0 ms = 524.3 SI MB/s (vs 500.0 binary MiB/s)
+    assert.equal(computeThroughputMbSec(1024 * 1024, 2.0), 524.3);
+    // SATA2 (200~250 MB/s): 1 MiB read in 4.5 ms = 233.0 SI MB/s
+    assert.equal(computeThroughputMbSec(1024 * 1024, 4.5), 233);
+    // HDD (100~200 MB/s): 512 KiB read in 3.0 ms = 174.8 SI MB/s; 1,000,000 bytes in 6.25 ms = 160.0 SI MB/s
+    assert.equal(computeThroughputMbSec(512 * 1024, 3.0), 174.8);
+    assert.equal(computeThroughputMbSec(1_000_000, 6.25), 160);
   });
 
   it('guards bad/negative latencies and zero bytes cleanly', () => {
@@ -101,6 +110,19 @@ describe('Surface Scan Speed & Chunk Sizing Audit', () => {
     assert.equal(computeThroughputMbSec(0, 1.0), 0);
     assert.equal(computeThroughputMbSec(Number.NaN, 1.0), 0);
     assert.equal(computeThroughputMbSec(4096, Number.POSITIVE_INFINITY), 0);
+  });
+
+  it('labels standard interface speed bands for HDD, SATA2, SATA3, and NVMe', () => {
+    const hdd = makeTestDrive('HDD');
+    const sata3 = makeTestDrive('SSD');
+    const sata2 = makeTestDrive('SSD');
+    sata2.interface = 'SATA II 3Gbps';
+    const nvme = makeTestDrive('NVMe');
+
+    assert.match(resolveTypicalSpeedBandLabel(hdd), /100~200 MB\/s/);
+    assert.match(resolveTypicalSpeedBandLabel(sata2), /200~250 MB\/s/);
+    assert.match(resolveTypicalSpeedBandLabel(sata3), /400~550 MB\/s/);
+    assert.match(resolveTypicalSpeedBandLabel(nvme), /500\+ MB\/s/);
   });
 
   it('selects media-matched DMA burst chunk sizes for NVMe (2MiB), SSD (1MiB), and HDD (512KiB) on 512B and 4Kn drives', () => {

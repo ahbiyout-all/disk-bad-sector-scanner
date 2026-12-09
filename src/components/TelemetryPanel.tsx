@@ -2,7 +2,7 @@ import React from 'react';
 import { DiskDrive, ScanTelemetry, UsbSurfaceScanPolicy } from '../types';
 import { calculateHardwareVitals } from '../utils/hardwareTelemetry';
 import { DS_GetNvmeDeepTelemetry } from '../utils/nativeDllBridge';
-import { isNativeHardwareRuntime } from '../utils/nativeDriveEngine';
+import { isNativeHardwareRuntime, resolveTypicalSpeedBandLabel } from '../utils/nativeDriveEngine';
 import { isBrowserMountedDrive } from '../utils/browserImageMount';
 import {
   detectUsbPortBottleneck,
@@ -67,6 +67,7 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
   const isBrowserImg = isBrowserMountedDrive(drive);
   const usbTopo = resolveDriveUsbTopology(drive);
   const usbBottleneck = usbTopo ? detectUsbPortBottleneck(drive, usbTopo) : undefined;
+  const speedBandLabel = resolveTypicalSpeedBandLabel(drive);
 
   const tempPercent = vitals.temperatureC !== null ? Math.min(100, (vitals.temperatureC / 70) * 100) : 0;
   const powerPercent = vitals.powerWatts !== null ? Math.min(100, (vitals.powerWatts / 12) * 100) : 0;
@@ -232,7 +233,10 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
 
       {/* High Density Telemetry Metric Cards */}
       <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 sm:gap-2.5 mt-3 tabular-nums">
-        <div className="bg-slate-50 dark:bg-slate-950/80 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800" title="초당 디스크 데이터를 읽어들이는 속도">
+        <div
+          className="bg-slate-50 dark:bg-slate-950/80 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800"
+          title="표준 SI 십진 단위 (1 MB/s = 1,000,000 bytes/s — 일반 HDD 100~200 / SATA2 200~250 / SATA3 400~550 / NVMe 500+ MB/s 기준 일치)"
+        >
           <div className="text-[10px] font-semibold text-slate-500 dark:text-slate-400 mb-0.5 flex items-center justify-between">
             <span>읽기 속도</span>
             <Gauge className="w-3 h-3 text-blue-400" />
@@ -240,6 +244,7 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
           <div className="text-sm sm:text-base font-semibold font-mono text-emerald-600 dark:text-emerald-400">
             {telemetry.scanSpeedMbPerSec.toFixed(1)} <span className="text-[10px] font-normal text-slate-400">MB/s</span>
           </div>
+          <div className="text-[9px] font-mono text-slate-400 truncate mt-0.5">{speedBandLabel}</div>
         </div>
 
         <div className="bg-slate-50 dark:bg-slate-950/80 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800" title="지금까지 걸린 시간과 완료까지 남은 예상 시간">

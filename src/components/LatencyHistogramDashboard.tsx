@@ -258,7 +258,7 @@ export const LatencyHistogramDashboard: React.FC<LatencyHistogramDashboardProps>
       measuredSpeeds.length > 0
         ? d3.mean(measuredSpeeds) ?? null
         : meanLatency && meanLatency > 0
-        ? (blockSizeKb / 1024) / (meanLatency / 1000)
+        ? ((blockSizeKb * 1024) / 1_000_000) / (meanLatency / 1000)
         : null;
 
     const tailRatio =
@@ -348,7 +348,7 @@ export const LatencyHistogramDashboard: React.FC<LatencyHistogramDashboardProps>
       }
       return `${minSpd.toFixed(1)} ~ ${maxSpd.toFixed(1)} MB/s`;
     }
-    const blockMb = blockSizeKb / 1024;
+    const blockMb = (blockSizeKb * 1024) / 1_000_000;
     const minSpd = x1 > 0 ? blockMb / (x1 / 1000) : 0;
     const maxSpd = x0 > 0.05 ? blockMb / (x0 / 1000) : blockMb / 0.0001;
     return `${minSpd.toFixed(1)} ~ ${Math.min(9999, maxSpd).toFixed(0)} MB/s`;

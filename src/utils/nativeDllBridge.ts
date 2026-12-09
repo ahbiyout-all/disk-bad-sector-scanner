@@ -6,6 +6,7 @@
 
 import { DiskDrive } from '../types';
 import {
+  computeThroughputMbSec,
   isTauriDesktopRuntime,
   queryTauriBitCarving,
   queryTauriParallelScan,
@@ -360,7 +361,7 @@ export async function DS_ScanMultipleDrivesParallel(
           elapsedMs: Number(r.elapsedMs || 0),
           avgLatencyMs: Number(r.avgLatencyMs || 0),
           throughputMbSec: Number(r.elapsedMs) > 0
-            ? Number((((Number(r.totalSectorsScanned || 0) * secBytes) / (1024 * 1024)) / (Number(r.elapsedMs) / 1000)).toFixed(1))
+            ? computeThroughputMbSec(Number(r.totalSectorsScanned || 0) * secBytes, Number(r.elapsedMs))
             : null,
           isCompleted: Boolean(r.isCompleted),
           statusCode: Number(r.statusCode || 0)
@@ -435,7 +436,7 @@ export async function DS_ScanMultipleDrivesParallel(
       const avgLatencyMs = latencies.length > 0
         ? Number((latencies.reduce((a, b) => a + b, 0) / latencies.length).toFixed(2))
         : 0.1;
-      const throughputMbSec = Number((((scannedSectors * secBytes) / (1024 * 1024)) / (elapsedMs / 1000)).toFixed(1));
+      const throughputMbSec = computeThroughputMbSec(scannedSectors * secBytes, elapsedMs, 1);
       if (onProgressUpdate) {
         onProgressUpdate(target.driveId, 100, badFound);
       }

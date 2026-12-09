@@ -863,7 +863,7 @@ export const DiskHardwareDetailsModal: React.FC<DiskHardwareDetailsModalProps> =
                         <span className="text-slate-400">N/A</span>
                       )}
                     </div>
-                    <div className="text-[10px] text-slate-400 mt-1">64KB Raw LBA Burst Read</div>
+                    <div className="text-[10px] text-slate-400 mt-1">Media-Matched DMA Burst Read (SI MB/s)</div>
                   </div>
 
                   <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs">

@@ -58,7 +58,7 @@ namespace DiskSentinel
             }
 
             private const int MaxPooledBlocks = 16;
-            private const int MaxPooledCapacity = 1048576;
+            private const int MaxPooledCapacity = 2105344;
             private static readonly object _poolLock = new object();
             private static readonly List<PooledBlock> _blocks = new List<PooledBlock>(MaxPooledBlocks);
 
@@ -1754,9 +1754,9 @@ namespace DiskSentinel
                         count
                     );
                 }
-                uint clampedCount = Math.Max(1U, Math.Min(count, 128U));
+                uint clampedCount = Math.Max(1U, Math.Min(count, 4096U));
                 uint readBytes = clampedCount * sectorSize;
-                if (readBytes > 524288U) readBytes = 524288U;
+                if (readBytes > 2097152U) readBytes = 2097152U;
                 long offset = (long)(lba * sectorSize);
                 long newPos;
                 int alignSize = Math.Max(4096, (int)sectorSize);
@@ -1768,8 +1768,8 @@ namespace DiskSentinel
                 try
                 {
                     IntPtr aligned = new IntPtr(((buf.ToInt64() + (alignSize - 1L)) / alignSize) * alignSize);
-                    Stopwatch sw = Stopwatch.StartNew();
                     bool seekOk = SetFilePointerEx(hRaw, offset, out newPos, 0);
+                    Stopwatch sw = Stopwatch.StartNew();
                     uint bytesRead = 0;
                     readOk = seekOk && ReadFile(hRaw, aligned, readBytes, out bytesRead, IntPtr.Zero);
                     sw.Stop();

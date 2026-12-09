@@ -173,7 +173,8 @@ export const DiskBenchmarkProfilerModal: React.FC<DiskBenchmarkProfilerModalProp
       let statusCode = 0;
 
       if (preset === 'sequential_zone' || preset === 'combined') {
-        const seq = await queryTauriLbaBenchmarkSample(driveSnapshot, startLba, 1048576, 0, 4);
+        const seqBlockBytes = driveSnapshot.type === 'NVMe' ? 2097152 : 1048576;
+        const seq = await queryTauriLbaBenchmarkSample(driveSnapshot, startLba, seqBlockBytes, 0, 4);
         if (isStale()) break;
         if (!seq.supported) {
           setErrorMessage(

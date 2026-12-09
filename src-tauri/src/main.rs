@@ -3205,7 +3205,7 @@ async fn start_ddrescue_backup(
                     local_snap.bytes_written += bw;
                     local_snap.finished_sectors += work_count as u64;
                     local_snap.throughput_mb_sec =
-                        ((bw as f64 / (1024.0 * 1024.0)) / dt_sec * 10.0).round() / 10.0;
+                        ((bw as f64 / 1_000_000.0) / dt_sec * 10.0).round() / 10.0;
                     if phase_name == "copying" {
                         local_snap.pass1_rescued_sectors += work_count as u64;
                     } else {
