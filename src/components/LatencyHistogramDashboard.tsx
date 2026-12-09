@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as d3 from 'd3';
 import { DiskDrive, SectorBlock, SpecializedScanMethodId } from '../types';
 import { SCAN_METHOD_DEFINITIONS } from '../utils/scanProfiles';
+import { computeBatchWeightedThroughputMbSec } from '../utils/nativeDriveEngine';
 import {
   analyzePredictiveFailure,
   ContiguousDegradationZone,
@@ -250,13 +251,18 @@ export const LatencyHistogramDashboard: React.FC<LatencyHistogramDashboardProps>
         ? (stdDevLatency / Math.sqrt(sortedLat.length)) * (effectivePrecision === 'quick' ? 1.96 * finitePopFactor : 1)
         : 0;
 
-    const measuredSpeeds = validLatencyBlocks
-      .map(b => b.throughputMbSec)
-      .filter((v): v is number => typeof v === 'number' && v > 0);
+    const weightedSpeed = computeBatchWeightedThroughputMbSec(
+      validLatencyBlocks
+        .filter(b => typeof b.throughputMbSec === 'number' && b.throughputMbSec > 0)
+        .map(b => ({
+          throughputMbSec: b.throughputMbSec,
+          weight: typeof b.sectorsSwept === 'number' && b.sectorsSwept > 0 ? b.sectorsSwept : 1
+        }))
+    );
 
     const derivedSpeed =
-      measuredSpeeds.length > 0
-        ? d3.mean(measuredSpeeds) ?? null
+      weightedSpeed > 0
+        ? weightedSpeed
         : meanLatency && meanLatency > 0
         ? ((blockSizeKb * 1024) / 1_000_000) / (meanLatency / 1000)
         : null;

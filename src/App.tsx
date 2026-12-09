@@ -121,7 +121,8 @@ import {
   invokeTauriCloseRecoveryWizardWindow,
   isSystemOrBootDrive,
   getDriveIndexFromId,
-  resolveMediaScanChunkSectors
+  resolveMediaScanChunkSectors,
+  computeBatchWeightedThroughputMbSec
 } from './utils/nativeDriveEngine';
 import { parsePartitionTableFromRawBytes } from './utils/partitionParser';
 import { calculateHardwareVitals } from './utils/hardwareTelemetry';
@@ -1872,9 +1873,9 @@ export default function App() {
           task.testType === 'erase' || taskPrecision.precisionLevel === 'full_surface'
             ? 1
             : taskPrecision.precisionLevel === 'exhaustive_drill'
-            ? Math.min(12, Math.max(2, Math.min(4, baseBatchSize) * highDensityBoost))
+            ? Math.min(16, Math.max(2, Math.min(6, baseBatchSize) * highDensityBoost))
             : taskPrecision.precisionLevel === 'multi_point'
-            ? Math.min(18, Math.max(4, Math.min(6, baseBatchSize) * highDensityBoost))
+            ? Math.min(20, Math.max(4, Math.min(8, baseBatchSize) * highDensityBoost))
             : Math.min(32, baseBatchSize * highDensityBoost);
 
         const batchStartStep = task.completedSteps;
@@ -1969,6 +1970,8 @@ export default function App() {
               pinpointNote?: string;
               crc32Hex?: string;
               sectorsSwept?: number;
+              ioBytesTransferred?: number;
+              ioElapsedMs?: number;
             }> = [];
 
             const count = Math.min(batchSteps.length, batchResults.length);
@@ -2070,7 +2073,9 @@ export default function App() {
                 pinpointedEndLba: probeResult.pinpointedEndLba,
                 pinpointNote: probeResult.pinpointNote,
                 crc32Hex: probeResult.crc32Hex,
-                sectorsSwept: probeResult.sectorsSwept
+                sectorsSwept: probeResult.sectorsSwept,
+                ioBytesTransferred: probeResult.ioBytesTransferred,
+                ioElapsedMs: probeResult.ioElapsedMs
               });
             }
 
@@ -2137,13 +2142,16 @@ export default function App() {
                     };
                   });
                   const lastItem = resolvedItems[resolvedItems.length - 1];
-                  const validBatchSpeeds = resolvedItems
-                    .map(item => item.throughputMbSec)
-                    .filter(v => Number.isFinite(v) && v > 0);
-                  const batchAvgSpeed =
-                    validBatchSpeeds.length > 0
-                      ? Number((validBatchSpeeds.reduce((acc, v) => acc + v, 0) / validBatchSpeeds.length).toFixed(1))
-                      : 0;
+                  const batchAvgSpeed = computeBatchWeightedThroughputMbSec(
+                    resolvedItems
+                      .filter(item => item.resolvedStatus !== 'bad' && (item.throughputMbSec > 0 || (item.ioBytesTransferred ?? 0) > 0))
+                      .map(item => ({
+                        throughputMbSec: item.throughputMbSec,
+                        bytesTransferred: item.ioBytesTransferred,
+                        elapsedMs: item.ioElapsedMs,
+                        weight: item.sectorsSwept ?? 1
+                      }))
+                  );
                   const nextSpeedMbPerSec =
                     batchAvgSpeed > 0
                       ? t.speedMbPerSec > 0

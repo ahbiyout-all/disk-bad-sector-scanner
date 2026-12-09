@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import * as d3 from 'd3';
 import { LbaTracePoint, SectorBlock, SurfaceTestType } from '../types';
 import { Activity, Gauge } from 'lucide-react';
+import { computeBatchWeightedThroughputMbSec } from '../utils/nativeDriveEngine';
 
 interface LbaGraphViewProps {
   trace: LbaTracePoint[];
@@ -159,8 +160,7 @@ export const LbaGraphView: React.FC<LbaGraphViewProps> = React.memo(({
     let latSum = 0;
     let latCount = 0;
     let peakLatency = 0;
-    let tpSum = 0;
-    let tpCount = 0;
+    const tpSamples: Array<{ throughputMbSec: number }> = [];
 
     for (let i = 0; i < validPoints.length; i++) {
       const p = validPoints[i];
@@ -169,8 +169,7 @@ export const LbaGraphView: React.FC<LbaGraphViewProps> = React.memo(({
       latCount++;
       if (p.latencyMs > peakLatency) peakLatency = p.latencyMs;
       if (p.throughputMbSec > 0) {
-        tpSum += p.throughputMbSec;
-        tpCount++;
+        tpSamples.push({ throughputMbSec: p.throughputMbSec });
       }
     }
 
@@ -180,7 +179,7 @@ export const LbaGraphView: React.FC<LbaGraphViewProps> = React.memo(({
     return {
       avgLatency: Number((latSum / latCount).toFixed(2)),
       peakLatency: Number(peakLatency.toFixed(2)),
-      avgThroughput: Number((tpCount > 0 ? tpSum / tpCount : 0).toFixed(1))
+      avgThroughput: computeBatchWeightedThroughputMbSec(tpSamples)
     };
   }, [validPoints]);
 

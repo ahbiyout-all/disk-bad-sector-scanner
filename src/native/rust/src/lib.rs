@@ -1200,6 +1200,306 @@ pub unsafe extern "system" fn DS_ScanLbaBlockWithPolicy(
 }
 
 // ---------------------------------------------------------------------------
+// 2.0c. DS_ScanLbaBlockWithCrc (Native DMA Read + In-RAM IEEE CRC32 + Unbuffered Stability Pass)
+// ---------------------------------------------------------------------------
+#[no_mangle]
+pub unsafe extern "system" fn DS_ScanLbaBlockWithCrc(
+    drive_handle: *mut c_void,
+    lba: u64,
+    count: u32,
+    slow_threshold_ms: u32,
+    critical_threshold_ms: u32,
+    max_retries: u32,
+    retry_delay_ms: u32,
+    use_policy: bool,
+    out_result: *mut DSBlockResult,
+    out_crc32: *mut u32,
+    out_crc_mismatch: *mut bool,
+) -> bool {
+    if !out_crc32.is_null() {
+        *out_crc32 = 0;
+    }
+    if !out_crc_mismatch.is_null() {
+        *out_crc_mismatch = false;
+    }
+    if drive_handle.is_null() || out_result.is_null() {
+        return false;
+    }
+
+    #[cfg(windows)]
+    {
+        use std::sync::atomic::Ordering;
+        use windows_sys::Win32::Foundation::GetLastError;
+        use windows_sys::Win32::Storage::FileSystem::{SetFilePointerEx, ReadFile, FILE_BEGIN};
+
+        let ctx = &*(drive_handle as *const DriveContext);
+        let sec_size = ctx.sector_size.max(512);
+        let safe_count = count.max(1);
+        let byte_offset_u64 = match lba.checked_mul(sec_size as u64) {
+            Some(off) if i64::try_from(off).is_ok() => off,
+            _ => {
+                let res = &mut *out_result;
+                res.start_lba = lba;
+                res.sector_count = safe_count as u64;
+                res.latency_ms = 0.0;
+                res.win32_error_code = 87;
+                copy_str_to_fixed_bytes("ERROR_INVALID_PARAMETER", &mut res.error_mnemonic);
+                res.status_code = DSSectorStatus::Bad as u32;
+                return false;
+            }
+        };
+
+        let total_bytes = (safe_count as u64).saturating_mul(sec_size as u64);
+        let max_chunk = (ctx.max_transfer_bytes.max(sec_size) as usize).min(total_bytes as usize);
+        let align = sec_size.max(4096) as usize;
+
+        let mut scratch_guard = ctx.dma_scratch.lock().ok();
+        let mut fallback_buf: Option<AlignedSectorBuffer> = None;
+        let dma_buf_ptr: *mut u8 = if let Some(ref mut guard) = scratch_guard {
+            let needs_alloc = match guard.as_ref() {
+                Some(b) => b.len < max_chunk,
+                None => true,
+            };
+            if needs_alloc {
+                **guard = AlignedSectorBuffer::new_unzeroed(max_chunk.max(ctx.max_transfer_bytes as usize), align);
+            }
+            match guard.as_mut() {
+                Some(b) => b.as_mut_ptr(),
+                None => return false,
+            }
+        } else {
+            fallback_buf = AlignedSectorBuffer::new_unzeroed(max_chunk, align);
+            match fallback_buf.as_mut() {
+                Some(b) => b.as_mut_ptr(),
+                None => return false,
+            }
+        };
+
+        let safe_retries = if use_policy { max_retries.min(5) } else { 0 };
+        let safe_delay_ms = if use_policy { retry_delay_ms.min(2000) as u64 } else { 0 };
+        let slow_limit = if use_policy && slow_threshold_ms > 0 {
+            slow_threshold_ms as f64
+        } else if use_policy {
+            50.0
+        } else {
+            150.0
+        };
+        let crit_limit = if use_policy && critical_threshold_ms > slow_threshold_ms {
+            critical_threshold_ms as f64
+        } else if use_policy {
+            slow_limit * 3.0
+        } else {
+            500.0
+        };
+
+        let crc_target_sectors = (16384u32 / sec_size).max(1).min(safe_count);
+        let crc_target_bytes = (crc_target_sectors as usize).saturating_mul(sec_size as usize);
+
+        let start = Instant::now();
+        let mut io_ns: u128 = 0;
+        let mut read_ok = false;
+        let mut last_err: u32 = 0;
+        let mut crc_pass1: u32 = 0;
+
+        for attempt in 0..=safe_retries {
+            if attempt > 0 {
+                ctx.offset_valid.store(false, Ordering::Relaxed);
+                if safe_delay_ms > 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(safe_delay_ms));
+                }
+            }
+
+            let is_sequential = ctx.offset_valid.load(Ordering::Relaxed)
+                && ctx.last_byte_offset.load(Ordering::Relaxed) == byte_offset_u64;
+            let seek_ok = if is_sequential {
+                1
+            } else {
+                SetFilePointerEx(
+                    ctx.raw_handle as _,
+                    byte_offset_u64 as i64,
+                    std::ptr::null_mut(),
+                    FILE_BEGIN,
+                )
+            };
+
+            if seek_ok == 0 {
+                ctx.offset_valid.store(false, Ordering::Relaxed);
+                last_err = GetLastError();
+                read_ok = false;
+            } else {
+                io_ns = 0;
+                let mut remaining = total_bytes;
+                let mut cursor = byte_offset_u64;
+                let mut offset_in_block: usize = 0;
+                let mut crc_acc: u32 = 0xFFFFFFFF;
+                read_ok = true;
+                last_err = 0;
+
+                while remaining > 0 {
+                    let chunk_bytes = remaining.min(ctx.max_transfer_bytes.max(sec_size) as u64) as u32;
+                    let mut bytes_read: u32 = 0;
+                    let chunk_t0 = Instant::now();
+                    let ok = ReadFile(
+                        ctx.raw_handle as _,
+                        dma_buf_ptr,
+                        chunk_bytes,
+                        &mut bytes_read,
+                        std::ptr::null_mut(),
+                    );
+                    io_ns += chunk_t0.elapsed().as_nanos();
+                    if ok == 0 || bytes_read != chunk_bytes {
+                        read_ok = false;
+                        last_err = if ok == 0 { GetLastError() } else { 38 };
+                        ctx.offset_valid.store(false, Ordering::Relaxed);
+                        break;
+                    }
+                    // Hash up to crc_target_bytes from the start of the block without re-counting CPU CRC time in latency_ms
+                    if offset_in_block < crc_target_bytes {
+                        let hash_len = (chunk_bytes as usize).min(crc_target_bytes - offset_in_block);
+                        let slice = std::slice::from_raw_parts(dma_buf_ptr, hash_len);
+                        crc_acc = crc32_slice8_update(crc_acc, slice);
+                    }
+                    offset_in_block = offset_in_block.saturating_add(chunk_bytes as usize);
+                    cursor = cursor.saturating_add(chunk_bytes as u64);
+                    remaining -= chunk_bytes as u64;
+                }
+
+                if read_ok {
+                    crc_pass1 = !crc_acc;
+                    ctx.last_byte_offset.store(cursor, Ordering::Relaxed);
+                    ctx.offset_valid.store(true, Ordering::Relaxed);
+                    break;
+                }
+            }
+
+            if !use_policy {
+                break;
+            }
+            let is_transient_usb = matches!(last_err, 21 | 31 | 121 | 170 | 433 | 1117 | 1167);
+            if !is_transient_usb {
+                break;
+            }
+        }
+
+        let latency_ms = if read_ok && safe_retries == 0 {
+            (io_ns as f64) / 1_000_000.0
+        } else if read_ok && io_ns > 0 {
+            (io_ns as f64) / 1_000_000.0
+        } else {
+            start.elapsed().as_secs_f64() * 1000.0
+        };
+
+        let mut crc_mismatch = false;
+        if read_ok {
+            // Pass 2: unbuffered verification read of the exact leading crc_target_bytes to confirm bus/NAND stability
+            let seek2 = SetFilePointerEx(
+                ctx.raw_handle as _,
+                byte_offset_u64 as i64,
+                std::ptr::null_mut(),
+                FILE_BEGIN,
+            );
+            if seek2 != 0 {
+                let mut bytes_read2: u32 = 0;
+                let ok2 = ReadFile(
+                    ctx.raw_handle as _,
+                    dma_buf_ptr,
+                    crc_target_bytes as u32,
+                    &mut bytes_read2,
+                    std::ptr::null_mut(),
+                );
+                if ok2 != 0 && bytes_read2 == crc_target_bytes as u32 {
+                    let slice2 = std::slice::from_raw_parts(dma_buf_ptr, crc_target_bytes);
+                    let crc_pass2 = !crc32_slice8_update(0xFFFFFFFF, slice2);
+                    if crc_pass1 != crc_pass2 {
+                        crc_mismatch = true;
+                    }
+                    ctx.last_byte_offset.store(byte_offset_u64.saturating_add(crc_target_bytes as u64), Ordering::Relaxed);
+                    ctx.offset_valid.store(true, Ordering::Relaxed);
+                } else {
+                    ctx.offset_valid.store(false, Ordering::Relaxed);
+                    crc_mismatch = true;
+                }
+            } else {
+                ctx.offset_valid.store(false, Ordering::Relaxed);
+            }
+        }
+
+        drop(fallback_buf);
+        drop(scratch_guard);
+
+        if !out_crc32.is_null() {
+            *out_crc32 = if read_ok { crc_pass1 } else { 0 };
+        }
+        if !out_crc_mismatch.is_null() {
+            *out_crc_mismatch = crc_mismatch;
+        }
+
+        let res = &mut *out_result;
+        res.start_lba = lba;
+        res.sector_count = safe_count as u64;
+        res.latency_ms = latency_ms;
+
+        if read_ok {
+            res.win32_error_code = 0;
+            if !use_policy {
+                copy_str_to_fixed_bytes("NO_ERROR", &mut res.error_mnemonic);
+                res.status_code = match latency_ms {
+                    ms if ms < 10.0 => DSSectorStatus::Good as u32,
+                    ms if ms < 50.0 => DSSectorStatus::Normal as u32,
+                    ms if ms < 150.0 => DSSectorStatus::Slow as u32,
+                    ms if ms < 500.0 => DSSectorStatus::Critical as u32,
+                    _ => DSSectorStatus::Bad as u32,
+                };
+            } else {
+                res.status_code = if latency_ms < slow_limit * 0.35 {
+                    copy_str_to_fixed_bytes("OK", &mut res.error_mnemonic);
+                    DSSectorStatus::Good as u32
+                } else if latency_ms < slow_limit {
+                    copy_str_to_fixed_bytes("OK", &mut res.error_mnemonic);
+                    DSSectorStatus::Normal as u32
+                } else if latency_ms < crit_limit {
+                    copy_str_to_fixed_bytes("SLOW", &mut res.error_mnemonic);
+                    DSSectorStatus::Slow as u32
+                } else {
+                    copy_str_to_fixed_bytes("CRITICAL_LATENCY", &mut res.error_mnemonic);
+                    DSSectorStatus::Critical as u32
+                };
+            }
+            true
+        } else {
+            res.win32_error_code = last_err;
+            let mnemonic = match last_err {
+                23 => "CRC (Data Error)",
+                27 => "IDNF (Sector Not Found)",
+                121 => "USB_TIMEOUT",
+                5 => "ACCESS_DENIED",
+                _ => "UNC (Uncorrectable Error)",
+            };
+            copy_str_to_fixed_bytes(mnemonic, &mut res.error_mnemonic);
+            res.status_code = DSSectorStatus::Bad as u32;
+            false
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let _ = (
+            lba,
+            count,
+            slow_threshold_ms,
+            critical_threshold_ms,
+            max_retries,
+            retry_delay_ms,
+            use_policy,
+            out_result,
+            out_crc32,
+            out_crc_mismatch,
+        );
+        false
+    }
+}
+
+// ---------------------------------------------------------------------------
 // 2.1. DS_ReadRawSector (Direct Zero-Copy fast path when caller buffer is sector-aligned)
 // ---------------------------------------------------------------------------
 #[no_mangle]

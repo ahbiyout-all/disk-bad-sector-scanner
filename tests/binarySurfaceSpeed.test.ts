@@ -12,6 +12,7 @@ import assert from 'node:assert/strict';
 import type { DiskDrive, UsbSurfaceScanPolicy } from '../src/types';
 import {
   BYTES_PER_DECIMAL_MB,
+  computeBatchWeightedThroughputMbSec,
   computeThroughputMbSec,
   DEFAULT_SURFACE_PRECISION_OPTIONS,
   estimateSurfaceCoverageMetrics,
@@ -175,5 +176,26 @@ describe('Surface Scan Speed & Chunk Sizing Audit', () => {
     // 1000 blocks * 3 sub-samples * 4096 sectors = 12,288,000 sectors
     assert.equal(estimate.estimatedReadSectors, 12_288_000);
     assert.equal(estimate.isFullSurface, false);
+  });
+
+  it('prevents isolated TRIM/DRAM zero-latency cache hits from spiking batch throughput averages', () => {
+    const oneMib = 1024 * 1024;
+    // 7 normal SATA3 1 MiB reads (~2.1 ms each = ~499.3 MB/s) + 1 TRIM/DRAM hit (0.03 ms = 34,952.5 MB/s)
+    const exactSamples = [
+      ...Array.from({ length: 7 }, () => ({ bytesTransferred: oneMib, elapsedMs: 2.1 })),
+      { bytesTransferred: oneMib, elapsedMs: 0.03 }
+    ];
+    // Total bytes = 8 MiB (8,388,608 B), total elapsed = 14.73 ms -> 569.5 SI MB/s (NOT 4,800+ MB/s arithmetic mean)
+    const exactBatchSpeed = computeBatchWeightedThroughputMbSec(exactSamples);
+    assert.equal(exactBatchSpeed, 569.5);
+    assert.ok(exactBatchSpeed < 600, 'SATA3 batch speed must remain within physical bus bounds');
+
+    // Harmonic fallback when only throughputMbSec + weight are available
+    const fallbackSamples = [
+      ...Array.from({ length: 7 }, () => ({ throughputMbSec: 500.0, weight: 2048 })),
+      { throughputMbSec: 30000.0, weight: 2048 }
+    ];
+    const fallbackBatchSpeed = computeBatchWeightedThroughputMbSec(fallbackSamples);
+    assert.equal(fallbackBatchSpeed, 570.1);
   });
 });

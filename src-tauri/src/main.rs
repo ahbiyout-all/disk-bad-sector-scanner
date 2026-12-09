@@ -232,6 +232,10 @@ struct BatchScanItemResult {
     latency_ms: f64,
     status_code: u32,
     win32_error_code: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    crc32_hex: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    crc_mismatch: Option<bool>,
 }
 
 #[tauri::command]
@@ -240,10 +244,13 @@ async fn scan_lba_batch(
     items: Vec<BatchScanItem>,
     verify_mode: bool,
     policy: Option<BatchScanPolicy>,
+    crc_check: Option<bool>,
 ) -> Result<Vec<BatchScanItemResult>, String> {
     if items.is_empty() {
         return Ok(Vec::new());
     }
+
+    let enable_crc = crc_check.unwrap_or(false) && !verify_mode;
 
     tauri::async_runtime::spawn_blocking(move || {
         let pooled = acquire_pooled_drive(drive_index)?;
@@ -268,12 +275,38 @@ async fn scan_lba_batch(
             let mut final_result: DSBlockResult = unsafe { std::mem::zeroed() };
             let mut remaining = item.sector_count.max(1);
             let mut current_lba = item.lba;
+            let mut item_crc32: Option<u32> = None;
+            let mut item_crc_mismatch: Option<bool> = None;
+            let mut is_first_chunk = true;
 
             while remaining > 0 {
                 let chunk = remaining.min(u32::MAX as u64) as u32;
                 let mut chunk_res: DSBlockResult = unsafe { std::mem::zeroed() };
                 let ok = if verify_mode {
                     unsafe { DS_VerifyLbaBlock(guard.raw, current_lba, chunk, &mut chunk_res) }
+                } else if enable_crc && is_first_chunk {
+                    let mut crc_val: u32 = 0;
+                    let mut crc_bad: bool = false;
+                    let res_ok = unsafe {
+                        DS_ScanLbaBlockWithCrc(
+                            guard.raw,
+                            current_lba,
+                            chunk,
+                            slow_ms,
+                            crit_ms,
+                            retries,
+                            retry_delay_ms,
+                            use_policy,
+                            &mut chunk_res,
+                            &mut crc_val,
+                            &mut crc_bad,
+                        )
+                    };
+                    if res_ok {
+                        item_crc32 = Some(crc_val);
+                        item_crc_mismatch = Some(crc_bad);
+                    }
+                    res_ok
                 } else if use_policy {
                     unsafe {
                         DS_ScanLbaBlockWithPolicy(
@@ -298,6 +331,7 @@ async fn scan_lba_batch(
                     }
                     break;
                 }
+                is_first_chunk = false;
                 current_lba = current_lba.saturating_add(chunk as u64);
                 remaining -= chunk as u64;
             }
@@ -313,6 +347,8 @@ async fn scan_lba_batch(
                 latency_ms: total_latency_ms,
                 status_code: final_result.status_code,
                 win32_error_code: final_result.win32_error_code,
+                crc32_hex: item_crc32.map(|v| format!("{:08X}", v)),
+                crc_mismatch: item_crc_mismatch,
             });
         }
 

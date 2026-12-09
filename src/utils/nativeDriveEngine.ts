@@ -1598,6 +1598,58 @@ export function computeThroughputMbSec(
   return Number(((bytesTransferred / BYTES_PER_DECIMAL_MB) / (safeMs / 1000)).toFixed(1));
 }
 
+export interface WeightedThroughputSample {
+  throughputMbSec?: number | null;
+  bytesTransferred?: number;
+  elapsedMs?: number;
+  weight?: number;
+}
+
+/**
+ * Computes physically accurate aggregate SI MB/s throughput across blocks or probe samples.
+ * Uses exact total bytes / total I/O elapsed time when available, or byte/sector-weighted
+ * harmonic averaging so isolated TRIM/DRAM cache zero-latency outliers cannot inflate speeds.
+ */
+export function computeBatchWeightedThroughputMbSec(samples: WeightedThroughputSample[]): number {
+  let exactBytes = 0;
+  let exactMs = 0;
+  let weightedNumer = 0;
+  let weightedDenom = 0;
+
+  for (let i = 0; i < samples.length; i++) {
+    const s = samples[i];
+    if (
+      typeof s.bytesTransferred === 'number' &&
+      Number.isFinite(s.bytesTransferred) &&
+      s.bytesTransferred > 0 &&
+      typeof s.elapsedMs === 'number' &&
+      Number.isFinite(s.elapsedMs) &&
+      s.elapsedMs > 0
+    ) {
+      exactBytes += s.bytesTransferred;
+      exactMs += s.elapsedMs;
+      continue;
+    }
+    const spd = s.throughputMbSec;
+    if (typeof spd === 'number' && Number.isFinite(spd) && spd > 0) {
+      const w =
+        typeof s.weight === 'number' && Number.isFinite(s.weight) && s.weight > 0
+          ? s.weight
+          : 1;
+      weightedNumer += w;
+      weightedDenom += w / spd;
+    }
+  }
+
+  if (exactBytes > 0 && exactMs > 0) {
+    return computeThroughputMbSec(exactBytes, exactMs);
+  }
+  if (weightedNumer > 0 && weightedDenom > 0) {
+    return Number((weightedNumer / weightedDenom).toFixed(1));
+  }
+  return 0;
+}
+
 /**
  * Returns a human-readable general SI MB/s reference speed band for the given drive interface.
  */
@@ -1917,6 +1969,8 @@ export interface PrecisionBlockProbeResult extends HddScanBlockProbeResult {
   pinpointNote?: string;
   crc32Hex?: string;
   sectorsSwept?: number;
+  ioBytesTransferred?: number;
+  ioElapsedMs?: number;
   aborted?: boolean;
 }
 
@@ -1929,6 +1983,7 @@ interface SubWindowProbeOutcome {
   throughputMbSec: number;
   errorCode?: string;
   crc32Hex?: string;
+  crcMismatch?: boolean;
   checksum?: string;
 }
 
@@ -1959,12 +2014,59 @@ async function probeSubLbaWindow(
       };
     }
 
-    if (computeCrc) {
-      const crcSectors = Math.min(32, clampedCount);
-      const t0 = performance.now();
+    if (computeCrc && testType !== 'verify') {
+      try {
+        const batchRes = await (window as any).__TAURI__.core.invoke('scan_lba_batch', {
+          driveIndex,
+          items: [{ blockId: 0, lba: clampedStart, sectorCount: clampedCount }],
+          verifyMode: false,
+          policy: null,
+          crcCheck: true
+        });
+        const first = Array.isArray(batchRes) ? batchRes[0] : null;
+        if (first) {
+          const statusCode = Number(first.statusCode ?? 4);
+          const win32ErrorCode = Number(first.win32ErrorCode ?? 0);
+          const rawLatencyMs = Number(first.latencyMs ?? 0);
+          const latencyMs = statusCode >= 4 ? -1 : Math.max(0.001, rawLatencyMs);
+          const crc32Hex =
+            typeof first.crc32Hex === 'string' && first.crc32Hex.length > 0
+              ? first.crc32Hex
+              : undefined;
+          const crcMismatch = Boolean(first.crcMismatch);
+          if (statusCode < 4 && crc32Hex) {
+            const throughputMbSec = computeThroughputMbSec(clampedCount * secBytes, latencyMs);
+            return {
+              lba: clampedStart,
+              endLba: clampedStart + clampedCount - 1,
+              sectorCount: clampedCount,
+              status: crcMismatch ? 'bad' : classifyLatencyWithThresholds(latencyMs, thresholds),
+              latencyMs,
+              throughputMbSec,
+              crc32Hex,
+              crcMismatch,
+              errorCode: crcMismatch ? 'CRC32_READ_INSTABILITY' : undefined,
+              checksum: `CRC32:${crc32Hex}`
+            };
+          }
+          if (statusCode >= 4) {
+            return {
+              lba: clampedStart,
+              endLba: clampedStart + clampedCount - 1,
+              sectorCount: clampedCount,
+              status: 'bad',
+              latencyMs: -1,
+              throughputMbSec: 0,
+              errorCode: `WIN32_ERROR_${win32ErrorCode}`
+            };
+          }
+        }
+      } catch {
+        // Fallback below if IPC command signature is unavailable
+      }
+
+      const crcSectors = Math.min(clampedCount, Math.max(1, Math.floor(16384 / secBytes)));
       const raw = await queryTauriRawSectorBytes(drive, clampedStart, crcSectors);
-      const t1 = performance.now();
-      const latencyMs = Math.max(0.005, Number((t1 - t0).toFixed(3)));
       if (!raw.supported || raw.bytes.length === 0) {
         return {
           lba: clampedStart,
@@ -1976,12 +2078,17 @@ async function probeSubLbaWindow(
           errorCode: raw.reason || 'RAW_SECTOR_READ_FAILED'
         };
       }
+      const scanFallback = await queryTauriScanBlock(driveIndex, clampedStart, clampedCount);
+      const latencyMs =
+        scanFallback && Number(scanFallback.statusCode ?? 4) < 4
+          ? Math.max(0.001, Number(scanFallback.latencyMs ?? 1))
+          : 1;
       const crc32Hex = computeBufferCrc32Hex(raw.bytes);
-      const throughputMbSec = computeThroughputMbSec(raw.bytes.length, latencyMs, 0.005);
+      const throughputMbSec = computeThroughputMbSec(clampedCount * secBytes, latencyMs);
       return {
         lba: clampedStart,
-        endLba: clampedStart + crcSectors - 1,
-        sectorCount: crcSectors,
+        endLba: clampedStart + clampedCount - 1,
+        sectorCount: clampedCount,
         status: classifyLatencyWithThresholds(latencyMs, thresholds),
         latencyMs,
         throughputMbSec,
@@ -2160,11 +2267,32 @@ async function verifyAndDrillSuspectBlock(
   let crc32Hex = worstOutcome.crc32Hex;
 
   // 1. Double-read CRC32 stability check if enabled
-  if (precisionOptions.enableCrcStabilityCheck && worstOutcome.status !== 'bad') {
+  if (worstOutcome.crcMismatch) {
+    return {
+      finalStatus: 'bad',
+      finalLatencyMs: worstOutcome.latencyMs,
+      retryAttempts: 1,
+      anomalyVerdict: 'crc_mismatch',
+      pinpointedLba: worstOutcome.lba,
+      pinpointedEndLba: worstOutcome.endLba,
+      pinpointNote: `네이티브 이중 판독 CRC32 불일치 (${worstOutcome.crc32Hex || 'ERR'})`,
+      errorCode: 'CRC32_READ_INSTABILITY',
+      crc32Hex: worstOutcome.crc32Hex
+    };
+  }
+
+  const crcAlreadyCheckedByNative =
+    Boolean(worstOutcome.crc32Hex) &&
+    drive.id.startsWith('drive-tauri-physical-') &&
+    isTauriDesktopRuntime();
+
+  if (precisionOptions.enableCrcStabilityCheck && worstOutcome.status !== 'bad' && !crcAlreadyCheckedByNative) {
+    const secBytes = Math.max(512, drive.hardwareSpecs?.logicalSectorSize || 512);
+    const crcSectors = Math.min(worstOutcome.sectorCount, Math.max(1, Math.floor(16384 / secBytes)));
     const crcSecond = await probeSubLbaWindow(
       drive,
       worstOutcome.lba,
-      Math.min(32, worstOutcome.sectorCount),
+      crcSectors,
       testType,
       thresholds,
       true
@@ -2172,6 +2300,7 @@ async function verifyAndDrillSuspectBlock(
     retryAttempts++;
     if (
       crcSecond.status === 'bad' ||
+      crcSecond.crcMismatch ||
       (worstOutcome.crc32Hex && crcSecond.crc32Hex && worstOutcome.crc32Hex !== crcSecond.crc32Hex)
     ) {
       return {
@@ -2464,11 +2593,13 @@ async function sweepFullBlockPrecision(
           sectorCount: w.sectorCount
         }));
         try {
+          const useCrcInBatch = precisionOptions.enableCrcStabilityCheck && !verifyMode;
           const batchRes = await (window as any).__TAURI__.core.invoke('scan_lba_batch', {
             driveIndex,
             items,
             verifyMode,
-            policy: nativePolicyArg
+            policy: nativePolicyArg,
+            crcCheck: useCrcInBatch
           });
           if (Array.isArray(batchRes) && batchRes.length > 0) {
             for (let i = 0; i < batchRes.length; i++) {
@@ -2477,9 +2608,14 @@ async function sweepFullBlockPrecision(
               const rawLatencyMs = Number(res?.latencyMs ?? 0);
               const statusCode = Number(res?.statusCode ?? 4);
               const win32ErrorCode = Number(res?.win32ErrorCode ?? 0);
+              const crc32Hex =
+                typeof res?.crc32Hex === 'string' && res.crc32Hex.length > 0
+                  ? res.crc32Hex
+                  : undefined;
+              const crcMismatch = Boolean(res?.crcMismatch);
               const latencyMs = statusCode >= 4 ? -1 : Math.max(0.001, rawLatencyMs);
               const status: SubWindowProbeOutcome['status'] =
-                statusCode >= 4 ? 'bad' : classifyLatencyWithThresholds(latencyMs, thresholds);
+                statusCode >= 4 || crcMismatch ? 'bad' : classifyLatencyWithThresholds(latencyMs, thresholds);
               const throughputMbSec =
                 status !== 'bad'
                   ? computeThroughputMbSec(w.sectorCount * secBytes, latencyMs)
@@ -2491,13 +2627,19 @@ async function sweepFullBlockPrecision(
                 status,
                 latencyMs,
                 throughputMbSec,
+                crc32Hex,
+                crcMismatch,
                 errorCode:
                   statusCode >= 4
                     ? `${verifyMode ? 'VERIFY_WIN32_' : 'WIN32_ERROR_'}${win32ErrorCode}`
+                    : crcMismatch
+                    ? 'CRC32_READ_INSTABILITY'
                     : undefined,
                 checksum:
                   status !== 'bad'
-                    ? verifyMode
+                    ? crc32Hex
+                      ? `CRC32:${crc32Hex}`
+                      : verifyMode
                       ? 'IOCTL_DISK_VERIFY_OK'
                       : 'FULL_SWEEP_OK'
                     : undefined
@@ -2668,6 +2810,8 @@ async function sweepFullBlockPrecision(
     pinpointNote,
     crc32Hex,
     sectorsSwept: Math.max(1, sweptSectorsActual || totalBlockSectors),
+    ioBytesTransferred: totalBytesSwept,
+    ioElapsedMs: totalIoMs,
     aborted: abortedMidBlock || Boolean(shouldAbort?.())
   };
 }
@@ -2758,11 +2902,13 @@ export async function executePrecisionBlockBatch(
       usbPolicy
     );
 
+    const secBytes = Math.max(512, drive.hardwareSpecs?.logicalSectorSize || 512);
     const out: PrecisionBlockProbeResult[] = [];
     for (let i = 0; i < batchRes.length; i++) {
       const r = batchRes[i];
       const blk = blocksToProbe[i];
       if (!blk) continue;
+      const swept = Math.min(chunkSectors, Math.max(1, blk.endLba - blk.lba + 1));
       const reclassifiedStatus: PrecisionBlockProbeResult['status'] =
         r.status === 'bad'
           ? 'bad'
@@ -2777,7 +2923,9 @@ export async function executePrecisionBlockBatch(
         latencyJitterMs: 0,
         probeSampleCount: 1,
         retryAttempts: 0,
-        sectorsSwept: Math.min(chunkSectors, Math.max(1, blk.endLba - blk.lba + 1))
+        sectorsSwept: swept,
+        ioBytesTransferred: reclassifiedStatus !== 'bad' ? swept * secBytes : 0,
+        ioElapsedMs: reclassifiedStatus !== 'bad' && r.latencyMs > 0 ? r.latencyMs : 0
       };
 
       if (
@@ -2843,16 +2991,16 @@ export async function executePrecisionBlockBatch(
     return { blk, sampleLbas };
   });
 
-  // Fast batched Tauri IPC path for multi-point probes without CRC double-read
+  // Fast batched Tauri IPC path for multi-point probes (including native double-read CRC32 verification)
   const batchedOutcomesByBlock = new Map<number, SubWindowProbeOutcome[]>();
   if (
-    !precisionOptions.enableCrcStabilityCheck &&
     drive.id.startsWith('drive-tauri-physical-') &&
     isTauriDesktopRuntime()
   ) {
     const driveIndex = getDriveIndexFromId(drive);
     if (driveIndex !== null) {
       const verifyMode = testType === 'verify';
+      const useCrcInBatch = precisionOptions.enableCrcStabilityCheck && !verifyMode;
       const nativePolicyArg = effectivePolicy
         ? {
             slowThresholdMs: effectivePolicy.slowThresholdMs,
@@ -2897,7 +3045,8 @@ export async function executePrecisionBlockBatch(
             driveIndex,
             items,
             verifyMode,
-            policy: nativePolicyArg
+            policy: nativePolicyArg,
+            crcCheck: useCrcInBatch
           });
           if (!Array.isArray(batchRes) || batchRes.length === 0) {
             batchFailed = true;
@@ -2910,9 +3059,14 @@ export async function executePrecisionBlockBatch(
             const rawLatencyMs = Number(res?.latencyMs ?? 0);
             const statusCode = Number(res?.statusCode ?? 4);
             const win32ErrorCode = Number(res?.win32ErrorCode ?? 0);
+            const crc32Hex =
+              typeof res?.crc32Hex === 'string' && res.crc32Hex.length > 0
+                ? res.crc32Hex
+                : undefined;
+            const crcMismatch = Boolean(res?.crcMismatch);
             const latencyMs = statusCode >= 4 ? -1 : Math.max(0.001, rawLatencyMs);
             const status: SubWindowProbeOutcome['status'] =
-              statusCode >= 4 ? 'bad' : classifyLatencyWithThresholds(latencyMs, thresholds);
+              statusCode >= 4 || crcMismatch ? 'bad' : classifyLatencyWithThresholds(latencyMs, thresholds);
             const throughputMbSec =
               status !== 'bad'
                 ? computeThroughputMbSec(req.sectorCount * secBytes, latencyMs)
@@ -2925,13 +3079,19 @@ export async function executePrecisionBlockBatch(
               status,
               latencyMs,
               throughputMbSec,
+              crc32Hex,
+              crcMismatch,
               errorCode:
                 statusCode >= 4
                   ? `${verifyMode ? 'VERIFY_WIN32_' : 'WIN32_ERROR_'}${win32ErrorCode}`
+                  : crcMismatch
+                  ? 'CRC32_READ_INSTABILITY'
                   : undefined,
               checksum:
                 status !== 'bad'
-                  ? verifyMode
+                  ? crc32Hex
+                    ? `CRC32:${crc32Hex}`
+                    : verifyMode
                     ? 'IOCTL_DISK_VERIFY_OK'
                     : 'WIN32_IO_OK'
                   : undefined
@@ -3027,11 +3187,16 @@ export async function executePrecisionBlockBatch(
     let errorCode = worstOutcome.errorCode;
     let crc32Hex = worstOutcome.crc32Hex;
 
+    const hasNativeCrcMismatch = outcomes.some(o => o.crcMismatch);
+    const crcAlreadyVerifiedInNativeBatch =
+      outcomes.length > 0 && outcomes.every(o => Boolean(o.crc32Hex) && !o.crcMismatch);
+
     if (
       finalStatus === 'slow' ||
       finalStatus === 'critical' ||
       finalStatus === 'bad' ||
-      precisionOptions.enableCrcStabilityCheck
+      hasNativeCrcMismatch ||
+      (precisionOptions.enableCrcStabilityCheck && !crcAlreadyVerifiedInNativeBatch)
     ) {
       const verified = await verifyAndDrillSuspectBlock(
         drive,
@@ -3072,7 +3237,9 @@ export async function executePrecisionBlockBatch(
       pinpointedEndLba,
       pinpointNote,
       crc32Hex,
-      sectorsSwept: Math.min(sectorsSweptBlock, Math.max(1, blk.endLba - blk.lba + 1))
+      sectorsSwept: Math.min(sectorsSweptBlock, Math.max(1, blk.endLba - blk.lba + 1)),
+      ioBytesTransferred: validBytesSum,
+      ioElapsedMs: validLatSum
     });
   }
 

@@ -2,6 +2,7 @@ import { DiskDrive, SavedScanRecord, SectorBlock, SpecializedScanMethodId, Surfa
 import { SCAN_METHOD_DEFINITIONS, generateMediaSpecificDiagnosis } from './scanProfiles';
 import { PROJECT_INFO } from '../config/projectInfo';
 import { jsPDF } from 'jspdf';
+import { computeBatchWeightedThroughputMbSec } from './nativeDriveEngine';
 
 export function createScanRecordFromSession(
   drive: DiskDrive,
@@ -61,12 +62,15 @@ export function createScanRecordFromSession(
     ? Math.min(100, Number(((sectorsScannedCount / targetSectorsCount) * 100).toFixed(4)))
     : 0;
 
-  const speeds = scannedBlocks
-    .filter(b => typeof b.throughputMbSec === 'number' && b.throughputMbSec > 0)
-    .map(b => b.throughputMbSec as number);
-  const avgSpeedMbSec = speeds.length > 0
-    ? Number((speeds.reduce((a, b) => a + b, 0) / speeds.length).toFixed(1))
-    : undefined;
+  const weightedAvgSpeed = computeBatchWeightedThroughputMbSec(
+    scannedBlocks
+      .filter(b => typeof b.throughputMbSec === 'number' && b.throughputMbSec > 0)
+      .map(b => ({
+        throughputMbSec: b.throughputMbSec,
+        weight: typeof b.sectorsSwept === 'number' && b.sectorsSwept > 0 ? b.sectorsSwept : 1
+      }))
+  );
+  const avgSpeedMbSec = weightedAvgSpeed > 0 ? weightedAvgSpeed : undefined;
 
   // Calculate dynamic health score only when base hardware health or scanned blocks exist
   let calculatedHealth: number | null = null;
