@@ -46,6 +46,7 @@ import {
   getMediaTotalBytes,
   mapNativeValidationState,
   matchesCategoryFilter,
+  PartitionContinuationCursor,
   RawMediaTarget,
   readFaultTolerantRange,
   readMediaByteRange,
@@ -55,7 +56,13 @@ import {
   readU64Le,
   RecoveredFileArtifact,
   RecoveryProgressCallback,
+  resolveScanDepthProfile,
+  ScanContinuationState,
+  ScanCoverageReport,
+  ScanCoverageStageId,
+  ScanDepthCustomOverrides,
   ScanDepthMode,
+  ScanStageCoverage,
   streamByteSpansFaultTolerant,
   validateRecoveredContainerBytes,
   yieldToUi
@@ -186,26 +193,33 @@ function formatCollisionLabel(state: ArtifactCollisionState, conflictPct = 0): s
 export type ScanDeletedFilesRealOptions = {
   fileFilterType?: string;
   scanDepth?: ScanDepthMode;
+  scanDepthOverrides?: ScanDepthCustomOverrides;
   includeUnallocatedCarving?: boolean;
   includeJournalAnalysis?: boolean;
   lbaStart?: number;
   lbaEnd?: number;
   badSectorRanges?: Array<{ startLba: number; endLba: number }>;
+  continuationFrom?: ScanContinuationState;
+  priorArtifacts?: RecoveredFileArtifact[];
   pauseController?: ScanPauseController;
   onLog?: (msg: string) => void;
   onProgress?: RecoveryProgressCallback;
   signal?: AbortSignal;
 };
 
-export async function scanDeletedFilesReal(
-  target: RawMediaTarget,
-  options: ScanDeletedFilesRealOptions = {}
-): Promise<{
+export interface ScanDeletedFilesRealResult {
   files: RecoveredFileArtifact[];
   totalEntriesScanned: number;
   detectedFilesystem: string;
   encryptedVolumes?: EncryptedVolumeNotice[];
-}> {
+  coverageReport: ScanCoverageReport;
+  continuationState?: ScanContinuationState;
+}
+
+export async function scanDeletedFilesReal(
+  target: RawMediaTarget,
+  options: ScanDeletedFilesRealOptions = {}
+): Promise<ScanDeletedFilesRealResult> {
   beginMediaIoMeter(target);
   try {
     return await scanDeletedFilesRealImpl(target, {
@@ -220,12 +234,7 @@ export async function scanDeletedFilesReal(
 async function scanDeletedFilesRealImpl(
   target: RawMediaTarget,
   options: ScanDeletedFilesRealOptions = {}
-): Promise<{
-  files: RecoveredFileArtifact[];
-  totalEntriesScanned: number;
-  detectedFilesystem: string;
-  encryptedVolumes?: EncryptedVolumeNotice[];
-}> {
+): Promise<ScanDeletedFilesRealResult> {
   const sectorSize = getMediaSectorSize(target);
   const totalBytes = getMediaTotalBytes(target);
   const totalSectors = Math.max(1, Math.floor(totalBytes / sectorSize));
@@ -234,8 +243,11 @@ async function scanDeletedFilesRealImpl(
   const hasLbaScope = lbaBoundStart > 0 || lbaBoundEnd > 0;
   const filter = options.fileFilterType || 'all';
   const depth: ScanDepthMode = options.scanDepth || 'deep';
+  const depthProfile = resolveScanDepthProfile(depth, options.scanDepthOverrides);
   const includeJournal = options.includeJournalAnalysis !== false;
   const includeCarve = options.includeUnallocatedCarving ?? depth !== 'standard';
+  const priorArtifacts = options.priorArtifacts || [];
+  const continuationFrom = options.continuationFrom;
   const recovered: RecoveredFileArtifact[] = [];
   const recycleBinIMap = new Map<string, RecycleBinIMetadata>();
   const knownNameHints: KnownFilenameHint[] = [];
@@ -246,8 +258,63 @@ async function scanDeletedFilesRealImpl(
     }
   };
   let encryptedPartitionHits = 0;
-  let totalEntriesScanned = 0;
-  let detectedFs = 'Raw / Signature Scan';
+  let totalEntriesScanned = continuationFrom?.priorTotalEntriesScanned ?? 0;
+  let detectedFs = continuationFrom?.detectedFilesystem || 'Raw / Signature Scan';
+
+  const stageCoverageMap = new Map<ScanCoverageStageId, ScanStageCoverage>();
+  const partitionCursors: PartitionContinuationCursor[] = [];
+  let continuationCarveNextByte: number | undefined;
+  let continuationCarveEndByte: number | undefined;
+
+  const upsertStageCoverage = (entry: ScanStageCoverage) => {
+    const prev = stageCoverageMap.get(entry.stage);
+    if (!prev) {
+      stageCoverageMap.set(entry.stage, entry);
+      return;
+    }
+    const scanned = Math.max(prev.scanned, entry.scanned);
+    const totalEstimated = Math.max(prev.totalEstimated, entry.totalEstimated, scanned);
+    const coveragePct = totalEstimated > 0 ? Math.min(100, Math.round((scanned / totalEstimated) * 100)) : 100;
+    stageCoverageMap.set(entry.stage, {
+      ...entry,
+      scanned,
+      totalEstimated,
+      coveragePct,
+      truncated: prev.truncated || entry.truncated,
+      skippedCount: Math.max(prev.skippedCount, entry.skippedCount)
+    });
+  };
+
+  const buildCoverageReport = (): ScanCoverageReport => {
+    const stages = Array.from(stageCoverageMap.values());
+    const truncationReasons = stages
+      .filter(s => s.truncated)
+      .map(s =>
+        s.detailNote ||
+        `${s.labelKo} 상한(${s.capLimit ? s.capLimit.toLocaleString() : s.scanned.toLocaleString()}) 도달 · 미탐색 ${s.skippedCount.toLocaleString()}건`
+      );
+    const isTruncated = truncationReasons.length > 0;
+    const overallCoveragePct =
+      stages.length > 0
+        ? Math.min(100, Math.round(stages.reduce((acc, s) => acc + s.coveragePct, 0) / stages.length))
+        : 100;
+    const nextRecommendedDepth: ScanDepthMode | undefined = isTruncated
+      ? depth === 'standard'
+        ? 'deep'
+        : depth === 'deep'
+        ? 'full'
+        : undefined
+      : undefined;
+    return {
+      appliedDepth: depth,
+      isCustomProfile: depthProfile.isCustom,
+      isTruncated,
+      truncationReasons,
+      stages,
+      overallCoveragePct,
+      nextRecommendedDepth
+    };
+  };
 
   let lastPartialEmitTs = 0;
   let lastPartialEmitCount = 0;
@@ -266,18 +333,31 @@ async function scanDeletedFilesRealImpl(
       lastPartialEmitTs = now;
       lastPartialEmitCount = recovered.length;
     }
+    const snapshotList = shouldEmit
+      ? priorArtifacts.length > 0
+        ? [...priorArtifacts, ...recovered]
+        : recovered.slice()
+      : undefined;
     options.onProgress?.({
       percent,
       statusText,
       processedUnits,
       totalUnits,
-      foundCount: recovered.length,
-      partialFiles: shouldEmit ? recovered.slice() : undefined
+      foundCount: priorArtifacts.length + recovered.length,
+      coverageReport: buildCoverageReport(),
+      partialFiles: snapshotList
     });
   };
 
   // Fast Path: Native Windows DiskSentinelDeepRecover.dll when targeting a real Tauri physical drive
-  if (target.kind === 'tauri_drive' && isTauriDesktopRuntime() && !isBrowserMountedDrive(target.drive)) {
+  // (bypassed when resuming incrementally or applying custom per-parameter overrides so TS continuation/caps govern cleanly)
+  if (
+    target.kind === 'tauri_drive' &&
+    isTauriDesktopRuntime() &&
+    !isBrowserMountedDrive(target.drive) &&
+    !continuationFrom &&
+    !depthProfile.isCustom
+  ) {
     const physPath = target.drive.hardwareSpecs?.devicePhysicalPath || target.drive.mountPoint;
     if (physPath) {
       const dllStatus = await getDeepRecoverDllStatus();
@@ -485,6 +565,19 @@ async function scanDeletedFilesRealImpl(
           const nativeSpeedMbSec = Number(
             ((estNativeBytes / 1_000_000) / (nativeScanElapsedMs / 1000)).toFixed(1)
           );
+          const nativeTruncated = depth !== 'full' && nativeRes.scannedUnits >= depthProfile.maxMftRecordsCap;
+          upsertStageCoverage({
+            stage: fsLabel === 'ext4' ? 'ext4_groups' : fsLabel === 'NTFS' ? 'ntfs_mft' : 'dir_tree',
+            labelKo: `${fsLabel} 네이티브 메타데이터 스캔`,
+            labelEn: `${fsLabel} Native Metadata Scan`,
+            scanned: nativeRes.scannedUnits,
+            totalEstimated: nativeTruncated ? Math.round(nativeRes.scannedUnits * 1.25) : Math.max(1, nativeRes.scannedUnits),
+            coveragePct: nativeTruncated ? 80 : 100,
+            truncated: nativeTruncated,
+            skippedCount: nativeTruncated ? Math.max(1, Math.round(nativeRes.scannedUnits * 0.25)) : 0,
+            capLimit: depthProfile.maxMftRecordsCap
+          });
+          const nativeCoverage = buildCoverageReport();
           options.onLog?.(
             `[DeepRecover DLL] Completed native scan: ${nativeRes.scannedUnits.toLocaleString()} entries, ${finalNative.length} artifact(s) ready (${nativeSpeedMbSec.toFixed(1)} MB/s).`
           );
@@ -496,22 +589,24 @@ async function scanDeletedFilesRealImpl(
             foundCount: finalNative.length,
             scannedBytes: estNativeBytes,
             scanSpeedMbSec: nativeSpeedMbSec,
+            coverageReport: nativeCoverage,
             partialFiles: finalNative
           });
           return {
             files: finalNative,
             totalEntriesScanned: nativeRes.scannedUnits,
-            detectedFilesystem: fsLabel
+            detectedFilesystem: fsLabel,
+            coverageReport: nativeCoverage
           };
         }
       }
     }
   }
 
-  const maxMftRecordsCap = depth === 'standard' ? 4096 : depth === 'deep' ? 32768 : 262144;
-  const maxDirQueueCap = depth === 'standard' ? 32 : depth === 'deep' ? 256 : 1024;
-  const activeFilesPerFsCap = depth === 'standard' ? 1200 : depth === 'deep' ? 2500 : 6000;
-  const discoveredOffsets = new Set<number>();
+  const maxMftRecordsCap = depthProfile.maxMftRecordsCap;
+  const maxDirQueueCap = depthProfile.maxDirQueueCap;
+  const activeFilesPerFsCap = depthProfile.activeFilesPerFsCap;
+  const discoveredOffsets = new Set<number>(continuationFrom?.discoveredOffsets ?? []);
   const activeByteSpansRaw: NumericSpan[] = [];
 
   options.onProgress?.({
@@ -530,7 +625,13 @@ async function scanDeletedFilesRealImpl(
       });
     },
     options.signal,
-    options.pauseController
+    options.pauseController,
+    {
+      depth,
+      includeBackupGpt: true,
+      includeMultiFsSuperblocks: true,
+      includeFullDiskScan: !hasLbaScope
+    }
   ).catch(() => null);
 
   if (ptRes?.encryptedVolumes) {
@@ -581,20 +682,22 @@ async function scanDeletedFilesRealImpl(
           const incompat = readU32Le(sb, 0x60);
           const rawDescSz = readU16Le(sb, 0xfe);
           const descSize = (incompat & 0x80) !== 0 && rawDescSz >= 64 ? 64 : 32;
-          const groupCount = Math.min(
-            depth === 'standard' ? 16 : depth === 'deep' ? 64 : 256,
-            Math.max(1, Math.ceil(inodesCount / Math.max(1, inodesPerGroup)))
+          const ext4Cursor = continuationFrom?.partitionCursors.find(
+            c => c.filesystem === 'ext4' && c.partitionStartLba === part.startLba
           );
+          const totalFsGroups = Math.max(1, Math.ceil(inodesCount / Math.max(1, inodesPerGroup)));
+          const startGroup = Math.min(totalFsGroups, ext4Cursor?.ext4NextGroupIndex ?? 0);
+          const endGroup = Math.min(totalFsGroups, startGroup + depthProfile.ext4MaxGroups);
 
           options.onLog?.(
-            `[Linux ext4] Superblock 0xEF53 at LBA #${part.startLba.toLocaleString()} (blockSize=${blockSize}B, inodeSize=${inodeSize}B, groups=${groupCount})...`
+            `[Linux ext4] Superblock 0xEF53 at LBA #${part.startLba.toLocaleString()} (blockSize=${blockSize}B, inodeSize=${inodeSize}B, groups=${startGroup}..${endGroup}/${totalFsGroups})...`
           );
 
           const bgdBlock = blockSize === 1024 ? 2 : 1;
           const bgdBytes = await readMediaByteRange(
             target,
             part.startLba * sectorSize + bgdBlock * blockSize,
-            groupCount * descSize
+            endGroup * descSize
           );
 
           const blockBitmapCache = new Map<number, Uint8Array>();
@@ -622,8 +725,21 @@ async function scanDeletedFilesRealImpl(
             return bIdx < bm.length && (bm[bIdx] & (1 << (bit & 7))) !== 0;
           };
 
-          const extractExt4InodeRuns = async (inBuf: Uint8Array, inOff: number): Promise<Array<{ lcnStart: number; clusterCount: number }>> => {
+          const extractExt4InodeRuns = async (
+            inBuf: Uint8Array,
+            inOff: number,
+            maxBlocksHint = 65536
+          ): Promise<Array<{ lcnStart: number; clusterCount: number }>> => {
             const runs: Array<{ lcnStart: number; clusterCount: number }> = [];
+            const pushCoalescedBlk = (blk: number) => {
+              if (blk <= 0 || blk >= blocksCount) return;
+              const prev = runs[runs.length - 1];
+              if (prev && prev.lcnStart + prev.clusterCount === blk) {
+                prev.clusterCount += 1;
+              } else {
+                runs.push({ lcnStart: blk, clusterCount: 1 });
+              }
+            };
             const ehOff = inOff + 0x28;
             if (ehOff + 60 > inBuf.length) return runs;
             if (readU16Le(inBuf, ehOff) === 0xf30a) {
@@ -665,10 +781,44 @@ async function scanDeletedFilesRealImpl(
                 }
               }
             } else {
-              for (let k = 0; k < 12; k++) {
+              // Direct blocks i_block[0..11] + Indirect (i_block[12]) + Double-Indirect (i_block[13])
+              let collectedBlocks = 0;
+              for (let k = 0; k < 12 && collectedBlocks < maxBlocksHint; k++) {
                 const blk = readU32Le(inBuf, ehOff + k * 4);
                 if (blk > 0 && blk < blocksCount) {
-                  runs.push({ lcnStart: blk, clusterCount: 1 });
+                  pushCoalescedBlk(blk);
+                  collectedBlocks++;
+                }
+              }
+              if (depthProfile.enableExt4IndirectBlocks && collectedBlocks < maxBlocksHint) {
+                const ptrsPerBlk = Math.floor(blockSize / 4);
+                const ind1Blk = readU32Le(inBuf, ehOff + 12 * 4);
+                if (ind1Blk > 0 && ind1Blk < blocksCount) {
+                  const ind1Buf = await readMediaByteRange(target, part.startLba * sectorSize + ind1Blk * blockSize, blockSize);
+                  for (let pi = 0; pi < ptrsPerBlk && pi * 4 + 4 <= ind1Buf.length && collectedBlocks < maxBlocksHint; pi++) {
+                    const pBlk = readU32Le(ind1Buf, pi * 4);
+                    if (pBlk > 0 && pBlk < blocksCount) {
+                      pushCoalescedBlk(pBlk);
+                      collectedBlocks++;
+                    }
+                  }
+                }
+                const ind2Blk = readU32Le(inBuf, ehOff + 13 * 4);
+                if (ind2Blk > 0 && ind2Blk < blocksCount && collectedBlocks < maxBlocksHint) {
+                  const ind2Buf = await readMediaByteRange(target, part.startLba * sectorSize + ind2Blk * blockSize, blockSize);
+                  const outerCap = Math.min(ptrsPerBlk, 64);
+                  for (let oi = 0; oi < outerCap && oi * 4 + 4 <= ind2Buf.length && collectedBlocks < maxBlocksHint; oi++) {
+                    const innerTblBlk = readU32Le(ind2Buf, oi * 4);
+                    if (innerTblBlk <= 0 || innerTblBlk >= blocksCount) continue;
+                    const innerBuf = await readMediaByteRange(target, part.startLba * sectorSize + innerTblBlk * blockSize, blockSize);
+                    for (let ii = 0; ii < ptrsPerBlk && ii * 4 + 4 <= innerBuf.length && collectedBlocks < maxBlocksHint; ii++) {
+                      const dBlk = readU32Le(innerBuf, ii * 4);
+                      if (dBlk > 0 && dBlk < blocksCount) {
+                        pushCoalescedBlk(dBlk);
+                        collectedBlocks++;
+                      }
+                    }
+                  }
                 }
               }
             }
@@ -733,15 +883,32 @@ async function scanDeletedFilesRealImpl(
           };
 
           const ext4InodeTableMap: Array<{ grp: number; startBlk: number; blkCount: number }> = [];
-          const maxInodesScan = Math.min(inodesCount, groupCount * inodesPerGroup);
-          for (let grp = 0; grp < groupCount && !options.signal?.aborted; grp++) {
+          const maxInodesScan = Math.min(inodesCount, endGroup * inodesPerGroup);
+          let lastExt4GrpDone = startGroup;
+          if (startGroup >= totalFsGroups) {
+            upsertStageCoverage({
+              stage: 'ext4_groups',
+              labelKo: 'Linux ext4 블록 그룹·아이노드',
+              labelEn: 'Linux ext4 Block Groups & Inodes',
+              scanned: totalFsGroups,
+              totalEstimated: totalFsGroups,
+              coveragePct: 100,
+              truncated: false,
+              skippedCount: 0,
+              capLimit: depthProfile.ext4MaxGroups
+            });
+          }
+          for (let grp = startGroup; grp < endGroup && !options.signal?.aborted; grp++) {
             if (options.pauseController && !(await options.pauseController.waitIfPaused(options.signal))) break;
             const dOff = grp * descSize;
             if (dOff + descSize > bgdBytes.length) break;
             const itLo = readU32Le(bgdBytes, dOff + 0x08);
             const itHi = descSize >= 64 ? readU32Le(bgdBytes, dOff + 0x28) : 0;
             const inodeTableBlk = itHi * 4294967296 + itLo;
-            if (inodeTableBlk === 0 || inodeTableBlk >= blocksCount) continue;
+            if (inodeTableBlk === 0 || inodeTableBlk >= blocksCount) {
+              lastExt4GrpDone = grp + 1;
+              continue;
+            }
 
             const inodesInGrp = Math.min(inodesPerGroup, Math.max(0, maxInodesScan - grp * inodesPerGroup));
             ext4InodeTableMap.push({
@@ -778,7 +945,8 @@ async function scanDeletedFilesRealImpl(
               } else if (isReg && (links === 0 || dtime > 0) && ino >= 11) {
                 const fileSize = sizeHi * 4294967296 + sizeLo;
                 if (fileSize > 0 && fileSize <= 256 * 1024 * 1024) {
-                  const runs = await extractExt4InodeRuns(inBuf, off);
+                  const maxBlks = Math.max(1, Math.ceil(fileSize / blockSize));
+                  const runs = await extractExt4InodeRuns(inBuf, off, maxBlks);
                   if (runs.length > 0) {
                     ext4DeletedInodes.set(ino, {
                       inodeNum: ino,
@@ -791,7 +959,8 @@ async function scanDeletedFilesRealImpl(
                 }
               } else if (isReg && links > 0) {
                 const fileSize = sizeHi * 4294967296 + sizeLo;
-                const activeRuns = await extractExt4InodeRuns(inBuf, off);
+                const maxBlks = Math.max(1, Math.ceil(fileSize / blockSize));
+                const activeRuns = await extractExt4InodeRuns(inBuf, off, maxBlks);
                 for (const ar of activeRuns) {
                   const bOff = part.startLba * sectorSize + ar.lcnStart * blockSize;
                   activeByteSpansRaw.push({ start: bOff, end: bOff + ar.clusterCount * blockSize });
@@ -807,19 +976,45 @@ async function scanDeletedFilesRealImpl(
                 }
               }
             }
+            lastExt4GrpDone = grp + 1;
+            const grpSpan = Math.max(1, endGroup - startGroup);
+            upsertStageCoverage({
+              stage: 'ext4_groups',
+              labelKo: 'Linux ext4 블록 그룹·아이노드',
+              labelEn: 'Linux ext4 Block Groups & Inodes',
+              scanned: lastExt4GrpDone,
+              totalEstimated: totalFsGroups,
+              coveragePct: Math.min(100, Math.round((lastExt4GrpDone / totalFsGroups) * 100)),
+              truncated: lastExt4GrpDone < totalFsGroups,
+              skippedCount: Math.max(0, totalFsGroups - lastExt4GrpDone),
+              capLimit: depthProfile.ext4MaxGroups
+            });
             emitProgressWithLiveFiles(
-              20 + Math.round(((grp + 1) / Math.max(1, groupCount)) * 45),
-              `Linux ext4 그룹 #${grp + 1}/${groupCount} 아이노드/디렉토리 슬랙 스캔 중 (${ext4DeletedInodes.size}건 삭제 후보)`,
+              20 + Math.round(((grp - startGroup + 1) / grpSpan) * 45),
+              `Linux ext4 그룹 #${grp + 1}/${totalFsGroups} 아이노드/디렉토리 슬랙 스캔 중 (${ext4DeletedInodes.size}건 삭제 후보)`,
               totalEntriesScanned,
               maxInodesScan
             );
             await yieldToUi();
           }
+          if (lastExt4GrpDone < totalFsGroups) {
+            partitionCursors.push({
+              partitionStartLba: part.startLba,
+              partitionEndLba: part.endLba,
+              filesystem: 'ext4',
+              ext4NextGroupIndex: lastExt4GrpDone,
+              ext4TotalGroups: totalFsGroups
+            });
+            options.onLog?.(
+              `[Scan Depth · ${depth}] ext4 group cap reached (${lastExt4GrpDone}/${totalFsGroups} groups; ${(totalFsGroups - lastExt4GrpDone).toLocaleString()} groups skipped). Use escalated depth to continue.`
+            );
+          }
 
           // JBD2 Journal correlation (magic 0xC03B3998 big-endian)
           if (includeJournal && journalRuns.length > 0 && !options.signal?.aborted) {
             let jScanned = 0;
-            const jBudget = Math.min(4 * 1024 * 1024, journalRuns.reduce((a, r) => a + r.clusterCount * blockSize, 0));
+            const totalJournalBytes = journalRuns.reduce((a, r) => a + r.clusterCount * blockSize, 0);
+            const jBudget = Math.min(depthProfile.jbd2BudgetBytes, totalJournalBytes);
             const jAllBlocks: Uint8Array[] = [];
             for (const jr of journalRuns) {
               if (jScanned >= jBudget) break;
@@ -830,6 +1025,17 @@ async function scanDeletedFilesRealImpl(
                 jAllBlocks.push(jBuf.subarray(jOff, jOff + blockSize));
               }
             }
+            upsertStageCoverage({
+              stage: 'journal',
+              labelKo: 'ext4 JBD2 저널 트랜잭션',
+              labelEn: 'ext4 JBD2 Journal Transactions',
+              scanned: jScanned,
+              totalEstimated: Math.max(jScanned, totalJournalBytes),
+              coveragePct: totalJournalBytes > 0 ? Math.min(100, Math.round((jScanned / totalJournalBytes) * 100)) : 100,
+              truncated: jScanned < totalJournalBytes,
+              skippedCount: Math.max(0, totalJournalBytes - jScanned),
+              capLimit: depthProfile.jbd2BudgetBytes
+            });
 
             // Map JBD2 journal blocks to their real filesystem block numbers via JBD2 Descriptor blocks (btype === 1)
             const journalTargetBlkByIdx = new Map<number, number>();
@@ -1187,7 +1393,11 @@ async function scanDeletedFilesRealImpl(
     const clusterBytes = spc * bps;
 
     if (vbrInfo.filesystem === 'NTFS') {
+      const ntfsCursor = continuationFrom?.partitionCursors.find(
+        c => c.filesystem === 'NTFS' && c.partitionStartLba === part.startLba
+      );
       const mftStartLcn = readU64Le(vbr, 0x30);
+      const mftMirrLcn = readU64Le(vbr, 0x38);
       const rawRecByte = vbr[0x40];
       const signedRec = rawRecByte >= 128 ? rawRecByte - 256 : rawRecByte;
       const mftRecSize =
@@ -1195,41 +1405,69 @@ async function scanDeletedFilesRealImpl(
       const safeRecSize = mftRecSize >= 512 && mftRecSize <= 16384 ? mftRecSize : 1024;
       const mftStartBytes = part.startLba * sectorSize + mftStartLcn * clusterBytes;
 
-      options.onLog?.(`[NTFS $MFT] Reading MFT at LCN #${mftStartLcn.toLocaleString()} (recordSize=${safeRecSize}B, depth=${depth})...`);
+      options.onLog?.(`[NTFS $MFT] Reading MFT at LCN #${mftStartLcn.toLocaleString()} (recordSize=${safeRecSize}B, depth=${depth}${depthProfile.isCustom ? ' [custom]' : ''})...`);
       options.onProgress?.({
         percent: 20,
         statusText: `NTFS $MFT LCN #${mftStartLcn.toLocaleString()} 레코드 및 메타데이터($Bitmap/$UsnJrnl) 판독 중...`,
         foundCount: recovered.length
       });
       const mftRec0 = await readMediaByteRange(target, mftStartBytes, safeRecSize);
-      const parsed0 = parseDetailedNtfsRecord(mftRec0, 0);
+      let parsed0 = parseDetailedNtfsRecord(mftRec0, 0);
+      let mftPrimaryCorrupted = false;
+      if ((!parsed0 || parsed0.dataRuns.length === 0) && mftMirrLcn > 0) {
+        const mirrBytes = part.startLba * sectorSize + mftMirrLcn * clusterBytes;
+        const mirrRec0 = await readMediaByteRange(target, mirrBytes, safeRecSize);
+        const parsedMirr = parseDetailedNtfsRecord(mirrRec0, 0);
+        if (parsedMirr && parsedMirr.dataRuns.length > 0) {
+          parsed0 = parsedMirr;
+          mftPrimaryCorrupted = true;
+          options.onLog?.(
+            `[NTFS $MFTMirr] Primary $MFT #0 damaged — recovered $MFT data runs from $MFTMirr (LCN #${mftMirrLcn.toLocaleString()}).`
+          );
+        }
+      }
+      const startRecordIdx = ntfsCursor?.ntfsNextRecordIndex ?? 0;
+      const fallbackMftClusters = Math.max(256, Math.ceil(((startRecordIdx + maxMftRecordsCap) * safeRecSize) / clusterBytes));
       const runs =
         parsed0 && parsed0.dataRuns.length > 0
           ? parsed0.dataRuns
-          : [{ lcnStart: mftStartLcn, clusterCount: 256, vcnStart: 0 }];
+          : [{ lcnStart: mftStartLcn, clusterCount: fallbackMftClusters, vcnStart: 0 }];
 
       const totalMftAvail = runs.reduce((acc, r) => acc + Math.floor((r.clusterCount * clusterBytes) / safeRecSize), 0);
-      const maxRecordsToScan = Math.max(256, Math.min(maxMftRecordsCap, totalMftAvail || maxMftRecordsCap));
+      const endRecordTarget = Math.max(startRecordIdx + 256, Math.min(startRecordIdx + maxMftRecordsCap, totalMftAvail || startRecordIdx + maxMftRecordsCap));
       const deletedCandidates: DetailedNtfsMftRecord[] = [];
       const activeCandidates: DetailedNtfsMftRecord[] = [];
-      const nameCache = new Map<number, { name: string; parent: number; inUse: boolean }>();
+      const nameCache = new Map<number, { name: string; parent: number; inUse: boolean }>(
+        ntfsCursor?.ntfsNameCacheSnapshot ?? []
+      );
       const activeLcnSpansRaw: NumericSpan[] = [];
       let logFileRuns: { lcnStart: number; clusterCount: number; vcnStart: number }[] = [];
       let bitmapRuns: { lcnStart: number; clusterCount: number; vcnStart: number }[] = [];
       let usnJRuns: { lcnStart: number; clusterCount: number; vcnStart: number }[] = [];
-      let ntfsScanned = 0;
+      let ntfsScanned = startRecordIdx;
       const i30DirAllocTasks: Array<{ dirRec: number; runs: { lcnStart: number; clusterCount: number; vcnStart: number }[] }> = [];
       const i30Hits = new Map<number, NtfsI30IndexEntry>();
+      let i30DirAllocSkipped = 0;
 
+      let cumulativeRunRecs = 0;
       for (const run of runs) {
-        if (options.signal?.aborted || ntfsScanned >= maxRecordsToScan) break;
-        const runByteOffset = part.startLba * sectorSize + run.lcnStart * clusterBytes;
-        const runTotalBytes = Math.min(run.clusterCount * clusterBytes, (maxRecordsToScan - ntfsScanned) * safeRecSize);
+        const recsInThisRun = Math.floor((run.clusterCount * clusterBytes) / safeRecSize);
+        const runRecEnd = cumulativeRunRecs + recsInThisRun;
+        if (options.signal?.aborted || ntfsScanned >= endRecordTarget) break;
+        if (runRecEnd <= ntfsScanned) {
+          cumulativeRunRecs = runRecEnd;
+          continue;
+        }
+        const skipWithinRun = Math.max(0, ntfsScanned - cumulativeRunRecs);
+        const runByteOffset = part.startLba * sectorSize + run.lcnStart * clusterBytes + skipWithinRun * safeRecSize;
+        const recsRemainingInRun = recsInThisRun - skipWithinRun;
+        const runTotalBytes = Math.min(recsRemainingInRun * safeRecSize, (endRecordTarget - ntfsScanned) * safeRecSize);
+        cumulativeRunRecs = runRecEnd;
         if (runByteOffset >= totalBytes || runTotalBytes < safeRecSize) continue;
 
         let runCursor = 0;
         const batchChunkCap = 256 * 1024;
-        while (runCursor < runTotalBytes && ntfsScanned < maxRecordsToScan && !options.signal?.aborted) {
+        while (runCursor < runTotalBytes && ntfsScanned < endRecordTarget && !options.signal?.aborted) {
           if (options.pauseController && !(await options.pauseController.waitIfPaused(options.signal))) break;
           const sliceLen = Math.min(batchChunkCap, runTotalBytes - runCursor);
           const batchBytes = await readMediaByteRange(target, runByteOffset + runCursor, sliceLen);
@@ -1250,7 +1488,6 @@ async function scanDeletedFilesRealImpl(
                   inUse: rec.inUse
                 });
               }
-              // Capture Windows $Recycle.Bin $Ixxxxxx metadata files (even if active while $R is deleted, or vice versa)
               const rbKey = extractRecycleBinKey(rec.fileName);
               if (rbKey.kind === 'I' && rbKey.key && !recycleBinIMap.has(rbKey.key) && rec.fileSizeBytes >= 28 && rec.fileSizeBytes <= 8192) {
                 let iBytes = rec.isResidentData && rec.residentPayload ? rec.residentPayload : new Uint8Array(0);
@@ -1279,8 +1516,12 @@ async function scanDeletedFilesRealImpl(
                 }
               }
             }
-            if (rec.i30AllocRuns && rec.i30AllocRuns.length > 0 && i30DirAllocTasks.length < maxDirQueueCap) {
-              i30DirAllocTasks.push({ dirRec: rec.recordNumber, runs: rec.i30AllocRuns });
+            if (rec.i30AllocRuns && rec.i30AllocRuns.length > 0) {
+              if (i30DirAllocTasks.length < maxDirQueueCap) {
+                i30DirAllocTasks.push({ dirRec: rec.recordNumber, runs: rec.i30AllocRuns });
+              } else {
+                i30DirAllocSkipped++;
+              }
             }
             if (rec.recordNumber === 2 && rec.dataRuns.length > 0) logFileRuns = rec.dataRuns;
             else if (rec.recordNumber === 6 && rec.dataRuns.length > 0) bitmapRuns = rec.dataRuns;
@@ -1316,22 +1557,104 @@ async function scanDeletedFilesRealImpl(
             }
           }
           runCursor += sliceLen;
+          const mftDenom = Math.max(1, endRecordTarget - startRecordIdx);
+          const mftRelDone = Math.max(0, ntfsScanned - startRecordIdx);
           options.onProgress?.({
-            percent: 20 + Math.round((ntfsScanned / maxRecordsToScan) * 42),
-            statusText: `NTFS $MFT 스캔 중: ${ntfsScanned.toLocaleString()} / ${maxRecordsToScan.toLocaleString()} (삭제 후보 ${deletedCandidates.length}건 · $I30 디렉토리 ${i30DirAllocTasks.length}개)`,
+            percent: 20 + Math.round((mftRelDone / mftDenom) * 42),
+            statusText: `NTFS $MFT 스캔 중: ${ntfsScanned.toLocaleString()} / ${Math.max(ntfsScanned, totalMftAvail).toLocaleString()} (삭제 후보 ${deletedCandidates.length}건 · $I30 디렉토리 ${i30DirAllocTasks.length}개)`,
             processedUnits: ntfsScanned,
-            totalUnits: maxRecordsToScan,
-            foundCount: deletedCandidates.length
+            totalUnits: Math.max(ntfsScanned, totalMftAvail),
+            foundCount: priorArtifacts.length + deletedCandidates.length,
+            coverageReport: buildCoverageReport()
           });
           await yieldToUi();
         }
       }
 
+      // NTFS Orphan 'FILE' Record Carving in unallocated/slack clusters when enabled or primary $MFT was damaged
+      const orphanCarvedMftNums = new Set<number>();
+      if ((depthProfile.enableNtfsOrphanMftCarving || mftPrimaryCorrupted) && !ntfsCursor?.ntfsOrphanCarveDone && !options.signal?.aborted) {
+        const partStartByte = part.startLba * sectorSize;
+        const partEndByte = Math.min(totalBytes, (part.endLba + 1) * sectorSize);
+        const lastKnownMftEnd = runs.reduce(
+          (mx, r) => Math.max(mx, partStartByte + (r.lcnStart + r.clusterCount) * clusterBytes),
+          mftStartBytes + ntfsScanned * safeRecSize
+        );
+        const orphanProbeStart = mftPrimaryCorrupted
+          ? Math.min(partEndByte, partStartByte + clusterBytes * 4)
+          : Math.min(partEndByte, lastKnownMftEnd);
+        const orphanProbeBudget = depth === 'full' ? 32 * 1024 * 1024 : 8 * 1024 * 1024;
+        const orphanProbeEnd = Math.min(partEndByte, orphanProbeStart + orphanProbeBudget);
+        const existingRecNums = new Set<number>([
+          ...deletedCandidates.map(r => r.recordNumber),
+          ...activeCandidates.map(r => r.recordNumber)
+        ]);
+        let orphanHits = 0;
+        for (let pOff = orphanProbeStart; pOff + safeRecSize <= orphanProbeEnd && !options.signal?.aborted; pOff += 512 * 1024) {
+          const chunk = await readMediaByteRange(target, pOff, Math.min(512 * 1024, orphanProbeEnd - pOff));
+          for (let off = 0; off + safeRecSize <= chunk.length; off += safeRecSize) {
+            if (chunk[off] === 0x46 && chunk[off + 1] === 0x49 && chunk[off + 2] === 0x4c && chunk[off + 3] === 0x45) {
+              const oRec = parseDetailedNtfsRecord(chunk.subarray(off, off + safeRecSize), 500_000 + orphanHits);
+              if (
+                oRec &&
+                !oRec.inUse &&
+                !oRec.isDirectory &&
+                oRec.fileSizeBytes > 0 &&
+                !existingRecNums.has(oRec.recordNumber) &&
+                (oRec.fileName || oRec.dataRuns.length > 0 || oRec.isResidentData)
+              ) {
+                existingRecNums.add(oRec.recordNumber);
+                orphanCarvedMftNums.add(oRec.recordNumber);
+                deletedCandidates.push(oRec);
+                if (oRec.fileName) {
+                  nameCache.set(oRec.recordNumber, {
+                    name: oRec.fileName,
+                    parent: oRec.parentRecordNumber,
+                    inUse: false
+                  });
+                }
+                orphanHits++;
+              }
+            }
+          }
+        }
+        if (orphanHits > 0) {
+          options.onLog?.(`[NTFS Orphan FILE Carve] Recovered ${orphanHits} unlinked MFT FILE record(s) outside active $MFT chain.`);
+        }
+      }
+
+      const ntfsTruncated = ntfsScanned >= endRecordTarget && totalMftAvail > ntfsScanned;
+      upsertStageCoverage({
+        stage: 'ntfs_mft',
+        labelKo: 'NTFS $MFT 레코드',
+        labelEn: 'NTFS $MFT Records',
+        scanned: ntfsScanned,
+        totalEstimated: Math.max(ntfsScanned, totalMftAvail),
+        coveragePct: totalMftAvail > 0 ? Math.min(100, Math.round((ntfsScanned / totalMftAvail) * 100)) : 100,
+        truncated: ntfsTruncated,
+        skippedCount: Math.max(0, totalMftAvail - ntfsScanned),
+        capLimit: endRecordTarget
+      });
+      if (ntfsTruncated) {
+        partitionCursors.push({
+          partitionStartLba: part.startLba,
+          partitionEndLba: part.endLba,
+          filesystem: 'NTFS',
+          ntfsNextRecordIndex: ntfsScanned,
+          ntfsTotalMftAvail: totalMftAvail,
+          ntfsOrphanCarveDone: true,
+          ntfsNameCacheSnapshot: Array.from(nameCache.entries()).slice(0, 20_000)
+        });
+        options.onLog?.(
+          `[Scan Depth · ${depth}] NTFS $MFT reached depth limit (${ntfsScanned.toLocaleString()} / ${totalMftAvail.toLocaleString()} records). Use escalated scan to resume remaining records.`
+        );
+      }
+
       // Scan NTFS $I30 ($INDEX_ALLOCATION) INDX buffers including B-tree slack space
       for (const task of i30DirAllocTasks) {
         if (options.signal?.aborted) break;
-        for (const r of task.runs.slice(0, 8)) {
-          const capBytes = Math.min(r.clusterCount * clusterBytes, 256 * 1024);
+        for (const r of task.runs.slice(0, depthProfile.i30RunsPerDirCap)) {
+          const capBytes = Math.min(r.clusterCount * clusterBytes, depthProfile.i30RunBytesCap);
           const indxBuf = await readMediaByteRange(target, part.startLba * sectorSize + r.lcnStart * clusterBytes, capBytes);
           const blockSz = 4096;
           for (let iOff = 0; iOff + blockSz <= indxBuf.length; iOff += blockSz) {
@@ -1353,6 +1676,20 @@ async function scanDeletedFilesRealImpl(
             }
           }
         }
+      }
+      if (i30DirAllocTasks.length > 0 || i30DirAllocSkipped > 0) {
+        const totalI30Dirs = i30DirAllocTasks.length + i30DirAllocSkipped;
+        upsertStageCoverage({
+          stage: 'dir_tree',
+          labelKo: 'NTFS $I30 디렉토리 인덱스',
+          labelEn: 'NTFS $I30 Directory Index',
+          scanned: i30DirAllocTasks.length,
+          totalEstimated: totalI30Dirs,
+          coveragePct: totalI30Dirs > 0 ? Math.min(100, Math.round((i30DirAllocTasks.length / totalI30Dirs) * 100)) : 100,
+          truncated: i30DirAllocSkipped > 0,
+          skippedCount: i30DirAllocSkipped,
+          capLimit: maxDirQueueCap
+        });
       }
       if (i30Hits.size > 0) {
         options.onLog?.(`[NTFS $I30] Parsed ${i30DirAllocTasks.length} directory index allocation stream(s), collected ${i30Hits.size} $I30 entries.`);
@@ -1403,7 +1740,7 @@ async function scanDeletedFilesRealImpl(
             statusText: 'NTFS $UsnJrnl:$J 저널 레코드 상관관계 추적 중...',
             foundCount: deletedCandidates.length
           });
-          const usnBudget = depth === 'full' ? 2 * 1024 * 1024 : 1024 * 1024;
+          const usnBudget = depthProfile.usnBudgetBytes;
           let scannedJ = 0;
           for (let ri = usnJRuns.length - 1; ri >= 0 && scannedJ < usnBudget && !options.signal?.aborted; ri--) {
             const jr = usnJRuns[ri];
@@ -1450,7 +1787,10 @@ async function scanDeletedFilesRealImpl(
           }
         }
         if (logFileRuns.length > 0) {
-          const logCap = Math.min(512 * 1024, logFileRuns[0].clusterCount * clusterBytes);
+          const logTotalBytes = logFileRuns.reduce((acc, r) => acc + r.clusterCount * clusterBytes, 0);
+          const logCap = depthProfile.enableNtfsLogFileDeepParse
+            ? Math.min(depthProfile.jbd2BudgetBytes, logTotalBytes)
+            : Math.min(512 * 1024, logTotalBytes);
           const logOff = part.startLba * sectorSize + logFileRuns[0].lcnStart * clusterBytes;
           logFileBuf = await readMediaByteRange(target, logOff, logCap);
           for (let off = 0; off + 4 <= logFileBuf.length; off += 4096) {
@@ -1461,9 +1801,53 @@ async function scanDeletedFilesRealImpl(
               logFileBuf[off + 3] === 0x44
             ) {
               hasLogRcrd = true;
-              break;
+              if (!depthProfile.enableNtfsLogFileDeepParse) break;
+              // Extract embedded $FILE_NAME-like redo/undo records inside RCRD pages (type=0x30 or parentRef+sizes+UTF16LE name)
+              const pageEnd = Math.min(logFileBuf.length, off + 4096);
+              for (let p = off + 64; p + 74 <= pageEnd; p += 8) {
+                const nameLen = logFileBuf[p + 64];
+                const ns = logFileBuf[p + 65];
+                if (nameLen >= 3 && nameLen <= 96 && ns <= 3 && p + 66 + nameLen * 2 <= pageEnd) {
+                  const pRefLo = readU32Le(logFileBuf, p);
+                  const realSz = readU64Le(logFileBuf, p + 48);
+                  if (pRefLo >= 5 && pRefLo <= Math.max(65536, totalMftAvail) && realSz > 0 && realSz < 1024 * 1024 * 1024 * 1024) {
+                    const decoded = decodeUtf16LeSegment(logFileBuf, p + 66, nameLen, pageEnd);
+                    if (
+                      decoded &&
+                      decoded.length === nameLen &&
+                      decoded.includes('.') &&
+                      !/[\x00-\x1f\\/:*?"<>|]/.test(decoded) &&
+                      !decoded.startsWith('$')
+                    ) {
+                      knownNameHints.push({
+                        name: decoded,
+                        sizeBytes: realSz,
+                        deletedTimestampIso: filetimeToIso(readU64Le(logFileBuf, p + 24)),
+                        sourceLabel: 'NTFS $LogFile RCRD 트랜잭션'
+                      });
+                    }
+                  }
+                }
+              }
             }
           }
+        }
+        const totalUsnBytes = usnJRuns.reduce((acc, r) => acc + r.clusterCount * clusterBytes, 0);
+        const totalLogBytes = logFileRuns.reduce((acc, r) => acc + r.clusterCount * clusterBytes, 0);
+        const totalJournalAvail = totalUsnBytes + totalLogBytes;
+        const scannedJournalBytes = Math.min(depthProfile.usnBudgetBytes, totalUsnBytes) + logFileBuf.length;
+        if (totalJournalAvail > 0) {
+          upsertStageCoverage({
+            stage: 'journal',
+            labelKo: 'NTFS 저널 ($UsnJrnl/$LogFile)',
+            labelEn: 'NTFS Journal ($UsnJrnl/$LogFile)',
+            scanned: scannedJournalBytes,
+            totalEstimated: totalJournalAvail,
+            coveragePct: Math.min(100, Math.round((scannedJournalBytes / totalJournalAvail) * 100)),
+            truncated: totalJournalAvail > depthProfile.usnBudgetBytes + depthProfile.jbd2BudgetBytes,
+            skippedCount: Math.max(0, totalJournalAvail - scannedJournalBytes),
+            capLimit: depthProfile.usnBudgetBytes
+          });
         }
       }
 
@@ -1640,7 +2024,7 @@ async function scanDeletedFilesRealImpl(
           }
         }
 
-        const journalParts = ['$MFT'];
+        const journalParts = [orphanCarvedMftNums.has(rec.recordNumber) ? 'Orphan FILE Carve' : '$MFT'];
         if (i30Hit) journalParts.push('$I30');
         if (usnHit) journalParts.push('$UsnJrnl');
         if (logfileContainsAsciiUtf16(effName)) journalParts.push('$LogFile');
@@ -1659,7 +2043,9 @@ async function scanDeletedFilesRealImpl(
           startLba: Math.floor(firstRunOffset / sectorSize),
           confidencePct: confidence,
           status: formatCollisionLabel(collisionState, conflictPct),
-          sourceMethod: `NTFS ${journalParts.join('+')} #${rec.recordNumber}`,
+          sourceMethod: orphanCarvedMftNums.has(rec.recordNumber)
+            ? `NTFS Orphan FILE Record Carve (#${rec.recordNumber})`
+            : `NTFS ${journalParts.join('+')} #${rec.recordNumber}`,
           entryStatus: 'deleted',
           validationState: validation.state,
           validationNote: validation.note,
@@ -1882,7 +2268,7 @@ async function scanDeletedFilesRealImpl(
         85,
         `NTFS 분석 완료 (${ntfsScanned.toLocaleString()}개 MFT · $I30 ${i30Hits.size}건 · 삭제 후보 ${recovered.length}건)`,
         ntfsScanned,
-        maxRecordsToScan,
+        Math.max(ntfsScanned, totalMftAvail),
         true
       );
       options.onLog?.(`[NTFS $MFT] Scanned ${ntfsScanned} records, found ${deletedCandidates.length} deleted entries ($I30=${i30Hits.size}, Bitmap=${bitmapRuns.length > 0}, UsnJrnl=${usnHits.size}).`);
@@ -1958,10 +2344,14 @@ async function scanDeletedFilesRealImpl(
       }
       const pendingFat: PendingFatCandidate[] = [];
       const pendingActiveFat: PendingFatCandidate[] = [];
-      const dirQueue: Array<{ cluster: number; pathPrefix: string; fromDeletedDir: boolean }> = [
-        { cluster: rootCluster, pathPrefix: '', fromDeletedDir: false }
-      ];
-      const visitedDirs = new Set<number>();
+      const fatCursor = continuationFrom?.partitionCursors.find(
+        c => c.filesystem === 'FAT32' && c.partitionStartLba === part.startLba
+      );
+      const dirQueue: Array<{ cluster: number; pathPrefix: string; fromDeletedDir: boolean }> =
+        fatCursor?.pendingDirQueue && fatCursor.pendingDirQueue.length > 0
+          ? fatCursor.pendingDirQueue.slice()
+          : [{ cluster: rootCluster, pathPrefix: '', fromDeletedDir: false }];
+      const visitedDirs = new Set<number>(fatCursor?.visitedDirClusters ?? []);
 
       const decodeFatShortSegment = (slice: Uint8Array, replaceFirstDeleted: boolean): string => {
         const bytes = slice.slice();
@@ -1989,17 +2379,18 @@ async function scanDeletedFilesRealImpl(
         return sum;
       };
 
-      while (dirQueue.length > 0 && visitedDirs.size < maxDirQueueCap && !options.signal?.aborted) {
+      const fatDirGoalCount = visitedDirs.size + maxDirQueueCap;
+      while (dirQueue.length > 0 && visitedDirs.size < fatDirGoalCount && !options.signal?.aborted) {
         if (options.pauseController && !(await options.pauseController.waitIfPaused(options.signal))) break;
         const dir = dirQueue.shift()!;
         if (dir.cluster < 2 || visitedDirs.has(dir.cluster)) continue;
         visitedDirs.add(dir.cluster);
 
-        // Follow FAT32 directory cluster chain (up to 16 clusters) so multi-cluster/fragmented folders retain full LFN+entries
+        // Follow FAT32 directory cluster chain so multi-cluster/fragmented folders retain full LFN+entries
         const dirClusters: number[] = [];
         const dirSeen = new Set<number>();
         let curDClus = dir.cluster;
-        while (curDClus >= 2 && curDClus < 0x0ffffff8 && !dirSeen.has(curDClus) && dirClusters.length < 16) {
+        while (curDClus >= 2 && curDClus < 0x0ffffff8 && !dirSeen.has(curDClus) && dirClusters.length < depthProfile.fatDirChainCap) {
           dirSeen.add(curDClus);
           dirClusters.push(curDClus);
           const nxt = await readFat32Next(curDClus);
@@ -2172,14 +2563,39 @@ async function scanDeletedFilesRealImpl(
           }
         }
 
+        const estFatDirsTotal = Math.max(1, visitedDirs.size + dirQueue.length);
+        upsertStageCoverage({
+          stage: 'dir_tree',
+          labelKo: 'FAT32 디렉토리 트리',
+          labelEn: 'FAT32 Directory Tree',
+          scanned: visitedDirs.size,
+          totalEstimated: estFatDirsTotal,
+          coveragePct: Math.min(100, Math.round((visitedDirs.size / estFatDirsTotal) * 100)),
+          truncated: dirQueue.length > 0 && visitedDirs.size >= fatDirGoalCount,
+          skippedCount: dirQueue.length,
+          capLimit: fatDirGoalCount
+        });
         options.onProgress?.({
-          percent: Math.min(78, 22 + Math.round((visitedDirs.size / Math.max(1, maxDirQueueCap)) * 50)),
+          percent: Math.min(78, 22 + Math.round((visitedDirs.size / estFatDirsTotal) * 50)),
           statusText: `FAT32 디렉토리 클러스터 #${dir.cluster} 스캔 중 (${totalEntriesScanned} 엔트리, ${pendingFat.length}건 식별)`,
           processedUnits: totalEntriesScanned,
           totalUnits: Math.max(totalEntriesScanned, entryGlobalIdx),
-          foundCount: pendingFat.length
+          foundCount: priorArtifacts.length + pendingFat.length,
+          coverageReport: buildCoverageReport()
         });
         await yieldToUi();
+      }
+      if (visitedDirs.size >= fatDirGoalCount && dirQueue.length > 0) {
+        partitionCursors.push({
+          partitionStartLba: part.startLba,
+          partitionEndLba: part.endLba,
+          filesystem: 'FAT32',
+          pendingDirQueue: dirQueue.slice(),
+          visitedDirClusters: Array.from(visitedDirs)
+        });
+        options.onLog?.(
+          `[Scan Depth · ${depth}] FAT32 directory traversal reached depth cap (${visitedDirs.size.toLocaleString()} folders; ${dirQueue.length.toLocaleString()} skipped). Use escalated scan for remaining folders.`
+        );
       }
 
       for (const pf of pendingFat) {
@@ -2456,89 +2872,161 @@ async function scanDeletedFilesRealImpl(
       }
       const pendingEx: PendingExCandidate[] = [];
       const pendingActiveEx: PendingExCandidate[] = [];
-      const dirQueue: Array<{ cluster: number; pathPrefix: string; fromDeletedDir: boolean }> = [
-        { cluster: rootCluster, pathPrefix: '', fromDeletedDir: false }
-      ];
-      const visitedDirs = new Set<number>();
+      const exfatCursor = continuationFrom?.partitionCursors.find(
+        c => c.filesystem === 'exFAT' && c.partitionStartLba === part.startLba
+      );
+      const dirQueue: Array<{ cluster: number; pathPrefix: string; fromDeletedDir: boolean; noFatChain?: boolean }> =
+        exfatCursor?.pendingDirQueue && exfatCursor.pendingDirQueue.length > 0
+          ? exfatCursor.pendingDirQueue.slice()
+          : [{ cluster: rootCluster, pathPrefix: '', fromDeletedDir: false, noFatChain: false }];
+      const visitedDirs = new Set<number>(exfatCursor?.visitedDirClusters ?? []);
+      const exfatDirGoalCount = visitedDirs.size + maxDirQueueCap;
 
-      while (dirQueue.length > 0 && visitedDirs.size < maxDirQueueCap && !options.signal?.aborted) {
+      while (dirQueue.length > 0 && visitedDirs.size < exfatDirGoalCount && !options.signal?.aborted) {
         if (options.pauseController && !(await options.pauseController.waitIfPaused(options.signal))) break;
         const dir = dirQueue.shift()!;
         if (dir.cluster < 2 || visitedDirs.has(dir.cluster)) continue;
         visitedDirs.add(dir.cluster);
 
-        const dirOff = (part.startLba + clusterHeapSec + (dir.cluster - 2) * spc) * bps;
-        const dirBytes = await readMediaByteRange(target, dirOff, Math.min(64 * bps, clusterBytes * 4));
-        const entryCount = Math.floor(dirBytes.length / 32);
+        // Follow exFAT FAT chain across fragmented directory clusters when enabled and NoFatChain is clear
+        let dirBuffers: Uint8Array[] = [];
+        if (depthProfile.enableExfatDirChainFollow && !dir.noFatChain) {
+          const dirClusters: number[] = [];
+          const dirSeen = new Set<number>();
+          let curDClus = dir.cluster;
+          while (curDClus >= 2 && curDClus < 0xfffffff8 && !dirSeen.has(curDClus) && dirClusters.length < depthProfile.fatDirChainCap) {
+            dirSeen.add(curDClus);
+            dirClusters.push(curDClus);
+            const nxt = await readExfatNext(curDClus);
+            if (nxt < 2 || nxt >= 0xfffffff8) break;
+            curDClus = nxt;
+          }
+          if (dirClusters.length > 1) {
+            for (const dc of dirClusters) {
+              const dOff = (part.startLba + clusterHeapSec + (dc - 2) * spc) * bps;
+              dirBuffers.push(await readMediaByteRange(target, dOff, clusterBytes));
+            }
+          }
+        }
+        if (dirBuffers.length === 0) {
+          const dirOff = (part.startLba + clusterHeapSec + (dir.cluster - 2) * spc) * bps;
+          dirBuffers = [
+            await readMediaByteRange(target, dirOff, Math.min(depthProfile.exfatDirReadCap, Math.max(64 * bps, clusterBytes * 4)))
+          ];
+        }
 
-        let idx = 0;
-        while (idx < entryCount && !options.signal?.aborted) {
-          totalEntriesScanned++;
-          const eOff = idx * 32;
-          const etype = dirBytes[eOff];
-          if (etype === 0x00) break;
+        if (dirBuffers.length > 1) {
+          const totalDirBytes = dirBuffers.reduce((acc, b) => acc + b.length, 0);
+          const mergedDirBuf = new Uint8Array(totalDirBytes);
+          let cursor = 0;
+          for (const db of dirBuffers) {
+            mergedDirBuf.set(db, cursor);
+            cursor += db.length;
+          }
+          dirBuffers = [mergedDirBuf];
+        }
 
-          if (etype === 0x85 || etype === 0x05) {
-            const isDeleted = etype === 0x05;
-            const secCount = dirBytes[eOff + 1];
-            const fileAttrs = readU16Le(dirBytes, eOff + 4);
-            const isSubDir = (fileAttrs & 0x0010) !== 0;
+        let dirBytesReadTotal = 0;
+        let lastEntryCount = 0;
+        for (const dirBytes of dirBuffers) {
+          if (options.signal?.aborted) break;
+          dirBytesReadTotal += dirBytes.length;
+          const entryCount = Math.floor(dirBytes.length / 32);
+          lastEntryCount = Math.max(lastEntryCount, entryCount);
 
-            let streamFirstCluster = 0;
-            let streamDataLen = 0;
-            let noFatChain = false;
-            let nameLen = 0;
-            let nameStr = '';
+          let idx = 0;
+          let dirEndReached = false;
+          while (idx < entryCount && !options.signal?.aborted) {
+            totalEntriesScanned++;
+            const eOff = idx * 32;
+            const etype = dirBytes[eOff];
+            if (etype === 0x00) {
+              dirEndReached = true;
+              break;
+            }
 
-            for (let s = 1; s <= secCount && idx + s < entryCount; s++) {
-              const sOff = (idx + s) * 32;
-              const sType = dirBytes[sOff];
-              if (sType === 0xc0 || sType === 0x40) {
-                noFatChain = (dirBytes[sOff + 1] & 0x02) !== 0;
-                nameLen = dirBytes[sOff + 3];
-                streamFirstCluster = readU32Le(dirBytes, sOff + 20);
-                streamDataLen = readU64Le(dirBytes, sOff + 24);
-              } else if (sType === 0xc1 || sType === 0x41) {
-                nameStr += decodeUtf16LeSegment(dirBytes, sOff + 2, 15, sOff + 32);
+            if (etype === 0x85 || etype === 0x05) {
+              const isDeleted = etype === 0x05;
+              const secCount = dirBytes[eOff + 1];
+              const fileAttrs = readU16Le(dirBytes, eOff + 4);
+              const isSubDir = (fileAttrs & 0x0010) !== 0;
+
+              let streamFirstCluster = 0;
+              let streamDataLen = 0;
+              let noFatChain = false;
+              let nameLen = 0;
+              let nameStr = '';
+
+              for (let s = 1; s <= secCount && idx + s < entryCount; s++) {
+                const sOff = (idx + s) * 32;
+                const sType = dirBytes[sOff];
+                if (sType === 0xc0 || sType === 0x40) {
+                  noFatChain = (dirBytes[sOff + 1] & 0x02) !== 0;
+                  nameLen = dirBytes[sOff + 3];
+                  streamFirstCluster = readU32Le(dirBytes, sOff + 20);
+                  streamDataLen = readU64Le(dirBytes, sOff + 24);
+                } else if (sType === 0xc1 || sType === 0x41) {
+                  nameStr += decodeUtf16LeSegment(dirBytes, sOff + 2, 15, sOff + 32);
+                }
               }
-            }
-            if (nameLen > 0 && nameStr.length > nameLen) {
-              nameStr = nameStr.slice(0, nameLen);
-            }
+              if (nameLen > 0 && nameStr.length > nameLen) {
+                nameStr = nameStr.slice(0, nameLen);
+              }
 
-            if (nameStr && streamFirstCluster >= 2) {
-              if (isSubDir && !visitedDirs.has(streamFirstCluster)) {
-                if (!isDeleted) {
-                  dirQueue.push({
-                    cluster: streamFirstCluster,
-                    pathPrefix: `${dir.pathPrefix}\\${nameStr}`,
-                    fromDeletedDir: dir.fromDeletedDir
-                  });
-                } else {
-                  const subOff = (part.startLba + clusterHeapSec + (streamFirstCluster - 2) * spc) * bps;
-                  const subProbe = await readMediaByteRange(target, subOff, bps);
-                  if (looksLikeExfatDirCluster(subProbe)) {
+              if (nameStr && streamFirstCluster >= 2) {
+                if (isSubDir && !visitedDirs.has(streamFirstCluster)) {
+                  if (!isDeleted) {
                     dirQueue.push({
                       cluster: streamFirstCluster,
-                      pathPrefix: `${dir.pathPrefix}\\__Deleted_${nameStr}`,
-                      fromDeletedDir: true
+                      pathPrefix: `${dir.pathPrefix}\\${nameStr}`,
+                      fromDeletedDir: dir.fromDeletedDir,
+                      noFatChain
                     });
+                  } else {
+                    const subOff = (part.startLba + clusterHeapSec + (streamFirstCluster - 2) * spc) * bps;
+                    const subProbe = await readMediaByteRange(target, subOff, bps);
+                    if (looksLikeExfatDirCluster(subProbe)) {
+                      dirQueue.push({
+                        cluster: streamFirstCluster,
+                        pathPrefix: `${dir.pathPrefix}\\__Deleted_${nameStr}`,
+                        fromDeletedDir: true,
+                        noFatChain
+                      });
+                    }
                   }
-                }
-              } else if (!isDeleted && !isSubDir && streamDataLen > 0) {
-                const nClus = Math.min(256, Math.max(1, Math.ceil(streamDataLen / clusterBytes)));
-                for (let k = 0; k < nClus; k++) {
-                  activeClusters.add(streamFirstCluster + k);
-                  const cOff = (part.startLba + clusterHeapSec + (streamFirstCluster + k - 2) * spc) * bps;
-                  activeByteSpansRaw.push({ start: cOff, end: cOff + clusterBytes });
-                }
-                if (pendingActiveEx.length < activeFilesPerFsCap) {
+                } else if (!isDeleted && !isSubDir && streamDataLen > 0) {
+                  const nClus = Math.min(256, Math.max(1, Math.ceil(streamDataLen / clusterBytes)));
+                  for (let k = 0; k < nClus; k++) {
+                    activeClusters.add(streamFirstCluster + k);
+                    const cOff = (part.startLba + clusterHeapSec + (streamFirstCluster + k - 2) * spc) * bps;
+                    activeByteSpansRaw.push({ start: cOff, end: cOff + clusterBytes });
+                  }
+                  if (pendingActiveEx.length < activeFilesPerFsCap) {
+                    const ext = (nameStr.includes('.') ? nameStr.split('.').pop() : 'bin')?.toLowerCase() || 'bin';
+                    const category = classifyExtensionCategory(ext);
+                    if (matchesCategoryFilter(category, filter)) {
+                      const dataOffset = (part.startLba + clusterHeapSec + (streamFirstCluster - 2) * spc) * bps;
+                      pendingActiveEx.push({
+                        id: `exfat-act-${part.startLba}-${dir.cluster}-${dirBytesReadTotal}-${idx}`,
+                        name: nameStr,
+                        ext,
+                        category,
+                        streamDataLen,
+                        path: `${dir.pathPrefix}\\${nameStr}`,
+                        dataOffset,
+                        firstCluster: streamFirstCluster,
+                        noFatChain,
+                        fromDeletedDir: dir.fromDeletedDir
+                      });
+                    }
+                  }
+                } else if (isDeleted && !isSubDir && streamDataLen > 0) {
                   const ext = (nameStr.includes('.') ? nameStr.split('.').pop() : 'bin')?.toLowerCase() || 'bin';
                   const category = classifyExtensionCategory(ext);
                   if (matchesCategoryFilter(category, filter)) {
                     const dataOffset = (part.startLba + clusterHeapSec + (streamFirstCluster - 2) * spc) * bps;
-                    pendingActiveEx.push({
-                      id: `exfat-act-${part.startLba}-${dir.cluster}-${idx}`,
+                    pendingEx.push({
+                      id: `exfat-del-${part.startLba}-${dir.cluster}-${dirBytesReadTotal}-${idx}`,
                       name: nameStr,
                       ext,
                       category,
@@ -2551,40 +3039,48 @@ async function scanDeletedFilesRealImpl(
                     });
                   }
                 }
-              } else if (isDeleted && !isSubDir && streamDataLen > 0) {
-                const ext = (nameStr.includes('.') ? nameStr.split('.').pop() : 'bin')?.toLowerCase() || 'bin';
-                const category = classifyExtensionCategory(ext);
-                if (matchesCategoryFilter(category, filter)) {
-                  const dataOffset = (part.startLba + clusterHeapSec + (streamFirstCluster - 2) * spc) * bps;
-                  pendingEx.push({
-                    id: `exfat-del-${part.startLba}-${dir.cluster}-${idx}`,
-                    name: nameStr,
-                    ext,
-                    category,
-                    streamDataLen,
-                    path: `${dir.pathPrefix}\\${nameStr}`,
-                    dataOffset,
-                    firstCluster: streamFirstCluster,
-                    noFatChain,
-                    fromDeletedDir: dir.fromDeletedDir
-                  });
-                }
               }
+              idx += 1 + Math.max(0, secCount);
+              continue;
             }
-            idx += 1 + Math.max(0, secCount);
-            continue;
+            idx++;
           }
-          idx++;
+          if (dirEndReached) break;
         }
 
+        const estExDirsTotal = Math.max(1, visitedDirs.size + dirQueue.length);
+        upsertStageCoverage({
+          stage: 'dir_tree',
+          labelKo: 'exFAT 디렉토리 트리',
+          labelEn: 'exFAT Directory Tree',
+          scanned: visitedDirs.size,
+          totalEstimated: estExDirsTotal,
+          coveragePct: Math.min(100, Math.round((visitedDirs.size / estExDirsTotal) * 100)),
+          truncated: dirQueue.length > 0 && visitedDirs.size >= exfatDirGoalCount,
+          skippedCount: dirQueue.length,
+          capLimit: exfatDirGoalCount
+        });
         options.onProgress?.({
-          percent: Math.min(78, 22 + Math.round((visitedDirs.size / Math.max(1, maxDirQueueCap)) * 50)),
+          percent: Math.min(78, 22 + Math.round((visitedDirs.size / estExDirsTotal) * 50)),
           statusText: `exFAT 디렉토리 클러스터 #${dir.cluster} 스캔 중 (${totalEntriesScanned} 엔트리, ${pendingEx.length}건 식별)`,
           processedUnits: totalEntriesScanned,
-          totalUnits: Math.max(totalEntriesScanned, entryCount),
-          foundCount: pendingEx.length
+          totalUnits: Math.max(totalEntriesScanned, lastEntryCount),
+          foundCount: priorArtifacts.length + pendingEx.length,
+          coverageReport: buildCoverageReport()
         });
         await yieldToUi();
+      }
+      if (visitedDirs.size >= exfatDirGoalCount && dirQueue.length > 0) {
+        partitionCursors.push({
+          partitionStartLba: part.startLba,
+          partitionEndLba: part.endLba,
+          filesystem: 'exFAT',
+          pendingDirQueue: dirQueue.slice(),
+          visitedDirClusters: Array.from(visitedDirs)
+        });
+        options.onLog?.(
+          `[Scan Depth · ${depth}] exFAT directory traversal reached depth cap (${visitedDirs.size.toLocaleString()} folders; ${dirQueue.length.toLocaleString()} skipped). Use escalated scan for remaining folders.`
+        );
       }
 
       for (const pe of pendingEx) {
@@ -2812,12 +3308,19 @@ async function scanDeletedFilesRealImpl(
         ? `[Deleted Scanner] No intact MFT/FAT/exFAT/ext4 deleted entries in window — running raw signature carving fallback...`
         : `[Deleted Scanner] Augmenting FS recovery with unallocated raw signature carving (deduplicated)...`
     );
+    const carveMaxBytesForRun = includeCarve
+      ? depthProfile.carveMaxBytes
+      : depth === 'standard'
+      ? 4 * 1024 * 1024
+      : 32 * 1024 * 1024;
+    const carveMaxFilesForRun = includeCarve ? depthProfile.carveMaxFiles : 120;
     const carveRes = await scanSignatureCarvingReal(target, {
       fileFilterType: filter,
-      maxScanBytes: depth === 'full' ? 0 : depth === 'deep' ? 16 * 1024 * 1024 : 8 * 1024 * 1024,
-      maxFiles: depth === 'full' ? 250 : 90,
+      maxScanBytes: carveMaxBytesForRun,
+      maxFiles: carveMaxFilesForRun,
       lbaStart: lbaBoundStart > 0 ? lbaBoundStart : undefined,
       lbaEnd: lbaBoundEnd > 0 ? lbaBoundEnd : undefined,
+      startByteOverride: continuationFrom?.carveNextByteOffset,
       badSectorRanges: options.badSectorRanges,
       encryptedVolumeSpans: detectedEncryptedList,
       skipPrecheckEncryptedSpans: true,
@@ -2825,7 +3328,7 @@ async function scanDeletedFilesRealImpl(
       onLog: options.onLog,
       onProgress: p => {
         if (p.partialFiles && p.partialFiles.length > 0) {
-          const liveMerged = recovered.slice();
+          const liveMerged = priorArtifacts.length > 0 ? [...priorArtifacts, ...recovered] : recovered.slice();
           for (const cf of p.partialFiles) {
             if (!discoveredOffsets.has(cf.offsetBytes) && !pointInMergedSpans(activeMerged, cf.offsetBytes)) {
               liveMerged.push({
@@ -2844,6 +3347,7 @@ async function scanDeletedFilesRealImpl(
             processedUnits: p.processedUnits,
             totalUnits: p.totalUnits,
             foundCount: liveMerged.length,
+            coverageReport: buildCoverageReport(),
             partialFiles: liveMerged
           });
         } else {
@@ -2852,13 +3356,32 @@ async function scanDeletedFilesRealImpl(
             statusText: p.statusText,
             processedUnits: p.processedUnits,
             totalUnits: p.totalUnits,
-            foundCount: recovered.length + (p.foundCount ?? 0)
+            foundCount: priorArtifacts.length + recovered.length + (p.foundCount ?? 0),
+            coverageReport: buildCoverageReport()
           });
         }
       },
       signal: options.signal
     });
     totalEntriesScanned += carveRes.sectorsScanned;
+    continuationCarveNextByte = carveRes.nextByteOffset;
+    continuationCarveEndByte = carveRes.endByteBound;
+    const carveSpanGoal = Math.max(1, carveRes.endByteBound - (lbaBoundStart > 0 ? lbaBoundStart * sectorSize : 0));
+    const carveSpanCovered = Math.max(0, carveRes.nextByteOffset - (lbaBoundStart > 0 ? lbaBoundStart * sectorSize : 0));
+    upsertStageCoverage({
+      stage: 'unallocated_carve',
+      labelKo: '비할당 시그니처 카빙',
+      labelEn: 'Unallocated Signature Carving',
+      scanned: Math.min(carveSpanGoal, carveSpanCovered),
+      totalEstimated: carveSpanGoal,
+      coveragePct: Math.min(100, Math.round((Math.min(carveSpanGoal, carveSpanCovered) / carveSpanGoal) * 100)),
+      truncated: carveRes.truncatedByCap,
+      skippedCount: Math.max(0, carveRes.endByteBound - carveRes.nextByteOffset),
+      capLimit: carveMaxBytesForRun > 0 ? carveMaxBytesForRun : undefined,
+      detailNote: carveRes.truncatedByCap
+        ? `비할당 카빙 범위 상한(${formatByteSize(carveSpanCovered)} / ${formatByteSize(carveSpanGoal)}) 도달 · 잔여 ${formatByteSize(Math.max(0, carveRes.endByteBound - carveRes.nextByteOffset))}`
+        : undefined
+    });
     let carvedAdded = 0;
     for (const cf of carveRes.files) {
       if (discoveredOffsets.has(cf.offsetBytes) || pointInMergedSpans(activeMerged, cf.offsetBytes)) {
@@ -2898,7 +3421,7 @@ async function scanDeletedFilesRealImpl(
   }
 
   // Post-scan Correlation: $Recycle.Bin ($I/$R) restoration, genuine original-filename resolver (journals + headers),
-  // deduplication, and 4-axis A-F Recoverability Grading
+  // deduplication (merged with prior artifacts on escalated/continued scans), and 4-axis A-F Recoverability Grading
   const recycleCorrelated = await correlateWindowsRecycleBinArtifacts(recovered, recycleBinIMap, options.onLog);
   const nameEnriched = await enrichRecoveredArtifactOriginalNames(recycleCorrelated, {
     knownHints: knownNameHints,
@@ -2919,7 +3442,28 @@ async function scanDeletedFilesRealImpl(
       return null;
     }
   });
-  const finalRecovered = deduplicateRecoveredArtifacts(nameEnriched, options.onLog);
+  const combinedForDedup = priorArtifacts.length > 0 ? [...priorArtifacts, ...nameEnriched] : nameEnriched;
+  const finalRecovered = deduplicateRecoveredArtifacts(combinedForDedup, options.onLog);
+  const coverageReport = buildCoverageReport();
+
+  const hasContinuationNeed =
+    coverageReport.isTruncated ||
+    partitionCursors.length > 0 ||
+    (continuationCarveNextByte !== undefined &&
+      continuationCarveEndByte !== undefined &&
+      continuationCarveNextByte < continuationCarveEndByte);
+
+  const continuationState: ScanContinuationState | undefined = hasContinuationNeed
+    ? {
+        partitionCursors,
+        discoveredOffsets: Array.from(discoveredOffsets),
+        carveNextByteOffset: continuationCarveNextByte,
+        carveEndByteBound: continuationCarveEndByte,
+        detectedFilesystem: detectedFs,
+        priorTotalEntriesScanned: totalEntriesScanned,
+        priorArtifactsCount: finalRecovered.length
+      }
+    : undefined;
 
   options.onProgress?.({
     percent: 100,
@@ -2927,6 +3471,7 @@ async function scanDeletedFilesRealImpl(
     processedUnits: totalEntriesScanned,
     totalUnits: totalEntriesScanned,
     foundCount: finalRecovered.length,
+    coverageReport,
     partialFiles: finalRecovered
   });
 
@@ -2934,6 +3479,8 @@ async function scanDeletedFilesRealImpl(
     files: finalRecovered,
     totalEntriesScanned,
     detectedFilesystem: detectedFs,
-    encryptedVolumes: detectedEncryptedList.length > 0 ? detectedEncryptedList : undefined
+    encryptedVolumes: detectedEncryptedList.length > 0 ? detectedEncryptedList : undefined,
+    coverageReport,
+    continuationState
   };
 }

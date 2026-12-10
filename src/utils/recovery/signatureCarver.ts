@@ -65,6 +65,7 @@ export type ScanSignatureCarvingOptions = {
   maxFiles?: number;
   lbaStart?: number;
   lbaEnd?: number;
+  startByteOverride?: number;
   badSectorRanges?: Array<{ startLba: number; endLba: number }>;
   encryptedVolumeSpans?: Array<{ startLba: number; endLba: number; kind?: 'BitLocker' | 'LUKS'; note?: string }>;
   skipPrecheckEncryptedSpans?: boolean;
@@ -82,6 +83,9 @@ export async function scanSignatureCarvingReal(
   scannedBytes: number;
   sectorsScanned: number;
   encryptedVolumes?: EncryptedVolumeNotice[];
+  nextByteOffset: number;
+  endByteBound: number;
+  truncatedByCap: boolean;
 }> {
   beginMediaIoMeter(target);
   try {
@@ -102,16 +106,22 @@ async function scanSignatureCarvingRealImpl(
   scannedBytes: number;
   sectorsScanned: number;
   encryptedVolumes?: EncryptedVolumeNotice[];
+  nextByteOffset: number;
+  endByteBound: number;
+  truncatedByCap: boolean;
 }> {
   const sectorSize = getMediaSectorSize(target);
   const totalBytes = getMediaTotalBytes(target);
   const totalSectors = Math.max(1, Math.floor(totalBytes / sectorSize));
-  const startByte = options.lbaStart !== undefined && options.lbaStart > 0
+  const boundStartByte = options.lbaStart !== undefined && options.lbaStart > 0
     ? Math.min(totalBytes, options.lbaStart * sectorSize)
     : 0;
   const endByteBound = options.lbaEnd !== undefined && options.lbaEnd > 0
     ? Math.min(totalBytes, (options.lbaEnd + 1) * sectorSize)
     : totalBytes;
+  const startByte = options.startByteOverride !== undefined
+    ? Math.max(boundStartByte, Math.min(endByteBound, options.startByteOverride))
+    : boundStartByte;
   const spanAvail = Math.max(0, endByteBound - startByte);
   const isFullScan = options.maxScanBytes !== undefined && options.maxScanBytes <= 0;
   const requestedCap = isFullScan ? spanAvail : (options.maxScanBytes ?? 32 * 1024 * 1024);
@@ -167,7 +177,10 @@ async function scanSignatureCarvingRealImpl(
         files: [],
         scannedBytes: 0,
         sectorsScanned: 0,
-        encryptedVolumes: encList
+        encryptedVolumes: encList,
+        nextByteOffset: startByte,
+        endByteBound,
+        truncatedByCap: false
       };
     }
 
@@ -204,7 +217,10 @@ async function scanSignatureCarvingRealImpl(
             files: [],
             scannedBytes: 0,
             sectorsScanned: 0,
-            encryptedVolumes: encList
+            encryptedVolumes: encList,
+            nextByteOffset: startByte,
+            endByteBound,
+            truncatedByCap: false
           };
         }
       }
@@ -546,6 +562,7 @@ async function scanSignatureCarvingRealImpl(
 
   const totalDone = Math.max(0, cursor - startByte);
   const totalGoal = Math.max(1, maxScanBytes - startByte);
+  const truncatedByCap = cursor < endByteBound && !options.signal?.aborted;
   options.onProgress?.({
     percent: 100,
     statusText: `시그니처 카빙 완료 (${formatByteSize(totalDone)} 스캔 · ${found.length}개 파일 식별)`,
@@ -560,7 +577,10 @@ async function scanSignatureCarvingRealImpl(
     files: found,
     scannedBytes: totalDone,
     sectorsScanned: Math.ceil(totalDone / sectorSize),
-    encryptedVolumes: encryptedVolumesList.length > 0 ? encryptedVolumesList : undefined
+    encryptedVolumes: encryptedVolumesList.length > 0 ? encryptedVolumesList : undefined,
+    nextByteOffset: cursor,
+    endByteBound,
+    truncatedByCap
   };
 }
 

@@ -30,14 +30,20 @@ import {
   RealCloneRecoveryResult,
   RealPartitionRecoveryResult,
   RealSanitizeAuditResult,
+  recommendScanDepthAndEta,
   RecoverabilityGrade,
   RecoveredFileArtifact,
   RecoveredPartitionArtifact,
   RecoveryProgressInfo,
+  resolveBaseScanDepthProfile,
+  resolveScanDepthProfile,
   runExpertBitCarveReal,
   runWizardDdrescueCloneReal,
   runWizardSanitizeAuditReal,
+  ScanContinuationState,
+  ScanCoverageReport,
   scanDeletedFilesReal,
+  ScanDepthCustomOverrides,
   ScanDepthMode,
   scanLostPartitionsReal,
   scanSignatureCarvingReal,
@@ -124,6 +130,7 @@ import {
   ArrowDownUp,
   ArrowLeft,
   ArrowRight,
+  ArrowUpRight,
   Binary,
   CheckCircle2,
   ChevronDown,
@@ -151,6 +158,7 @@ import {
   Search,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Trash2,
@@ -238,6 +246,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     foundCount?: number;
     scannedBytes?: number;
     scanSpeedMbSec?: number;
+    coverageReport?: ScanCoverageReport;
   }>({});
   const abortControllerRef = useRef<AbortController | null>(null);
   const pauseControllerRef = useRef<ScanPauseController | null>(null);
@@ -260,6 +269,10 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   // Scenario-specific parameters
   const [fileFilterType, setFileFilterType] = useState<string>('all');
   const [scanDepth, setScanDepth] = useState<ScanDepthMode>('deep');
+  const [scanDepthOverrides, setScanDepthOverrides] = useState<ScanDepthCustomOverrides>({});
+  const [showCustomDepthDrawer, setShowCustomDepthDrawer] = useState<boolean>(false);
+  const [scanContinuationState, setScanContinuationState] = useState<ScanContinuationState | null>(null);
+  const [isEscalatingScan, setIsEscalatingScan] = useState<boolean>(false);
   const [scanScopeMode, setScanScopeMode] = useState<'full_media' | 'partition' | 'custom_lba'>('full_media');
   const [customStartLba, setCustomStartLba] = useState<number>(0);
   const [customEndLba, setCustomEndLba] = useState<number>(0);
@@ -598,6 +611,65 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     return drives.find(d => d.id === targetDriveId) || drives[0];
   }, [drives, targetDriveId]);
 
+  const activeDepthProfile = useMemo(
+    () => resolveScanDepthProfile(scanDepth, scanDepthOverrides),
+    [scanDepth, scanDepthOverrides]
+  );
+
+  const depthRecommendation = useMemo(() => {
+    const isFileTarget = targetMode === 'file' && Boolean(localFile);
+    const sectorSz = isFileTarget
+      ? localSectorSize
+      : currentDrive?.hardwareSpecs?.logicalSectorSize ?? 512;
+    let totalMediaBytes = 0;
+    if (isFileTarget && localFile) {
+      totalMediaBytes = localFile.size;
+    } else if (currentDrive) {
+      totalMediaBytes =
+        currentDrive.hardwareSpecs?.totalCapacityBytes ??
+        (currentDrive.totalSectors > 0
+          ? currentDrive.totalSectors * sectorSz
+          : Math.round((currentDrive.capacityGb ?? 0) * 1024 * 1024 * 1024));
+    }
+
+    let scopedBytes = totalMediaBytes;
+    if (scanScopeMode === 'partition') {
+      const p = probedScopePartitions[selectedScopePartitionIdx];
+      if (p && p.endLba >= p.startLba) {
+        scopedBytes = (p.endLba - p.startLba + 1) * sectorSz;
+      }
+    } else if (scanScopeMode === 'custom_lba' && customEndLba > customStartLba) {
+      scopedBytes = (customEndLba - customStartLba + 1) * sectorSz;
+    }
+
+    const ifaceStr = [
+      currentDrive?.type || '',
+      currentDrive?.hardwareSpecs?.busType || '',
+      currentDrive?.hardwareSpecs?.busInterfaceSpeed || '',
+      currentDrive?.interface || ''
+    ]
+      .filter(Boolean)
+      .join(' ');
+
+    return recommendScanDepthAndEta({
+      targetBytes: scopedBytes,
+      interfaceType: ifaceStr,
+      isLocalFile: isFileTarget,
+      includeJournalAndCarving
+    });
+  }, [
+    targetMode,
+    localFile,
+    localSectorSize,
+    currentDrive,
+    scanScopeMode,
+    probedScopePartitions,
+    selectedScopePartitionIdx,
+    customStartLba,
+    customEndLba,
+    includeJournalAndCarving
+  ]);
+
   const gradedArtifacts = useMemo(() => {
     return recoveredArtifacts.map(a => (a.recoverabilityGrade ? a : enrichArtifactWithGrading(a)));
   }, [recoveredArtifacts]);
@@ -867,6 +939,47 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     });
   }, [resultSummary, selectedPartitionIds, patchTargetScheme]);
 
+  const prevFolderSelectionRef = useRef<string>(selectedFolderPath);
+  const handlePreviewArtifactRef = useRef<((artifact: RecoveredFileArtifact) => Promise<void>) | null>(null);
+
+  useEffect(() => {
+    const folderChanged = prevFolderSelectionRef.current !== selectedFolderPath;
+    if (folderChanged) {
+      prevFolderSelectionRef.current = selectedFolderPath;
+    }
+    if (!isOpen || step !== 4 || resultSummary?.type === 'lost_partition') {
+      return;
+    }
+    if (filteredArtifacts.length === 0) {
+      if (folderChanged) {
+        previewReqIdRef.current += 1;
+        setPreviewArtifactId(null);
+        setPreviewBytes(null);
+        setPreviewTruncatedHint(false);
+        setPreviewCrc32(null);
+        setPreviewValidation(null);
+      }
+      return;
+    }
+    const stillVisible = Boolean(
+      previewArtifactId && filteredArtifacts.some(a => a.id === previewArtifactId)
+    );
+    if ((folderChanged && !stillVisible) || (!previewArtifactId && selectedFolderPath !== '__ALL__')) {
+      const preferred =
+        filteredArtifacts.find(a => !isExistingFolderFile(a)) || filteredArtifacts[0];
+      if (preferred && preferred.id !== previewArtifactId) {
+        void handlePreviewArtifactRef.current?.(preferred);
+      }
+    }
+  }, [
+    isOpen,
+    step,
+    resultSummary?.type,
+    selectedFolderPath,
+    filteredArtifacts,
+    previewArtifactId
+  ]);
+
   if (!isOpen) return null;
 
   const canUseDrive = (d?: DiskDrive) => Boolean(d && (isTauriDesktopRuntime() || isBrowserMountedDrive(d)));
@@ -1042,6 +1155,10 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
 
     setFileFilterType('all');
     setScanDepth('deep');
+    setScanDepthOverrides({});
+    setShowCustomDepthDrawer(false);
+    setScanContinuationState(null);
+    setIsEscalatingScan(false);
     setScanScopeMode('full_media');
     setCustomStartLba(0);
     setCustomEndLba(0);
@@ -1169,6 +1286,8 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
 
     setStep(4);
     setIsExecuting(true);
+    setIsEscalatingScan(false);
+    setScanContinuationState(null);
     setExecutionError(null);
     setExecutionLog([]);
     setResultSummary(null);
@@ -1262,7 +1381,8 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
         totalUnits: info.totalUnits,
         foundCount: info.foundCount,
         scannedBytes: info.scannedBytes ?? prev.scannedBytes,
-        scanSpeedMbSec: info.scanSpeedMbSec !== undefined ? info.scanSpeedMbSec : prev.scanSpeedMbSec
+        scanSpeedMbSec: info.scanSpeedMbSec !== undefined ? info.scanSpeedMbSec : prev.scanSpeedMbSec,
+        coverageReport: info.coverageReport ?? prev.coverageReport
       }));
       if (info.partialFiles && info.partialFiles.length > 0) {
         const incoming = info.partialFiles;
@@ -1314,6 +1434,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
         const res = await scanDeletedFilesReal(mediaTarget, {
           fileFilterType,
           scanDepth,
+          scanDepthOverrides,
           includeUnallocatedCarving: includeJournalAndCarving,
           includeJournalAnalysis: includeJournalAndCarving,
           badSectorRanges,
@@ -1342,12 +1463,14 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
           canDownload: true
         }));
         setRecoveredArtifacts(artifacts);
+        setScanContinuationState(res.continuationState ?? null);
         setResultSummary({
           type: 'deleted_files',
           files: res.files,
           detectedFilesystem: res.detectedFilesystem,
           scannedCount: res.totalEntriesScanned,
-          encryptedVolumes: res.encryptedVolumes
+          encryptedVolumes: res.encryptedVolumes,
+          coverageReport: res.coverageReport
         });
       } else if (activeScenario === 'formatted_drive' && mediaTarget) {
         const scanBytesLimit = maxScanMb <= 0 ? 0 : maxScanMb * 1024 * 1024;
@@ -1781,6 +1904,200 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     }
   };
 
+  const handleEscalateScanDepth = async (
+    nextDepth: ScanDepthMode,
+    nextOverrides?: ScanDepthCustomOverrides
+  ) => {
+    if (isExecuting || !scanContinuationState) return;
+    const mediaTarget = resolveMediaTarget();
+    if (!mediaTarget) {
+      setExecutionError(
+        en
+          ? 'Target drive/image must remain mounted to continue scanning unvisited regions.'
+          : '미탐색 구간을 이어서 스캔하려면 대상 드라이브 또는 이미지가 계속 연결되어 있어야 합니다.'
+      );
+      return;
+    }
+
+    const controller = new AbortController();
+    abortControllerRef.current = controller;
+    const pauseCtrl = new ScanPauseController();
+    pauseControllerRef.current = pauseCtrl;
+    setIsPaused(false);
+    const unsubPause = pauseCtrl.subscribe(pausedState => setIsPaused(pausedState));
+
+    const effectiveOverrides = nextOverrides ?? scanDepthOverrides;
+    if (nextOverrides) {
+      setScanDepthOverrides(nextOverrides);
+    }
+    setScanDepth(nextDepth);
+    setIsEscalatingScan(true);
+    setIsExecuting(true);
+    setExecutionError(null);
+    setExportNotice(null);
+    setProgressPct(5);
+    setProgressStatusText(
+      en
+        ? `Resuming unvisited regions with ${nextDepth.toUpperCase()} depth...`
+        : `이전 결과 유지 · 미탐색 구간 이어서 확장 스캔 (${nextDepth === 'full' ? '전체 전수' : nextDepth === 'deep' ? '심층 정밀' : '사용자 확장'}) 준비 중...`
+    );
+
+    const startTime = performance.now();
+    const logs = [...executionLog];
+    const priorSnapshot = recoveredArtifacts;
+    const continuationSnapshot = scanContinuationState;
+    const targetDesc = getTargetLabel();
+
+    const activePartitionPreset =
+      scanScopeMode === 'partition' ? probedScopePartitions[selectedScopePartitionIdx] : undefined;
+    const resolvedLbaStart =
+      scanScopeMode === 'custom_lba'
+        ? Math.max(0, customStartLba)
+        : activePartitionPreset
+        ? activePartitionPreset.startLba
+        : undefined;
+    const resolvedLbaEnd =
+      scanScopeMode === 'custom_lba' && customEndLba > customStartLba
+        ? customEndLba
+        : activePartitionPreset
+        ? activePartitionPreset.endLba
+        : undefined;
+
+    appendLog(
+      logs,
+      `[Depth Escalation] Resuming from prior ${priorSnapshot.length} artifact(s) -> target depth=${nextDepth.toUpperCase()}`
+    );
+
+    const streamedSeenIds = new Set<string>(priorSnapshot.map(a => a.id));
+    try {
+      const res = await scanDeletedFilesReal(mediaTarget, {
+        fileFilterType,
+        scanDepth: nextDepth,
+        scanDepthOverrides: effectiveOverrides,
+        includeUnallocatedCarving: includeJournalAndCarving,
+        includeJournalAnalysis: includeJournalAndCarving,
+        badSectorRanges,
+        lbaStart: resolvedLbaStart,
+        lbaEnd: resolvedLbaEnd,
+        continuationFrom: continuationSnapshot,
+        priorArtifacts: priorSnapshot,
+        onLog: m => appendLog(logs, m),
+        onProgress: info => {
+          if (controller.signal.aborted) return;
+          setProgressPct(Math.max(0, Math.min(100, Math.round(info.percent))));
+          setProgressStatusText(info.statusText);
+          setProgressDetail(prev => ({
+            processedUnits: info.processedUnits,
+            totalUnits: info.totalUnits,
+            foundCount: info.foundCount,
+            scannedBytes: info.scannedBytes ?? prev.scannedBytes,
+            scanSpeedMbSec: info.scanSpeedMbSec !== undefined ? info.scanSpeedMbSec : prev.scanSpeedMbSec,
+            coverageReport: info.coverageReport ?? prev.coverageReport
+          }));
+          if (info.partialFiles && info.partialFiles.length > 0) {
+            const incoming = info.partialFiles;
+            const newlySeen: RecoveredFileArtifact[] = [];
+            for (const item of incoming) {
+              if (!streamedSeenIds.has(item.id)) {
+                streamedSeenIds.add(item.id);
+                newlySeen.push(item);
+              }
+            }
+            setRecoveredArtifacts(incoming);
+            if (newlySeen.length > 0) {
+              const recoveryOnlyNew = newlySeen.filter(f => !isExistingFolderFile(f));
+              if (recoveryOnlyNew.length > 0) {
+                setSelectedArtifactIds(prev => {
+                  const next = new Set(prev);
+                  for (const f of recoveryOnlyNew) next.add(f.id);
+                  return next;
+                });
+              }
+            }
+          }
+        },
+        signal: controller.signal,
+        pauseController: pauseCtrl
+      });
+
+      const finalUnseen = res.files.filter(f => !streamedSeenIds.has(f.id) && !isExistingFolderFile(f));
+      setRecoveredArtifacts(res.files);
+      setScanContinuationState(res.continuationState ?? null);
+      if (finalUnseen.length > 0) {
+        setSelectedArtifactIds(prev => {
+          const next = new Set(prev);
+          for (const f of finalUnseen) next.add(f.id);
+          return next;
+        });
+      }
+      setExpandedFolders(prev => {
+        const next = new Set(prev);
+        next.add('\\');
+        for (const a of res.files) {
+          const parent = extractArtifactParentFolder(a);
+          const segs = parent.split('\\').filter(Boolean);
+          if (segs.length >= 1) next.add(`\\${segs[0]}`);
+        }
+        return next;
+      });
+      setResultSummary(prev => ({
+        type: 'deleted_files',
+        files: res.files,
+        detectedFilesystem: res.detectedFilesystem,
+        scannedCount: res.totalEntriesScanned,
+        encryptedVolumes: res.encryptedVolumes ?? (prev?.type === 'deleted_files' ? prev.encryptedVolumes : undefined),
+        coverageReport: res.coverageReport
+      }));
+
+      const durationSec = Math.max(1, Math.round((performance.now() - startTime) / 1000));
+      const totalBytes = res.files.reduce((acc, f) => acc + f.sizeBytes, 0);
+      const avgConf =
+        res.files.length > 0
+          ? res.files.reduce((acc, f) => acc + f.confidencePct, 0) / res.files.length
+          : 0;
+      setCompletionSummaryData({
+        scenarioTitle: 'DELETED FILES (ESCALATED)',
+        driveModel: targetDesc,
+        totalFilesScanCount: res.totalEntriesScanned,
+        recoveredFilesCount: res.files.length,
+        successRatePct: Number(avgConf.toFixed(1)),
+        totalBytesFormatted: formatByteSize(totalBytes),
+        durationSeconds: durationSec,
+        recoveredItemList: res.files.slice(0, 100).map(f => ({
+          id: f.id,
+          name: f.name,
+          size: f.sizeFormatted,
+          path: f.path,
+          status: f.status,
+          canDownload: true
+        }))
+      });
+      const addedCount = Math.max(0, res.files.length - priorSnapshot.length);
+      setProgressPct(100);
+      setProgressStatusText(
+        en
+          ? `Escalated scan complete (+${addedCount} additional artifact(s), ${res.files.length} total).`
+          : `확장 스캔 완료 (신규 ${addedCount}건 추가 · 누적 ${res.files.length}건 식별)`
+      );
+      appendLog(
+        logs,
+        `[Depth Escalation Complete] +${addedCount} new item(s), ${res.files.length} total in ${durationSec}s.`
+      );
+    } catch (err: any) {
+      const msg = err?.message || String(err);
+      appendLog(logs, `[Depth Escalation Error] ${msg}`);
+      setExecutionError(msg);
+    } finally {
+      flushLogsNow();
+      unsubPause();
+      pauseControllerRef.current = null;
+      setIsPaused(false);
+      abortControllerRef.current = null;
+      setIsEscalatingScan(false);
+      setIsExecuting(false);
+    }
+  };
+
   const handlePreviewArtifact = async (artifact: RecoveredFileArtifact) => {
     const reqId = ++previewReqIdRef.current;
     setPreviewArtifactId(artifact.id);
@@ -1893,6 +2210,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       }
     }
   };
+  handlePreviewArtifactRef.current = handlePreviewArtifact;
 
   const handleDownloadArtifact = async (artifact: RecoveredFileArtifact) => {
     if (artifact.sizeBytes > 256 * 1024 * 1024) {
@@ -1963,45 +2281,6 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     setArtifactSearchQuery('');
     setTriagePreset('all');
   };
-
-  const prevFolderSelectionRef = useRef<string>(selectedFolderPath);
-  useEffect(() => {
-    const folderChanged = prevFolderSelectionRef.current !== selectedFolderPath;
-    if (folderChanged) {
-      prevFolderSelectionRef.current = selectedFolderPath;
-    }
-    if (!isOpen || step !== 4 || resultSummary?.type === 'lost_partition') {
-      return;
-    }
-    if (filteredArtifacts.length === 0) {
-      if (folderChanged) {
-        previewReqIdRef.current += 1;
-        setPreviewArtifactId(null);
-        setPreviewBytes(null);
-        setPreviewTruncatedHint(false);
-        setPreviewCrc32(null);
-        setPreviewValidation(null);
-      }
-      return;
-    }
-    const stillVisible = Boolean(
-      previewArtifactId && filteredArtifacts.some(a => a.id === previewArtifactId)
-    );
-    if ((folderChanged && !stillVisible) || (!previewArtifactId && selectedFolderPath !== '__ALL__')) {
-      const preferred =
-        filteredArtifacts.find(a => !isExistingFolderFile(a)) || filteredArtifacts[0];
-      if (preferred && preferred.id !== previewArtifactId) {
-        void handlePreviewArtifact(preferred);
-      }
-    }
-  }, [
-    isOpen,
-    step,
-    resultSummary?.type,
-    selectedFolderPath,
-    filteredArtifacts,
-    previewArtifactId
-  ]);
 
   const datasetResetKey = `${scanSessionNonce}-${resultSummary?.type || 'none'}-${loadedScanDocMeta?.fileName || 'live'}`;
 
@@ -2678,13 +2957,15 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
 
     const startTime = performance.now();
     const logs = [...executionLog];
-    appendLog(logs, `[Partition Browse] Scoping deleted-file engine to ${label}`);
+    const browseDepth: ScanDepthMode = scanDepth === 'standard' ? 'deep' : scanDepth;
+    appendLog(logs, `[Partition Browse] Scoping deleted-file engine to ${label} (depth=${browseDepth})`);
 
     const streamedSeenIds = new Set<string>();
     try {
       const res = await scanDeletedFilesReal(mediaTarget, {
         fileFilterType: 'all',
-        scanDepth,
+        scanDepth: browseDepth,
+        scanDepthOverrides,
         includeUnallocatedCarving: true,
         includeJournalAnalysis: true,
         badSectorRanges,
@@ -2700,7 +2981,8 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
             totalUnits: info.totalUnits,
             foundCount: info.foundCount,
             scannedBytes: info.scannedBytes ?? prev.scannedBytes,
-            scanSpeedMbSec: info.scanSpeedMbSec !== undefined ? info.scanSpeedMbSec : prev.scanSpeedMbSec
+            scanSpeedMbSec: info.scanSpeedMbSec !== undefined ? info.scanSpeedMbSec : prev.scanSpeedMbSec,
+            coverageReport: info.coverageReport ?? prev.coverageReport
           }));
           if (info.partialFiles && info.partialFiles.length > 0) {
             const incoming = info.partialFiles;
@@ -2737,6 +3019,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
 
       const browseRecoveryTargets = res.files.filter(f => !isExistingFolderFile(f));
       setRecoveredArtifacts(res.files);
+      setScanContinuationState(res.continuationState ?? null);
       setSelectedArtifactIds(
         new Set((browseRecoveryTargets.length > 0 ? browseRecoveryTargets : res.files).map(f => f.id))
       );
@@ -2744,7 +3027,8 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
         type: 'deleted_files',
         files: res.files,
         detectedFilesystem: res.detectedFilesystem,
-        scannedCount: res.totalEntriesScanned
+        scannedCount: res.totalEntriesScanned,
+        coverageReport: res.coverageReport
       });
 
       const durationSec = Math.max(1, Math.round((performance.now() - startTime) / 1000));
@@ -2912,6 +3196,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
         scanOptions: {
           fileFilterType,
           scanDepth,
+          scanDepthOverrides: activeDepthProfile.isCustom ? scanDepthOverrides : undefined,
           scanScopeMode,
           customStartLba,
           customEndLba,
@@ -2971,9 +3256,11 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       }
 
       setActiveScenario(doc.activeScenario);
+      setScanContinuationState(null);
       if (doc.scanOptions) {
         setFileFilterType(doc.scanOptions.fileFilterType ?? 'all');
         setScanDepth(doc.scanOptions.scanDepth ?? 'deep');
+        setScanDepthOverrides(doc.scanOptions.scanDepthOverrides ?? {});
         setScanScopeMode(doc.scanOptions.scanScopeMode ?? 'full_media');
         setCustomStartLba(doc.scanOptions.customStartLba ?? 0);
         setCustomEndLba(doc.scanOptions.customEndLba ?? 0);
@@ -4097,20 +4384,437 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                         </select>
                       </div>
                       <div>
-                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                          {en ? 'Filesystem Scan Depth' : '파일시스템 스캔 깊이'}
-                        </label>
+                        <div className="flex items-center justify-between gap-2 mb-1">
+                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                            {en ? 'Filesystem Scan Depth' : '파일시스템 스캔 깊이'}
+                          </label>
+                          {activeDepthProfile.isCustom && (
+                            <span className="text-[11px] font-mono text-blue-600 dark:text-blue-400 font-semibold">
+                              {en ? 'Custom Tuned' : '세부 수치 사용자 조정됨'}
+                            </span>
+                          )}
+                        </div>
                         <select
                           value={scanDepth}
                           onChange={e => setScanDepth(e.target.value as ScanDepthMode)}
                           className="w-full p-2.5 rounded-md text-xs bg-slate-50 dark:bg-[#090D16] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
                         >
-                          <option value="standard">{en ? 'Standard (4K MFT / 32 Dirs)' : '표준 스캔 (4,096 MFT · 32 폴더)'}</option>
-                          <option value="deep">{en ? 'Deep Scan (32K MFT / 256 Dirs)' : '심층 스캔 (32,768 MFT · 256 폴더)'}</option>
-                          <option value="full">{en ? 'Full Exhaustive (All MFT / 1024 Dirs)' : '전체 전수 스캔 (전체 MFT · 1,024 폴더)'}</option>
+                          <option value="standard">
+                            {en
+                              ? 'Standard Quick (16K MFT · 128 Dirs · 4MB Carve)'
+                              : '표준 빠른 스캔 (MFT 16,384 · 폴더 128 · 4MB 카빙)'}
+                          </option>
+                          <option value="deep">
+                            {en
+                              ? 'Deep Scan (131K MFT · 1,024 Dirs · 32MB Carve · Recommended)'
+                              : '심층 정밀 스캔 (MFT 131,072 · 폴더 1,024 · 32MB 카빙 · 권장)'}
+                          </option>
+                          <option value="full">
+                            {en
+                              ? 'Full Exhaustive (All MFT · 16K Dirs · 100% Media Carve)'
+                              : '전체 전수 스캔 (전체 MFT · 폴더 16,384 · 전체 비할당 카빙)'}
+                          </option>
                         </select>
+                        <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                          {scanDepth === 'standard'
+                            ? en
+                              ? 'Quick check for recently deleted files on USBs and small volumes.'
+                              : '소용량 드라이브나 방금 삭제한 파일을 빠르게 찾을 때 적합합니다.'
+                            : scanDepth === 'deep'
+                            ? en
+                              ? 'Balanced scan covering $MFT/$I30/FAT/ext4 trees + 32MB unallocated carving.'
+                              : '일반 디스크 복구에 권장되며 대다수 파일시스템 메타데이터와 32MB 카빙을 함께 탐색합니다.'
+                            : en
+                            ? 'Exhaustive scan across all MFT/ext4 groups and entire unallocated span (takes longer on large disks).'
+                            : '전체 MFT·ext4 그룹·비할당 영역 끝까지 전수 탐색합니다. 대용량 디스크에서는 파티션/LBA 범위 지정을 권장합니다.'}
+                        </p>
                       </div>
                     </div>
+
+                    {/* Capacity-Aware Depth Advisor + Per-Tier ETA + Collapsible Custom Numeric Controls */}
+                    <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1 space-y-0.5">
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                            <HardDrive className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                            <span>
+                              {en ? 'Capacity & Speed Advisor' : '용량·속도 기반 깊이 권장'}
+                            </span>
+                            <span className="font-mono tabular-nums text-[11px] font-normal text-slate-500 dark:text-slate-400">
+                              {depthRecommendation.interfaceLabel}
+                              {' · '}
+                              {depthRecommendation.targetScopeBytes > 0
+                                ? formatByteSize(depthRecommendation.targetScopeBytes)
+                                : en
+                                ? 'Target Unmounted'
+                                : '대상 미선택'}
+                              {' · '}
+                              {en ? 'Recommended:' : '권장:'}{' '}
+                              <strong className="text-blue-600 dark:text-blue-400">
+                                {depthRecommendation.recommendedDepth === 'standard'
+                                  ? en ? 'Standard Quick' : '표준 빠른 스캔'
+                                  : depthRecommendation.recommendedDepth === 'deep'
+                                  ? en ? 'Deep Scan' : '심층 정밀 스캔'
+                                  : en ? 'Full Exhaustive' : '전체 전수 스캔'}
+                              </strong>
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {en ? depthRecommendation.reasonEn : depthRecommendation.reasonKo}
+                          </div>
+                          {depthRecommendation.targetScopeBytes > 0 && (
+                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 pt-0.5 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                              <span className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400">
+                                <Clock className="w-3 h-3 shrink-0" />
+                                <span>{en ? 'Est. Time:' : '예상 소요:'}</span>
+                              </span>
+                              <span className={scanDepth === 'standard' ? 'font-bold text-blue-600 dark:text-blue-400' : ''}>
+                                {en ? 'Standard' : '표준'}{' '}
+                                {en
+                                  ? depthRecommendation.estimates.standard.estimatedLabelEn
+                                  : depthRecommendation.estimates.standard.estimatedLabelKo}
+                              </span>
+                              <span className="text-slate-400">·</span>
+                              <span className={scanDepth === 'deep' ? 'font-bold text-blue-600 dark:text-blue-400' : ''}>
+                                {en ? 'Deep' : '심층'}{' '}
+                                {en
+                                  ? depthRecommendation.estimates.deep.estimatedLabelEn
+                                  : depthRecommendation.estimates.deep.estimatedLabelKo}
+                              </span>
+                              <span className="text-slate-400">·</span>
+                              <span className={scanDepth === 'full' ? 'font-bold text-blue-600 dark:text-blue-400' : ''}>
+                                {en ? 'Full' : '전체'}{' '}
+                                {en
+                                  ? depthRecommendation.estimates.full.estimatedLabelEn
+                                  : depthRecommendation.estimates.full.estimatedLabelKo}
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0">
+                          {(scanDepth !== depthRecommendation.recommendedDepth || activeDepthProfile.isCustom) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setScanDepth(depthRecommendation.recommendedDepth);
+                                setScanDepthOverrides({});
+                              }}
+                              className="px-2.5 py-1 rounded border border-blue-500/40 bg-blue-500/10 hover:bg-blue-500/20 text-[11px] font-semibold text-blue-700 dark:text-blue-300 cursor-pointer whitespace-nowrap shrink-0"
+                            >
+                              {en ? 'Apply Recommended' : '적정 깊이 적용'}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            aria-expanded={showCustomDepthDrawer}
+                            onClick={() => setShowCustomDepthDrawer(prev => !prev)}
+                            className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                          >
+                            <SlidersHorizontal className="w-3 h-3 shrink-0" />
+                            <span>{en ? 'Custom Depth Tuning' : '세부 깊이 사용자 지정'}</span>
+                            <ChevronDown
+                              className={`w-3.5 h-3.5 shrink-0 transition-transform ${
+                                showCustomDepthDrawer ? 'rotate-180' : ''
+                              }`}
+                            />
+                          </button>
+                        </div>
+                      </div>
+
+                      {showCustomDepthDrawer && (
+                        <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] text-slate-600 dark:text-slate-400">
+                              {en
+                                ? 'Fine-tune record/directory caps & damaged metadata recovery engines. Unedited fields inherit the active preset.'
+                                : '메타데이터 상한 수치와 손상 복원 옵션을 개별 조정합니다. 수정하지 않은 항목은 위 프리셋 기준값을 따릅니다.'}
+                            </span>
+                            {activeDepthProfile.isCustom && (
+                              <button
+                                type="button"
+                                onClick={() => setScanDepthOverrides({})}
+                                className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-200/70 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-300 cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                              >
+                                <RotateCcw className="w-3 h-3 shrink-0" />
+                                <span>{en ? 'Reset to Preset' : '프리셋 기본값 복원'}</span>
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                                {en ? 'NTFS $MFT Record Cap' : 'NTFS $MFT 레코드 상한'}
+                              </label>
+                              <select
+                                value={activeDepthProfile.maxMftRecordsCap}
+                                onChange={e =>
+                                  setScanDepthOverrides(prev => ({
+                                    ...prev,
+                                    maxMftRecordsCap: Number(e.target.value)
+                                  }))
+                                }
+                                className="w-full p-2 rounded-md text-xs font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                              >
+                                {[4096, 16384, 65536, 131072, 524288, 2097152, 4194304].map(val => (
+                                  <option key={val} value={val}>
+                                    {val.toLocaleString()} {en ? 'records' : '개'}
+                                    {val === resolveBaseScanDepthProfile(scanDepth).maxMftRecordsCap
+                                      ? en ? ' (Preset)' : ' (프리셋)'
+                                      : ''}
+                                  </option>
+                                ))}
+                                {![4096, 16384, 65536, 131072, 524288, 2097152, 4194304].includes(
+                                  activeDepthProfile.maxMftRecordsCap
+                                ) && (
+                                  <option value={activeDepthProfile.maxMftRecordsCap}>
+                                    {activeDepthProfile.maxMftRecordsCap.toLocaleString()} {en ? 'records' : '개'}
+                                  </option>
+                                )}
+                              </select>
+                            </div>
+
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                                {en ? 'Folder Traversal Cap (FAT/exFAT/$I30)' : '폴더 탐색 큐 상한 (FAT·exFAT·$I30)'}
+                              </label>
+                              <select
+                                value={activeDepthProfile.maxDirQueueCap}
+                                onChange={e =>
+                                  setScanDepthOverrides(prev => ({
+                                    ...prev,
+                                    maxDirQueueCap: Number(e.target.value)
+                                  }))
+                                }
+                                className="w-full p-2 rounded-md text-xs font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                              >
+                                {[64, 128, 512, 1024, 4096, 16384, 32768].map(val => (
+                                  <option key={val} value={val}>
+                                    {val.toLocaleString()} {en ? 'dirs' : '개 폴더'}
+                                    {val === resolveBaseScanDepthProfile(scanDepth).maxDirQueueCap
+                                      ? en ? ' (Preset)' : ' (프리셋)'
+                                      : ''}
+                                  </option>
+                                ))}
+                                {![64, 128, 512, 1024, 4096, 16384, 32768].includes(
+                                  activeDepthProfile.maxDirQueueCap
+                                ) && (
+                                  <option value={activeDepthProfile.maxDirQueueCap}>
+                                    {activeDepthProfile.maxDirQueueCap.toLocaleString()} {en ? 'dirs' : '개 폴더'}
+                                  </option>
+                                )}
+                              </select>
+                            </div>
+
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                                {en ? 'Linux ext4 Group Cap' : 'Linux ext4 블록 그룹 상한'}
+                              </label>
+                              <select
+                                value={activeDepthProfile.ext4MaxGroups}
+                                onChange={e =>
+                                  setScanDepthOverrides(prev => ({
+                                    ...prev,
+                                    ext4MaxGroups: Number(e.target.value)
+                                  }))
+                                }
+                                className="w-full p-2 rounded-md text-xs font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                              >
+                                {[16, 32, 128, 256, 1024, 4096, 8192].map(val => (
+                                  <option key={val} value={val}>
+                                    {val.toLocaleString()} {en ? 'groups' : '개 그룹'}
+                                    {val === resolveBaseScanDepthProfile(scanDepth).ext4MaxGroups
+                                      ? en ? ' (Preset)' : ' (프리셋)'
+                                      : ''}
+                                  </option>
+                                ))}
+                                {![16, 32, 128, 256, 1024, 4096, 8192].includes(
+                                  activeDepthProfile.ext4MaxGroups
+                                ) && (
+                                  <option value={activeDepthProfile.ext4MaxGroups}>
+                                    {activeDepthProfile.ext4MaxGroups.toLocaleString()} {en ? 'groups' : '개 그룹'}
+                                  </option>
+                                )}
+                              </select>
+                            </div>
+
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                                {en ? 'Journal Budget ($UsnJrnl / JBD2)' : '저널 분석 예산 ($UsnJrnl · JBD2)'}
+                              </label>
+                              <select
+                                value={activeDepthProfile.usnBudgetBytes}
+                                onChange={e => {
+                                  const bytesVal = Number(e.target.value);
+                                  setScanDepthOverrides(prev => ({
+                                    ...prev,
+                                    usnBudgetBytes: bytesVal,
+                                    jbd2BudgetBytes: Math.min(32 * 1024 * 1024, bytesVal * 2)
+                                  }));
+                                }}
+                                className="w-full p-2 rounded-md text-xs font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                              >
+                                {[
+                                  512 * 1024,
+                                  1024 * 1024,
+                                  2 * 1024 * 1024,
+                                  4 * 1024 * 1024,
+                                  8 * 1024 * 1024,
+                                  16 * 1024 * 1024
+                                ].map(val => (
+                                  <option key={val} value={val}>
+                                    {formatByteSize(val)}
+                                    {val === resolveBaseScanDepthProfile(scanDepth).usnBudgetBytes
+                                      ? en ? ' (Preset)' : ' (프리셋)'
+                                      : ''}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                                {en ? 'Unallocated Carve Window' : '비할당 시그니처 카빙 범위'}
+                              </label>
+                              <select
+                                value={activeDepthProfile.carveMaxBytes}
+                                onChange={e =>
+                                  setScanDepthOverrides(prev => ({
+                                    ...prev,
+                                    carveMaxBytes: Number(e.target.value)
+                                  }))
+                                }
+                                className="w-full p-2 rounded-md text-xs font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                              >
+                                {[
+                                  { v: 4 * 1024 * 1024, l: '4 MB' },
+                                  { v: 16 * 1024 * 1024, l: '16 MB' },
+                                  { v: 32 * 1024 * 1024, l: '32 MB' },
+                                  { v: 128 * 1024 * 1024, l: '128 MB' },
+                                  { v: 512 * 1024 * 1024, l: '512 MB' },
+                                  { v: 0, l: en ? '100% Full Media' : '전체 미디어 100%' }
+                                ].map(item => (
+                                  <option key={item.v} value={item.v}>
+                                    {item.l}
+                                    {item.v === resolveBaseScanDepthProfile(scanDepth).carveMaxBytes
+                                      ? en ? ' (Preset)' : ' (프리셋)'
+                                      : ''}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            <div>
+                              <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
+                                {en ? 'Max Carved Signatures' : '카빙 최대 파일 상한'}
+                              </label>
+                              <select
+                                value={activeDepthProfile.carveMaxFiles}
+                                onChange={e =>
+                                  setScanDepthOverrides(prev => ({
+                                    ...prev,
+                                    carveMaxFiles: Number(e.target.value)
+                                  }))
+                                }
+                                className="w-full p-2 rounded-md text-xs font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                              >
+                                {[60, 120, 250, 1000, 2500, 5000].map(val => (
+                                  <option key={val} value={val}>
+                                    {val.toLocaleString()} {en ? 'files' : '개'}
+                                    {val === resolveBaseScanDepthProfile(scanDepth).carveMaxFiles
+                                      ? en ? ' (Preset)' : ' (프리셋)'
+                                      : ''}
+                                  </option>
+                                ))}
+                                {![60, 120, 250, 1000, 2500, 5000].includes(
+                                  activeDepthProfile.carveMaxFiles
+                                ) && (
+                                  <option value={activeDepthProfile.carveMaxFiles}>
+                                    {activeDepthProfile.carveMaxFiles.toLocaleString()} {en ? 'files' : '개'}
+                                  </option>
+                                )}
+                              </select>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                            <label className="flex items-center gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={activeDepthProfile.enableNtfsOrphanMftCarving}
+                                onChange={e =>
+                                  setScanDepthOverrides(prev => ({
+                                    ...prev,
+                                    enableNtfsOrphanMftCarving: e.target.checked
+                                  }))
+                                }
+                                className="rounded border-slate-300 text-blue-600"
+                              />
+                              <span>
+                                {en
+                                  ? 'NTFS Orphan FILE Record Slack Carving + $MFTMirr Fallback'
+                                  : 'NTFS 고아 FILE 레코드 카빙 + $MFTMirr 백업 폴백'}
+                              </span>
+                            </label>
+                            <label className="flex items-center gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={activeDepthProfile.enableNtfsLogFileDeepParse}
+                                onChange={e =>
+                                  setScanDepthOverrides(prev => ({
+                                    ...prev,
+                                    enableNtfsLogFileDeepParse: e.target.checked
+                                  }))
+                                }
+                                className="rounded border-slate-300 text-blue-600"
+                              />
+                              <span>
+                                {en
+                                  ? 'NTFS $LogFile RCRD Transaction Filename Mining'
+                                  : 'NTFS $LogFile RCRD 트랜잭션 파일명 심층 복원'}
+                              </span>
+                            </label>
+                            <label className="flex items-center gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={activeDepthProfile.enableExfatDirChainFollow}
+                                onChange={e =>
+                                  setScanDepthOverrides(prev => ({
+                                    ...prev,
+                                    enableExfatDirChainFollow: e.target.checked
+                                  }))
+                                }
+                                className="rounded border-slate-300 text-blue-600"
+                              />
+                              <span>
+                                {en
+                                  ? 'exFAT Fragmented Directory FAT-Chain Traversal'
+                                  : 'exFAT 단편화 디렉토리 FAT 체인 추적 (NoFatChain=0)'}
+                              </span>
+                            </label>
+                            <label className="flex items-center gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer">
+                              <input
+                                type="checkbox"
+                                checked={activeDepthProfile.enableExt4IndirectBlocks}
+                                onChange={e =>
+                                  setScanDepthOverrides(prev => ({
+                                    ...prev,
+                                    enableExt4IndirectBlocks: e.target.checked
+                                  }))
+                                }
+                                className="rounded border-slate-300 text-blue-600"
+                              />
+                              <span>
+                                {en
+                                  ? 'ext4 Indirect & Double-Indirect Block Pointer Traversal'
+                                  : 'ext4 간접·이중간접 블록 포인터(i_block[12/13]) 복원'}
+                              </span>
+                            </label>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
                       <label className="flex items-start gap-2.5 p-2.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] cursor-pointer">
                         <input
@@ -4343,6 +5047,15 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                             : '초정밀 샅샅이 찾기 (64KB 촘촘한 간격 + 손상 백업 흔적 탐색)'}
                         </option>
                       </select>
+                      {depthRecommendation.targetScopeBytes > 0 && (
+                        <div className="mt-1.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                          {depthRecommendation.interfaceLabel} · {formatByteSize(depthRecommendation.targetScopeBytes)} ·{' '}
+                          {en ? 'Est.' : '예상'}{' '}
+                          {en
+                            ? depthRecommendation.estimates[scanDepth].estimatedLabelEn
+                            : depthRecommendation.estimates[scanDepth].estimatedLabelKo}
+                        </div>
+                      )}
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                       <label className="flex items-start gap-2.5 p-2.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] cursor-pointer">
@@ -4502,6 +5215,27 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                         </span>
                       )}
                     </div>
+                    {progressDetail.coverageReport && progressDetail.coverageReport.stages.length > 0 && (
+                      <div className="max-w-2xl mx-auto px-3 py-2 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] font-mono tabular-nums">
+                        {progressDetail.coverageReport.stages.map(st => (
+                          <span
+                            key={st.stage}
+                            className={`inline-flex items-center gap-1 ${
+                              st.truncated
+                                ? 'text-amber-600 dark:text-amber-400 font-semibold'
+                                : 'text-slate-600 dark:text-slate-300'
+                            }`}
+                          >
+                            {st.truncated && <AlertTriangle className="w-3 h-3 shrink-0" />}
+                            <span>{en ? st.labelEn : st.labelKo}:</span>
+                            <strong>{st.coveragePct}%</strong>
+                            {st.truncated && (
+                              <span>({en ? 'Capped' : '상한 도달'})</span>
+                            )}
+                          </span>
+                        ))}
+                      </div>
+                    )}
                     <div
                       ref={logContainerRef}
                       className="max-w-2xl mx-auto p-3 rounded bg-slate-900 text-emerald-400 font-mono text-[11px] text-left max-h-[38vh] min-h-[160px] overflow-y-auto space-y-0.5"
@@ -4670,6 +5404,30 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                             style={{ width: `${progressPct}%` }}
                           />
                         </div>
+                        {progressDetail.coverageReport && progressDetail.coverageReport.stages.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                            {progressDetail.coverageReport.stages.map(st => (
+                              <span
+                                key={st.stage}
+                                className={`inline-flex items-center gap-1 ${
+                                  st.truncated ? 'text-amber-600 dark:text-amber-400 font-semibold' : ''
+                                }`}
+                              >
+                                {st.truncated && <AlertTriangle className="w-3 h-3 shrink-0" />}
+                                <span>{en ? st.labelEn : st.labelKo}</span>
+                                <strong>{st.coveragePct}%</strong>
+                                {st.truncated && (
+                                  <span>({en ? 'Cap Reached' : '상한 도달'})</span>
+                                )}
+                              </span>
+                            ))}
+                            {isEscalatingScan && (
+                              <span className="text-blue-600 dark:text-blue-400 font-semibold">
+                                · {en ? 'Incremental Continuation Active' : '미탐색 구간 이어서 확장 중'}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
                     ) : (
                       <div
@@ -4783,6 +5541,84 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                         </div>
                       </div>
                     )}
+
+                    {!isExecuting &&
+                      resultSummary?.type === 'deleted_files' &&
+                      resultSummary.coverageReport &&
+                      resultSummary.coverageReport.isTruncated && (
+                        <div className="p-3 rounded-md border border-amber-500/40 bg-amber-500/10 flex flex-wrap items-center justify-between gap-3 text-xs">
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <div className="flex flex-wrap items-center gap-2 font-semibold text-amber-800 dark:text-amber-300">
+                              <AlertTriangle className="w-4 h-4 shrink-0" />
+                              <span>
+                                {en
+                                  ? `Scan Depth Cap Reached (${resultSummary.coverageReport.overallCoveragePct}% overall coverage)`
+                                  : `일부 탐색 단계가 깊이 상한에 도달했습니다 (전체 커버리지 ${resultSummary.coverageReport.overallCoveragePct}%)`}
+                              </span>
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono tabular-nums text-amber-900/90 dark:text-amber-200/90">
+                              {resultSummary.coverageReport.stages.map(st => (
+                                <span key={st.stage}>
+                                  {en ? st.labelEn : st.labelKo}: <strong>{st.coveragePct}%</strong>
+                                  {st.truncated && st.skippedCount > 0
+                                    ? en
+                                      ? ` (${st.skippedCount.toLocaleString()} skipped)`
+                                      : ` (미탐색 ${st.skippedCount.toLocaleString()})`
+                                    : ''}
+                                </span>
+                              ))}
+                            </div>
+                          </div>
+                          {scanContinuationState && !loadedScanDocMeta && (
+                            <div className="flex flex-wrap items-center gap-2 shrink-0">
+                              {resultSummary.coverageReport.nextRecommendedDepth ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleEscalateScanDepth(
+                                      resultSummary.coverageReport!.nextRecommendedDepth!,
+                                      {}
+                                    )
+                                  }
+                                  className="px-3 py-1.5 rounded bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                                >
+                                  <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
+                                  <span>
+                                    {resultSummary.coverageReport.nextRecommendedDepth === 'deep'
+                                      ? en
+                                        ? 'Resume Remaining Regions (Deep Scan)'
+                                        : '미탐색 구간 이어서 확장 스캔 (심층 정밀)'
+                                      : en
+                                      ? 'Resume Remaining Regions (Full Exhaustive)'
+                                      : '미탐색 구간 이어서 확장 스캔 (전체 전수)'}
+                                  </span>
+                                </button>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void handleEscalateScanDepth('full', {
+                                      maxMftRecordsCap: activeDepthProfile.maxMftRecordsCap * 2,
+                                      maxDirQueueCap: activeDepthProfile.maxDirQueueCap * 2,
+                                      ext4MaxGroups: activeDepthProfile.ext4MaxGroups * 2,
+                                      carveMaxBytes: 0,
+                                      carveMaxFiles: Math.min(10000, activeDepthProfile.carveMaxFiles * 2)
+                                    })
+                                  }
+                                  className="px-3 py-1.5 rounded bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+                                >
+                                  <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
+                                  <span>
+                                    {en
+                                      ? 'Double Caps & Resume Remaining Regions'
+                                      : '세부 상한 2배 확장 후 미탐색 구간 이어서 스캔'}
+                                  </span>
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      )}
 
                     {loadedScanDocMeta && (
                       <div className="p-2.5 rounded-md border border-blue-500/30 bg-blue-500/10 flex flex-wrap items-center justify-between gap-2 text-xs text-blue-800 dark:text-blue-200">

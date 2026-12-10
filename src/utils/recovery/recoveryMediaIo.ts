@@ -20,6 +20,349 @@ import type {
 
 export type ScanDepthMode = "standard" | "deep" | "full";
 
+export interface ScanDepthCustomOverrides {
+  maxMftRecordsCap?: number;
+  maxDirQueueCap?: number;
+  activeFilesPerFsCap?: number;
+  ext4MaxGroups?: number;
+  usnBudgetBytes?: number;
+  jbd2BudgetBytes?: number;
+  carveMaxBytes?: number; // 0 = full unallocated media
+  carveMaxFiles?: number;
+  enableNtfsOrphanMftCarving?: boolean;
+  enableNtfsLogFileDeepParse?: boolean;
+  enableExfatDirChainFollow?: boolean;
+  enableExt4IndirectBlocks?: boolean;
+}
+
+export interface ScanDepthProfile {
+  depth: ScanDepthMode;
+  isCustom: boolean;
+  maxMftRecordsCap: number;
+  maxDirQueueCap: number;
+  activeFilesPerFsCap: number;
+  ext4MaxGroups: number;
+  i30RunsPerDirCap: number;
+  i30RunBytesCap: number;
+  usnBudgetBytes: number;
+  jbd2BudgetBytes: number;
+  fatDirChainCap: number;
+  exfatDirReadCap: number;
+  carveMaxBytes: number;
+  carveMaxFiles: number;
+  enableNtfsOrphanMftCarving: boolean;
+  enableNtfsLogFileDeepParse: boolean;
+  enableExfatDirChainFollow: boolean;
+  enableExt4IndirectBlocks: boolean;
+}
+
+export function clampNumericCap(val: number | undefined, fallback: number, min: number, max: number): number {
+  if (val === undefined || !Number.isFinite(val)) return fallback;
+  return Math.max(min, Math.min(max, Math.floor(val)));
+}
+
+export function resolveBaseScanDepthProfile(depth: ScanDepthMode = 'deep'): ScanDepthProfile {
+  if (depth === 'standard') {
+    return {
+      depth: 'standard',
+      isCustom: false,
+      maxMftRecordsCap: 16_384,
+      maxDirQueueCap: 128,
+      activeFilesPerFsCap: 1_500,
+      ext4MaxGroups: 32,
+      i30RunsPerDirCap: 2,
+      i30RunBytesCap: 64 * 1024,
+      usnBudgetBytes: 512 * 1024,
+      jbd2BudgetBytes: 1024 * 1024,
+      fatDirChainCap: 8,
+      exfatDirReadCap: 128 * 1024,
+      carveMaxBytes: 4 * 1024 * 1024,
+      carveMaxFiles: 60,
+      enableNtfsOrphanMftCarving: false,
+      enableNtfsLogFileDeepParse: false,
+      enableExfatDirChainFollow: false,
+      enableExt4IndirectBlocks: true
+    };
+  }
+  if (depth === 'full') {
+    return {
+      depth: 'full',
+      isCustom: false,
+      maxMftRecordsCap: 2_097_152,
+      maxDirQueueCap: 16_384,
+      activeFilesPerFsCap: 15_000,
+      ext4MaxGroups: 4_096,
+      i30RunsPerDirCap: 32,
+      i30RunBytesCap: 1024 * 1024,
+      usnBudgetBytes: 4 * 1024 * 1024,
+      jbd2BudgetBytes: 8 * 1024 * 1024,
+      fatDirChainCap: 64,
+      exfatDirReadCap: 2 * 1024 * 1024,
+      carveMaxBytes: 0,
+      carveMaxFiles: 2_500,
+      enableNtfsOrphanMftCarving: true,
+      enableNtfsLogFileDeepParse: true,
+      enableExfatDirChainFollow: true,
+      enableExt4IndirectBlocks: true
+    };
+  }
+  return {
+    depth: 'deep',
+    isCustom: false,
+    maxMftRecordsCap: 131_072,
+    maxDirQueueCap: 1_024,
+    activeFilesPerFsCap: 4_000,
+    ext4MaxGroups: 256,
+    i30RunsPerDirCap: 8,
+    i30RunBytesCap: 256 * 1024,
+    usnBudgetBytes: 2 * 1024 * 1024,
+    jbd2BudgetBytes: 4 * 1024 * 1024,
+    fatDirChainCap: 16,
+    exfatDirReadCap: 512 * 1024,
+    carveMaxBytes: 32 * 1024 * 1024,
+    carveMaxFiles: 250,
+    enableNtfsOrphanMftCarving: true,
+    enableNtfsLogFileDeepParse: true,
+    enableExfatDirChainFollow: true,
+    enableExt4IndirectBlocks: true
+  };
+}
+
+export function resolveScanDepthProfile(
+  depth: ScanDepthMode = 'deep',
+  overrides?: ScanDepthCustomOverrides
+): ScanDepthProfile {
+  const base = resolveBaseScanDepthProfile(depth);
+  if (!overrides) return base;
+
+  const resolved: ScanDepthProfile = {
+    ...base,
+    maxMftRecordsCap: clampNumericCap(overrides.maxMftRecordsCap, base.maxMftRecordsCap, 1_024, 10_000_000),
+    maxDirQueueCap: clampNumericCap(overrides.maxDirQueueCap, base.maxDirQueueCap, 32, 100_000),
+    activeFilesPerFsCap: clampNumericCap(overrides.activeFilesPerFsCap, base.activeFilesPerFsCap, 250, 100_000),
+    ext4MaxGroups: clampNumericCap(overrides.ext4MaxGroups, base.ext4MaxGroups, 8, 65_536),
+    usnBudgetBytes: clampNumericCap(overrides.usnBudgetBytes, base.usnBudgetBytes, 128 * 1024, 64 * 1024 * 1024),
+    jbd2BudgetBytes: clampNumericCap(overrides.jbd2BudgetBytes, base.jbd2BudgetBytes, 128 * 1024, 64 * 1024 * 1024),
+    carveMaxBytes:
+      overrides.carveMaxBytes !== undefined && Number.isFinite(overrides.carveMaxBytes)
+        ? overrides.carveMaxBytes <= 0
+          ? 0
+          : clampNumericCap(overrides.carveMaxBytes, base.carveMaxBytes, 1024 * 1024, 1024 * 1024 * 1024 * 1024)
+        : base.carveMaxBytes,
+    carveMaxFiles: clampNumericCap(overrides.carveMaxFiles, base.carveMaxFiles, 10, 20_000),
+    enableNtfsOrphanMftCarving:
+      overrides.enableNtfsOrphanMftCarving ?? base.enableNtfsOrphanMftCarving,
+    enableNtfsLogFileDeepParse:
+      overrides.enableNtfsLogFileDeepParse ?? base.enableNtfsLogFileDeepParse,
+    enableExfatDirChainFollow:
+      overrides.enableExfatDirChainFollow ?? base.enableExfatDirChainFollow,
+    enableExt4IndirectBlocks:
+      overrides.enableExt4IndirectBlocks ?? base.enableExt4IndirectBlocks
+  };
+
+  resolved.isCustom =
+    resolved.maxMftRecordsCap !== base.maxMftRecordsCap ||
+    resolved.maxDirQueueCap !== base.maxDirQueueCap ||
+    resolved.activeFilesPerFsCap !== base.activeFilesPerFsCap ||
+    resolved.ext4MaxGroups !== base.ext4MaxGroups ||
+    resolved.usnBudgetBytes !== base.usnBudgetBytes ||
+    resolved.jbd2BudgetBytes !== base.jbd2BudgetBytes ||
+    resolved.carveMaxBytes !== base.carveMaxBytes ||
+    resolved.carveMaxFiles !== base.carveMaxFiles ||
+    resolved.enableNtfsOrphanMftCarving !== base.enableNtfsOrphanMftCarving ||
+    resolved.enableNtfsLogFileDeepParse !== base.enableNtfsLogFileDeepParse ||
+    resolved.enableExfatDirChainFollow !== base.enableExfatDirChainFollow ||
+    resolved.enableExt4IndirectBlocks !== base.enableExt4IndirectBlocks;
+
+  return resolved;
+}
+
+export type ScanCoverageStageId =
+  | 'ntfs_mft'
+  | 'dir_tree'
+  | 'ext4_groups'
+  | 'journal'
+  | 'unallocated_carve';
+
+export interface ScanStageCoverage {
+  stage: ScanCoverageStageId;
+  labelKo: string;
+  labelEn: string;
+  scanned: number;
+  totalEstimated: number;
+  coveragePct: number;
+  truncated: boolean;
+  skippedCount: number;
+  capLimit?: number;
+  detailNote?: string;
+}
+
+export interface ScanCoverageReport {
+  appliedDepth: ScanDepthMode;
+  isCustomProfile: boolean;
+  isTruncated: boolean;
+  truncationReasons: string[];
+  stages: ScanStageCoverage[];
+  overallCoveragePct: number;
+  nextRecommendedDepth?: ScanDepthMode;
+}
+
+export interface PartitionContinuationCursor {
+  partitionStartLba: number;
+  partitionEndLba: number;
+  filesystem: 'NTFS' | 'FAT32' | 'exFAT' | 'ext4';
+  ntfsNextRecordIndex?: number;
+  ntfsTotalMftAvail?: number;
+  ntfsOrphanCarveDone?: boolean;
+  ntfsNameCacheSnapshot?: Array<[number, { name: string; parent: number; inUse: boolean }]>;
+  pendingDirQueue?: Array<{ cluster: number; pathPrefix: string; fromDeletedDir: boolean }>;
+  visitedDirClusters?: number[];
+  ext4NextGroupIndex?: number;
+  ext4TotalGroups?: number;
+}
+
+export interface ScanContinuationState {
+  partitionCursors: PartitionContinuationCursor[];
+  discoveredOffsets: number[];
+  carveNextByteOffset?: number;
+  carveEndByteBound?: number;
+  detectedFilesystem: string;
+  priorTotalEntriesScanned: number;
+  priorArtifactsCount: number;
+}
+
+export interface ScanDepthEstimateEntry {
+  depth: ScanDepthMode;
+  estimatedSecondsMin: number;
+  estimatedSecondsMax: number;
+  estimatedLabelKo: string;
+  estimatedLabelEn: string;
+}
+
+export interface ScanDepthRecommendation {
+  recommendedDepth: ScanDepthMode;
+  targetScopeBytes: number;
+  assumedSpeedMbSec: number;
+  interfaceLabel: string;
+  reasonKo: string;
+  reasonEn: string;
+  estimates: Record<ScanDepthMode, ScanDepthEstimateEntry>;
+}
+
+function formatDurationRangeLabel(minSec: number, maxSec: number, en: boolean): string {
+  const fmt = (sec: number): string => {
+    const s = Math.max(1, Math.round(sec));
+    if (s < 60) return en ? `${s}s` : `${s}초`;
+    const m = Math.floor(s / 60);
+    const rem = s % 60;
+    if (m < 60) {
+      return rem >= 5 ? (en ? `${m}m ${rem}s` : `${m}분 ${rem}초`) : en ? `${m}m` : `${m}분`;
+    }
+    const h = Math.floor(m / 60);
+    const rm = m % 60;
+    return rm > 0 ? (en ? `${h}h ${rm}m` : `${h}시간 ${rm}분`) : en ? `${h}h` : `${h}시간`;
+  };
+  if (Math.abs(maxSec - minSec) <= 2 || minSec >= 600) {
+    return en ? `~${fmt(Math.round((minSec + maxSec) / 2))}` : `약 ${fmt(Math.round((minSec + maxSec) / 2))}`;
+  }
+  return en ? `~${fmt(minSec)}–${fmt(maxSec)}` : `약 ${fmt(minSec)}~${fmt(maxSec)}`;
+}
+
+export function recommendScanDepthAndEta(params: {
+  targetBytes: number;
+  interfaceType?: string;
+  isLocalFile?: boolean;
+  includeJournalAndCarving?: boolean;
+}): ScanDepthRecommendation {
+  const safeBytes = Math.max(0, Number.isFinite(params.targetBytes) ? params.targetBytes : 0);
+  const ifaceUpper = (params.interfaceType || '').toUpperCase();
+  let assumedSpeedMbSec = 180;
+  let interfaceLabel = 'Storage Media';
+
+  if (params.isLocalFile) {
+    assumedSpeedMbSec = 450;
+    interfaceLabel = 'Disk Image';
+  } else if (ifaceUpper.includes('NVME') || ifaceUpper.includes('PCIE')) {
+    assumedSpeedMbSec = 550;
+    interfaceLabel = 'NVMe PCIe';
+  } else if (ifaceUpper.includes('SATA3') || ifaceUpper.includes('SSD')) {
+    assumedSpeedMbSec = 420;
+    interfaceLabel = 'SATA3 / SSD';
+  } else if (ifaceUpper.includes('SATA2')) {
+    assumedSpeedMbSec = 220;
+    interfaceLabel = 'SATA2';
+  } else if (ifaceUpper.includes('SATA')) {
+    assumedSpeedMbSec = 320;
+    interfaceLabel = 'SATA';
+  } else if (ifaceUpper.includes('USB') || ifaceUpper.includes('SD') || ifaceUpper.includes('MMC')) {
+    assumedSpeedMbSec = 110;
+    interfaceLabel = 'USB / Flash';
+  } else if (ifaceUpper.includes('HDD') || ifaceUpper.includes('SAS')) {
+    assumedSpeedMbSec = 140;
+    interfaceLabel = 'HDD';
+  }
+
+  const sizeGb = safeBytes / (1024 * 1024 * 1024);
+  const includeCarving = params.includeJournalAndCarving !== false;
+
+  const estimateFor = (mode: ScanDepthMode): ScanDepthEstimateEntry => {
+    const prof = resolveBaseScanDepthProfile(mode);
+    const estMetaBytes =
+      mode === 'standard'
+        ? Math.min(safeBytes, 24 * 1024 * 1024)
+        : mode === 'deep'
+        ? Math.min(safeBytes, 180 * 1024 * 1024)
+        : Math.min(safeBytes, 768 * 1024 * 1024);
+    const carveSpan = includeCarving
+      ? prof.carveMaxBytes <= 0
+        ? safeBytes
+        : Math.min(safeBytes, prof.carveMaxBytes)
+      : 0;
+    const totalIoBytes = estMetaBytes + carveSpan;
+    const rawReadSec = (totalIoBytes / BYTES_PER_SI_MB) / Math.max(25, assumedSpeedMbSec);
+    // Random seek/decode overhead for MFT/I30/journal hops
+    const seekFactor = mode === 'standard' ? 1.0 : mode === 'deep' ? 2.5 : 5.0;
+    const baseMin = Math.max(1, Math.round(rawReadSec + seekFactor * (sizeGb > 64 ? 1.8 : 0.7)));
+    const baseMax = Math.max(baseMin + 1, Math.round(baseMin * 1.45 + (mode === 'full' ? 3 : 1)));
+    return {
+      depth: mode,
+      estimatedSecondsMin: baseMin,
+      estimatedSecondsMax: baseMax,
+      estimatedLabelKo: formatDurationRangeLabel(baseMin, baseMax, false),
+      estimatedLabelEn: formatDurationRangeLabel(baseMin, baseMax, true)
+    };
+  };
+
+  let recommendedDepth: ScanDepthMode = 'deep';
+  let reasonKo = '일반 용량 볼륨에 적합한 속도와 메타데이터·32MB 카빙 균형 탐색입니다.';
+  let reasonEn = 'Balanced metadata traversal plus 32MB carving tailored for general volumes.';
+
+  if (safeBytes > 0 && sizeGb <= 4) {
+    recommendedDepth = 'full';
+    reasonKo = `대상 범위(${formatByteSize(safeBytes)})가 4GB 이하이므로 전체 전수 스캔도 수 초 내 완료됩니다.`;
+    reasonEn = `Target scope (${formatByteSize(safeBytes)}) is under 4 GB — Full Exhaustive scan finishes in seconds.`;
+  } else if (sizeGb > 512) {
+    recommendedDepth = 'standard';
+    reasonKo = `대용량 범위(${formatByteSize(safeBytes)})이므로 빠른 표준 스캔으로 먼저 확인한 뒤 필요 시 이어서 확장 스캔하는 것을 권장합니다.`;
+    reasonEn = `Large scope (${formatByteSize(safeBytes)}): start with Standard Quick and escalate incrementally if capped.`;
+  }
+
+  return {
+    recommendedDepth,
+    targetScopeBytes: safeBytes,
+    assumedSpeedMbSec,
+    interfaceLabel,
+    reasonKo,
+    reasonEn,
+    estimates: {
+      standard: estimateFor('standard'),
+      deep: estimateFor('deep'),
+      full: estimateFor('full')
+    }
+  };
+}
+
+
 export interface DecryptedVolumeOverlay {
   id: string;
   kind: 'BitLocker' | 'LUKS';
@@ -271,6 +614,7 @@ export interface RecoveryProgressInfo {
   foundCount?: number;
   scannedBytes?: number;
   scanSpeedMbSec?: number;
+  coverageReport?: ScanCoverageReport;
   partialFiles?: RecoveredFileArtifact[];
   partialPartitions?: RecoveredPartitionArtifact[];
 }

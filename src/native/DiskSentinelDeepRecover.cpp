@@ -1673,7 +1673,7 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
     if (outEntriesScanned) *outEntriesScanned = 0;
 
     uint32_t rawDepth = depthMode & 0xFFU;
-    bool enableCarve = (depthMode & DSDR_DEPTH_FLAG_NO_CARVE) == 0U && rawDepth >= DSDR_DEPTH_DEEP;
+    bool enableCarve = (depthMode & DSDR_DEPTH_FLAG_NO_CARVE) == 0U;
     bool enableJournal = (depthMode & DSDR_DEPTH_FLAG_NO_JOURNAL) == 0U;
 
     std::vector<DSDRPartitionEntry> parts(32);
@@ -1687,8 +1687,9 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
         partCount = 1;
     }
 
-    uint32_t maxNtfsRecs = rawDepth == DSDR_DEPTH_FULL ? 262144U : (rawDepth == DSDR_DEPTH_DEEP ? 32768U : 4096U);
-    uint32_t maxFatDirs = rawDepth == DSDR_DEPTH_FULL ? 1024U : (rawDepth == DSDR_DEPTH_DEEP ? 256U : 32U);
+    uint32_t maxNtfsRecs = rawDepth == DSDR_DEPTH_FULL ? 2097152U : (rawDepth == DSDR_DEPTH_DEEP ? 131072U : 16384U);
+    uint32_t maxFatDirs = rawDepth == DSDR_DEPTH_FULL ? 16384U : (rawDepth == DSDR_DEPTH_DEEP ? 1024U : 128U);
+    uint32_t maxActivePerFs = rawDepth == DSDR_DEPTH_FULL ? 2048U : (rawDepth == DSDR_DEPTH_DEEP ? 512U : 256U);
 
     uint32_t written = 0;
     uint64_t totalEntries = 0;
@@ -1717,6 +1718,7 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
 
         if (vbr.fs == DSDR_FS_NTFS) {
             uint64_t mftLcn = u64le(vbrSec.data(), 0x30);
+            uint64_t mftMirrLcn = u64le(vbrSec.data(), 0x38);
             int8_t recByte = static_cast<int8_t>(vbrSec[0x40]);
             uint32_t recSize = recByte < 0 ? (1U << (-recByte)) : static_cast<uint32_t>(recByte) * bps * spc;
             if (recSize < 512 || recSize > 16384) recSize = 1024;
@@ -1727,6 +1729,15 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                 ParsedMftRec p0;
                 if (parse_ntfs_record(rec0.data(), rec0.size(), 0, p0) && !p0.runs.empty()) {
                     mftRuns = p0.runs;
+                }
+            }
+            if (mftRuns.empty() && mftMirrLcn > 0) {
+                std::vector<uint8_t> mirr0;
+                if (sess->read_range(part.startLba * sess->sectorSize + mftMirrLcn * clusBytes, recSize, mirr0)) {
+                    ParsedMftRec pm0;
+                    if (parse_ntfs_record(mirr0.data(), mirr0.size(), 0, pm0) && !pm0.runs.empty()) {
+                        mftRuns = pm0.runs;
+                    }
                 }
             }
             if (mftRuns.empty()) {
@@ -1778,7 +1789,7 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                             } else if (rec.fileName == "$UsnJrnl" && !rec.usnJRuns.empty()) {
                                 usnJRuns = rec.usnJRuns;
                             }
-                            if (rec.isDir && (!rec.indexRootBytes.empty() || !rec.indexAllocRuns.empty()) && dirRecsWithI30.size() < 512U) {
+                            if (rec.isDir && (!rec.indexRootBytes.empty() || !rec.indexAllocRuns.empty()) && dirRecsWithI30.size() < maxFatDirs) {
                                 dirRecsWithI30.push_back(rec);
                             }
                             bool isRbEntry = is_recycle_bin_entry_name(rec.fileName);
@@ -1793,7 +1804,7 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                                 if (isRbEntry && rec.fileSize > 0) {
                                     // Preserve active $Recycle.Bin $I/$R records so client correlator can restore original filenames
                                     deletedList.push_back(rec);
-                                } else if (!rec.fileName.empty() && rec.fileName[0] != '$' && rec.fileSize > 0 && activeList.size() < 256U) {
+                                } else if (!rec.fileName.empty() && rec.fileName[0] != '$' && rec.fileSize > 0 && activeList.size() < maxActivePerFs) {
                                     activeList.push_back(rec);
                                 }
                             }
@@ -2091,7 +2102,7 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
             }
 
             // Append active/existing folder files (isDeleted = 0) up to remaining capacity
-            uint32_t ntfsActiveCap = written + 256U;
+            uint32_t ntfsActiveCap = written + maxActivePerFs;
             for (const auto& rec : activeList) {
                 if (written >= maxArtifacts || written >= ntfsActiveCap) break;
                 PathResult pr = buildPath(rec.recNum, rec.parentRecNum, rec.fileName);
@@ -2252,7 +2263,7 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                                     activeByteSpans.push_back({bOff, bOff + clusBytes});
                                 }
                                 uint32_t actSz = u32le(dirBytes.data(), e + 28);
-                                if (actSz > 0 && actNm != "." && actNm != ".." && pendingActiveFat.size() < 256U) {
+                                if (actSz > 0 && actNm != "." && actNm != ".." && pendingActiveFat.size() < maxActivePerFs) {
                                     DSDRArtifactDescriptor actArt{};
                                     actArt.fsKind = DSDR_FS_FAT32;
                                     actArt.sourceKind = DSDR_SRC_FAT32_CHAIN;
@@ -2484,7 +2495,7 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                                     uint64_t bOff = (part.startLba + heapOffSec + static_cast<uint64_t>(firstClus + k - 2) * spc) * bps;
                                     activeByteSpans.push_back({bOff, bOff + clusBytes});
                                 }
-                                if (pendingActiveEx.size() < 256U) {
+                                if (pendingActiveEx.size() < maxActivePerFs) {
                                     DSDRArtifactDescriptor actArt{};
                                     actArt.fsKind = DSDR_FS_EXFAT;
                                     actArt.sourceKind = noFatChain ? DSDR_SRC_EXFAT_CONTIG : DSDR_SRC_EXFAT_CHAIN;
@@ -2588,7 +2599,7 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
             uint64_t partBaseOff = part.startLba * sess->sectorSize;
             uint32_t blkSz = ext4Sb.blockSize;
             uint64_t gdtBlock = (blkSz == 1024U) ? 2ULL : 1ULL;
-            uint32_t maxGroups = std::min<uint32_t>(ext4Sb.groupCount, rawDepth == DSDR_DEPTH_FULL ? 64U : 16U);
+            uint32_t maxGroups = std::min<uint32_t>(ext4Sb.groupCount, rawDepth == DSDR_DEPTH_FULL ? 4096U : (rawDepth == DSDR_DEPTH_DEEP ? 256U : 32U));
 
             struct Ext4GroupMeta { uint64_t blockBmp = 0; uint64_t inodeTbl = 0; };
             std::vector<Ext4GroupMeta> groups(maxGroups);
@@ -2623,7 +2634,7 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
             std::unordered_map<uint32_t, std::vector<DSDRClusterRunCompact>> inodeDirBlocks;
             std::set<std::string> jbd2MentionedNames;
 
-            uint32_t maxInodesToRead = rawDepth == DSDR_DEPTH_FULL ? 65536U : (rawDepth == DSDR_DEPTH_DEEP ? 8192U : 2048U);
+            uint32_t maxInodesToRead = rawDepth == DSDR_DEPTH_FULL ? 1048576U : (rawDepth == DSDR_DEPTH_DEEP ? 65536U : 8192U);
             uint32_t scannedInodes = 0;
 
             struct Ext4DeletedInode {
@@ -2691,7 +2702,7 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                                     }
                                 }
                             }
-                        } else if (isDirIno && !runs.empty() && inodeDirBlocks.size() < 256U) {
+                        } else if (isDirIno && !runs.empty() && inodeDirBlocks.size() < maxFatDirs) {
                             inodeDirBlocks[ino] = runs;
                         } else if (isRegIno && (links == 0 || dtime != 0) && ino >= 11U && fSize > 0 && !runs.empty()) {
                             ext4Deleted.push_back(Ext4DeletedInode{ino, fSize, dtime, isExtFlag, std::move(runs)});
@@ -2848,12 +2859,13 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
         }
     }
 
-    // Combined Unallocated Signature Carving in deep/full modes (deduplicated)
+    // Combined Unallocated Signature Carving across depth tiers (deduplicated)
     if (enableCarve && written < maxArtifacts && !sess->aborted.load(std::memory_order_relaxed)) {
         merge_lcn_intervals(activeByteSpans);
-        uint64_t carveCap = rawDepth == DSDR_DEPTH_FULL ? (64ULL * 1024ULL * 1024ULL) : (16ULL * 1024ULL * 1024ULL);
+        uint64_t carveCap = rawDepth == DSDR_DEPTH_FULL ? sess->totalBytes : (rawDepth == DSDR_DEPTH_DEEP ? (32ULL * 1024ULL * 1024ULL) : (4ULL * 1024ULL * 1024ULL));
         carveCap = std::min<uint64_t>(carveCap, sess->totalBytes);
-        uint32_t carveSlots = std::min<uint32_t>(128U, maxArtifacts - written);
+        uint32_t maxCarveSlots = rawDepth == DSDR_DEPTH_FULL ? 512U : (rawDepth == DSDR_DEPTH_DEEP ? 192U : 64U);
+        uint32_t carveSlots = std::min<uint32_t>(maxCarveSlots, maxArtifacts - written);
         std::vector<DSDRArtifactDescriptor> carved(carveSlots);
         uint32_t carvedCount = 0;
         uint64_t carvedBytes = 0;

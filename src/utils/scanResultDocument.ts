@@ -18,6 +18,8 @@ import {
   RealSanitizeAuditResult,
   RecoveredFileArtifact,
   RecoveredPartitionArtifact,
+  ScanCoverageReport,
+  ScanDepthCustomOverrides,
   ScanDepthMode,
   streamByteSpansFaultTolerant,
   StreamingExtractionResult
@@ -52,6 +54,7 @@ export type WizardResultSummary =
       detectedFilesystem?: string;
       scannedCount: number;
       encryptedVolumes?: EncryptedVolumeNotice[];
+      coverageReport?: ScanCoverageReport;
     }
   | {
       type: 'lost_partition';
@@ -79,6 +82,7 @@ export type WizardResultSummary =
 export interface WizardScanOptionsSnapshot {
   fileFilterType: string;
   scanDepth: ScanDepthMode;
+  scanDepthOverrides?: ScanDepthCustomOverrides;
   scanScopeMode: 'full_media' | 'partition' | 'custom_lba';
   customStartLba: number;
   customEndLba: number;
@@ -125,6 +129,7 @@ export type SerializedResultSummary =
       detectedFilesystem?: string;
       scannedCount: number;
       encryptedVolumes?: EncryptedVolumeNotice[];
+      coverageReport?: ScanCoverageReport;
     }
   | {
       type: 'lost_partition';
@@ -286,6 +291,7 @@ export async function serializeScanDocument(
         type: rs.type,
         detectedFilesystem: rs.detectedFilesystem,
         scannedCount: rs.scannedCount,
+        ...(rs.coverageReport ? { coverageReport: rs.coverageReport } : {}),
         ...(rs.encryptedVolumes && rs.encryptedVolumes.length > 0
           ? { encryptedVolumes: rs.encryptedVolumes }
           : {})
@@ -580,6 +586,7 @@ export function hydrateResultSummaryFromScanDocument(
       files: hydratedArtifacts,
       detectedFilesystem: rs.detectedFilesystem,
       scannedCount: rs.scannedCount,
+      ...(rs.coverageReport ? { coverageReport: rs.coverageReport } : {}),
       ...(rs.encryptedVolumes && rs.encryptedVolumes.length > 0
         ? { encryptedVolumes: rs.encryptedVolumes }
         : {})

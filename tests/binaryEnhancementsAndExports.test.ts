@@ -13,6 +13,7 @@ import {
   RawMediaTarget,
   recordMediaIoSample,
   RecoveredFileArtifact,
+  resolveScanDepthProfile,
   snapshotMediaIoStats
 } from '../src/utils/realRecoveryEngine';
 import {
@@ -282,6 +283,24 @@ describe('Filename Enrichment, Deduplication, Scan Document & Export Helpers', (
     assert.equal(snapshotMediaIoStats(target, 6012).totalBytes, 3_000_000);
     endMediaIoMeter(target);
     assert.equal(snapshotMediaIoStats(target, 6012).totalBytes, 0);
+  });
+
+  it('scales filesystem scan depth caps monotonically across standard, deep, and full presets', () => {
+    const std = resolveScanDepthProfile('standard');
+    const deep = resolveScanDepthProfile('deep');
+    const full = resolveScanDepthProfile('full');
+
+    assert.ok(std.maxMftRecordsCap < deep.maxMftRecordsCap);
+    assert.ok(deep.maxMftRecordsCap < full.maxMftRecordsCap);
+    assert.ok(std.maxDirQueueCap < deep.maxDirQueueCap);
+    assert.ok(deep.maxDirQueueCap < full.maxDirQueueCap);
+    assert.ok(std.ext4MaxGroups < deep.ext4MaxGroups);
+    assert.ok(deep.ext4MaxGroups < full.ext4MaxGroups);
+    assert.ok(std.usnBudgetBytes < deep.usnBudgetBytes);
+    assert.ok(deep.usnBudgetBytes < full.usnBudgetBytes);
+    assert.ok(std.carveMaxFiles < deep.carveMaxFiles);
+    assert.ok(deep.carveMaxFiles < full.carveMaxFiles);
+    assert.equal(full.carveMaxBytes, 0);
   });
 });
 
