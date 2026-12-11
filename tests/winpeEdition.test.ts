@@ -61,11 +61,17 @@ describe('WinPE Standalone Recovery Edition Configuration & Guards', () => {
     assert.match(winpeConf.app.windows[0].additionalBrowserArgs, /--disable-gpu-sandbox/);
   });
 
-  it('supports zero-dependency static CRT linkage flags in build-dll.bat --winpe', () => {
+  it('supports zero-dependency static CRT linkage flags in build-dll.bat --winpe and safe CMD syntax in build-winpe.bat', () => {
     const buildDll = fs.readFileSync(path.join(rootDir, 'build-dll.bat'), 'utf8');
     assert.match(buildDll, /--winpe/);
     assert.match(buildDll, /SET MSVC_CRT=\/MT/);
     assert.match(buildDll, /-static -static-libgcc -static-libstdc\+\+/);
+
+    const buildWinpe = fs.readFileSync(path.join(rootDir, 'build-winpe.bat'), 'utf8');
+    assert.match(buildWinpe, /\^& Building Vite UI/);
+    assert.match(buildWinpe, /package-winpe\.mjs --prepare-webview2/);
+    assert.doesNotMatch(buildWinpe, /\$\{env:ProgramFiles\(x86\)\}/);
+    assert.doesNotMatch(buildWinpe, /!\(Test-Path/);
   });
 
   it('generates WinPE launcher cmd, DISM boot.wim injector, and standalone staging folder', () => {

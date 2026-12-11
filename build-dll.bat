@@ -58,7 +58,7 @@ echo Please run this script from:
 echo   1. 'x64 Native Tools Command Prompt for VS 2022/2019', OR
 echo   2. Ensure MinGW-w64 (g++) is installed and added to PATH.
 echo.
-if /i "%1"=="--no-pause" exit /b 1
+if "%NO_PAUSE%"=="1" exit /b 1
 pause
 exit /b 1
 
@@ -71,7 +71,7 @@ cl.exe /O2 /LD %MSVC_CRT% /EHsc /W4 /D_WIN32 /DDISKSENTINEL_EXPORTS ^
 
 if %ERRORLEVEL% NEQ 0 (
     echo [ERROR] MSVC Core DLL Compilation failed!
-    if /i "%1"=="--no-pause" exit /b %ERRORLEVEL%
+    if "%NO_PAUSE%"=="1" exit /b %ERRORLEVEL%
     pause
     exit /b %ERRORLEVEL%
 )
@@ -84,7 +84,7 @@ cl.exe /O2 /LD %MSVC_CRT% /EHsc /W4 /D_WIN32 /DDSF_EXPORTS ^
 
 if %ERRORLEVEL% NEQ 0 (
     echo [ERROR] MSVC Forensics DLL Compilation failed!
-    if /i "%1"=="--no-pause" exit /b %ERRORLEVEL%
+    if "%NO_PAUSE%"=="1" exit /b %ERRORLEVEL%
     pause
     exit /b %ERRORLEVEL%
 )
@@ -97,7 +97,7 @@ cl.exe /O2 /LD %MSVC_CRT% /EHsc /W4 /D_WIN32 /DDSP_EXPORTS ^
 
 if %ERRORLEVEL% NEQ 0 (
     echo [ERROR] MSVC Predictive DLL Compilation failed!
-    if /i "%1"=="--no-pause" exit /b %ERRORLEVEL%
+    if "%NO_PAUSE%"=="1" exit /b %ERRORLEVEL%
     pause
     exit /b %ERRORLEVEL%
 )
@@ -110,7 +110,7 @@ cl.exe /O2 /LD %MSVC_CRT% /EHsc /W4 /D_WIN32 /DDSR_EXPORTS ^
 
 if %ERRORLEVEL% NEQ 0 (
     echo [ERROR] MSVC Recovery DLL Compilation failed!
-    if /i "%1"=="--no-pause" exit /b %ERRORLEVEL%
+    if "%NO_PAUSE%"=="1" exit /b %ERRORLEVEL%
     pause
     exit /b %ERRORLEVEL%
 )
@@ -123,7 +123,7 @@ cl.exe /O2 /LD %MSVC_CRT% /EHsc /W4 /D_WIN32 /DDSI_EXPORTS ^
 
 if %ERRORLEVEL% NEQ 0 (
     echo [ERROR] MSVC Integrity DLL Compilation failed!
-    if /i "%1"=="--no-pause" exit /b %ERRORLEVEL%
+    if "%NO_PAUSE%"=="1" exit /b %ERRORLEVEL%
     pause
     exit /b %ERRORLEVEL%
 )
@@ -136,7 +136,7 @@ cl.exe /O2 /LD %MSVC_CRT% /EHsc /W4 /std:c++17 /D_WIN32 /DDSDR_EXPORTS ^
 
 if %ERRORLEVEL% NEQ 0 (
     echo [ERROR] MSVC DeepRecover DLL Compilation failed!
-    if /i "%1"=="--no-pause" exit /b %ERRORLEVEL%
+    if "%NO_PAUSE%"=="1" exit /b %ERRORLEVEL%
     pause
     exit /b %ERRORLEVEL%
 )

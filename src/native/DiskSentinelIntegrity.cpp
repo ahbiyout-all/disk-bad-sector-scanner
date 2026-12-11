@@ -730,7 +730,11 @@ DSI_API bool DSI_CALL DSI_GetIntegrityEngineInfo(DSIEngineInfo* outInfo) {
     if (!outInfo) return false;
     memset(outInfo, 0, sizeof(DSIEngineInfo));
 
-    strncpy(outInfo->version, DSI_ENGINE_VERSION, sizeof(outInfo->version) - 1U);
+    const size_t verLen = strlen(DSI_ENGINE_VERSION);
+    const size_t verCap = sizeof(outInfo->version) - 1U;
+    const size_t copyLen = (verLen < verCap) ? verLen : verCap;
+    memcpy(outInfo->version, DSI_ENGINE_VERSION, copyLen);
+    outInfo->version[copyLen] = '\0';
     outInfo->capabilityMask =
         DSI_CAP_SHA256_STREAM |
         DSI_CAP_EXTENT_CORRELATE |

@@ -50,6 +50,55 @@ function copyDirRecursive(srcDir, destDir) {
   return count;
 }
 
+export function prepareWinpeFixedWebView2() {
+  const dest = path.join(rootDir, 'bin', 'winpe', 'WebView2Runtime');
+  if (fs.existsSync(path.join(dest, 'msedgewebview2.exe'))) {
+    console.log(`-> WebView2 Fixed Runtime already present at ${path.relative(rootDir, dest)}`);
+    return true;
+  }
+
+  fs.mkdirSync(dest, { recursive: true });
+  if (process.platform !== 'win32') {
+    console.log('-> Skipping Windows EdgeWebView2 discovery on non-Windows host.');
+    return false;
+  }
+
+  const candidateBases = [
+    process.env['ProgramFiles(x86)']
+      ? path.join(process.env['ProgramFiles(x86)'], 'Microsoft', 'EdgeWebView', 'Application')
+      : null,
+    process.env.ProgramFiles
+      ? path.join(process.env.ProgramFiles, 'Microsoft', 'EdgeWebView', 'Application')
+      : null
+  ].filter(Boolean);
+
+  for (const baseDir of candidateBases) {
+    if (!fs.existsSync(baseDir)) continue;
+    const subdirs = fs
+      .readdirSync(baseDir, { withFileTypes: true })
+      .filter(
+        (d) =>
+          d.isDirectory() &&
+          fs.existsSync(path.join(baseDir, d.name, 'msedgewebview2.exe'))
+      )
+      .sort((a, b) => b.name.localeCompare(a.name, undefined, { numeric: true }));
+
+    if (subdirs.length > 0) {
+      const chosen = subdirs[0];
+      const srcDir = path.join(baseDir, chosen.name);
+      console.log(`-> Copying WebView2 Fixed Runtime (${chosen.name}) for offline WinPE...`);
+      const copied = copyDirRecursive(srcDir, dest);
+      console.log(`   Copied ${copied} files to ${path.relative(rootDir, dest)}`);
+      return true;
+    }
+  }
+
+  console.warn(
+    '[WARN] Local EdgeWebView2 Runtime not found. Download Microsoft Edge WebView2 Fixed Version Runtime and extract into bin\\winpe\\WebView2Runtime.'
+  );
+  return false;
+}
+
 export function buildWinpeLauncherCmd(exeName = 'DiskBadSectorScanner_WinPE.exe') {
   return [
     '@echo off',
@@ -214,6 +263,18 @@ export function stageWinpePackage({ dryRun = false } = {}) {
     copyDirRecursive(distDir, path.join(outRoot, 'dist'));
   }
 
+  // 4b. Copy MSVC runtime redistributable DLLs alongside WinPE host if needed on target PE image
+  if (!dryRun && process.platform === 'win32') {
+    const sys32 = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32');
+    for (const vcDll of ['vcruntime140.dll', 'vcruntime140_1.dll', 'msvcp140.dll']) {
+      const srcVc = path.join(sys32, vcDll);
+      const dstVc = path.join(outRoot, vcDll);
+      if (fs.existsSync(srcVc) && !fs.existsSync(dstVc)) {
+        fs.copyFileSync(srcVc, dstVc);
+      }
+    }
+  }
+
   // 5. Write WinPE Launcher CMD, DISM boot.wim Injector PS1, and README
   fs.writeFileSync(
     path.join(outRoot, 'Start_DiskSentinel_WinPE.cmd'),
@@ -259,9 +320,13 @@ export function stageWinpePackage({ dryRun = false } = {}) {
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === __filename) {
-  const res = stageWinpePackage({ dryRun: args.includes('--dry-run') });
-  console.log(`\n✅ WinPE Standalone Edition staged at: ${path.relative(rootDir, res.outRoot)}`);
-  console.log(`   - Executable staged : ${res.stagedExe}`);
-  console.log(`   - Native DLLs staged: ${res.stagedDlls.length}/${CORE_DLLS.length}`);
-  console.log(`   - WebView2 files    : ${res.webviewFileCount}`);
+  if (args.includes('--prepare-webview2')) {
+    prepareWinpeFixedWebView2();
+  } else {
+    const res = stageWinpePackage({ dryRun: args.includes('--dry-run') });
+    console.log(`\n✅ WinPE Standalone Edition staged at: ${path.relative(rootDir, res.outRoot)}`);
+    console.log(`   - Executable staged : ${res.stagedExe}`);
+    console.log(`   - Native DLLs staged: ${res.stagedDlls.length}/${CORE_DLLS.length}`);
+    console.log(`   - WebView2 files    : ${res.webviewFileCount}`);
+  }
 }
