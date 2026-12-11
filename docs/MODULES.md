@@ -179,6 +179,10 @@ Disk Bad Sector Scanner는 고성능 하드웨어 표면 정밀 진단 시스템
 - `표준 1점`·`정밀 3점 교차`·`초정밀 5점+CRC32` 표본 샘플링과 Zero-Skip **`전면 100% 순차 (full_surface)`** 연속 스위프(2MB 윈도우)를 제공하며, 실제 물리 판독 커버리지(`%`) 및 예상 소요시간(`estimateSurfaceCoverageMetrics`)을 실시간 산출합니다.
 - 매체별/사용자 지정 지연 임계치, 이상 섹터 다중 재시도(`confirmed`/`transient_spike`/`crc_mismatch`), Double-Read CRC32 검증, 5단계 이진 분할 LBA 드릴다운(`pinpointedLba`), 블록 온디맨드 정밀 재검사, 최대 20,000 블록 해상도/`1x` 매크로 셀 집계 및 정밀 LBA·MBR/GPT 파티션 경계 지정을 지원합니다.
 
+### 3.18 S.M.A.R.T. 제조사·모델 정규식 DB & 48비트 Raw 디코더 (`src/utils/smartDriveDatabase.ts`, `src/utils/smartAttributeCatalog.ts`)
+- 공개 **`smartmontools/drivedb.h`** 모델/펌웨어 정규식 프리셋(Samsung DC/Consumer/SpinPoint, SandForce SF-2281, Kingston Phison, Silicon Motion SM225x, Crucial/Micron, Intel/Solidigm, Toshiba HK4R `32MiB`, SK hynix, Seagate HDD/SSD, WD/SanDisk)과 **`check_smartdb.json`** 평가 기준(`VALUE` vs `RAW_VALUE`)을 통합했습니다.
+- `사용자 지정 별칭` → `모델 정규식 규칙` → `제조사 기본 오버라이드` → `표준 ATA DB(75+ ID)` 순으로 속성을 판별하며, 48비트 Hex 바이트 분해, 단위 환산(`°C`, `GiB/TiB`, `32MiB`, `512B LBA`, Seagate `Hi16/Lo32`), 시리얼 마스킹 JSON 기여 내보내기를 제공합니다 ([상세 명세서](SMART_Vendor_Database_Specification.md)).
+
 ---
 
 ## 4. 빌드 및 배포 자동화 파이프라인

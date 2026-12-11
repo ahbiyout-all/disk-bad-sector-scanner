@@ -53,6 +53,10 @@ jobs:
             if (tauriConf.version !== pkgVer) {
               throw new Error('Version mismatch: package.json=' + pkgVer + ', tauri.conf.json=' + tauriConf.version);
             }
+            const tauriWinpeConf = JSON.parse(fs.readFileSync('src-tauri/tauri.winpe.conf.json', 'utf8'));
+            if (tauriWinpeConf.version !== pkgVer) {
+              throw new Error('Version mismatch: package.json=' + pkgVer + ', tauri.winpe.conf.json=' + tauriWinpeConf.version);
+            }
             const tauriCargo = fs.readFileSync('src-tauri/Cargo.toml', 'utf8');
             if (!tauriCargo.includes('version = \"' + pkgVer + '\"')) {
               throw new Error('Version mismatch in src-tauri/Cargo.toml (expected ' + pkgVer + ')');

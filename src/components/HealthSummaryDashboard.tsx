@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   CustomSmartThresholdRule,
   DiskDrive,
@@ -9,13 +9,24 @@ import {
   SmartSelfTestState,
   SmartSelfTestType,
   SavedScanRecord,
-  SmartHistorySnapshot
+  SmartHistorySnapshot,
+  SmartThresholdComparison
 } from '../types';
 import { calculateHardwareVitals } from '../utils/hardwareTelemetry';
 import {
   evaluateSmartAttributeThreshold,
   formatHexAttributeId
 } from '../utils/smartThresholds';
+import {
+  buildUnknownSmartDiagnosticBundle,
+  deleteUserSmartAlias,
+  loadUserSmartAliases,
+  matchSmartDriveRule,
+  ResolvedSmartAttributeInfo,
+  resolveSmartAttributeInfo,
+  upsertUserSmartAlias,
+  UserSmartAliasRecord
+} from '../utils/smartAttributeCatalog';
 import { detectVendor, getVendorProfile, getDriveMediaAnalysis, getTailoredActionMethods } from '../utils/vendorDiagnostics';
 import { TemperatureLineChart } from './TemperatureLineChart';
 import { LatencyHistogramDashboard } from './LatencyHistogramDashboard';
@@ -51,7 +62,16 @@ import {
   Info,
   Play,
   Square,
-  Sliders
+  Sliders,
+  Binary,
+  Copy,
+  Check,
+  Edit3,
+  Search,
+  ChevronDown,
+  ChevronUp,
+  BellPlus,
+  X
 } from 'lucide-react';
 
 interface HealthSummaryDashboardProps {
@@ -79,6 +99,16 @@ interface HealthSummaryDashboardProps {
   onRecordSmartSnapshot?: (drive: DiskDrive) => void;
   customSmartThresholds?: CustomSmartThresholdRule[];
   onOpenThresholdSettings?: () => void;
+  userSmartAliases?: UserSmartAliasRecord[];
+  onUpdateUserSmartAliases?: (aliases: UserSmartAliasRecord[]) => void;
+  onLinkSmartThresholdRule?: (input: {
+    attributeId: number;
+    attributeName: string;
+    comparisonMode: SmartThresholdComparison;
+    warningThreshold: number | null;
+    criticalThreshold: number | null;
+    openSettings?: boolean;
+  }) => void;
 }
 
 export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
@@ -105,10 +135,37 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
   smartSnapshots = [],
   onRecordSmartSnapshot,
   customSmartThresholds = [],
-  onOpenThresholdSettings
+  onOpenThresholdSettings,
+  userSmartAliases,
+  onUpdateUserSmartAliases,
+  onLinkSmartThresholdRule
 }) => {
+  const [localAliases, setLocalAliases] = useState<UserSmartAliasRecord[]>(() =>
+    loadUserSmartAliases()
+  );
+  const effectiveAliases = userSmartAliases ?? localAliases;
+  const commitAliases = (next: UserSmartAliasRecord[]) => {
+    if (onUpdateUserSmartAliases) {
+      onUpdateUserSmartAliases(next);
+    } else {
+      setLocalAliases(next);
+    }
+  };
+
+  type SmartTableFilterMode = 'all' | 'vendor_or_unknown' | 'unknown_only' | 'breached';
+  const [smartFilterMode, setSmartFilterMode] = useState<SmartTableFilterMode>('all');
+  const [smartSearchQuery, setSmartSearchQuery] = useState<string>('');
+  const [expandedHexAttrId, setExpandedHexAttrId] = useState<number | null>(null);
+  const [editingAliasAttrId, setEditingAliasAttrId] = useState<number | null>(null);
+  const [aliasNameDraft, setAliasNameDraft] = useState<string>('');
+  const [aliasMemoDraft, setAliasMemoDraft] = useState<string>('');
+  const [aliasScopeDraft, setAliasScopeDraft] = useState<'vendor' | 'global'>('vendor');
+  const [diagIncludeSerial, setDiagIncludeSerial] = useState<boolean>(false);
+  const [diagCopied, setDiagCopied] = useState<boolean>(false);
+
   const vendorKey = detectVendor(drive);
   const vendorProfile = getVendorProfile(vendorKey);
+  const matchedDriveRule = matchSmartDriveRule(drive);
   const mediaAnalysis = getDriveMediaAnalysis(drive);
   const tailoredActions = getTailoredActionMethods(drive, telemetry);
   const vitals = calculateHardwareVitals(drive, telemetry, 1);
@@ -192,16 +249,108 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
     }
   }
 
-  // Evaluate S.M.A.R.T. attributes using firmware safety floor + custom Warning/Critical thresholds
-  const evaluatedAttributes = drive.smartAttributes.map(attr => ({
-    attr,
-    evalResult: evaluateSmartAttributeThreshold(attr, customSmartThresholds)
-  }));
+  // Evaluate S.M.A.R.T. attributes using model-based vendor DB + custom aliases + 48-bit decoding + thresholds
+  const evaluatedAttributes = useMemo(
+    () =>
+      drive.smartAttributes.map(attr => ({
+        attr,
+        resolved: resolveSmartAttributeInfo(attr, drive, effectiveAliases),
+        evalResult: evaluateSmartAttributeThreshold(attr, customSmartThresholds)
+      })),
+    [drive, effectiveAliases, customSmartThresholds]
+  );
+
+  const unknownAttributesCount = useMemo(
+    () => evaluatedAttributes.filter(item => item.resolved.isUnknown).length,
+    [evaluatedAttributes]
+  );
+
+  const vendorOrUnknownCount = useMemo(
+    () =>
+      evaluatedAttributes.filter(
+        item =>
+          item.resolved.isUnknown ||
+          item.resolved.isVendorSpecificMatch ||
+          item.resolved.sourceKind === 'user_custom'
+      ).length,
+    [evaluatedAttributes]
+  );
+
+  const filteredEvaluatedAttributes = useMemo(() => {
+    const q = smartSearchQuery.trim().toLowerCase();
+    return evaluatedAttributes.filter(({ attr, resolved, evalResult }) => {
+      if (smartFilterMode === 'unknown_only' && !resolved.isUnknown) return false;
+      if (
+        smartFilterMode === 'vendor_or_unknown' &&
+        !resolved.isUnknown &&
+        !resolved.isVendorSpecificMatch &&
+        resolved.sourceKind !== 'user_custom'
+      ) {
+        return false;
+      }
+      if (smartFilterMode === 'breached' && !evalResult.isBreached) return false;
+
+      if (q) {
+        const haystack = `${attr.id} ${resolved.hexId} ${resolved.resolvedName} ${resolved.resolvedNameKo} ${resolved.descriptionKo} ${resolved.userAlias?.memo || ''} ${attr.raw}`.toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [evaluatedAttributes, smartFilterMode, smartSearchQuery]);
+
+  const handleOpenAliasEditor = (resolved: ResolvedSmartAttributeInfo) => {
+    if (editingAliasAttrId === resolved.attributeId) {
+      setEditingAliasAttrId(null);
+      return;
+    }
+    setEditingAliasAttrId(resolved.attributeId);
+    setAliasNameDraft(
+      resolved.userAlias?.customName || (resolved.isUnknown ? '' : resolved.resolvedName)
+    );
+    setAliasMemoDraft(resolved.userAlias?.memo || '');
+    setAliasScopeDraft(
+      resolved.userAlias?.scope || (vendorKey !== 'generic' ? 'vendor' : 'global')
+    );
+  };
+
+  const handleSaveAliasEditor = (attributeId: number) => {
+    const next = upsertUserSmartAlias(effectiveAliases, {
+      attributeId,
+      scope: aliasScopeDraft,
+      vendor: aliasScopeDraft === 'vendor' ? vendorKey : undefined,
+      customName: aliasNameDraft,
+      memo: aliasMemoDraft
+    });
+    commitAliases(next);
+    setEditingAliasAttrId(null);
+  };
+
+  const handleDeleteAlias = (key: string) => {
+    const next = deleteUserSmartAlias(effectiveAliases, key);
+    commitAliases(next);
+    setEditingAliasAttrId(null);
+  };
+
+  const handleCopyDiagnosticBundle = async () => {
+    const bundleText = buildUnknownSmartDiagnosticBundle(
+      drive,
+      evaluatedAttributes.map(item => item.resolved),
+      { includeSerial: diagIncludeSerial }
+    );
+    try {
+      await navigator.clipboard.writeText(bundleText);
+      setDiagCopied(true);
+      setTimeout(() => setDiagCopied(false), 2500);
+    } catch {
+      // Fallback ignored if clipboard blocked
+    }
+  };
 
   const thresholdBreaches = evaluatedAttributes
     .filter(item => item.evalResult.isBreached)
     .map(item => ({
       attr: item.attr,
+      resolved: item.resolved,
       ...item.evalResult
     }));
 
@@ -302,7 +451,7 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
                       {thresholdBreaches.map(b => (
                         <div key={b.attr.id} className="text-slate-300">
                           • <strong className="text-white">{formatHexAttributeId(b.attr.id)}</strong>{' '}
-                          {b.attr.name.split('(')[0]}:{' '}
+                          {b.resolved.resolvedName.split('(')[0]}:{' '}
                           <span className={b.severity === 'critical' ? 'text-red-300 font-semibold' : 'text-amber-300 font-semibold'}>
                             {b.severity === 'critical' ? '위험' : '주의'}
                           </span>{' '}
@@ -769,6 +918,7 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
               scanRecords={scanRecords}
               smartSnapshots={smartSnapshots}
               customSmartThresholds={customSmartThresholds}
+              userSmartAliases={effectiveAliases}
               onStartScan={onStartScan}
               onRecordSmartSnapshot={onRecordSmartSnapshot}
             />
@@ -840,7 +990,7 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
                       ) : (
                         <AlertTriangle className="w-3 h-3 text-amber-500 shrink-0" />
                       )}
-                      {formatHexAttributeId(b.attr.id)} {b.attr.name.split('(')[0].trim()} ·{' '}
+                      {formatHexAttributeId(b.attr.id)} {b.resolved.resolvedName.split('(')[0].trim()} ·{' '}
                       {b.severity === 'critical' ? '위험' : '주의'} (
                       {b.isCustomThresholdTrigger ? '사용자 임계치' : '펌웨어 임계치'})
                     </span>
@@ -1031,200 +1181,596 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
               </p>
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="bg-slate-50 dark:bg-slate-950 text-slate-500 font-semibold border-b border-slate-200 dark:border-slate-800 text-[11px]">
-                  <tr>
-                    <th className="px-2.5 py-2 rounded-l">ID</th>
-                    <th className="px-2.5 py-2">속성 이름 (Attribute Name)</th>
-                    <th className="px-2.5 py-2 text-center">현재값</th>
-                    <th className="px-2.5 py-2 text-center">최악값</th>
-                    <th className="px-2.5 py-2 text-center">임계치</th>
-                    <th className="px-2.5 py-2 font-mono">원시 데이터 (Raw)</th>
-                    <th className="px-2.5 py-2 font-mono">Raw Hex (48-bit)</th>
-                    <th className="px-2.5 py-2 text-center">상태</th>
-                    <th className="px-2.5 py-2 rounded-r">설명 및 임계치 진단</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono text-[11px] tabular-nums">
-                  {evaluatedAttributes.map(({ attr, evalResult }) => {
-                    const isBreached = evalResult.isBreached;
-                    const isCrit = evalResult.severity === 'critical';
-                    const isWarn = evalResult.severity === 'warning';
-                    const matchedRule = evalResult.matchedRule;
-                    const rawStr = String(attr.raw ?? '').trim();
-                    const headToken = rawStr.split(/[\s(/,:]+/)[0] || '';
-                    const rawNumeric = /^0x[0-9a-f]+$/i.test(headToken)
-                      ? parseInt(headToken, 16)
-                      : /^\d+$/.test(headToken)
-                      ? parseInt(headToken, 10)
-                      : NaN;
-                    const computedRawHex = attr.rawHex || (!Number.isNaN(rawNumeric)
-                      ? `0x${rawNumeric.toString(16).padStart(12, '0').toUpperCase()}`
-                      : '0x000000000000');
+            <div className="space-y-3">
+              {/* Filter, Search & Unknown Diagnostic Copy Bar */}
+              <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2 pb-2.5 border-b border-slate-200 dark:border-slate-800">
+                <div className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                  <button
+                    type="button"
+                    onClick={() => setSmartFilterMode('all')}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      smartFilterMode === 'all'
+                        ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-2xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    전체 ({evaluatedAttributes.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSmartFilterMode('vendor_or_unknown')}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      smartFilterMode === 'vendor_or_unknown'
+                        ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-2xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    제조사 특화·편집 ({vendorOrUnknownCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSmartFilterMode('unknown_only')}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      smartFilterMode === 'unknown_only'
+                        ? 'bg-white dark:bg-slate-800 text-amber-700 dark:text-amber-300 shadow-2xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    미확인 속성만 ({unknownAttributesCount})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSmartFilterMode('breached')}
+                    className={`px-2.5 py-1 rounded-md text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      smartFilterMode === 'breached'
+                        ? 'bg-white dark:bg-slate-800 text-red-600 dark:text-red-400 shadow-2xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    임계치 경보 ({thresholdBreaches.length})
+                  </button>
+                </div>
 
-                    return (
-                      <tr
-                        key={attr.id}
-                        className={`hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors ${
-                          isCrit
-                            ? 'bg-red-500/12 dark:bg-red-950/35 text-red-900 dark:text-red-200 font-medium'
-                            : isWarn
-                            ? 'bg-amber-500/10 dark:bg-amber-950/25 text-amber-950 dark:text-amber-200'
-                            : ''
-                        }`}
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative flex-1 sm:w-56">
+                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <input
+                      type="text"
+                      value={smartSearchQuery}
+                      onChange={e => setSmartSearchQuery(e.target.value)}
+                      placeholder="ID(0xB1), 속성명, 메모 검색..."
+                      className="w-full pl-8 pr-7 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    />
+                    {smartSearchQuery && (
+                      <button
+                        type="button"
+                        onClick={() => setSmartSearchQuery('')}
+                        aria-label="검색어 초기화"
+                        className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
                       >
-                        <td className="px-2.5 py-2 text-slate-500">
-                          0x{attr.id.toString(16).padStart(2, '0').toUpperCase()}
-                        </td>
-                        <td className="px-2.5 py-2 font-sans font-medium text-slate-900 dark:text-slate-100">
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span>{attr.name}</span>
-                            {isBreached && (
-                              <div className="relative group/tip inline-flex items-center">
-                                <span
-                                  className={`inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[9px] font-bold text-white cursor-help shadow-2xs ${
-                                    isCrit ? 'bg-red-600' : 'bg-amber-600'
-                                  }`}
-                                >
-                                  {isCrit ? (
-                                    <AlertOctagon className="w-2.5 h-2.5" />
-                                  ) : (
-                                    <AlertTriangle className="w-2.5 h-2.5" />
-                                  )}
-                                  {evalResult.isCustomThresholdTrigger
-                                    ? isCrit
-                                      ? '사용자 위험 임계치'
-                                      : '사용자 주의 임계치'
-                                    : '펌웨어 한계 초과'}
-                                </span>
-                                <div
-                                  className={`absolute left-0 bottom-full mb-1.5 hidden group-hover/tip:flex flex-col z-30 w-72 p-2.5 rounded-lg bg-slate-900/95 dark:bg-slate-950/98 text-white border shadow-xl backdrop-blur-md text-[11px] font-sans ${
-                                    isCrit ? 'border-red-500/60' : 'border-amber-500/60'
-                                  }`}
-                                >
-                                  <div
-                                    className={`flex items-center gap-1.5 font-bold border-b border-slate-700 pb-1 mb-1.5 ${
-                                      isCrit ? 'text-red-400' : 'text-amber-400'
-                                    }`}
-                                  >
-                                    <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-                                    <span>
-                                      {evalResult.isCustomThresholdTrigger
-                                        ? '사용자 정의 S.M.A.R.T. 임계치 경보'
-                                        : '제조사 안전 임계치(Threshold) 위반 경고'}
-                                    </span>
-                                  </div>
-                                  <div className="space-y-1 text-slate-300 text-[10px] leading-relaxed">
-                                    <div>
-                                      <strong>현재값:</strong> {attr.current} / <strong>펌웨어 임계치:</strong>{' '}
-                                      {attr.threshold}
-                                    </div>
-                                    <div>
-                                      <strong>원시값(Raw):</strong> {attr.raw}
-                                    </div>
-                                    {matchedRule && (
-                                      <div>
-                                        <strong>설정 임계치:</strong> 주의{' '}
-                                        {matchedRule.warningThreshold ?? '-'} / 위험{' '}
-                                        {matchedRule.criticalThreshold ?? '-'} (
-                                        {matchedRule.comparisonMode === 'raw_above'
-                                          ? 'Raw ≥'
-                                          : 'Current ≤'}
-                                        )
-                                      </div>
-                                    )}
-                                    <div className={`${isCrit ? 'text-red-300' : 'text-amber-300'} pt-0.5`}>
-                                      {evalResult.reason}
-                                    </div>
-                                  </div>
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        </td>
-                        <td className="px-2.5 py-2 text-center">
-                          <span
-                            className={
-                              evalResult.isFirmwareBreach
-                                ? 'text-red-600 dark:text-red-400 font-bold underline decoration-red-500 decoration-wavy'
-                                : ''
-                            }
-                          >
-                            {attr.current}
-                          </span>
-                        </td>
-                        <td className="px-2.5 py-2 text-center text-slate-500">{attr.worst}</td>
-                        <td className="px-2.5 py-2 text-center">
-                          <div className="flex flex-col items-center leading-tight">
-                            <span
-                              className={`font-bold ${
-                                evalResult.isFirmwareBreach
-                                  ? 'text-red-600 dark:text-red-400 bg-red-500/10 px-1.5 py-0.5 rounded'
-                                  : 'text-slate-500'
-                              }`}
-                            >
-                              {attr.threshold}
-                            </span>
-                            {matchedRule && matchedRule.enabled && (
-                              <span
-                                className="text-[9px] text-blue-600 dark:text-blue-400 font-mono whitespace-nowrap"
-                                title={`사용자 설정: 주의 ${matchedRule.warningThreshold ?? '-'} / 위험 ${matchedRule.criticalThreshold ?? '-'}`}
-                              >
-                                {matchedRule.comparisonMode === 'raw_above' ? 'R≥' : 'S≤'}
-                                {matchedRule.warningThreshold ?? '-'}/{matchedRule.criticalThreshold ?? '-'}
-                              </span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="px-2.5 py-2 font-semibold text-slate-800 dark:text-slate-200">
-                          {attr.raw}
-                        </td>
-                        <td className="px-2.5 py-2 font-mono text-[10px] text-slate-500 dark:text-slate-400">
-                          {computedRawHex}
-                        </td>
-                        <td className="px-2.5 py-2 text-center font-sans">
-                          {isCrit ? (
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[10px] font-extrabold bg-red-600 text-white shadow-2xs whitespace-nowrap">
-                              <AlertOctagon className="w-2.5 h-2.5 shrink-0" />
-                              {evalResult.isFirmwareBreach
-                                ? '위험 (한계초과)'
-                                : evalResult.isCustomThresholdTrigger
-                                ? '위험 (임계치)'
-                                : '위험'}
-                            </span>
-                          ) : isWarn ? (
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[10px] font-bold bg-amber-600/15 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 border border-amber-500/40 whitespace-nowrap">
-                              <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
-                              {evalResult.isCustomThresholdTrigger ? '주의 (임계치)' : '주의'}
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[10px] font-medium bg-emerald-500/10 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30 dark:border-emerald-700/40 whitespace-nowrap">
-                              <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />
-                              정상
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-2.5 py-2 font-sans text-slate-500 dark:text-slate-400 text-[11px]">
-                          {isBreached ? (
-                            <span
-                              className={`font-medium ${
-                                isCrit
-                                  ? 'text-red-700 dark:text-red-300'
-                                  : 'text-amber-700 dark:text-amber-300'
-                              }`}
-                            >
-                              {evalResult.reason}
-                            </span>
-                          ) : (
-                            attr.description
-                          )}
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <span>
+                      판별 제조사: <strong className="text-slate-800 dark:text-slate-200">{vendorProfile.nameKo}</strong>
+                    </span>
+                    {matchedDriveRule && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span title={`컨트롤러/아키텍처: ${matchedDriveRule.controllerOrArch} (${matchedDriveRule.referenceSource})`}>
+                          규칙 매칭:{' '}
+                          <strong className="text-blue-700 dark:text-blue-400">
+                            {matchedDriveRule.familyName}
+                          </strong>
+                        </span>
+                      </>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Unknown Attribute DB Contribution Helper Strip */}
+              {unknownAttributesCount > 0 && (
+                <div className="p-2.5 rounded-md border border-amber-300/70 dark:border-amber-800/60 bg-amber-50/50 dark:bg-amber-950/20 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                  <div className="flex items-start gap-2 text-amber-900 dark:text-amber-200">
+                    <Info className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <div>
+                      <span className="font-semibold">
+                        표준·제조사 DB에 없는 미확인 특화 속성 {unknownAttributesCount}건이 감지되었습니다.
+                      </span>
+                      <span className="text-[11px] text-amber-800/80 dark:text-amber-300/80 block sm:inline sm:ml-1.5">
+                        각 행의 Hex 분해 보기로 바이트 구조를 분석하거나 직접 이름·메모를 저장할 수 있습니다.
+                      </span>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2.5 shrink-0 flex-wrap">
+                    <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer whitespace-nowrap">
+                      <input
+                        type="checkbox"
+                        checked={!diagIncludeSerial}
+                        onChange={e => setDiagIncludeSerial(!e.target.checked)}
+                        className="rounded accent-blue-600 cursor-pointer"
+                      />
+                      <span>시리얼 마스킹</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyDiagnosticBundle()}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-amber-400/70 dark:border-amber-700 bg-white dark:bg-slate-900 hover:bg-amber-100/70 dark:hover:bg-amber-900/40 text-amber-900 dark:text-amber-200 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      {diagCopied ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-emerald-500" />
+                          <span>진단 JSON 복사됨</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="w-3.5 h-3.5" />
+                          <span>스마트 DB 기여용 진단 정보 복사</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-xs">
+                  <thead className="bg-slate-50 dark:bg-slate-950 text-slate-500 font-semibold border-b border-slate-200 dark:border-slate-800 text-[11px]">
+                    <tr>
+                      <th className="px-2.5 py-2 rounded-l">ID</th>
+                      <th className="px-2.5 py-2">속성 이름 · 한국어 · 출처</th>
+                      <th className="px-2.5 py-2 text-center">현재값</th>
+                      <th className="px-2.5 py-2 text-center">최악값</th>
+                      <th className="px-2.5 py-2 text-center">임계치</th>
+                      <th className="px-2.5 py-2 font-mono">원시 데이터 (단위 환산)</th>
+                      <th className="px-2.5 py-2 font-mono">Raw Hex (48-bit)</th>
+                      <th className="px-2.5 py-2 text-center">상태</th>
+                      <th className="px-2.5 py-2 rounded-r">상세 설명 및 작업</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100 dark:divide-slate-800 font-mono text-[11px] tabular-nums">
+                    {filteredEvaluatedAttributes.length === 0 ? (
+                      <tr>
+                        <td
+                          colSpan={9}
+                          className="px-4 py-8 text-center font-sans text-xs text-slate-500 dark:text-slate-400"
+                        >
+                          선택한 필터 또는 검색 조건에 일치하는 S.M.A.R.T. 속성이 없습니다.
                         </td>
                       </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                    ) : (
+                      filteredEvaluatedAttributes.map(({ attr, resolved, evalResult }) => {
+                        const isBreached = evalResult.isBreached;
+                        const isCrit = evalResult.severity === 'critical';
+                        const isWarn = evalResult.severity === 'warning';
+                        const matchedRule = evalResult.matchedRule;
+                        const isHexExpanded = expandedHexAttrId === attr.id;
+                        const isEditingAlias = editingAliasAttrId === attr.id;
+                        const hasLinkedRule = customSmartThresholds.some(
+                          r => r.attributeId === attr.id && r.enabled
+                        );
+
+                        const showUnitSummary =
+                          resolved.decodedRaw.unitSummary &&
+                          resolved.decodedRaw.unitSummary !== attr.raw &&
+                          resolved.decodedRaw.unitSummary !== String(resolved.decodedRaw.u48);
+
+                        return (
+                          <React.Fragment key={attr.id}>
+                            <tr
+                              className={`hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors ${
+                                isCrit
+                                  ? 'bg-red-500/12 dark:bg-red-950/35 text-red-900 dark:text-red-200 font-medium'
+                                  : isWarn
+                                  ? 'bg-amber-500/10 dark:bg-amber-950/25 text-amber-950 dark:text-amber-200'
+                                  : resolved.isUnknown
+                                  ? 'bg-amber-500/[0.03] dark:bg-amber-950/10'
+                                  : ''
+                              }`}
+                            >
+                              <td className="px-2.5 py-2 text-slate-500 align-top">
+                                <div>{resolved.hexId}</div>
+                                <div className="text-[10px] text-slate-400">({attr.id})</div>
+                              </td>
+                              <td className="px-2.5 py-2 font-sans font-medium text-slate-900 dark:text-slate-100 align-top min-w-[200px]">
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="font-semibold">{resolved.resolvedName}</span>
+                                  {isBreached && (
+                                    <div className="relative group/tip inline-flex items-center">
+                                      <span
+                                        className={`inline-flex items-center gap-0.5 px-1.5 py-0.2 rounded text-[9px] font-bold text-white cursor-help shadow-2xs ${
+                                          isCrit ? 'bg-red-600' : 'bg-amber-600'
+                                        }`}
+                                      >
+                                        {isCrit ? (
+                                          <AlertOctagon className="w-2.5 h-2.5" />
+                                        ) : (
+                                          <AlertTriangle className="w-2.5 h-2.5" />
+                                        )}
+                                        {evalResult.isCustomThresholdTrigger
+                                          ? isCrit
+                                            ? '사용자 위험 임계치'
+                                            : '사용자 주의 임계치'
+                                          : '펌웨어 한계 초과'}
+                                      </span>
+                                      <div
+                                        className={`absolute left-0 bottom-full mb-1.5 hidden group-hover/tip:flex flex-col z-30 w-72 p-2.5 rounded-lg bg-slate-900/95 dark:bg-slate-950/98 text-white border shadow-xl backdrop-blur-md text-[11px] font-sans ${
+                                          isCrit ? 'border-red-500/60' : 'border-amber-500/60'
+                                        }`}
+                                      >
+                                        <div
+                                          className={`flex items-center gap-1.5 font-bold border-b border-slate-700 pb-1 mb-1.5 ${
+                                            isCrit ? 'text-red-400' : 'text-amber-400'
+                                          }`}
+                                        >
+                                          <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                                          <span>
+                                            {evalResult.isCustomThresholdTrigger
+                                              ? '사용자 정의 S.M.A.R.T. 임계치 경보'
+                                              : '제조사 안전 임계치(Threshold) 위반 경고'}
+                                          </span>
+                                        </div>
+                                        <div className="space-y-1 text-slate-300 text-[10px] leading-relaxed">
+                                          <div>
+                                            <strong>현재값:</strong> {attr.current} / <strong>펌웨어 임계치:</strong>{' '}
+                                            {attr.threshold}
+                                          </div>
+                                          <div>
+                                            <strong>원시값(Raw):</strong> {attr.raw}
+                                            {showUnitSummary ? ` (${resolved.decodedRaw.unitSummary})` : ''}
+                                          </div>
+                                          {matchedRule && (
+                                            <div>
+                                              <strong>설정 임계치:</strong> 주의{' '}
+                                              {matchedRule.warningThreshold ?? '-'} / 위험{' '}
+                                              {matchedRule.criticalThreshold ?? '-'} (
+                                              {matchedRule.comparisonMode === 'raw_above'
+                                                ? 'Raw ≥'
+                                                : 'Current ≤'}
+                                              )
+                                            </div>
+                                          )}
+                                          <div className={`${isCrit ? 'text-red-300' : 'text-amber-300'} pt-0.5`}>
+                                            {evalResult.reason}
+                                          </div>
+                                        </div>
+                                      </div>
+                                    </div>
+                                  )}
+                                </div>
+                                <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                                  <span>{resolved.resolvedNameKo}</span>
+                                  <span aria-hidden="true">·</span>
+                                  <span
+                                    className={
+                                      resolved.sourceKind === 'user_custom'
+                                        ? 'text-blue-600 dark:text-blue-400 font-semibold'
+                                        : resolved.sourceKind === 'vendor_specific'
+                                        ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                                        : resolved.isUnknown
+                                        ? 'text-amber-600 dark:text-amber-400 font-semibold'
+                                        : 'text-slate-500 dark:text-slate-400'
+                                    }
+                                  >
+                                    {resolved.sourceLabel}
+                                  </span>
+                                  <span aria-hidden="true">·</span>
+                                  <span
+                                    className="font-mono text-slate-500 dark:text-slate-400"
+                                    title={
+                                      resolved.evaluateBy === 'VALUE'
+                                        ? '정규화 점수(Current) 하락 여부로 평가 (check_smartdb VALUE 기준)'
+                                        : '원시 카운터(Raw Value) 수치 기준으로 평가 (check_smartdb RAW_VALUE 기준)'
+                                    }
+                                  >
+                                    {resolved.evaluateBy === 'VALUE' ? 'VALUE(점수) 기준' : 'RAW(원시값) 기준'}
+                                  </span>
+                                </div>
+                              </td>
+                              <td className="px-2.5 py-2 text-center align-top">
+                                <span
+                                  className={
+                                    evalResult.isFirmwareBreach
+                                      ? 'text-red-600 dark:text-red-400 font-bold underline decoration-red-500 decoration-wavy'
+                                      : ''
+                                  }
+                                >
+                                  {attr.current}
+                                </span>
+                              </td>
+                              <td className="px-2.5 py-2 text-center text-slate-500 align-top">
+                                {attr.worst}
+                              </td>
+                              <td className="px-2.5 py-2 text-center align-top">
+                                <div className="flex flex-col items-center leading-tight">
+                                  <span
+                                    className={`font-bold ${
+                                      evalResult.isFirmwareBreach
+                                        ? 'text-red-600 dark:text-red-400 bg-red-500/10 px-1.5 py-0.5 rounded'
+                                        : 'text-slate-500'
+                                    }`}
+                                  >
+                                    {attr.threshold}
+                                  </span>
+                                  {matchedRule && matchedRule.enabled && (
+                                    <span
+                                      className="text-[9px] text-blue-600 dark:text-blue-400 font-mono whitespace-nowrap"
+                                      title={`사용자 설정: 주의 ${matchedRule.warningThreshold ?? '-'} / 위험 ${matchedRule.criticalThreshold ?? '-'}`}
+                                    >
+                                      {matchedRule.comparisonMode === 'raw_above' ? 'R≥' : 'S≤'}
+                                      {matchedRule.warningThreshold ?? '-'}/{matchedRule.criticalThreshold ?? '-'}
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
+                              <td className="px-2.5 py-2 align-top">
+                                <div className="font-semibold text-slate-800 dark:text-slate-200">
+                                  {attr.raw}
+                                </div>
+                                {showUnitSummary && (
+                                  <div className="font-sans text-[10px] text-blue-600 dark:text-blue-400 mt-0.5">
+                                    {resolved.decodedRaw.unitSummary}
+                                  </div>
+                                )}
+                              </td>
+                              <td className="px-2.5 py-2 font-mono text-[10px] text-slate-500 dark:text-slate-400 align-top whitespace-nowrap">
+                                <div>{resolved.decodedRaw.rawHexNormalized}</div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setExpandedHexAttrId(isHexExpanded ? null : attr.id)
+                                  }
+                                  className="mt-0.5 font-sans inline-flex items-center gap-1 text-[10px] font-semibold text-slate-600 dark:text-slate-300 hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer whitespace-nowrap"
+                                >
+                                  <Binary className="w-3 h-3" />
+                                  <span>{isHexExpanded ? '분해 닫기' : 'Hex 분해'}</span>
+                                  {isHexExpanded ? (
+                                    <ChevronUp className="w-3 h-3" />
+                                  ) : (
+                                    <ChevronDown className="w-3 h-3" />
+                                  )}
+                                </button>
+                              </td>
+                              <td className="px-2.5 py-2 text-center font-sans align-top">
+                                {isCrit ? (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[10px] font-extrabold bg-red-600 text-white shadow-2xs whitespace-nowrap">
+                                    <AlertOctagon className="w-2.5 h-2.5 shrink-0" />
+                                    {evalResult.isFirmwareBreach
+                                      ? '위험 (한계초과)'
+                                      : evalResult.isCustomThresholdTrigger
+                                      ? '위험 (임계치)'
+                                      : '위험'}
+                                  </span>
+                                ) : isWarn ? (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[10px] font-bold bg-amber-600/15 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 border border-amber-500/40 whitespace-nowrap">
+                                    <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
+                                    {evalResult.isCustomThresholdTrigger ? '주의 (임계치)' : '주의'}
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[10px] font-medium bg-emerald-500/10 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30 dark:border-emerald-700/40 whitespace-nowrap">
+                                    <CheckCircle2 className="w-2.5 h-2.5 shrink-0" />
+                                    정상
+                                  </span>
+                                )}
+                              </td>
+                              <td className="px-2.5 py-2 font-sans text-slate-600 dark:text-slate-300 text-[11px] align-top min-w-[240px]">
+                                <div>
+                                  {isBreached ? (
+                                    <span
+                                      className={`font-medium ${
+                                        isCrit
+                                          ? 'text-red-700 dark:text-red-300'
+                                          : 'text-amber-700 dark:text-amber-300'
+                                      }`}
+                                    >
+                                      {evalResult.reason}
+                                    </span>
+                                  ) : (
+                                    resolved.descriptionKo
+                                  )}
+                                </div>
+                                <div className="mt-1 flex items-center gap-2.5 text-[10px]">
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenAliasEditor(resolved)}
+                                    className="inline-flex items-center gap-1 font-semibold text-slate-600 dark:text-slate-400 hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer whitespace-nowrap"
+                                  >
+                                    <Edit3 className="w-3 h-3" />
+                                    <span>{isEditingAlias ? '편집 닫기' : '이름·메모 편집'}</span>
+                                  </button>
+                                  {(onLinkSmartThresholdRule || onOpenThresholdSettings) && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        if (onLinkSmartThresholdRule) {
+                                          onLinkSmartThresholdRule({
+                                            attributeId: attr.id,
+                                            attributeName: resolved.resolvedName,
+                                            comparisonMode: resolved.recommendedMode,
+                                            warningThreshold: resolved.recommendedWarning ?? 1,
+                                            criticalThreshold: resolved.recommendedCritical ?? 10,
+                                            openSettings: true
+                                          });
+                                        } else {
+                                          onOpenThresholdSettings?.();
+                                        }
+                                      }}
+                                      className="inline-flex items-center gap-1 font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer whitespace-nowrap"
+                                    >
+                                      <BellPlus className="w-3 h-3" />
+                                      <span>{hasLinkedRule ? '임계치 규칙 편집' : '임계치 감시 추가'}</span>
+                                    </button>
+                                  )}
+                                </div>
+                              </td>
+                            </tr>
+
+                            {/* 48-Bit Raw Byte Breakdown Sub-Row */}
+                            {isHexExpanded && (
+                              <tr className="bg-slate-50/90 dark:bg-slate-950/80">
+                                <td colSpan={9} className="px-3.5 py-3 font-sans border-t border-slate-200 dark:border-slate-800">
+                                  <div className="flex flex-col gap-2.5 text-xs">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
+                                      <div className="font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                                        <Binary className="w-3.5 h-3.5 text-blue-500" />
+                                        <span>
+                                          48-bit Raw 바이트 구조 분해 · {resolved.hexId} ({resolved.resolvedName})
+                                        </span>
+                                      </div>
+                                      <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                                        BE 48-bit: <strong className="text-slate-800 dark:text-slate-200">{resolved.decodedRaw.rawHexNormalized}</strong>
+                                      </div>
+                                    </div>
+
+                                    <div className="grid grid-cols-2 sm:grid-cols-6 gap-2 font-mono tabular-nums">
+                                      {resolved.decodedRaw.bytesLe.map((b, byteIdx) => (
+                                        <div
+                                          key={byteIdx}
+                                          className="px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900"
+                                        >
+                                          <div className="text-[10px] text-slate-400">
+                                            Byte {byteIdx} (LE)
+                                          </div>
+                                          <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                                            0x{b.toString(16).padStart(2, '0').toUpperCase()}{' '}
+                                            <span className="text-[10px] font-normal text-slate-500">({b})</span>
+                                          </div>
+                                        </div>
+                                      ))}
+                                    </div>
+
+                                    <div className="grid grid-cols-1 md:grid-cols-3 gap-2 text-[11px] font-mono tabular-nums">
+                                      <div className="px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                                        <span className="font-sans text-slate-500 dark:text-slate-400">uint48 전체: </span>
+                                        <strong className="text-slate-900 dark:text-slate-100">
+                                          {resolved.decodedRaw.u48.toLocaleString()}
+                                        </strong>
+                                      </div>
+                                      <div className="px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                                        <span className="font-sans text-slate-500 dark:text-slate-400">Lo32 / Hi16: </span>
+                                        <strong className="text-slate-900 dark:text-slate-100">
+                                          {resolved.decodedRaw.u32Lo.toLocaleString()} / {resolved.decodedRaw.u16Hi.toLocaleString()}
+                                        </strong>
+                                      </div>
+                                      <div className="px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+                                        <span className="font-sans text-slate-500 dark:text-slate-400">16-bit 3워드: </span>
+                                        <strong className="text-slate-900 dark:text-slate-100">
+                                          {resolved.decodedRaw.words.map((w, idx) => `W${idx}=${w}`).join(' · ')}
+                                        </strong>
+                                      </div>
+                                    </div>
+
+                                    {resolved.decodedRaw.unknownHints.length > 0 && (
+                                      <div className="text-[11px] text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
+                                        <Info className="w-3.5 h-3.5 shrink-0" />
+                                        <span>바이트 패턴 추정: {resolved.decodedRaw.unknownHints.join(' / ')}</span>
+                                      </div>
+                                    )}
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+
+                            {/* Inline User Custom Alias & Memo Editor Row */}
+                            {isEditingAlias && (
+                              <tr className="bg-blue-50/40 dark:bg-blue-950/20">
+                                <td colSpan={9} className="px-3.5 py-3 font-sans border-t border-blue-200 dark:border-blue-900/60">
+                                  <div className="flex flex-col gap-2.5 text-xs">
+                                    <div className="font-bold text-slate-900 dark:text-slate-100 flex items-center justify-between gap-2 flex-wrap">
+                                      <span>
+                                        사용자 지정 속성명 및 메모 편집 · {resolved.hexId} ({vendorProfile.nameKo})
+                                      </span>
+                                      <div className="flex items-center gap-3 text-[11px] font-normal">
+                                        <label className="inline-flex items-center gap-1 cursor-pointer">
+                                          <input
+                                            type="radio"
+                                            name={`alias-scope-${attr.id}`}
+                                            checked={aliasScopeDraft === 'vendor'}
+                                            onChange={() => setAliasScopeDraft('vendor')}
+                                            className="accent-blue-600 cursor-pointer"
+                                          />
+                                          <span>{vendorProfile.nameKo} 전용</span>
+                                        </label>
+                                        <label className="inline-flex items-center gap-1 cursor-pointer">
+                                          <input
+                                            type="radio"
+                                            name={`alias-scope-${attr.id}`}
+                                            checked={aliasScopeDraft === 'global'}
+                                            onChange={() => setAliasScopeDraft('global')}
+                                            className="accent-blue-600 cursor-pointer"
+                                          />
+                                          <span>모든 제조사 공통</span>
+                                        </label>
+                                      </div>
+                                    </div>
+
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                      <div>
+                                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                                          표시 속성 이름
+                                        </label>
+                                        <input
+                                          type="text"
+                                          value={aliasNameDraft}
+                                          onChange={e => setAliasNameDraft(e.target.value)}
+                                          placeholder="예: Controller Write Amplification Index"
+                                          className="w-full px-2.5 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                                        />
+                                      </div>
+                                      <div>
+                                        <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-400 mb-1">
+                                          메모 및 해석 노트
+                                        </label>
+                                        <input
+                                          type="text"
+                                          value={aliasMemoDraft}
+                                          onChange={e => setAliasMemoDraft(e.target.value)}
+                                          placeholder="예: 100 이상 상승 시 케이블/펌웨어 점검 대상"
+                                          className="w-full px-2.5 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                                        />
+                                      </div>
+                                    </div>
+
+                                    <div className="flex items-center justify-end gap-2 flex-wrap">
+                                      {resolved.userAlias && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleDeleteAlias(resolved.userAlias!.key)}
+                                          className="px-2.5 py-1 rounded-md border border-red-300 dark:border-red-800 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                                        >
+                                          사용자 지정 초기화
+                                        </button>
+                                      )}
+                                      <button
+                                        type="button"
+                                        onClick={() => setEditingAliasAttrId(null)}
+                                        className="px-2.5 py-1 rounded-md border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                                      >
+                                        취소
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSaveAliasEditor(attr.id)}
+                                        className="px-3 py-1 rounded-md bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
+                                      >
+                                        저장
+                                      </button>
+                                    </div>
+                                  </div>
+                                </td>
+                              </tr>
+                            )}
+                          </React.Fragment>
+                        );
+                      })
+                    )}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
           </div>

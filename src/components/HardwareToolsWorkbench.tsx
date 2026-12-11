@@ -12,6 +12,7 @@ import {
   WatchdogTriggerEvent
 } from '../types';
 import { t } from '../utils/i18n';
+import { UserSmartAliasRecord } from '../utils/smartAttributeCatalog';
 import {
   Activity,
   Award,
@@ -59,6 +60,7 @@ export interface HardwareToolsWorkbenchProps {
   usbPolicyOverrides: Record<string, string>;
   watchdogRules: WatchdogRule[];
   watchdogEvents: WatchdogTriggerEvent[];
+  userSmartAliases?: UserSmartAliasRecord[];
   smartRemapTargetLba?: number | null;
   queuedRepairBlockIds?: number[];
   readOnlyLocked?: boolean;
@@ -115,6 +117,7 @@ export const HardwareToolsWorkbench: React.FC<HardwareToolsWorkbenchProps> = ({
   usbPolicyOverrides,
   watchdogRules,
   watchdogEvents,
+  userSmartAliases = [],
   smartRemapTargetLba = null,
   queuedRepairBlockIds = [],
   readOnlyLocked = true,
@@ -374,6 +377,7 @@ export const HardwareToolsWorkbench: React.FC<HardwareToolsWorkbenchProps> = ({
               isInline={true}
               onClose={() => {}}
               drive={activeDrive}
+              userSmartAliases={userSmartAliases}
               onRescanHardware={onRescanDrives}
               onOpenBenchmarkProfiler={() => onSelectTool('benchmark')}
               onOpenHexInspector={onOpenHexInspector}

@@ -115,19 +115,32 @@ fn launch_gui() {
     let file_url = format!("file:///{}", html_path.to_string_lossy().replace('\\', "/"));
     println!("-> Loading UI from: {}", file_url);
 
-    // Look for Microsoft Edge to launch in clean App Mode (standalone window without browser chrome)
+    // Prefer bundled Fixed Version WebView2 / Edge runtime alongside executable (WinPE standalone),
+    // then fall back to system-installed Microsoft Edge.
+    let exe_dir = env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| PathBuf::from("."));
+
+    let winpe_edge = exe_dir.join("WebView2Runtime").join("msedgewebview2.exe");
     let edge_paths = [
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        winpe_edge.to_string_lossy().to_string(),
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe".to_string(),
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe".to_string(),
     ];
 
     let mut launched = false;
     for edge in &edge_paths {
         if Path::new(edge).exists() {
             println!("-> Launching native standalone application window via Edge App Mode...");
+            let data_dir = exe_dir.join("WebView2Data");
+            let _ = fs::create_dir_all(&data_dir);
             let res = Command::new(edge)
                 .arg(format!("--app={}", file_url))
                 .arg("--window-size=1280,820")
+                .arg("--no-sandbox")
+                .arg("--disable-gpu-sandbox")
+                .arg(format!("--user-data-dir={}", data_dir.to_string_lossy()))
                 .spawn();
             if res.is_ok() {
                 launched = true;

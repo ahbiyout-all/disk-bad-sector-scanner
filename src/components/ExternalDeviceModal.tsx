@@ -15,6 +15,7 @@ import {
   resolveUsbSurfaceScanPolicy,
   runFakeCapacityGuardScan
 } from '../utils/usbScanMatrix';
+import { formatScanDuration } from '../utils/scanSpeedAndEta';
 import {
   X,
   Usb,
@@ -78,6 +79,7 @@ export const ExternalDeviceModal: React.FC<ExternalDeviceModalProps> = ({
   const [matrixFilter, setMatrixFilter] = useState<'all' | 'legacy' | 'usb3' | 'usb4' | 'flash_sd'>('all');
   const [guardTier2Confirm, setGuardTier2Confirm] = useState<boolean>(false);
   const [isRunningGuard, setIsRunningGuard] = useState<boolean>(false);
+  const [guardElapsedSec, setGuardElapsedSec] = useState<number>(0);
   const [guardReport, setGuardReport] = useState<FakeCapacityGuardReport | null>(null);
 
   useEffect(() => {
@@ -103,6 +105,18 @@ export const ExternalDeviceModal: React.FC<ExternalDeviceModalProps> = ({
     setGuardReport(null);
     setGuardTier2Confirm(false);
   }, [selectedDriveId]);
+
+  useEffect(() => {
+    if (!isRunningGuard) {
+      setGuardElapsedSec(0);
+      return;
+    }
+    setGuardElapsedSec(0);
+    const id = setInterval(() => {
+      setGuardElapsedSec(prev => prev + 1);
+    }, 1000);
+    return () => clearInterval(id);
+  }, [isRunningGuard]);
 
   const externalDrives = useMemo(() => drives.filter(d => d.isExternal), [drives]);
   const selectedDrive = useMemo(
@@ -760,7 +774,9 @@ export const ExternalDeviceModal: React.FC<ExternalDeviceModalProps> = ({
                         disabled={!selectedDrive || isRunningGuard}
                         className="w-full py-1.5 px-3 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold text-xs transition-colors cursor-pointer"
                       >
-                        {isRunningGuard ? '경계 LBA 검사 실행 중...' : 'Tier 1 안전 읽기 경계 검사 실행'}
+                        {isRunningGuard
+                          ? `경계 LBA 검사 실행 중 (${formatScanDuration(guardElapsedSec)})...`
+                          : 'Tier 1 안전 읽기 경계 검사 실행'}
                       </button>
                     </div>
 
@@ -812,6 +828,13 @@ export const ExternalDeviceModal: React.FC<ExternalDeviceModalProps> = ({
                       }`}>
                         <span className="font-bold">
                           판정: {guardReport.verdict}
+                          {typeof guardReport.measuredThroughputMbSec === 'number' &&
+                          guardReport.measuredThroughputMbSec > 0
+                            ? ` · 실측 ${guardReport.measuredThroughputMbSec.toFixed(1)} MB/s`
+                            : ''}
+                          {typeof guardReport.elapsedMs === 'number' && guardReport.elapsedMs > 0
+                            ? ` (${(guardReport.elapsedMs / 1000).toFixed(2)}s)`
+                            : ''}
                         </span>
                         <span className="font-sans text-[11px]">{guardReport.summary}</span>
                       </div>

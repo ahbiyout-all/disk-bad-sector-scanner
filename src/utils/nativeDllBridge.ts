@@ -15,6 +15,7 @@ import {
   queryTauriTrayGuardianCheck
 } from './nativeDriveEngine';
 import { isBrowserMountedDrive, readMountedBrowserImageRange } from './browserImageMount';
+import { AdaptiveScanTracker } from './scanSpeedAndEta';
 
 export enum DSSectorStatus {
   DS_STATUS_GOOD     = 0, // < 10ms
@@ -316,12 +317,24 @@ export interface DSMultiDriveScanSummary {
   unsupportedReason?: string;
 }
 
+export interface DSMultiDriveProgressMetrics {
+  throughputMbSec?: number | null;
+  scannedBytes?: number;
+  totalBytes?: number;
+  etaSeconds?: number | null;
+}
+
 /**
  * Multi-Drive Parallel Scan via Tauri Desktop Native IPC (Rust rayon + Win32 IOCTL worker threads).
  */
 export async function DS_ScanMultipleDrivesParallel(
   targets: DSMultiDriveScanTarget[],
-  onProgressUpdate?: (driveId: string, progress: number, badFound: number) => void,
+  onProgressUpdate?: (
+    driveId: string,
+    progress: number,
+    badFound: number,
+    metrics?: DSMultiDriveProgressMetrics
+  ) => void,
   drives?: DiskDrive[]
 ): Promise<DSMultiDriveScanSummary[]> {
   const isTauri = isTauriDesktopRuntime();
@@ -348,8 +361,17 @@ export async function DS_ScanMultipleDrivesParallel(
         const target = physicalTargets.find(t => t.driveIndex === r.driveIndex);
         const matchedDrive = drives?.find(d => d.id === target?.driveId);
         const secBytes = matchedDrive?.hardwareSpecs?.logicalSectorSize || 512;
+        const scannedSectorsVal = Number(r.totalSectorsScanned || 0);
+        const elapsedMsVal = Number(r.elapsedMs || 0);
+        const throughputMbSec =
+          elapsedMsVal > 0 ? computeThroughputMbSec(scannedSectorsVal * secBytes, elapsedMsVal) : null;
         if (onProgressUpdate && target) {
-          onProgressUpdate(target.driveId, 100, Number(r.badSectorsFound || 0));
+          onProgressUpdate(target.driveId, 100, Number(r.badSectorsFound || 0), {
+            throughputMbSec,
+            scannedBytes: scannedSectorsVal * secBytes,
+            totalBytes: Number(target.sectorCount) * secBytes,
+            etaSeconds: 0
+          });
         }
         summaries.push({
           driveIndex: r.driveIndex,
@@ -358,11 +380,9 @@ export async function DS_ScanMultipleDrivesParallel(
           totalSectorsScanned: BigInt(r.totalSectorsScanned || 0),
           badSectorsFound: Number(r.badSectorsFound || 0),
           slowSectorsFound: 0,
-          elapsedMs: Number(r.elapsedMs || 0),
+          elapsedMs: elapsedMsVal,
           avgLatencyMs: Number(r.avgLatencyMs || 0),
-          throughputMbSec: Number(r.elapsedMs) > 0
-            ? computeThroughputMbSec(Number(r.totalSectorsScanned || 0) * secBytes, Number(r.elapsedMs))
-            : null,
+          throughputMbSec,
           isCompleted: Boolean(r.isCompleted),
           statusCode: Number(r.statusCode || 0)
         });
@@ -407,7 +427,9 @@ export async function DS_ScanMultipleDrivesParallel(
       const startLbaNum = Math.max(0, Number(target.startLba));
       const totalAvailable = matchedDrive?.totalSectors || Number(target.sectorCount) || 2048;
       const spanSectors = Math.min(totalAvailable - startLbaNum, Math.max(1, Number(target.sectorCount)));
+      const totalTargetBytes = spanSectors * secBytes;
       const step = Math.max(64, Math.min(512, target.burstStep || 128));
+      const tracker = new AdaptiveScanTracker({ windowMs: 2500 });
       const t0 = performance.now();
       let scannedSectors = 0;
       let badFound = 0;
@@ -424,11 +446,28 @@ export async function DS_ScanMultipleDrivesParallel(
         );
         const lat = Math.max(0.05, performance.now() - r0);
         latencies.push(lat);
+        const ioBytes = bytes.length > 0 ? bytes.length : take * secBytes;
         if (bytes.length === 0) badFound += take;
         else if (lat >= 50) slowFound += take;
         scannedSectors += take;
+        tracker.recordIoSample(ioBytes, lat);
+        const pct = Math.min(99, Math.round((scannedSectors / Math.max(1, spanSectors)) * 100));
+        const snap = tracker.updateProgress({
+          percent: pct,
+          completedUnits: scannedSectors,
+          totalUnits: spanSectors,
+          scannedBytes: scannedSectors * secBytes,
+          totalTargetBytes,
+          stageKey: 'parallel_browser_scan',
+          byteLinearStage: true
+        });
         if (onProgressUpdate) {
-          onProgressUpdate(target.driveId, Math.min(99, Math.round((scannedSectors / Math.max(1, spanSectors)) * 100)), badFound);
+          onProgressUpdate(target.driveId, pct, badFound, {
+            throughputMbSec: snap.speedMbSec > 0 ? snap.speedMbSec : null,
+            scannedBytes: scannedSectors * secBytes,
+            totalBytes: totalTargetBytes,
+            etaSeconds: snap.etaSeconds
+          });
         }
       }
 
@@ -438,7 +477,12 @@ export async function DS_ScanMultipleDrivesParallel(
         : 0.1;
       const throughputMbSec = computeThroughputMbSec(scannedSectors * secBytes, elapsedMs, 1);
       if (onProgressUpdate) {
-        onProgressUpdate(target.driveId, 100, badFound);
+        onProgressUpdate(target.driveId, 100, badFound, {
+          throughputMbSec,
+          scannedBytes: scannedSectors * secBytes,
+          totalBytes: totalTargetBytes,
+          etaSeconds: 0
+        });
       }
       summaries.push({
         driveIndex: target.driveIndex,

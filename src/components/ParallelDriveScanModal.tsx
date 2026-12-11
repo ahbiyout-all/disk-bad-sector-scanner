@@ -5,6 +5,7 @@ import {
   DSMultiDriveScanSummary,
   DS_ScanMultipleDrivesParallel
 } from '../utils/nativeDllBridge';
+import { AdaptiveScanTracker, formatScanDuration } from '../utils/scanSpeedAndEta';
 import {
   X,
   Layers,
@@ -50,6 +51,10 @@ export const ParallelDriveScanModal: React.FC<ParallelDriveScanModalProps> = ({
   const [isScanning, setIsScanning] = useState<boolean>(false);
   const [driveProgress, setDriveProgress] = useState<Record<string, number>>({});
   const [driveBadCount, setDriveBadCount] = useState<Record<string, number>>({});
+  const [driveThroughput, setDriveThroughput] = useState<Record<string, number>>({});
+  const [driveEtaSeconds, setDriveEtaSeconds] = useState<Record<string, number | null>>({});
+  const [aggregateSpeedMbSec, setAggregateSpeedMbSec] = useState<number>(0);
+  const [aggregateEtaSeconds, setAggregateEtaSeconds] = useState<number | null>(null);
   const [summaries, setSummaries] = useState<DSMultiDriveScanSummary[] | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
   const [activeView, setActiveView] = useState<'scan' | 'fleet'>('scan');
@@ -67,6 +72,7 @@ export const ParallelDriveScanModal: React.FC<ParallelDriveScanModalProps> = ({
   const isOpenRef = useRef<boolean>(isOpen);
   isOpenRef.current = isOpen;
   const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const parallelTrackerRef = useRef<AdaptiveScanTracker>(new AdaptiveScanTracker({ windowMs: 3000 }));
 
   useEffect(() => {
     isMountedRef.current = true;
@@ -218,15 +224,24 @@ export const ParallelDriveScanModal: React.FC<ParallelDriveScanModalProps> = ({
     setIsScanning(true);
     setSummaries(null);
     setElapsedSeconds(0);
+    setAggregateSpeedMbSec(0);
+    setAggregateEtaSeconds(null);
+    parallelTrackerRef.current.reset();
 
     const initialProg: Record<string, number> = {};
     const initialBad: Record<string, number> = {};
+    const initialSpeed: Record<string, number> = {};
+    const initialEta: Record<string, number | null> = {};
     selectedDriveIds.forEach(id => {
       initialProg[id] = 0;
       initialBad[id] = 0;
+      initialSpeed[id] = 0;
+      initialEta[id] = null;
     });
     setDriveProgress(initialProg);
     setDriveBadCount(initialBad);
+    setDriveThroughput(initialSpeed);
+    setDriveEtaSeconds(initialEta);
 
     const timer = setInterval(() => {
       setElapsedSeconds(s => s + 1);
@@ -248,17 +263,73 @@ export const ParallelDriveScanModal: React.FC<ParallelDriveScanModalProps> = ({
       };
     });
 
+    const totalTargetBytesAll = targets.reduce((acc, t) => {
+      const d = drives.find(item => item.id === t.driveId);
+      const secBytes = d?.hardwareSpecs?.logicalSectorSize || 512;
+      return acc + Number(t.sectorCount) * secBytes;
+    }, 0);
+    const totalTargetSectorsAll = targets.reduce((acc, t) => acc + Number(t.sectorCount), 0);
+    const driveScannedBytesMap: Record<string, number> = {};
+    const driveProgressMap: Record<string, number> = {};
+    const driveSpeedMap: Record<string, number> = {};
+    let lastSampleTs = performance.now();
+
     try {
       const results = await DS_ScanMultipleDrivesParallel(
         targets,
-        (driveId, progress, badFound) => {
+        (driveId, progress, badFound, metrics) => {
           if (abortedRef.current || !isMountedRef.current || !isOpenRef.current) return;
           setDriveProgress(prev => ({ ...prev, [driveId]: progress }));
           setDriveBadCount(prev => ({ ...prev, [driveId]: badFound }));
+          driveProgressMap[driveId] = progress;
+
+          const now = performance.now();
+          const prevBytes = driveScannedBytesMap[driveId] ?? 0;
+          if (typeof metrics?.scannedBytes === 'number' && metrics.scannedBytes > prevBytes) {
+            parallelTrackerRef.current.recordIoSample(
+              metrics.scannedBytes - prevBytes,
+              Math.max(1, now - lastSampleTs)
+            );
+            driveScannedBytesMap[driveId] = metrics.scannedBytes;
+          }
+          lastSampleTs = now;
+
+          if (typeof metrics?.throughputMbSec === 'number' && metrics.throughputMbSec > 0) {
+            driveSpeedMap[driveId] = metrics.throughputMbSec;
+            setDriveThroughput(prev => ({ ...prev, [driveId]: metrics.throughputMbSec! }));
+          }
+          if (metrics && 'etaSeconds' in metrics) {
+            setDriveEtaSeconds(prev => ({ ...prev, [driveId]: metrics.etaSeconds ?? null }));
+          }
+
+          const avgPct =
+            targets.reduce((acc, t) => acc + (driveProgressMap[t.driveId] ?? 0), 0) /
+            Math.max(1, targets.length);
+          const sumScannedBytes = Object.values(driveScannedBytesMap).reduce((a, b) => a + b, 0);
+          const combinedDriveSpeeds = Object.values(driveSpeedMap).reduce((a, b) => a + b, 0);
+          const snap = parallelTrackerRef.current.updateProgress({
+            percent: avgPct,
+            completedUnits: Math.round((avgPct / 100) * totalTargetSectorsAll),
+            totalUnits: totalTargetSectorsAll,
+            scannedBytes: sumScannedBytes,
+            totalTargetBytes: totalTargetBytesAll,
+            measuredSpeedMbSec: combinedDriveSpeeds > 0 ? combinedDriveSpeeds : undefined,
+            stageKey: 'parallel_multi_drive',
+            byteLinearStage: true
+          });
+          setAggregateSpeedMbSec(combinedDriveSpeeds > 0 ? Number(combinedDriveSpeeds.toFixed(1)) : snap.speedMbSec);
+          setAggregateEtaSeconds(snap.etaSeconds);
         },
         drives
       );
       if (!abortedRef.current && isMountedRef.current && isOpenRef.current) {
+        const completedThroughput = results
+          .filter(s => s.isCompleted && typeof s.throughputMbSec === 'number')
+          .reduce((acc, s) => acc + (s.throughputMbSec ?? 0), 0);
+        if (completedThroughput > 0) {
+          setAggregateSpeedMbSec(Number(completedThroughput.toFixed(1)));
+        }
+        setAggregateEtaSeconds(0);
         setSummaries(results);
       }
     } catch (e) {
@@ -497,12 +568,39 @@ export const ParallelDriveScanModal: React.FC<ParallelDriveScanModalProps> = ({
             </div>
           </div>
 
+          {/* Active Parallel Telemetry Strip */}
+          {isScanning && (
+            <div className="px-3.5 py-2.5 rounded-lg border border-orange-500/40 bg-orange-50/70 dark:bg-orange-950/25 flex flex-wrap items-center justify-between gap-2 text-xs font-mono tabular-nums">
+              <span className="font-sans font-bold text-orange-700 dark:text-orange-300">
+                병렬 디스크 I/O 검사 실행 중 ({selectedDriveIds.length}대)
+              </span>
+              <div className="flex flex-wrap items-center gap-3 text-[11px]">
+                <span className="text-slate-600 dark:text-slate-300">
+                  경과 {formatScanDuration(elapsedSeconds)}
+                </span>
+                <span className="text-blue-600 dark:text-blue-400 font-bold">
+                  합산 {aggregateSpeedMbSec > 0 ? `${aggregateSpeedMbSec.toFixed(1)} MB/s` : '측정 중'}
+                </span>
+                <span className="text-emerald-700 dark:text-emerald-400 font-bold">
+                  남은 시간{' '}
+                  {aggregateEtaSeconds === 0
+                    ? '0초'
+                    : aggregateEtaSeconds !== null && aggregateEtaSeconds > 0
+                    ? `~${formatScanDuration(aggregateEtaSeconds)}`
+                    : '계산 중'}
+                </span>
+              </div>
+            </div>
+          )}
+
           {/* Drive List & Progress Matrix */}
           <div className="space-y-2.5">
             {drives.map((drive) => {
               const isSelected = selectedDriveIds.includes(drive.id);
               const progress = driveProgress[drive.id] || 0;
               const badCount = driveBadCount[drive.id] || 0;
+              const spd = driveThroughput[drive.id] || 0;
+              const dEta = driveEtaSeconds[drive.id];
 
               return (
                 <div
@@ -540,11 +638,23 @@ export const ParallelDriveScanModal: React.FC<ParallelDriveScanModalProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-3 text-xs font-mono">
+                    <div className="flex items-center gap-3 text-xs font-mono tabular-nums">
                       {badCount > 0 && (
                         <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-red-100 dark:bg-red-950 text-red-600 dark:text-red-400 border border-red-500/30 flex items-center gap-1">
                           <AlertTriangle className="w-3 h-3" />
                           오류 {badCount}건 발견
+                        </span>
+                      )}
+                      {isSelected && (isScanning || spd > 0) && (
+                        <span className="text-[11px] font-bold text-blue-600 dark:text-blue-400">
+                          {spd > 0 ? `${spd.toFixed(1)} MB/s` : '측정 중'}
+                        </span>
+                      )}
+                      {isSelected && isScanning && progress < 100 && (
+                        <span className="text-[11px] text-emerald-600 dark:text-emerald-400">
+                          {dEta !== null && dEta !== undefined && dEta > 0
+                            ? `~${formatScanDuration(dEta)}`
+                            : '계산 중'}
                         </span>
                       )}
                       <span className="font-bold text-slate-800 dark:text-slate-200">

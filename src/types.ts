@@ -262,6 +262,7 @@ export interface ScanTelemetry {
   scannedPercentage: number;
   elapsedSeconds: number;
   remainingSeconds: number;
+  etaCalculating?: boolean;
   scanSpeedBlocksPerSec: number;
   scanSpeedMbPerSec: number;
   goodCount: number;
@@ -409,6 +410,7 @@ export interface DiagnosticTask {
   speedMultiplier: number;
   speedMbPerSec: number;
   elapsedSeconds: number;
+  etaSeconds?: number | null;
   buckets: ResponseBucketCounts;
   blocks: SectorBlock[];
   lbaTrace: LbaTracePoint[];
@@ -741,6 +743,7 @@ export interface DdrescueBackendStatus {
   currentLba: number;
   throughputMbSec: number;
   elapsedMs: number;
+  etaSeconds?: number | null;
   lastError?: string | null;
   intervals: LbaCloneDomainInterval[];
   recentEvents: DdrescueRetryEvent[];
@@ -952,6 +955,8 @@ export interface FakeCapacityGuardReport {
   summary: string;
   checkpoints: FakeCapacityCheckpointResult[];
   executedAt: number;
+  measuredThroughputMbSec?: number | null;
+  elapsedMs?: number;
 }
 
 // ---------------------------------------------------------------------------

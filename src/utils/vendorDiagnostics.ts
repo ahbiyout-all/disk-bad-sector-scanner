@@ -80,16 +80,16 @@ export function detectVendor(drive: DiskDrive): StorageVendor {
 
   if (
     text.includes('samsung') ||
-    /\bmz-[a-z0-9]+/i.test(text) ||
-    /\b(pm9[a-z0-9]+|pm8[a-z0-9]+|bm9[a-z0-9]+)\b/i.test(text) ||
-    /\b(8[567]0|9[789]0|9[1-9]\d{2})\s*(evo|pro|qvo)/i.test(text) ||
+    /\bmz-?[a-z0-9]{4,}/i.test(text) ||
+    /\b(pm9[a-z0-9]+|pm8[0-9]{2}[a-z0-9]*|sm8[0-9]{2}[a-z0-9]*|bm9[a-z0-9]+|spinpoint)\b/i.test(text) ||
+    /\b(8[34567]0|9[789]0|9[1-9]\d{2})\s*(evo|pro|qvo)/i.test(text) ||
     /\b(t[579]\b|t[579]\s*shield|bar\s*plus|fit\s*plus)\b/i.test(text)
   ) {
     return 'samsung';
   }
   if (
     text.includes('seagate') ||
-    /\b(barracuda|firecuda|ironwolf|skyhawk|exos|one\s*touch|st\d{3,5}[a-z0-9]+|za\d+[a-z0-9]+|zp\d+[a-z0-9]+)\b/i.test(text)
+    /\b(barracuda|firecuda|ironwolf|skyhawk|exos|one\s*touch|st\d{3,5}[a-z0-9]*|za\d+[a-z0-9]+|zp\d+[a-z0-9]+)\b/i.test(text)
   ) {
     return 'seagate';
   }
@@ -101,39 +101,40 @@ export function detectVendor(drive: DiskDrive): StorageVendor {
   }
   if (
     text.includes('western digital') ||
-    /\b(wd\b|wdc\b|wd_black|wd[a-z0-9_-]*\d{3,}|wds\d+|sn[3578]\d{2,3}[a-z]*|pc\s*sn\d+|my\s*passport|my\s*book|easystore)\b/i.test(text)
+    /\b(wd\b|wdc\b|wd_black|wd[a-z0-9_-]*\d{3,}|wds\d+|sn[3578]\d{2,3}[a-z]*|pc\s*sn\d+|my\s*passport|my\s*book|easystore|hgst|ultrastar|hu[hs]\d+)\b/i.test(text)
   ) {
     return 'wd';
   }
   if (
     text.includes('solidigm') ||
-    /\b(ssdpf[a-z0-9]+|p41\s*plus|p44\s*pro|d[357]-p\d+)\b/i.test(text)
+    text.includes('intel') ||
+    /\b(ssdpf[a-z0-9]+|ssdsa[a-z0-9]+|ssdsc[a-z0-9]+|ssdpe[a-z0-9]+|ssdsck[a-z0-9]+|p41\s*plus|p44\s*pro|d[357]-p\d+)\b/i.test(text)
   ) {
     return 'solidigm';
   }
   if (
     text.includes('hynix') ||
-    /\b(sh[gp]p\d+|hfs\d+|hf[ms]\d+|bc[79]01|pc[78]11|gold\s*p31|platinum\s*p[45]1|beetle\s*x31)\b/i.test(text)
+    /\b(sh[gp]p\d+|hfs\d+|hf[ms]\d+|sc[234]\d{2}[a-z0-9]*|sh9\d{2}[a-z0-9]*|sl3\d{2}[a-z0-9]*|bc[79]01|pc[78]11|gold\s*[ps]31|platinum\s*p[45]1|beetle\s*x31)\b/i.test(text)
   ) {
     return 'sk_hynix';
   }
   if (
     text.includes('crucial') ||
     text.includes('micron') ||
-    /\b(ct\d+[a-z0-9]+|mtfd[a-z0-9]+|mx500|bx500|p3\s*plus|p5\s*plus|p310|t500|t70[05]|x9\s*pro|x10\s*pro)\b/i.test(text)
+    /\b(ct\d+[a-z0-9]+|mtfd[a-z0-9]+|mx[1235]00|bx[135]00|p[235]\s*plus|p310|t500|t70[05]|x9\s*pro|x10\s*pro|realssd|m4-ct\d+|m5[05]0|m600)\b/i.test(text)
   ) {
     return 'crucial';
   }
   if (
     text.includes('toshiba') ||
     text.includes('kioxia') ||
-    /\b(kbg\d+|kxg\d+|kcd\d+|kcm\d+|canvio|exceria|mg\d{2}[a-z]+|dt01|hdw[a-z0-9]+|thnsn)\b/i.test(text)
+    /\b(kbg\d+|kxg\d+|kcd\d+|kcm\d+|canvio|exceria|mg\d{2}[a-z0-9]+|dt01[a-z0-9]+|mq0[1-4][a-z0-9]+|hdw[a-z0-9]+|thnsn[a-z0-9]*|hk[46][re][a-z0-9]*|px0[45][a-z0-9]*)\b/i.test(text)
   ) {
     return 'toshiba';
   }
   if (
     text.includes('kingston') ||
-    /\b(skc\d+|snv[23]s?|sfyr[a-z0-9]+|fury\s*renegade|kc3000|nv[23]\b|xs[12]000|datatraveler)\b/i.test(text)
+    /\b(skc\d+|sa400[a-z0-9]*|sv300[a-z0-9]*|suv[45]00[a-z0-9]*|sh103[a-z0-9]*|sedc\d+[a-z0-9]*|snv[23]s?|sfyr[a-z0-9]+|fury\s*renegade|kc3000|nv[23]\b|xs[12]000|datatraveler)\b/i.test(text)
   ) {
     return 'kingston';
   }

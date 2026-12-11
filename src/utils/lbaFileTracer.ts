@@ -8,6 +8,7 @@ import {
 import { isTauriDesktopRuntime, queryTauriRawSectorBytes, queryTauriRawSectorRange } from './nativeDriveEngine';
 import { detectVbrBootInfo, parsePartitionTableFromRawBytes } from './partitionParser';
 import { RecoveryEngineSource, runRecoveryMftBatchScan } from './recoveryDllBridge';
+import { AdaptiveScanTracker } from './scanSpeedAndEta';
 
 type ByteBufferLike = number[] | Uint8Array;
 
@@ -286,10 +287,17 @@ function buildFullPathFromMftCache(
   return parts.length > 0 ? `\\${parts.join('\\')}` : `\\MFT_Record_${recNum}`;
 }
 
+export interface TraceLbaProgressStats {
+  throughputMbSec: number;
+  scannedBytes: number;
+  etaSeconds: number | null;
+  activeElapsedSec: number;
+}
+
 export interface TraceLbaOptions {
   maxMftRecords?: number;
   signal?: AbortSignal;
-  onProgress?: (scannedRecords: number, note: string) => void;
+  onProgress?: (scannedRecords: number, note: string, stats?: TraceLbaProgressStats) => void;
 }
 
 /**
@@ -305,6 +313,54 @@ export async function traceAffectedFilesForLba(
   const targetLba = Math.max(0, Math.floor(targetLbaInput));
   const fallbackSecSize = drive.hardwareSpecs?.logicalSectorSize || 512;
   const maxMftRecords = Math.max(256, Math.min(32768, options.maxMftRecords ?? 8192));
+  const ioTracker = new AdaptiveScanTracker({ windowMs: 2500, pauseGapThresholdMs: 1200 });
+  let totalReadBytes = 0;
+
+  const readRangeTracked = async (lbaStart: number, sectorCount: number) => {
+    const t0 = performance.now();
+    const res = await queryTauriRawSectorRange(drive, lbaStart, sectorCount);
+    const ioMs = Math.max(0.05, performance.now() - t0);
+    if (res.supported && res.bytes.length > 0) {
+      totalReadBytes += res.bytes.length;
+      ioTracker.recordIoSample(res.bytes.length, ioMs);
+    }
+    return res;
+  };
+
+  const readBytesTracked = async (lbaStart: number, sectorCount: number) => {
+    const t0 = performance.now();
+    const res = await queryTauriRawSectorBytes(drive, lbaStart, sectorCount);
+    const ioMs = Math.max(0.05, performance.now() - t0);
+    if (res.supported && res.bytes.length > 0) {
+      totalReadBytes += res.bytes.length;
+      ioTracker.recordIoSample(res.bytes.length, ioMs);
+    }
+    return res;
+  };
+
+  const emitTraceProgress = (
+    scannedRecords: number,
+    note: string,
+    totalUnits?: number,
+    stageKey?: string,
+    totalTargetBytes?: number
+  ) => {
+    const snap = ioTracker.updateProgress({
+      percent: totalUnits && totalUnits > 0 ? (scannedRecords / totalUnits) * 100 : undefined,
+      completedUnits: scannedRecords,
+      totalUnits,
+      scannedBytes: totalReadBytes,
+      totalTargetBytes,
+      stageKey,
+      byteLinearStage: Boolean(totalTargetBytes && totalTargetBytes > 0)
+    });
+    options.onProgress?.(scannedRecords, note, {
+      throughputMbSec: snap.speedMbSec,
+      scannedBytes: totalReadBytes,
+      etaSeconds: snap.etaSeconds,
+      activeElapsedSec: Math.round(snap.activeElapsedMs / 1000)
+    });
+  };
 
   const makeEmpty = (
     diagnosticNote: string,
@@ -338,8 +394,8 @@ export async function traceAffectedFilesForLba(
   }
 
   // 1. Read LBA 0..33 to locate partition containing targetLba
-  options.onProgress?.(0, 'MBR/GPT 파티션 테이블 판독 중...');
-  const ptRes = await queryTauriRawSectorRange(drive, 0, 34);
+  emitTraceProgress(0, 'MBR/GPT 파티션 테이블 판독 중...', undefined, 'trace_pt');
+  const ptRes = await readRangeTracked(0, 34);
   if (options.signal?.aborted) {
     return makeEmpty('사용자 요청으로 추적이 중단되었습니다.', { aborted: true, supported: true });
   }
@@ -369,8 +425,8 @@ export async function traceAffectedFilesForLba(
   }
 
   // 2. Read Partition VBR at partitionStartLba
-  options.onProgress?.(0, `파티션 VBR (LBA #${matchingPartition.startLba.toLocaleString()}) 분석 중...`);
-  const vbrRes = await queryTauriRawSectorRange(drive, matchingPartition.startLba, 1);
+  emitTraceProgress(0, `파티션 VBR (LBA #${matchingPartition.startLba.toLocaleString()}) 분석 중...`, undefined, 'trace_vbr');
+  const vbrRes = await readRangeTracked(matchingPartition.startLba, 1);
   if (options.signal?.aborted) {
     return makeEmpty('사용자 요청으로 추적이 중단되었습니다.', {
       aborted: true,
@@ -464,7 +520,7 @@ export async function traceAffectedFilesForLba(
         const offsetInSec = fatOffset % bps;
         let secBytes = fatSectorCache.get(fatSectorIdx);
         if (!secBytes) {
-          const r = await queryTauriRawSectorRange(drive, fat1StartLba + fatSectorIdx, 1);
+          const r = await readRangeTracked(fat1StartLba + fatSectorIdx, 1);
           secBytes = r.supported && r.bytes.length >= bps ? r.bytes : [];
           fatSectorCache.set(fatSectorIdx, secBytes);
         }
@@ -527,7 +583,13 @@ export async function traceAffectedFilesForLba(
 
         const dirLba =
           matchingPartition.startLba + fatClusterHeapStartSector + Math.max(0, dir.cluster - 2) * spc;
-        const dirRes = await queryTauriRawSectorRange(drive, dirLba, Math.min(32, spc));
+        const dirRes = await readRangeTracked(dirLba, Math.min(32, spc));
+        emitTraceProgress(
+          visitedDirs.size,
+          `FAT32 디렉토리 클러스터 #${dir.cluster} 탐색 중 (${visitedDirs.size} / ${Math.min(25, visitedDirs.size + dirQueue.length)})`,
+          Math.min(25, visitedDirs.size + dirQueue.length),
+          'trace_fat32'
+        );
         if (!dirRes.supported || dirRes.bytes.length < 32) continue;
 
         const entryCount = Math.floor(dirRes.bytes.length / 32);
@@ -625,7 +687,7 @@ export async function traceAffectedFilesForLba(
         const offsetInSec = fatOffset % bps;
         let secBytes = exfatSectorCache.get(fatSectorIdx);
         if (!secBytes) {
-          const r = await queryTauriRawSectorRange(drive, exfatBaseLba + fatSectorIdx, 1);
+          const r = await readRangeTracked(exfatBaseLba + fatSectorIdx, 1);
           secBytes = r.supported && r.bytes.length >= bps ? r.bytes : [];
           exfatSectorCache.set(fatSectorIdx, secBytes);
         }
@@ -716,7 +778,13 @@ export async function traceAffectedFilesForLba(
 
         const dirLba =
           matchingPartition.startLba + fatClusterHeapStartSector + Math.max(0, dir.cluster - 2) * spc;
-        const dirRes = await queryTauriRawSectorRange(drive, dirLba, Math.min(32, spc));
+        const dirRes = await readRangeTracked(dirLba, Math.min(32, spc));
+        emitTraceProgress(
+          visitedDirs.size,
+          `exFAT 디렉토리 클러스터 #${dir.cluster} 탐색 중 (${visitedDirs.size} / ${Math.min(25, visitedDirs.size + dirQueue.length)})`,
+          Math.min(25, visitedDirs.size + dirQueue.length),
+          'trace_exfat'
+        );
         if (!dirRes.supported || dirRes.bytes.length < 32) continue;
 
         const entryCount = Math.floor(dirRes.bytes.length / 32);
@@ -834,8 +902,8 @@ export async function traceAffectedFilesForLba(
   const mftBaseLba = matchingPartition.startLba + mftStartLcn * spc;
 
   // Read MFT Record #0 ($MFT itself) to get all $MFT Data Runs
-  options.onProgress?.(0, `$MFT 레코드 #0 (LCN ${mftStartLcn.toLocaleString()}) 판독 중...`);
-  const mftRec0Res = await queryTauriRawSectorBytes(drive, mftBaseLba, sectorsPerRecord);
+  emitTraceProgress(0, `$MFT 레코드 #0 (LCN ${mftStartLcn.toLocaleString()}) 판독 중...`, maxMftRecords, 'trace_mft');
+  const mftRec0Res = await readBytesTracked(mftBaseLba, sectorsPerRecord);
   let mftRuns: { lcnStart: number; clusterCount: number; vcnStart: number }[] = [
     { lcnStart: mftStartLcn, clusterCount: 4096, vcnStart: 0 }
   ];
@@ -899,7 +967,7 @@ export async function traceAffectedFilesForLba(
     const readRecordsNow = Math.min(batchRecords, loc.availableRecords, maxMftRecords - recCursor);
     const neededBytes = loc.byteSkip + readRecordsNow * mftRecordSize;
     const readSectors = Math.min(maxBatchSectors, Math.ceil(neededBytes / secSize));
-    const batchRes = await queryTauriRawSectorBytes(drive, loc.lba, readSectors);
+    const batchRes = await readBytesTracked(loc.lba, readSectors);
     if (!batchRes.supported || batchRes.bytes.length < loc.byteSkip + mftRecordSize) {
       recCursor += readRecordsNow;
       continue;
@@ -982,9 +1050,12 @@ export async function traceAffectedFilesForLba(
     }
 
     recCursor += readRecordsNow;
-    options.onProgress?.(
+    emitTraceProgress(
       scanned,
-      `$MFT 레코드 스캔 중 (${scanned.toLocaleString()} / ${maxMftRecords.toLocaleString()})...`
+      `$MFT 레코드 스캔 중 (${scanned.toLocaleString()} / ${maxMftRecords.toLocaleString()})...`,
+      maxMftRecords,
+      'trace_mft',
+      maxMftRecords * mftRecordSize
     );
 
     if (matchedRecords.some(r => r.recordNumber >= 24 && r.dataRuns.length > 0)) {

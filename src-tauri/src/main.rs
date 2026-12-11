@@ -14,7 +14,185 @@ extern "system" {
 
 #[tauri::command]
 fn get_native_engine_version() -> String {
-    "4.6.0".to_string()
+    "4.6.9".to_string()
+}
+
+static WINPE_DETECTED_CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+static WINPE_WEBVIEW_RUNTIME_DIR: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+static WINPE_WEBVIEW_DATA_DIR: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
+fn is_winpe_environment() -> bool {
+    *WINPE_DETECTED_CACHE.get_or_init(|| {
+        if std::env::var("DISK_SENTINEL_FORCE_WINPE")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+        {
+            return true;
+        }
+
+        #[cfg(windows)]
+        {
+            use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+            // Official Windows PE marker: HKLM\SYSTEM\CurrentControlSet\Control\MiniNT
+            let adv_w: Vec<u16> = "advapi32.dll\0".encode_utf16().collect();
+            let h_adv = unsafe { LoadLibraryW(adv_w.as_ptr()) };
+            if h_adv != 0 {
+                let p_open = unsafe { GetProcAddress(h_adv, b"RegOpenKeyExW\0".as_ptr()) };
+                let p_close = unsafe { GetProcAddress(h_adv, b"RegCloseKey\0".as_ptr()) };
+                let mut found_minint = false;
+                if let (Some(f_open), Some(f_close)) = (p_open, p_close) {
+                    type FnRegOpenKeyExW =
+                        unsafe extern "system" fn(isize, *const u16, u32, u32, *mut isize) -> i32;
+                    type FnRegCloseKey = unsafe extern "system" fn(isize) -> i32;
+                    let reg_open: FnRegOpenKeyExW = unsafe { std::mem::transmute(f_open) };
+                    let reg_close: FnRegCloseKey = unsafe { std::mem::transmute(f_close) };
+                    const HKEY_LOCAL_MACHINE: isize = -0x7FFF_FFFE_isize; // 0x80000002
+                    const KEY_READ: u32 = 0x20019;
+                    let subkey: Vec<u16> =
+                        "SYSTEM\\CurrentControlSet\\Control\\MiniNT\0"
+                            .encode_utf16()
+                            .collect();
+                    let mut hkey: isize = 0;
+                    if unsafe { reg_open(HKEY_LOCAL_MACHINE, subkey.as_ptr(), 0, KEY_READ, &mut hkey) } == 0 {
+                        found_minint = true;
+                        if hkey != 0 {
+                            unsafe { reg_close(hkey) };
+                        }
+                    }
+                }
+                unsafe { FreeLibrary(h_adv) };
+                if found_minint {
+                    return true;
+                }
+            }
+
+            let sys_drive = std::env::var("SystemDrive").unwrap_or_default().to_uppercase();
+            if sys_drive == "X:"
+                || std::path::Path::new(r"X:\Windows\System32\winpeshl.exe").exists()
+                || std::path::Path::new(r"X:\Windows\System32\wpeinit.exe").exists()
+            {
+                return true;
+            }
+        }
+
+        false
+    })
+}
+
+fn try_dir_writable(dir: &std::path::Path) -> bool {
+    if std::fs::create_dir_all(dir).is_err() {
+        return false;
+    }
+    let probe = dir.join(".ds_write_probe.tmp");
+    match std::fs::write(&probe, b"1") {
+        Ok(_) => {
+            let _ = std::fs::remove_file(&probe);
+            true
+        }
+        Err(_) => false,
+    }
+}
+
+fn bootstrap_winpe_webview_runtime() {
+    #[cfg(windows)]
+    {
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+
+        let in_winpe = is_winpe_environment();
+
+        // 1. Auto-discover bundled Fixed Version Edge WebView2 Runtime next to executable
+        let mut resolved_rt: Option<String> = std::env::var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER").ok();
+        if resolved_rt.is_none() {
+            if let Some(ref dir) = exe_dir {
+                let candidates = [
+                    dir.join("WebView2Runtime"),
+                    dir.join("WebView2FixedRuntime"),
+                    dir.join("webview2"),
+                    dir.join("resources").join("WebView2Runtime"),
+                ];
+                for cand in candidates {
+                    if cand.join("msedgewebview2.exe").is_file() {
+                        let s = cand.to_string_lossy().to_string();
+                        std::env::set_var("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", &s);
+                        resolved_rt = Some(s);
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = WINPE_WEBVIEW_RUNTIME_DIR.set(resolved_rt.clone());
+
+        // 2. Ensure writable WebView2 user-data folder (avoids tiny X:\ RAM-disk overflow or missing %LOCALAPPDATA% in WinPE)
+        let mut resolved_data: Option<String> = std::env::var("WEBVIEW2_USER_DATA_FOLDER").ok();
+        let needs_portable_data = in_winpe || resolved_rt.is_some();
+        if resolved_data.is_none() && needs_portable_data {
+            let mut chosen: Option<std::path::PathBuf> = None;
+            if let Some(ref dir) = exe_dir {
+                let portable_data = dir.join("WebView2Data");
+                if try_dir_writable(&portable_data) {
+                    chosen = Some(portable_data);
+                }
+            }
+            if chosen.is_none() {
+                let temp_data = std::env::temp_dir().join("DiskBadSectorScanner_WebView2");
+                if try_dir_writable(&temp_data) {
+                    chosen = Some(temp_data);
+                }
+            }
+            if let Some(path) = chosen {
+                let s = path.to_string_lossy().to_string();
+                std::env::set_var("WEBVIEW2_USER_DATA_FOLDER", &s);
+                resolved_data = Some(s);
+            }
+        }
+        let _ = WINPE_WEBVIEW_DATA_DIR.set(resolved_data);
+
+        // 3. Disable sandbox & GPU sandbox under WinPE SYSTEM account / software rendering
+        if in_winpe && std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_err() {
+            std::env::set_var(
+                "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+                "--no-sandbox --disable-gpu-sandbox --disable-dev-shm-usage --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
+            );
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = WINPE_WEBVIEW_RUNTIME_DIR.set(None);
+        let _ = WINPE_WEBVIEW_DATA_DIR.set(None);
+    }
+}
+
+#[tauri::command]
+fn get_runtime_environment() -> serde_json::Value {
+    let in_winpe = is_winpe_environment();
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_string_lossy().to_string()))
+        .unwrap_or_default();
+    let fixed_rt = WINPE_WEBVIEW_RUNTIME_DIR.get().cloned().flatten();
+    let user_data = WINPE_WEBVIEW_DATA_DIR.get().cloned().flatten();
+    let sys_drive = std::env::var("SystemDrive").unwrap_or_else(|_| {
+        if in_winpe { "X:".to_string() } else { "C:".to_string() }
+    });
+    let edition = if in_winpe {
+        "winpe-standalone"
+    } else if fixed_rt.is_some() {
+        "portable-standalone"
+    } else {
+        "desktop"
+    };
+
+    serde_json::json!({
+        "isWinPE": in_winpe,
+        "edition": edition,
+        "systemDrive": sys_drive,
+        "exeDir": exe_dir,
+        "webviewFixedRuntimePath": fixed_rt,
+        "webviewUserDataFolder": user_data,
+        "hasExplorerShell": !in_winpe
+    })
 }
 
 struct PooledDriveHandle {
@@ -2364,7 +2542,13 @@ fn is_os_system_drive(drive_index: u32) -> (bool, Vec<String>) {
         .iter()
         .any(|v| v.trim().to_uppercase() == normalized_sys);
 
-    let is_system = has_sys_vol || (drive_index == 0 && mounted_volumes.is_empty());
+    // In WinPE, X: is RAM-disk OS while PhysicalDrive0 is an offline disk queued for rescue/repair.
+    // Never treat unmounted PhysicalDrive0 as the live boot disk inside WinPE.
+    let is_system = if is_winpe_environment() {
+        has_sys_vol
+    } else {
+        has_sys_vol || (drive_index == 0 && mounted_volumes.is_empty())
+    };
     (is_system, mounted_volumes)
 }
 
@@ -9231,11 +9415,22 @@ fn pick_integrity_paths_sync(pick_folder: bool) -> Result<Vec<String>, String> {
             if h_shell != 0 {
                 let p_browse = unsafe { GetProcAddress(h_shell, b"SHBrowseForFolderW\0".as_ptr()) };
                 let p_get_path = unsafe { GetProcAddress(h_shell, b"SHGetPathFromIDListW\0".as_ptr()) };
+                let p_co_init = if h_ole != 0 {
+                    unsafe { GetProcAddress(h_ole, b"CoInitializeEx\0".as_ptr()) }
+                } else {
+                    None
+                };
                 let p_co_free = if h_ole != 0 {
                     unsafe { GetProcAddress(h_ole, b"CoTaskMemFree\0".as_ptr()) }
                 } else {
                     None
                 };
+
+                if let Some(f_init) = p_co_init {
+                    type FnCoInit = unsafe extern "system" fn(isize, u32) -> i32;
+                    let co_init: FnCoInit = unsafe { std::mem::transmute(f_init) };
+                    unsafe { co_init(0, 0x2) }; // COINIT_APARTMENTTHREADED
+                }
 
                 if let (Some(f_browse), Some(f_get_path)) = (p_browse, p_get_path) {
                     type FnBrowse = unsafe extern "system" fn(*mut BrowseInfoW) -> isize;
@@ -9245,12 +9440,18 @@ fn pick_integrity_paths_sync(pick_folder: bool) -> Result<Vec<String>, String> {
 
                     let title_w: Vec<u16> = "LBA 무결성 감시 폴더 선택\0".encode_utf16().collect();
                     let mut disp = [0u16; 260];
+                    // Core WinPE often lacks full Explorer COM shell extensions needed for BIF_NEWDIALOGSTYLE
+                    let folder_flags = if is_winpe_environment() {
+                        0x0001
+                    } else {
+                        0x0001 | 0x0040 // BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE
+                    };
                     let mut bi = BrowseInfoW {
                         hwnd_owner: 0,
                         pidl_root: 0,
                         psz_display_name: disp.as_mut_ptr(),
                         lpsz_title: title_w.as_ptr(),
-                        ul_flags: 0x0001 | 0x0040, // BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE
+                        ul_flags: folder_flags,
                         lpfn: 0,
                         l_param: 0,
                         i_image: 0,
@@ -9389,6 +9590,9 @@ fn sync_tray_guardian_state(tooltip: String, minimize_on_close: bool) -> Result<
 
 #[tauri::command]
 async fn send_native_os_notification(title: String, body: String, severity: String) -> Result<bool, String> {
+    if is_winpe_environment() {
+        return Ok(false);
+    }
     tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
     #[cfg(windows)]
     {
@@ -10510,8 +10714,17 @@ fn main() {
         std::process::exit(code);
     }
 
+    bootstrap_winpe_webview_runtime();
+
     tauri::Builder::default()
         .setup(|app| {
+            if is_winpe_environment() {
+                if let Some(main_win) = tauri::Manager::get_webview_window(app, "main") {
+                    let _ = main_win.set_title("Disk Bad Sector Scanner [WinPE Standalone Recovery Edition]");
+                }
+                return Ok(());
+            }
+
             use tauri::Manager;
             use tauri::menu::{MenuBuilder, MenuItemBuilder};
             use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -10571,7 +10784,8 @@ fn main() {
         .on_window_event(|window, event| {
             match event {
                 tauri::WindowEvent::CloseRequested { api, .. } => {
-                    if window.label() == "main"
+                    if !is_winpe_environment()
+                        && window.label() == "main"
                         && MINIMIZE_TO_TRAY.load(std::sync::atomic::Ordering::Relaxed)
                     {
                         api.prevent_close();
@@ -10597,6 +10811,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             get_native_engine_version,
+            get_runtime_environment,
             scan_lba_block,
             scan_lba_batch,
             verify_lba_block,

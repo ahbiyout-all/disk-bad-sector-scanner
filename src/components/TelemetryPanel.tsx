@@ -254,7 +254,9 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = ({
           </div>
           <div className="text-sm font-semibold font-mono text-slate-900 dark:text-slate-100">
             {formatTime(telemetry.elapsedSeconds)}{' '}
-            <span className="text-[11px] font-normal text-slate-400">~{formatTime(telemetry.remainingSeconds)}</span>
+            <span className="text-[11px] font-normal text-slate-400">
+              {telemetry.etaCalculating ? '계산 중' : `~${formatTime(telemetry.remainingSeconds)}`}
+            </span>
           </div>
         </div>
 

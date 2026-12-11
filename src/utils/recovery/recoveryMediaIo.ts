@@ -8,6 +8,7 @@
 import { DiskDrive, LbaCloneDomainInterval } from "../../types";
 import { isTauriDesktopRuntime, queryTauriRawSectorBytes } from "../nativeDriveEngine";
 import { isBrowserMountedDrive } from "../browserImageMount";
+import { AdaptiveScanTracker, BYTES_PER_SI_MB as SHARED_SI_MB } from "../scanSpeedAndEta";
 import type {
   PartitionDiscoverySource,
   PartitionGradeBreakdown
@@ -613,7 +614,11 @@ export interface RecoveryProgressInfo {
   totalUnits?: number;
   foundCount?: number;
   scannedBytes?: number;
+  totalScanBytes?: number;
   scanSpeedMbSec?: number;
+  etaSeconds?: number | null;
+  stageKey?: string;
+  byteLinearStage?: boolean;
   coverageReport?: ScanCoverageReport;
   partialFiles?: RecoveredFileArtifact[];
   partialPartitions?: RecoveredPartitionArtifact[];
@@ -621,7 +626,7 @@ export interface RecoveryProgressInfo {
 
 export type RecoveryProgressCallback = (info: RecoveryProgressInfo) => void;
 
-const BYTES_PER_SI_MB = 1_000_000;
+const BYTES_PER_SI_MB = SHARED_SI_MB;
 
 interface MediaIoSample {
   ts: number;
@@ -636,6 +641,7 @@ interface MediaIoMeterState {
   activeWallMs: number;
   lastSampleTs: number;
   samples: MediaIoSample[];
+  tracker: AdaptiveScanTracker;
 }
 
 const mediaIoMeterMap = new WeakMap<RawMediaTarget, MediaIoMeterState>();
@@ -658,7 +664,8 @@ export function beginMediaIoMeter(target: RawMediaTarget): void {
     totalIoMs: 0,
     activeWallMs: 0,
     lastSampleTs: 0,
-    samples: []
+    samples: [],
+    tracker: new AdaptiveScanTracker({ windowMs: 2500, pauseGapThresholdMs: 1200 })
   });
 }
 
@@ -696,6 +703,7 @@ export function recordMediaIoSample(
   while (meter.samples.length > 256 || (meter.samples.length > 1 && meter.samples[0].ts < cutoff)) {
     meter.samples.shift();
   }
+  meter.tracker.recordIoSample(bytesRead, safeIoMs, timestampMs);
 }
 
 export function snapshotMediaIoStats(
@@ -731,8 +739,8 @@ export function snapshotMediaIoStats(
         windowSpanMs += delta <= 800 ? delta : activeSamples[i].ioMs;
       }
     }
-    const speedMbSec = Number(((windowBytes / BYTES_PER_SI_MB) / (Math.max(1, windowSpanMs) / 1000)).toFixed(1));
-    return { totalBytes: meter.totalBytes, speedMbSec };
+    const rawWindowMbSec = Number(((windowBytes / BYTES_PER_SI_MB) / (Math.max(1, windowSpanMs) / 1000)).toFixed(1));
+    return { totalBytes: meter.totalBytes, speedMbSec: rawWindowMbSec };
   }
 
   if (activeSamples.length === 1) {
@@ -753,16 +761,36 @@ export function createScopedProgressReporter(
 ): RecoveryProgressCallback | undefined {
   if (!onProgress) return undefined;
   return (info: RecoveryProgressInfo) => {
+    const meter = mediaIoMeterMap.get(target);
     const io = snapshotMediaIoStats(target);
+    const resolvedBytes = info.scannedBytes ?? (io.totalBytes > 0 ? io.totalBytes : undefined);
+    const resolvedSpeed =
+      info.scanSpeedMbSec !== undefined
+        ? info.scanSpeedMbSec
+        : io.speedMbSec > 0
+        ? io.speedMbSec
+        : undefined;
+
+    let computedEta = info.etaSeconds;
+    if (computedEta === undefined && meter) {
+      const snap = meter.tracker.updateProgress({
+        percent: info.percent,
+        completedUnits: info.processedUnits,
+        totalUnits: info.totalUnits,
+        scannedBytes: resolvedBytes,
+        totalTargetBytes: info.totalScanBytes,
+        measuredSpeedMbSec: resolvedSpeed,
+        stageKey: info.stageKey,
+        byteLinearStage: info.byteLinearStage
+      });
+      computedEta = snap.etaSeconds;
+    }
+
     onProgress({
       ...info,
-      scannedBytes: info.scannedBytes ?? (io.totalBytes > 0 ? io.totalBytes : undefined),
-      scanSpeedMbSec:
-        info.scanSpeedMbSec !== undefined
-          ? info.scanSpeedMbSec
-          : io.speedMbSec > 0
-          ? io.speedMbSec
-          : undefined
+      scannedBytes: resolvedBytes,
+      scanSpeedMbSec: resolvedSpeed,
+      etaSeconds: computedEta
     });
   };
 }

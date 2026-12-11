@@ -25,6 +25,7 @@ import {
   WatchdogTriggerEvent,
   SmartHistorySnapshot,
   CustomSmartThresholdRule,
+  SmartThresholdComparison,
   UsbSurfaceScanPolicy,
   SurfacePrecisionOptions,
   SurfaceScanPrecisionLevel,
@@ -45,6 +46,11 @@ import {
   loadCustomSmartThresholds,
   saveCustomSmartThresholds
 } from './utils/smartThresholds';
+import {
+  loadUserSmartAliases,
+  saveUserSmartAliases,
+  UserSmartAliasRecord
+} from './utils/smartAttributeCatalog';
 import type { OptionsModalSubTab } from './components/OptionsModal';
 import type { ExternalDeviceModalTab } from './components/ExternalDeviceModal';
 import { resolveUsbSurfaceScanPolicy } from './utils/usbScanMatrix';
@@ -122,8 +128,11 @@ import {
   isSystemOrBootDrive,
   getDriveIndexFromId,
   resolveMediaScanChunkSectors,
-  computeBatchWeightedThroughputMbSec
+  computeBatchWeightedThroughputMbSec,
+  probeTauriRuntimeEnvironment,
+  NativeRuntimeEnvironment
 } from './utils/nativeDriveEngine';
+import { AdaptiveScanTracker } from './utils/scanSpeedAndEta';
 import { parsePartitionTableFromRawBytes } from './utils/partitionParser';
 import { calculateHardwareVitals } from './utils/hardwareTelemetry';
 import { classifyFutureDriveStandards } from './utils/vendorDiagnostics';
@@ -392,6 +401,7 @@ export default function App() {
     checkedAt: null,
     checking: true
   }));
+  const [runtimeEnv, setRuntimeEnv] = useState<NativeRuntimeEnvironment | null>(null);
 
   const activeDrive: DiskDrive | undefined = drives.find(d => d.id === selectedDriveId) || drives[0];
 
@@ -524,10 +534,14 @@ export default function App() {
     const run = (async (): Promise<DiskDrive[]> => {
       setBridgeDiagnostics(prev => ({ ...prev, checking: true }));
       try {
-        const [discoveredDrives, bridgeOk] = await Promise.all([
+        const [envInfo, discoveredDrives, bridgeOk] = await Promise.all([
+          probeTauriRuntimeEnvironment(forceRefresh),
           rescanAllDrives([], forceRefresh),
           detectNativeBridgeAvailable(true)
         ]);
+        if (envInfo) {
+          setRuntimeEnv(envInfo);
+        }
         const tauriOk = isTauriDesktopRuntime();
 
         let allDrives = discoveredDrives;
@@ -1029,6 +1043,10 @@ export default function App() {
         setCustomSmartThresholds(bundle.settings.customSmartThresholds);
         saveCustomSmartThresholds(bundle.settings.customSmartThresholds);
       }
+      if (Array.isArray(bundle.settings.customSmartAliases)) {
+        setUserSmartAliases(bundle.settings.customSmartAliases);
+        saveUserSmartAliases(bundle.settings.customSmartAliases);
+      }
     },
     []
   );
@@ -1179,6 +1197,13 @@ export default function App() {
     setCustomSmartThresholds(nextRules);
     saveCustomSmartThresholds(nextRules);
   }, []);
+  const [userSmartAliases, setUserSmartAliases] = useState<UserSmartAliasRecord[]>(() =>
+    loadUserSmartAliases()
+  );
+  const handleUpdateUserSmartAliases = useCallback((nextAliases: UserSmartAliasRecord[]) => {
+    setUserSmartAliases(nextAliases);
+    saveUserSmartAliases(nextAliases);
+  }, []);
   const [smartRemapTargetLba, setSmartRemapTargetLba] = useState<number | null>(null);
   const [resumableCheckpoint, setResumableCheckpoint] = useState<SurfaceScanCheckpoint | null>(null);
   const abortedTaskIdsRef = useRef<Set<string>>(new Set());
@@ -1245,6 +1270,51 @@ export default function App() {
       setActiveTab('settings');
     },
     []
+  );
+
+  const handleLinkSmartThresholdRule = useCallback(
+    (input: {
+      attributeId: number;
+      attributeName: string;
+      comparisonMode: SmartThresholdComparison;
+      warningThreshold: number | null;
+      criticalThreshold: number | null;
+      openSettings?: boolean;
+    }) => {
+      setCustomSmartThresholds(prev => {
+        const existingIdx = prev.findIndex(r => r.attributeId === input.attributeId);
+        let next: CustomSmartThresholdRule[];
+        if (existingIdx >= 0) {
+          next = prev.map((r, idx) =>
+            idx === existingIdx
+              ? { ...r, enabled: true, attributeName: input.attributeName || r.attributeName }
+              : r
+          );
+        } else {
+          next = [
+            ...prev,
+            {
+              id: `smart-rule-custom-${input.attributeId}-${Date.now()}`,
+              attributeId: input.attributeId,
+              attributeName: input.attributeName,
+              comparisonMode: input.comparisonMode,
+              defaultWarning: input.warningThreshold,
+              defaultCritical: input.criticalThreshold,
+              warningThreshold: input.warningThreshold ?? 1,
+              criticalThreshold: input.criticalThreshold ?? 10,
+              enabled: true,
+              isCustomAttribute: true
+            }
+          ];
+        }
+        saveCustomSmartThresholds(next);
+        return next;
+      });
+      if (input.openSettings !== false) {
+        openSettingsPanel('options', 'smart_thresholds');
+      }
+    },
+    [openSettingsPanel]
   );
 
   // Persistent Background Watchdog Rules, SMART Baselines & Event Feed
@@ -1377,11 +1447,46 @@ export default function App() {
     ? activeTask.currentLba
     : blocks[0]?.lba || 0;
 
-  const blocksPerSecond = elapsedSeconds > 0 ? totalScanned / elapsedSeconds : 0;
+  const scanTrackersRef = useRef<Map<string, AdaptiveScanTracker>>(new Map());
+  const getOrCreateTaskTracker = useCallback((task: DiagnosticTask, sectorBytes = 512): AdaptiveScanTracker => {
+    let tracker = scanTrackersRef.current.get(task.id);
+    if (!tracker) {
+      tracker = new AdaptiveScanTracker({ windowMs: 3000, pauseGapThresholdMs: 1200 });
+      if (task.completedSteps > 0) {
+        tracker.seedCheckpoint({
+          activeElapsedSec: Math.max(0, task.elapsedSeconds),
+          completedUnits: task.completedSteps,
+          totalUnits: task.stepSequence.length,
+          scannedBytes: Math.max(0, (task.sectorsScannedCount ?? 0) * sectorBytes),
+          speedMbPerSec: task.speedMbPerSec
+        });
+      }
+      if (task.status === 'paused') {
+        tracker.setPaused(true);
+      }
+      scanTrackersRef.current.set(task.id, tracker);
+    }
+    return tracker;
+  }, []);
+
+  const activeTrackerSnap = activeTask ? scanTrackersRef.current.get(activeTask.id)?.getSnapshot() : undefined;
+  const blocksPerSecond =
+    activeTrackerSnap && activeTrackerSnap.unitsPerSec > 0
+      ? activeTrackerSnap.unitsPerSec
+      : elapsedSeconds > 0
+      ? totalScanned / elapsedSeconds
+      : 0;
   const remainingSteps = activeTask
     ? Math.max(0, activeTask.stepSequence.length - activeTask.completedSteps)
     : Math.max(0, blocks.length - totalScanned);
-  const remainingSeconds = blocksPerSecond > 0 ? Math.ceil(remainingSteps / blocksPerSecond) : 0;
+  const rawTaskEta = activeTask ? (activeTask.etaSeconds !== undefined ? activeTask.etaSeconds : activeTrackerSnap?.etaSeconds ?? null) : null;
+  const etaCalculating = scanStatus === 'scanning' && Boolean(activeTask) && rawTaskEta === null;
+  const remainingSeconds =
+    rawTaskEta !== null
+      ? rawTaskEta
+      : blocksPerSecond > 0
+      ? Math.ceil(remainingSteps / blocksPerSecond)
+      : 0;
   const scanSpeedMbPerSec = scanStatus === 'scanning' && activeTask ? activeTask.speedMbPerSec : 0;
 
   const effectiveLatencyThresholds = useMemo(() => {
@@ -1479,6 +1584,7 @@ export default function App() {
     scannedPercentage,
     elapsedSeconds,
     remainingSeconds,
+    etaCalculating,
     scanSpeedBlocksPerSec: Number(blocksPerSecond.toFixed(1)),
     scanSpeedMbPerSec,
     goodCount,
@@ -1565,15 +1671,15 @@ export default function App() {
     ? Math.max(10, Math.round(100 - (badCount * 12) - (criticalCount * 2) - (slowCount * 0.4)))
     : null;
 
-  // Sync Tauri v2 System Tray Tooltip & Close-to-Tray Preference
+  // Sync Tauri v2 System Tray Tooltip & Close-to-Tray Preference (disabled in WinPE without Explorer shell)
   useEffect(() => {
-    if (!isTauriRuntime) return;
+    if (!isTauriRuntime || runtimeEnv?.isWinPE) return;
     const activeSummary = activeDrive
       ? `${activeDrive.model} (${calculatedHealth !== null ? `${calculatedHealth}%` : 'N/A'}, ${currentTemp !== null ? `${currentTemp.toFixed(0)}°C` : 'N/A'}, BAD:${badCount})`
       : 'No drive selected';
     const tooltip = `Disk Bad Sector Scanner · ${drives.length} Drives · ${activeSummary}`;
     void invokeTauriSyncTrayState(tooltip, minimizeToTray);
-  }, [isTauriRuntime, drives.length, activeDrive, calculatedHealth, currentTemp, badCount, minimizeToTray]);
+  }, [isTauriRuntime, runtimeEnv?.isWinPE, drives.length, activeDrive, calculatedHealth, currentTemp, badCount, minimizeToTray]);
 
   // Refresh resumable scan checkpoint whenever active drive changes
   useEffect(() => {
@@ -1786,6 +1892,7 @@ export default function App() {
     let isCancelled = false;
 
     const finalizeTask = async (finishedTask: DiagnosticTask) => {
+      scanTrackersRef.current.delete(finishedTask.id);
       clearScanCheckpoint(finishedTask.driveId);
       if (activeDriveRef.current?.id === finishedTask.driveId) {
         setResumableCheckpoint(null);
@@ -2158,6 +2265,43 @@ export default function App() {
                         ? Number((t.speedMbPerSec * 0.4 + batchAvgSpeed * 0.6).toFixed(1))
                         : batchAvgSpeed
                       : t.speedMbPerSec;
+                  const sectorBytes = targetDrive.hardwareSpecs?.logicalSectorSize ?? 512;
+                  const tracker = getOrCreateTaskTracker(t, sectorBytes);
+                  const sampleTs = performance.now();
+                  for (const item of resolvedItems) {
+                    const itemBytes =
+                      item.ioBytesTransferred && item.ioBytesTransferred > 0
+                        ? item.ioBytesTransferred
+                        : Math.max(1, item.sectorsSwept ?? 1) * sectorBytes;
+                    const itemMs =
+                      item.ioElapsedMs && item.ioElapsedMs > 0
+                        ? item.ioElapsedMs
+                        : Math.max(1, item.resolvedLatency > 0 ? item.resolvedLatency : 1);
+                    if (item.resolvedStatus !== 'bad') {
+                      tracker.recordIoSample(itemBytes, itemMs, sampleTs);
+                    }
+                  }
+                  const nextCompletedSteps = t.completedSteps + resolvedItems.length;
+                  const nextSectorsScanned = (t.sectorsScannedCount ?? 0) + batchSectorsSwept;
+                  const estTotalTargetBytes =
+                    nextCompletedSteps > 0 && nextSectorsScanned > 0
+                      ? Math.round((nextSectorsScanned / nextCompletedSteps) * t.stepSequence.length * sectorBytes)
+                      : undefined;
+                  const trackerSnap = tracker.updateProgress({
+                    percent: (nextCompletedSteps / Math.max(1, t.stepSequence.length)) * 100,
+                    completedUnits: nextCompletedSteps,
+                    totalUnits: t.stepSequence.length,
+                    scannedBytes: nextSectorsScanned * sectorBytes,
+                    totalTargetBytes: estTotalTargetBytes,
+                    measuredSpeedMbSec: batchAvgSpeed > 0 ? batchAvgSpeed : nextSpeedMbPerSec,
+                    stageKey: t.testType,
+                    byteLinearStage: true,
+                    timestampMs: sampleTs
+                  });
+                  const calibratedSpeedMbSec =
+                    trackerSnap.speedMbSec > 0
+                      ? trackerSnap.speedMbSec
+                      : nextSpeedMbPerSec;
                   const MAX_LBA_TRACE_POINTS = 6000;
                   const mergedTrace =
                     t.lbaTrace.length + appendedTrace.length > MAX_LBA_TRACE_POINTS
@@ -2171,16 +2315,17 @@ export default function App() {
                     blocks: nextBlocks,
                     buckets: nextBuckets,
                     lbaTrace: mergedTrace,
-                    completedSteps: t.completedSteps + resolvedItems.length,
+                    completedSteps: nextCompletedSteps,
                     currentBlockIndex: lastItem.idx,
                     currentLba: lastItem.pinpointedLba ?? lastItem.targetBlockLba,
-                    speedMbPerSec: nextSpeedMbPerSec,
+                    speedMbPerSec: calibratedSpeedMbSec,
+                    etaSeconds: trackerSnap.etaSeconds,
                     subProbesExecuted: (t.subProbesExecuted ?? 0) + batchSubProbes,
                     confirmedAnomalyCount: (t.confirmedAnomalyCount ?? 0) + batchConfirmed,
                     transientSpikeCount: (t.transientSpikeCount ?? 0) + batchTransient,
                     crcMismatchCount: (t.crcMismatchCount ?? 0) + batchCrcMismatch,
                     maxJitterMs: Math.max(t.maxJitterMs ?? 0, batchMaxJitter),
-                    sectorsScannedCount: (t.sectorsScannedCount ?? 0) + batchSectorsSwept
+                    sectorsScannedCount: nextSectorsScanned
                   };
                   if (updatedTask.completedSteps % 15 < resolvedItems.length) {
                     saveScanCheckpoint(buildCheckpointFromTask(updatedTask));
@@ -2543,6 +2688,7 @@ export default function App() {
   );
 
   const handlePauseTask = useCallback((taskId: string) => {
+    scanTrackersRef.current.get(taskId)?.setPaused(true);
     setTasks(prev =>
       prev.map(t => {
         if (t.id === taskId && t.status === 'running') {
@@ -2562,6 +2708,7 @@ export default function App() {
   }, []);
 
   const handleResumeTask = useCallback((taskId: string) => {
+    scanTrackersRef.current.get(taskId)?.setPaused(false);
     setTasks(prev => {
       const target = prev.find(t => t.id === taskId);
       if (!target) return prev;
@@ -2574,6 +2721,7 @@ export default function App() {
 
   const handleStopTask = useCallback((taskId: string) => {
     abortedTaskIdsRef.current.add(taskId);
+    scanTrackersRef.current.delete(taskId);
     const target = tasksRef.current.find(t => t.id === taskId);
     if (target) {
       clearScanCheckpoint(target.driveId);
@@ -2591,6 +2739,7 @@ export default function App() {
   }, []);
 
   const handleRemoveTask = useCallback((taskId: string) => {
+    scanTrackersRef.current.delete(taskId);
     setTasks(prev => prev.filter(t => t.id !== taskId));
     if (activeTaskIdRef.current === taskId) {
       setActiveTaskId(null);
@@ -2624,6 +2773,7 @@ export default function App() {
   const handleResumeFromCheckpoint = useCallback(() => {
     if (!activeDrive || !resumableCheckpoint) return;
     const restoredTask = restoreTaskFromCheckpoint(activeDrive, resumableCheckpoint, scanSpeedMultiplier, true);
+    getOrCreateTaskTracker(restoredTask, activeDrive.hardwareSpecs?.logicalSectorSize ?? 512);
     setSelectedMethodId(restoredTask.methodId);
     setSelectedTestType(restoredTask.testType);
     setScanMode(restoredTask.scanMode);
@@ -2632,7 +2782,7 @@ export default function App() {
     setActiveTaskId(restoredTask.id);
     setResumableCheckpoint(null);
     setTasks(prev => [restoredTask, ...prev.filter(t => t.driveId !== activeDrive.id || t.status === 'completed')]);
-  }, [activeDrive, resumableCheckpoint, scanSpeedMultiplier]);
+  }, [activeDrive, getOrCreateTaskTracker, resumableCheckpoint, scanSpeedMultiplier]);
 
   const handleDiscardCheckpoint = useCallback(() => {
     if (!activeDrive) return;
@@ -3169,9 +3319,17 @@ export default function App() {
                 {/* Live Runtime Connection Diagnostic Strip */}
                 <div className="grid grid-cols-1 sm:grid-cols-3 border border-slate-200 dark:border-slate-800 rounded-md divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 bg-slate-50/70 dark:bg-slate-950/60">
                   <div className="p-3 space-y-0.5">
-                    <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Tauri 데스크톱 IPC</div>
+                    <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                      {runtimeEnv?.isWinPE ? 'WinPE 복구 에디션' : 'Tauri 데스크톱 IPC'}
+                    </div>
                     <div className="text-sm font-mono font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                      {bridgeDiagnostics.tauriAvailable ? '연결됨' : '미감지'}
+                      {bridgeDiagnostics.tauriAvailable
+                        ? runtimeEnv?.isWinPE
+                          ? `WinPE (${runtimeEnv.systemDrive})`
+                          : runtimeEnv?.edition === 'portable-standalone'
+                          ? '연결됨 (Portable)'
+                          : '연결됨'
+                        : '미감지'}
                     </div>
                   </div>
                   <div className="p-3 space-y-0.5">
@@ -4206,6 +4364,9 @@ export default function App() {
             scanRecords={scanRecords}
             smartSnapshots={smartSnapshots}
             customSmartThresholds={customSmartThresholds}
+            userSmartAliases={userSmartAliases}
+            onUpdateUserSmartAliases={handleUpdateUserSmartAliases}
+            onLinkSmartThresholdRule={handleLinkSmartThresholdRule}
             onRecordSmartSnapshot={handleRecordSmartSnapshot}
             onOpenThresholdSettings={() => openSettingsPanel('options', 'smart_thresholds')}
             onSelectBlock={(b) => {
@@ -4238,6 +4399,9 @@ export default function App() {
               scanRecords={scanRecords}
               smartSnapshots={smartSnapshots}
               customSmartThresholds={customSmartThresholds}
+              userSmartAliases={userSmartAliases}
+              onUpdateUserSmartAliases={handleUpdateUserSmartAliases}
+              onLinkSmartThresholdRule={handleLinkSmartThresholdRule}
               onRecordSmartSnapshot={handleRecordSmartSnapshot}
               onOpenThresholdSettings={() => openSettingsPanel('options', 'smart_thresholds')}
               onStartScan={() => {
@@ -4370,6 +4534,7 @@ export default function App() {
               usbPolicyOverrides={usbPolicyOverrides}
               watchdogRules={watchdogRules}
               watchdogEvents={watchdogEvents}
+              userSmartAliases={userSmartAliases}
               smartRemapTargetLba={smartRemapTargetLba}
               queuedRepairBlockIds={queuedRepairBlockIds}
               readOnlyLocked={recoveryReadOnlyLock}
@@ -4421,6 +4586,7 @@ export default function App() {
               onToggleAutoRepairMode={handleToggleAutoRepairMode}
               customSmartThresholds={customSmartThresholds}
               onUpdateCustomSmartThresholds={handleUpdateCustomSmartThresholds}
+              customSmartAliases={userSmartAliases}
               activeDriveSmartAttributes={activeDrive?.smartAttributes || []}
               scanRecords={scanRecords}
               onImportMigration={handleImportMigration}

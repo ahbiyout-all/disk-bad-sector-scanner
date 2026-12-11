@@ -36,13 +36,15 @@ import {
   LbaFileTraceResult,
   SectorBlock
 } from '../types';
-import { traceAffectedFilesForLba } from '../utils/lbaFileTracer';
+import { traceAffectedFilesForLba, TraceLbaProgressStats } from '../utils/lbaFileTracer';
 import {
   executeRealZeroFillRepairBlock,
   isSystemOrBootDrive,
   isTauriDesktopRuntime
 } from '../utils/nativeDriveEngine';
 import { isBrowserMountedDrive } from '../utils/browserImageMount';
+import { formatScanDuration } from '../utils/scanSpeedAndEta';
+import { formatByteSize } from '../utils/recovery/recoveryMediaIo';
 import {
   buildHeatmapSearchIndex,
   computeFileLbaHeatmap,
@@ -226,6 +228,7 @@ export const LbaFileTracerModal: React.FC<LbaFileTracerModalProps> = ({
   const [isTracing, setIsTracing] = useState<boolean>(false);
   const [progressNote, setProgressNote] = useState<string>('');
   const [scannedCount, setScannedCount] = useState<number>(0);
+  const [traceStats, setTraceStats] = useState<TraceLbaProgressStats | null>(null);
   const [traceResult, setTraceResult] = useState<LbaFileTraceResult | null>(null);
   const [viewMode, setViewMode] = useState<'tree' | 'table'>('tree');
   const [expandedNodes, setExpandedNodes] = useState<Record<string, boolean>>({});
@@ -627,18 +630,20 @@ export const LbaFileTracerModal: React.FC<LbaFileTracerModalProps> = ({
 
     setIsTracing(true);
     setScannedCount(0);
+    setTraceStats(null);
     setProgressNote('파티션 및 파일 시스템 분석 준비 중...');
 
     try {
       const res = await traceAffectedFilesForLba(drive, targetLbaNum, {
         maxMftRecords,
         signal: controller.signal,
-        onProgress: (count, note) => {
+        onProgress: (count, note, stats) => {
           if (abortControllerRef.current !== controller || !isOpenRef.current || !isMountedRef.current) {
             return;
           }
           setScannedCount(count);
           setProgressNote(note);
+          if (stats) setTraceStats(stats);
         }
       });
       if (abortControllerRef.current !== controller || !isOpenRef.current || !isMountedRef.current) {
@@ -1718,11 +1723,35 @@ export const LbaFileTracerModal: React.FC<LbaFileTracerModalProps> = ({
           )}
 
           {isTracing && (
-            <div className="p-3 rounded-lg border border-blue-500/30 bg-blue-50/70 dark:bg-blue-950/30 text-blue-800 dark:text-blue-200 flex items-center justify-between">
-              <span className="font-mono text-[11px]">{progressNote}</span>
-              <span className="font-mono tabular-nums font-bold text-[11px]">
-                {scannedCount.toLocaleString()} Records Scanned
-              </span>
+            <div className="p-3 rounded-lg border border-blue-500/30 bg-blue-50/70 dark:bg-blue-950/30 text-blue-800 dark:text-blue-200 flex flex-wrap items-center justify-between gap-2">
+              <span className="font-mono text-[11px] truncate">{progressNote}</span>
+              <div className="flex flex-wrap items-center gap-3 font-mono tabular-nums text-[11px]">
+                <span title="표준 SI 디스크 검색 속도 (1 MB/s = 1,000,000 B/s)">
+                  속도:{' '}
+                  <strong className="text-cyan-700 dark:text-cyan-300">
+                    {traceStats && traceStats.throughputMbSec > 0
+                      ? `${traceStats.throughputMbSec.toFixed(1)} MB/s`
+                      : '측정 중'}
+                  </strong>
+                  {traceStats && traceStats.scannedBytes > 0 ? (
+                    <span className="text-blue-600/70 dark:text-blue-300/70 ml-1">
+                      ({formatByteSize(traceStats.scannedBytes)})
+                    </span>
+                  ) : null}
+                </span>
+                <span>
+                  경과/남은:{' '}
+                  <strong>{formatScanDuration(traceStats?.activeElapsedSec ?? 0)}</strong>{' '}
+                  <span className="text-amber-700 dark:text-amber-300">
+                    {traceStats && traceStats.etaSeconds !== null
+                      ? `~${formatScanDuration(traceStats.etaSeconds)}`
+                      : '계산 중'}
+                  </span>
+                </span>
+                <span className="font-bold">
+                  {scannedCount.toLocaleString()} Records
+                </span>
+              </div>
             </div>
           )}
 

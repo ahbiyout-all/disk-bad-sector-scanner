@@ -14,6 +14,22 @@ echo ===================================================================
 SET OUTPUT_DIR=bin\native
 if not exist "%OUTPUT_DIR%" mkdir "%OUTPUT_DIR%"
 
+SET NO_PAUSE=0
+SET WINPE_STATIC=0
+for %%A in (%*) do (
+    if /i "%%~A"=="--no-pause" SET NO_PAUSE=1
+    if /i "%%~A"=="--winpe" SET WINPE_STATIC=1
+    if /i "%%~A"=="--static-crt" SET WINPE_STATIC=1
+)
+
+SET MSVC_CRT=/MD
+SET MINGW_STATIC_FLAGS=
+if "%WINPE_STATIC%"=="1" (
+    SET MSVC_CRT=/MT
+    SET MINGW_STATIC_FLAGS=-static -static-libgcc -static-libstdc++
+    echo [MODE] WinPE Zero-Dependency Static CRT Linkage enabled ^(MSVC /MT, MinGW -static^)
+)
+
 echo [STEP 1] Detecting C++ Compiler Environment (MSVC / MinGW-GCC)...
 
 rem Check for Microsoft Visual C++ Compiler
@@ -48,7 +64,7 @@ exit /b 1
 
 :COMPILE_MSVC
 echo -^> MSVC compiler detected. Compiling DiskSentinelNativeCore.dll (x64 Release)...
-cl.exe /O2 /LD /MD /EHsc /W4 /D_WIN32 /DDISKSENTINEL_EXPORTS ^
+cl.exe /O2 /LD %MSVC_CRT% /EHsc /W4 /D_WIN32 /DDISKSENTINEL_EXPORTS ^
     src\native\DiskSentinelEngine.cpp ^
     /Fe"%OUTPUT_DIR%\DiskSentinelNativeCore.dll" ^
     /Fo"%OUTPUT_DIR%\DiskSentinelEngine.obj"
@@ -61,7 +77,7 @@ if %ERRORLEVEL% NEQ 0 (
 )
 
 echo -^> MSVC compiler: Compiling Pure Creative DiskSentinelForensics.dll (x64 Release)...
-cl.exe /O2 /LD /MD /EHsc /W4 /D_WIN32 /DDSF_EXPORTS ^
+cl.exe /O2 /LD %MSVC_CRT% /EHsc /W4 /D_WIN32 /DDSF_EXPORTS ^
     src\native\DiskSentinelForensics.cpp ^
     /Fe"%OUTPUT_DIR%\DiskSentinelForensics.dll" ^
     /Fo"%OUTPUT_DIR%\DiskSentinelForensics.obj"
@@ -74,7 +90,7 @@ if %ERRORLEVEL% NEQ 0 (
 )
 
 echo -^> MSVC compiler: Compiling Pure Creative DiskSentinelPredictive.dll (x64 Release)...
-cl.exe /O2 /LD /MD /EHsc /W4 /D_WIN32 /DDSP_EXPORTS ^
+cl.exe /O2 /LD %MSVC_CRT% /EHsc /W4 /D_WIN32 /DDSP_EXPORTS ^
     src\native\DiskSentinelPredictive.cpp ^
     /Fe"%OUTPUT_DIR%\DiskSentinelPredictive.dll" ^
     /Fo"%OUTPUT_DIR%\DiskSentinelPredictive.obj"
@@ -87,7 +103,7 @@ if %ERRORLEVEL% NEQ 0 (
 )
 
 echo -^> MSVC compiler: Compiling Pure Creative DiskSentinelRecovery.dll (x64 Release)...
-cl.exe /O2 /LD /MD /EHsc /W4 /D_WIN32 /DDSR_EXPORTS ^
+cl.exe /O2 /LD %MSVC_CRT% /EHsc /W4 /D_WIN32 /DDSR_EXPORTS ^
     src\native\DiskSentinelRecovery.cpp ^
     /Fe"%OUTPUT_DIR%\DiskSentinelRecovery.dll" ^
     /Fo"%OUTPUT_DIR%\DiskSentinelRecovery.obj"
@@ -100,7 +116,7 @@ if %ERRORLEVEL% NEQ 0 (
 )
 
 echo -^> MSVC compiler: Compiling Pure Creative DiskSentinelIntegrity.dll (x64 Release)...
-cl.exe /O2 /LD /MD /EHsc /W4 /D_WIN32 /DDSI_EXPORTS ^
+cl.exe /O2 /LD %MSVC_CRT% /EHsc /W4 /D_WIN32 /DDSI_EXPORTS ^
     src\native\DiskSentinelIntegrity.cpp ^
     /Fe"%OUTPUT_DIR%\DiskSentinelIntegrity.dll" ^
     /Fo"%OUTPUT_DIR%\DiskSentinelIntegrity.obj"
@@ -113,7 +129,7 @@ if %ERRORLEVEL% NEQ 0 (
 )
 
 echo -^> MSVC compiler: Compiling Pure Creative DiskSentinelDeepRecover.dll (x64 C++17 Release)...
-cl.exe /O2 /LD /MD /EHsc /W4 /std:c++17 /D_WIN32 /DDSDR_EXPORTS ^
+cl.exe /O2 /LD %MSVC_CRT% /EHsc /W4 /std:c++17 /D_WIN32 /DDSDR_EXPORTS ^
     src\native\DiskSentinelDeepRecover.cpp ^
     /Fe"%OUTPUT_DIR%\DiskSentinelDeepRecover.dll" ^
     /Fo"%OUTPUT_DIR%\DiskSentinelDeepRecover.obj"
@@ -127,7 +143,7 @@ if %ERRORLEVEL% NEQ 0 (
 
 if exist "src\native\DiskSentinelLauncher.cpp" (
     echo -^> MSVC: Compiling native desktop host DiskBadSectorScanner.exe...
-    cl.exe /O2 /MD /EHsc /D_WIN32 src\native\DiskSentinelLauncher.cpp ^
+    cl.exe /O2 %MSVC_CRT% /EHsc /D_WIN32 src\native\DiskSentinelLauncher.cpp ^
         /Fe"%OUTPUT_DIR%\DiskBadSectorScanner.exe" ^
         /Fo"%OUTPUT_DIR%\DiskSentinelLauncher.obj" ^
         user32.lib shell32.lib advapi32.lib >nul 2>&1
@@ -136,86 +152,86 @@ goto COMPILE_SUCCESS
 
 :COMPILE_MINGW
 echo -^> MinGW G++ compiler detected. Compiling DiskSentinelNativeCore.dll (x64 Release)...
-g++.exe -O3 -shared -m64 -DDISKSENTINEL_EXPORTS -D_WIN32 ^
+g++.exe -O3 -shared -m64 %MINGW_STATIC_FLAGS% -DDISKSENTINEL_EXPORTS -D_WIN32 ^
     src/native/DiskSentinelEngine.cpp ^
     -o "%OUTPUT_DIR%/DiskSentinelNativeCore.dll" ^
     -Wl,--out-implib,"%OUTPUT_DIR%/libDiskSentinelNativeCore.a"
 
 if %ERRORLEVEL% NEQ 0 (
     echo [ERROR] MinGW Core DLL Compilation failed!
-    if /i "%1"=="--no-pause" exit /b %ERRORLEVEL%
+    if "%NO_PAUSE%"=="1" exit /b %ERRORLEVEL%
     pause
     exit /b %ERRORLEVEL%
 )
 
 echo -^> MinGW G++: Compiling Pure Creative DiskSentinelForensics.dll (x64 Release)...
-g++.exe -O3 -shared -m64 -DDSF_EXPORTS -D_WIN32 ^
+g++.exe -O3 -shared -m64 %MINGW_STATIC_FLAGS% -DDSF_EXPORTS -D_WIN32 ^
     src/native/DiskSentinelForensics.cpp ^
     -o "%OUTPUT_DIR%/DiskSentinelForensics.dll" ^
     -Wl,--out-implib,"%OUTPUT_DIR%/libDiskSentinelForensics.a"
 
 if %ERRORLEVEL% NEQ 0 (
     echo [ERROR] MinGW Forensics DLL Compilation failed!
-    if /i "%1"=="--no-pause" exit /b %ERRORLEVEL%
+    if "%NO_PAUSE%"=="1" exit /b %ERRORLEVEL%
     pause
     exit /b %ERRORLEVEL%
 )
 
 echo -^> MinGW G++: Compiling Pure Creative DiskSentinelPredictive.dll (x64 Release)...
-g++.exe -O3 -shared -m64 -DDSP_EXPORTS -D_WIN32 ^
+g++.exe -O3 -shared -m64 %MINGW_STATIC_FLAGS% -DDSP_EXPORTS -D_WIN32 ^
     src/native/DiskSentinelPredictive.cpp ^
     -o "%OUTPUT_DIR%/DiskSentinelPredictive.dll" ^
     -Wl,--out-implib,"%OUTPUT_DIR%/libDiskSentinelPredictive.a"
 
 if %ERRORLEVEL% NEQ 0 (
     echo [ERROR] MinGW Predictive DLL Compilation failed!
-    if /i "%1"=="--no-pause" exit /b %ERRORLEVEL%
+    if "%NO_PAUSE%"=="1" exit /b %ERRORLEVEL%
     pause
     exit /b %ERRORLEVEL%
 )
 
 echo -^> MinGW G++: Compiling Pure Creative DiskSentinelRecovery.dll (x64 Release)...
-g++.exe -O3 -shared -m64 -DDSR_EXPORTS -D_WIN32 ^
+g++.exe -O3 -shared -m64 %MINGW_STATIC_FLAGS% -DDSR_EXPORTS -D_WIN32 ^
     src/native/DiskSentinelRecovery.cpp ^
     -o "%OUTPUT_DIR%/DiskSentinelRecovery.dll" ^
     -Wl,--out-implib,"%OUTPUT_DIR%/libDiskSentinelRecovery.a"
 
 if %ERRORLEVEL% NEQ 0 (
     echo [ERROR] MinGW Recovery DLL Compilation failed!
-    if /i "%1"=="--no-pause" exit /b %ERRORLEVEL%
+    if "%NO_PAUSE%"=="1" exit /b %ERRORLEVEL%
     pause
     exit /b %ERRORLEVEL%
 )
 
 echo -^> MinGW G++: Compiling Pure Creative DiskSentinelIntegrity.dll (x64 Release)...
-g++.exe -O3 -shared -m64 -DDSI_EXPORTS -D_WIN32 ^
+g++.exe -O3 -shared -m64 %MINGW_STATIC_FLAGS% -DDSI_EXPORTS -D_WIN32 ^
     src/native/DiskSentinelIntegrity.cpp ^
     -o "%OUTPUT_DIR%/DiskSentinelIntegrity.dll" ^
     -Wl,--out-implib,"%OUTPUT_DIR%/libDiskSentinelIntegrity.a"
 
 if %ERRORLEVEL% NEQ 0 (
     echo [ERROR] MinGW Integrity DLL Compilation failed!
-    if /i "%1"=="--no-pause" exit /b %ERRORLEVEL%
+    if "%NO_PAUSE%"=="1" exit /b %ERRORLEVEL%
     pause
     exit /b %ERRORLEVEL%
 )
 
 echo -^> MinGW G++: Compiling Pure Creative DiskSentinelDeepRecover.dll (x64 C++17 Release)...
-g++.exe -std=c++17 -O3 -shared -m64 -DDSDR_EXPORTS -D_WIN32 ^
+g++.exe -std=c++17 -O3 -shared -m64 %MINGW_STATIC_FLAGS% -DDSDR_EXPORTS -D_WIN32 ^
     src/native/DiskSentinelDeepRecover.cpp ^
     -o "%OUTPUT_DIR%/DiskSentinelDeepRecover.dll" ^
     -Wl,--out-implib,"%OUTPUT_DIR%/libDiskSentinelDeepRecover.a"
 
 if %ERRORLEVEL% NEQ 0 (
     echo [ERROR] MinGW DeepRecover DLL Compilation failed!
-    if /i "%1"=="--no-pause" exit /b %ERRORLEVEL%
+    if "%NO_PAUSE%"=="1" exit /b %ERRORLEVEL%
     pause
     exit /b %ERRORLEVEL%
 )
 
 if exist "src\native\DiskSentinelLauncher.cpp" (
     echo -^> MinGW: Compiling native desktop host DiskBadSectorScanner.exe...
-    g++.exe -O3 -m64 -mwindows src/native/DiskSentinelLauncher.cpp ^
+    g++.exe -O3 -m64 -mwindows %MINGW_STATIC_FLAGS% src/native/DiskSentinelLauncher.cpp ^
         -o "%OUTPUT_DIR%/DiskBadSectorScanner.exe" -lshell32 -luser32 -ladvapi32 >nul 2>&1
 )
 
@@ -231,7 +247,7 @@ echo     - %OUTPUT_DIR%\DiskSentinelDeepRecover.dll
 echo     - %OUTPUT_DIR%\DiskSentinelIntegrity.dll
 echo ===================================================================
 
-if /i "%1"=="--no-pause" goto EXIT_NOW
+if "%NO_PAUSE%"=="1" goto EXIT_NOW
 pause
 
 :EXIT_NOW

@@ -145,6 +145,22 @@ jobs:
       - name: Build Tauri v2 Desktop Executable & Installers
         run: npm run tauri:build
 
+      - name: Build Dedicated WinPE Standalone Edition (Static CRT + Fixed WebView2)
+        shell: cmd
+        run: call build-winpe.bat --no-pause
+
+      - name: Package WinPE Standalone Edition ZIP
+        shell: pwsh
+        run: |
+          $pkgVer = node -p "require('./package.json').version"
+          $winpeDir = "dist-packages/DiskBadSectorScanner-WinPE-v$pkgVer"
+          if (!(Test-Path $winpeDir)) {
+            throw "Expected WinPE staging directory not found: $winpeDir"
+          }
+          $zipOut = "dist-packages/DiskBadSectorScanner-WinPE-v$pkgVer-x64.zip"
+          Compress-Archive -Path "$winpeDir\*" -DestinationPath $zipOut -Force
+          Write-Host "Created WinPE Standalone Archive: $zipOut"
+
       - name: Resolve Release Tag & Notes
         id: version_info
         shell: pwsh
@@ -171,16 +187,17 @@ jobs:
           ## Disk Bad Sector Scanner $tag (Tauri v2 Desktop App)
 
           - **Executable**: ``DiskBadSectorScanner.exe`` (Tauri v2 + Rust Direct Win32 I/O Core)
+          - **WinPE Standalone Edition**: ``DiskBadSectorScanner-WinPE-*-x64.zip`` (Zero-dependency static CRT DLLs + Fixed WebView2 + DISM ``boot.wim`` injector)
           - **NSIS Installer**: ``DiskBadSectorScanner_*_x64-setup.exe``
           - **MSI Installer**: ``DiskBadSectorScanner_*_x64_en-US.msi``
 
-          > GitHub Releases publishes Tauri v2 desktop builds only.
+          > GitHub Releases publishes Tauri v2 desktop builds & WinPE Standalone Recovery Edition.
           "@
           $notes | Out-File -FilePath "RELEASE_NOTES.md" -Encoding utf8
 
           "tag_name=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
-      - name: Upload Tauri Desktop Artifacts
+      - name: Upload Tauri Desktop & WinPE Artifacts
         uses: actions/upload-artifact@v5
         with:
           name: disk-bad-sector-scanner-tauri-windows
@@ -195,6 +212,7 @@ jobs:
             src-tauri/target/release/DiskSentinelIntegrity.dll
             src-tauri/target/release/bundle/nsis/*.exe
             src-tauri/target/release/bundle/msi/*.msi
+            dist-packages/DiskBadSectorScanner-WinPE-*-x64.zip
           if-no-files-found: error
 
       - name: Publish Tauri Desktop App Only to GitHub Releases
@@ -214,6 +232,8 @@ jobs:
           foreach ($f in $nsis) { $assets += $f.FullName }
           $msi = Get-ChildItem -Path "src-tauri/target/release/bundle/msi/*.msi" -ErrorAction SilentlyContinue
           foreach ($f in $msi) { $assets += $f.FullName }
+          $winpeZip = Get-ChildItem -Path "dist-packages/DiskBadSectorScanner-WinPE-*-x64.zip" -ErrorAction SilentlyContinue
+          foreach ($f in $winpeZip) { $assets += $f.FullName }
 
           $releaseJson = gh release view $tag --json assets 2>$null
           if ($LASTEXITCODE -ne 0) {

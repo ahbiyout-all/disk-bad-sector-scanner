@@ -7,7 +7,7 @@
 
 import type { VbrBootInfo } from "../../types";
 import { isBrowserMountedDrive } from "../browserImageMount";
-import { isTauriDesktopRuntime } from "../nativeDriveEngine";
+import { computeThroughputMbSec, isTauriDesktopRuntime } from "../nativeDriveEngine";
 import { detectVbrBootInfo } from "../partitionParser";
 import {
   DeepRecoverNativeArtifact,
@@ -56,6 +56,7 @@ import {
   readU64Le,
   RecoveredFileArtifact,
   RecoveryProgressCallback,
+  RecoveryProgressInfo,
   resolveScanDepthProfile,
   ScanContinuationState,
   ScanCoverageReport,
@@ -323,7 +324,8 @@ async function scanDeletedFilesRealImpl(
     statusText: string,
     processedUnits?: number,
     totalUnits?: number,
-    forceSnapshot = false
+    forceSnapshot = false,
+    extra?: Partial<RecoveryProgressInfo>
   ) => {
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const shouldEmit =
@@ -339,6 +341,7 @@ async function scanDeletedFilesRealImpl(
         : recovered.slice()
       : undefined;
     options.onProgress?.({
+      ...extra,
       percent,
       statusText,
       processedUnits,
@@ -562,9 +565,7 @@ async function scanDeletedFilesRealImpl(
             nativeRes.scannedUnits * Math.max(sectorSize, 1024),
             finalNative.reduce((acc, a) => acc + Math.min(a.sizeBytes, 4096), 0)
           );
-          const nativeSpeedMbSec = Number(
-            ((estNativeBytes / 1_000_000) / (nativeScanElapsedMs / 1000)).toFixed(1)
-          );
+          const nativeSpeedMbSec = computeThroughputMbSec(estNativeBytes, nativeScanElapsedMs);
           const nativeTruncated = depth !== 'full' && nativeRes.scannedUnits >= depthProfile.maxMftRecordsCap;
           upsertStageCoverage({
             stage: fsLabel === 'ext4' ? 'ext4_groups' : fsLabel === 'NTFS' ? 'ntfs_mft' : 'dir_tree',
@@ -588,7 +589,10 @@ async function scanDeletedFilesRealImpl(
             totalUnits: nativeRes.scannedUnits,
             foundCount: finalNative.length,
             scannedBytes: estNativeBytes,
+            totalScanBytes: estNativeBytes,
             scanSpeedMbSec: nativeSpeedMbSec,
+            etaSeconds: 0,
+            stageKey: 'native_deep_recover',
             coverageReport: nativeCoverage,
             partialFiles: finalNative
           });
@@ -611,7 +615,8 @@ async function scanDeletedFilesRealImpl(
 
   options.onProgress?.({
     percent: 4,
-    statusText: '파티션 테이블 및 볼륨 부트 레코드(VBR/ext4 슈퍼블록) 확인 중...'
+    statusText: '파티션 테이블 및 볼륨 부트 레코드(VBR/ext4 슈퍼블록) 확인 중...',
+    stageKey: 'partition_header'
   });
 
   const ptRes = await scanLostPartitionsReal(
@@ -621,6 +626,13 @@ async function scanDeletedFilesRealImpl(
       options.onProgress?.({
         percent: 4 + Math.round(p.percent * 0.14),
         statusText: p.statusText,
+        processedUnits: p.processedUnits,
+        totalUnits: p.totalUnits,
+        scannedBytes: p.scannedBytes,
+        totalScanBytes: p.totalScanBytes,
+        scanSpeedMbSec: p.scanSpeedMbSec,
+        stageKey: p.stageKey ?? 'partition_scan',
+        byteLinearStage: p.byteLinearStage,
         foundCount: recovered.length
       });
     },
@@ -993,7 +1005,9 @@ async function scanDeletedFilesRealImpl(
               20 + Math.round(((grp - startGroup + 1) / grpSpan) * 45),
               `Linux ext4 그룹 #${grp + 1}/${totalFsGroups} 아이노드/디렉토리 슬랙 스캔 중 (${ext4DeletedInodes.size}건 삭제 후보)`,
               totalEntriesScanned,
-              maxInodesScan
+              maxInodesScan,
+              false,
+              { stageKey: 'ext4_groups' }
             );
             await yieldToUi();
           }
@@ -1354,7 +1368,8 @@ async function scanDeletedFilesRealImpl(
             `Linux ext4 분석 완료 (${ext4DeletedInodes.size}건 삭제 아이노드 처리)`,
             totalEntriesScanned,
             maxInodesScan,
-            true
+            true,
+            { stageKey: 'ext4_groups' }
           );
           options.onLog?.(
             `[Linux ext4] Scanned ${totalEntriesScanned} inodes, recovered ${ext4DeletedInodes.size} deleted inode record(s).`
@@ -1409,6 +1424,7 @@ async function scanDeletedFilesRealImpl(
       options.onProgress?.({
         percent: 20,
         statusText: `NTFS $MFT LCN #${mftStartLcn.toLocaleString()} 레코드 및 메타데이터($Bitmap/$UsnJrnl) 판독 중...`,
+        stageKey: 'ntfs_mft',
         foundCount: recovered.length
       });
       const mftRec0 = await readMediaByteRange(target, mftStartBytes, safeRecSize);
@@ -1562,8 +1578,12 @@ async function scanDeletedFilesRealImpl(
           options.onProgress?.({
             percent: 20 + Math.round((mftRelDone / mftDenom) * 42),
             statusText: `NTFS $MFT 스캔 중: ${ntfsScanned.toLocaleString()} / ${Math.max(ntfsScanned, totalMftAvail).toLocaleString()} (삭제 후보 ${deletedCandidates.length}건 · $I30 디렉토리 ${i30DirAllocTasks.length}개)`,
-            processedUnits: ntfsScanned,
-            totalUnits: Math.max(ntfsScanned, totalMftAvail),
+            processedUnits: mftRelDone,
+            totalUnits: mftDenom,
+            scannedBytes: mftRelDone * safeRecSize,
+            totalScanBytes: mftDenom * safeRecSize,
+            stageKey: 'ntfs_mft',
+            byteLinearStage: true,
             foundCount: priorArtifacts.length + deletedCandidates.length,
             coverageReport: buildCoverageReport()
           });
@@ -1738,6 +1758,7 @@ async function scanDeletedFilesRealImpl(
           options.onProgress?.({
             percent: 65,
             statusText: 'NTFS $UsnJrnl:$J 저널 레코드 상관관계 추적 중...',
+            stageKey: 'ntfs_journal',
             foundCount: deletedCandidates.length
           });
           const usnBudget = depthProfile.usnBudgetBytes;
@@ -2114,7 +2135,9 @@ async function scanDeletedFilesRealImpl(
           68 + Math.round(((dIdx + 1) / Math.max(1, deletedCandidates.length)) * 18),
           `삭제 파일 충돌/저널 검증 중: ${effName} (${dIdx + 1}/${deletedCandidates.length})`,
           dIdx + 1,
-          deletedCandidates.length
+          deletedCandidates.length,
+          false,
+          { stageKey: 'ntfs_verify' }
         );
       }
 
@@ -2269,7 +2292,8 @@ async function scanDeletedFilesRealImpl(
         `NTFS 분석 완료 (${ntfsScanned.toLocaleString()}개 MFT · $I30 ${i30Hits.size}건 · 삭제 후보 ${recovered.length}건)`,
         ntfsScanned,
         Math.max(ntfsScanned, totalMftAvail),
-        true
+        true,
+        { stageKey: 'ntfs_verify' }
       );
       options.onLog?.(`[NTFS $MFT] Scanned ${ntfsScanned} records, found ${deletedCandidates.length} deleted entries ($I30=${i30Hits.size}, Bitmap=${bitmapRuns.length > 0}, UsnJrnl=${usnHits.size}).`);
     } else if (vbrInfo.filesystem === 'FAT32') {
@@ -2578,8 +2602,9 @@ async function scanDeletedFilesRealImpl(
         options.onProgress?.({
           percent: Math.min(78, 22 + Math.round((visitedDirs.size / estFatDirsTotal) * 50)),
           statusText: `FAT32 디렉토리 클러스터 #${dir.cluster} 스캔 중 (${totalEntriesScanned} 엔트리, ${pendingFat.length}건 식별)`,
-          processedUnits: totalEntriesScanned,
-          totalUnits: Math.max(totalEntriesScanned, entryGlobalIdx),
+          processedUnits: visitedDirs.size,
+          totalUnits: estFatDirsTotal,
+          stageKey: 'fat32_dirs',
           foundCount: priorArtifacts.length + pendingFat.length,
           coverageReport: buildCoverageReport()
         });
@@ -2791,7 +2816,7 @@ async function scanDeletedFilesRealImpl(
           }
         });
       }
-      emitProgressWithLiveFiles(82, `FAT32 분석 완료 (복구대상 ${pendingFat.length}건 · 현존 ${pendingActiveFat.length}건)`, totalEntriesScanned, totalEntriesScanned, true);
+      emitProgressWithLiveFiles(82, `FAT32 분석 완료 (복구대상 ${pendingFat.length}건 · 현존 ${pendingActiveFat.length}건)`, totalEntriesScanned, totalEntriesScanned, true, { stageKey: 'fat32_dirs' });
       options.onLog?.(`[FAT32] Scanned ${totalEntriesScanned} directory entries across ${visitedDirs.size} folder(s), found ${pendingFat.length} deleted + ${pendingActiveFat.length} existing file(s).`);
     } else if (vbrInfo.filesystem === 'exFAT') {
       const fatOffsetSec = readU32Le(vbr, 80);
@@ -3063,8 +3088,9 @@ async function scanDeletedFilesRealImpl(
         options.onProgress?.({
           percent: Math.min(78, 22 + Math.round((visitedDirs.size / estExDirsTotal) * 50)),
           statusText: `exFAT 디렉토리 클러스터 #${dir.cluster} 스캔 중 (${totalEntriesScanned} 엔트리, ${pendingEx.length}건 식별)`,
-          processedUnits: totalEntriesScanned,
-          totalUnits: Math.max(totalEntriesScanned, lastEntryCount),
+          processedUnits: visitedDirs.size,
+          totalUnits: estExDirsTotal,
+          stageKey: 'exfat_dirs',
           foundCount: priorArtifacts.length + pendingEx.length,
           coverageReport: buildCoverageReport()
         });
@@ -3283,7 +3309,7 @@ async function scanDeletedFilesRealImpl(
           }
         });
       }
-      emitProgressWithLiveFiles(82, `exFAT 분석 완료 (복구대상 ${pendingEx.length}건 · 현존 ${pendingActiveEx.length}건)`, totalEntriesScanned, totalEntriesScanned, true);
+      emitProgressWithLiveFiles(82, `exFAT 분석 완료 (복구대상 ${pendingEx.length}건 · 현존 ${pendingActiveEx.length}건)`, totalEntriesScanned, totalEntriesScanned, true, { stageKey: 'exfat_dirs' });
       options.onLog?.(`[exFAT] Scanned ${totalEntriesScanned} directory entries across ${visitedDirs.size} folder(s), found ${pendingEx.length} deleted + ${pendingActiveEx.length} existing file(s).`);
     }
   }
@@ -3346,6 +3372,12 @@ async function scanDeletedFilesRealImpl(
             statusText: p.statusText,
             processedUnits: p.processedUnits,
             totalUnits: p.totalUnits,
+            scannedBytes: p.scannedBytes,
+            totalScanBytes: p.totalScanBytes,
+            scanSpeedMbSec: p.scanSpeedMbSec,
+            etaSeconds: p.etaSeconds,
+            stageKey: 'unallocated_carve',
+            byteLinearStage: true,
             foundCount: liveMerged.length,
             coverageReport: buildCoverageReport(),
             partialFiles: liveMerged
@@ -3356,6 +3388,12 @@ async function scanDeletedFilesRealImpl(
             statusText: p.statusText,
             processedUnits: p.processedUnits,
             totalUnits: p.totalUnits,
+            scannedBytes: p.scannedBytes,
+            totalScanBytes: p.totalScanBytes,
+            scanSpeedMbSec: p.scanSpeedMbSec,
+            etaSeconds: p.etaSeconds,
+            stageKey: 'unallocated_carve',
+            byteLinearStage: true,
             foundCount: priorArtifacts.length + recovered.length + (p.foundCount ?? 0),
             coverageReport: buildCoverageReport()
           });

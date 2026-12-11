@@ -35,6 +35,7 @@ import { SCAN_METHOD_DEFINITIONS } from './scanProfiles';
 import { detectVendor, getVendorProfile } from './vendorDiagnostics';
 import { parseRawUsbTopologyToMetadata, resolveUsbSurfaceScanPolicy } from './usbScanMatrix';
 import { parsePartitionTableFromRawBytes } from './partitionParser';
+import { loadUserSmartAliases, resolveSmartAttributeInfo } from './smartAttributeCatalog';
 import {
   getMountedBrowserDiskDrives,
   getMountedBrowserImageEntry,
@@ -261,18 +262,33 @@ export function mapRawPhysicalDriveDtoToDiskDrive(rd: any, idx: number): DiskDri
 
   const totalLba = capBytes !== null && secSize !== null && secSize > 0 ? Math.floor(capBytes / secSize) : 0;
 
+  const userSmartAliases = loadUserSmartAliases();
+  const partialDriveForSmart = {
+    name: driveName,
+    model: rawModel,
+    hardwareSpecs: { modelNumber: rawModel }
+  } as DiskDrive;
+
   const smartAttributes: DriveSmartAttribute[] = Array.isArray(rd.smartAttributes)
-    ? rd.smartAttributes.map((sa: any) => ({
-        id: Number(sa.id),
-        name: String(sa.name || `Attribute 0x${Number(sa.id).toString(16).toUpperCase()}`),
-        current: Number(sa.current),
-        worst: Number(sa.worst),
-        threshold: Number(sa.threshold),
-        raw: String(sa.raw ?? '0'),
-        rawHex: typeof sa.rawHex === 'string' ? sa.rawHex : undefined,
-        status: sa.status === 'critical' || sa.status === 'warning' ? sa.status : 'good',
-        description: sa.description || 'Win32 커널 SMART IOCTL 직접 판독 속성'
-      }))
+    ? rd.smartAttributes.map((sa: any) => {
+        const baseAttr: DriveSmartAttribute = {
+          id: Number(sa.id),
+          name: String(sa.name || `Attribute 0x${Number(sa.id).toString(16).toUpperCase()}`),
+          current: Number(sa.current),
+          worst: Number(sa.worst),
+          threshold: Number(sa.threshold),
+          raw: String(sa.raw ?? '0'),
+          rawHex: typeof sa.rawHex === 'string' ? sa.rawHex : undefined,
+          status: sa.status === 'critical' || sa.status === 'warning' ? sa.status : 'good',
+          description: sa.description || 'Win32 커널 SMART IOCTL 직접 판독 속성'
+        };
+        const resolved = resolveSmartAttributeInfo(baseAttr, partialDriveForSmart, userSmartAliases);
+        return {
+          ...baseAttr,
+          name: resolved.resolvedName,
+          description: resolved.descriptionKo || baseAttr.description
+        };
+      })
     : [];
 
   const driveType: DiskDrive['type'] =
@@ -3426,6 +3442,15 @@ export async function queryTauriPollTemperatures(
 export function isSystemOrBootDrive(drive: DiskDrive): boolean {
   const driveIndex = parseInt(drive.id.replace('drive-tauri-physical-', ''), 10);
   const partitions = drive.hardwareSpecs?.partitions || [];
+  if (cachedRuntimeEnvironment?.isWinPE) {
+    const sysLetter = cachedRuntimeEnvironment.systemDrive.replace(/[:\\]/g, '').toUpperCase() || 'X';
+    const sysRegex = new RegExp(`\\b${sysLetter}:`, 'i');
+    const startsRegex = new RegExp(`^${sysLetter}:`, 'i');
+    return (
+      sysRegex.test(drive.mountPoint || '') ||
+      partitions.some(p => startsRegex.test(p.letterOrMount || ''))
+    );
+  }
   const hasSystemPartition =
     /\bC:/i.test(drive.mountPoint || '') ||
     partitions.some(p => /^C:/i.test(p.letterOrMount || ''));
@@ -4920,6 +4945,62 @@ export async function invokeTauriCloseRecoveryWizardWindow(): Promise<boolean> {
     return false;
   }
 }
+
+export interface NativeRuntimeEnvironment {
+  isWinPE: boolean;
+  edition: 'winpe-standalone' | 'portable-standalone' | 'desktop';
+  systemDrive: string;
+  exeDir: string;
+  webviewFixedRuntimePath: string | null;
+  webviewUserDataFolder: string | null;
+  hasExplorerShell: boolean;
+}
+
+let cachedRuntimeEnvironment: NativeRuntimeEnvironment | null = null;
+
+/**
+ * Queries the native Tauri backend to check whether the app is executing inside
+ * Windows Preinstallation Environment (WinPE) or Portable/Desktop Windows.
+ */
+export async function probeTauriRuntimeEnvironment(
+  forceRefresh = false
+): Promise<NativeRuntimeEnvironment | null> {
+  if (!isTauriDesktopRuntime()) return null;
+  if (!forceRefresh && cachedRuntimeEnvironment !== null) {
+    return cachedRuntimeEnvironment;
+  }
+  try {
+    const res = await (window as any).__TAURI__.core.invoke('get_runtime_environment');
+    if (res && typeof res === 'object') {
+      const parsed: NativeRuntimeEnvironment = {
+        isWinPE: Boolean((res as any).isWinPE),
+        edition:
+          (res as any).edition === 'winpe-standalone'
+            ? 'winpe-standalone'
+            : (res as any).edition === 'portable-standalone'
+            ? 'portable-standalone'
+            : 'desktop',
+        systemDrive: typeof (res as any).systemDrive === 'string' ? (res as any).systemDrive : 'C:',
+        exeDir: typeof (res as any).exeDir === 'string' ? (res as any).exeDir : '',
+        webviewFixedRuntimePath:
+          typeof (res as any).webviewFixedRuntimePath === 'string'
+            ? (res as any).webviewFixedRuntimePath
+            : null,
+        webviewUserDataFolder:
+          typeof (res as any).webviewUserDataFolder === 'string'
+            ? (res as any).webviewUserDataFolder
+            : null,
+        hasExplorerShell: (res as any).hasExplorerShell !== false
+      };
+      cachedRuntimeEnvironment = parsed;
+      return parsed;
+    }
+  } catch {
+    // older host without get_runtime_environment
+  }
+  return null;
+}
+
 
 
 

@@ -35,6 +35,7 @@ import {
   queryTauriRawSectorBytes
 } from '../utils/nativeDriveEngine';
 import { isBrowserMountedDrive } from '../utils/browserImageMount';
+import { AdaptiveScanTracker, formatScanDuration } from '../utils/scanSpeedAndEta';
 
 type ZeroFillRepairMode = 'standard' | 'deep_ecc' | 'firmware_realloc';
 
@@ -115,6 +116,14 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
   const [showBackupWarningModal, setShowBackupWarningModal] = useState<boolean>(false);
 
   const [repairMode, setRepairMode] = useState<ZeroFillRepairMode>('standard');
+  const [liveTelemetry, setLiveTelemetry] = useState<{
+    speedMbSec: number;
+    elapsedSec: number;
+    etaSeconds: number | null;
+  } | null>(null);
+  const repairTrackerRef = useRef<AdaptiveScanTracker>(
+    new AdaptiveScanTracker({ windowMs: 2500, pauseGapThresholdMs: 1200 })
+  );
 
   const getDriveSpeedProfile = () => {
     const measuredMb = activeDrive.hardwareSpecs?.measuredSequentialWriteMbSec;
@@ -403,6 +412,8 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
 
     setShowBackupWarningModal(false);
     soundManager.playClick();
+    repairTrackerRef.current.reset();
+    setLiveTelemetry(null);
     setIsRepairing(true);
     setProgress(0);
     setQueueStepStates(initialStates);
@@ -411,6 +422,8 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
     setRepairedCountSummary(0);
     setFailedCountSummary(0);
     setLastUnsupportedReason(null);
+    const sectorSizeBytes = Math.max(512, driveSnapshot.hardwareSpecs?.logicalSectorSize || 512);
+    const blockByteFootprint = 128 * sectorSizeBytes;
 
     setRepairLogs([
       `[${new Date().toLocaleTimeString()}] === 다단계 비연속 섹터 제로필(Zero-Fill) 수복 세션 시작 ===`,
@@ -501,6 +514,10 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
               sectorFailed = true;
               sectorFailureMsg = writeResult.unsupportedReason || '물리 섹터 쓰기 권한 거부됨';
             } else {
+              repairTrackerRef.current.recordIoSample(
+                blockByteFootprint,
+                Math.max(0.05, writeResult.latencyMs)
+              );
               setRepairLogs(prev => [
                 ...prev,
                 `[${timeStr}] [${i + 1}/${totalToRepair}] LBA #${lba.toLocaleString()} [Step 1/2] 0x00 쓰기 완료 (${writeResult!.throughputMbSec} MB/s, ${writeResult!.latencyMs}ms)`
@@ -509,8 +526,11 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
           } else if (stepIdx === 1) {
             let verifyOk = Boolean(writeResult?.verifiedZeros);
             if (mediaReady) {
+              const rT0 = performance.now();
               const readRes = await queryTauriRawSectorBytes(driveSnapshot, lba, 1);
+              const rMs = Math.max(0.05, performance.now() - rT0);
               if (readRes.supported && readRes.bytes.length > 0) {
+                repairTrackerRef.current.recordIoSample(readRes.bytes.length, rMs);
                 verifyOk = readRes.bytes.every(byte => byte === 0);
               }
             }
@@ -527,7 +547,12 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
         } else if (repairMode === 'deep_ecc') {
           if (stepIdx === 0) {
             if (mediaReady) {
+              const rT0 = performance.now();
               const probeRes = await queryTauriRawSectorBytes(driveSnapshot, lba, 1);
+              const rMs = Math.max(0.05, performance.now() - rT0);
+              if (probeRes.supported && probeRes.bytes.length > 0) {
+                repairTrackerRef.current.recordIoSample(probeRes.bytes.length, rMs);
+              }
               setRepairLogs(prev => [
                 ...prev,
                 `[${timeStr}] [${i + 1}/${totalToRepair}] LBA #${lba.toLocaleString()} [Step 1/3] 사전 읽기 프로브 ${
@@ -546,6 +571,10 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
               sectorFailed = true;
               sectorFailureMsg = writeResult.unsupportedReason || '물리 섹터 쓰기 권한 거부됨';
             } else {
+              repairTrackerRef.current.recordIoSample(
+                blockByteFootprint,
+                Math.max(0.05, writeResult.latencyMs)
+              );
               setRepairLogs(prev => [
                 ...prev,
                 `[${timeStr}] [${i + 1}/${totalToRepair}] LBA #${lba.toLocaleString()} [Step 2/3] 0x00 다중 제로필 쓰기 완료 (${writeResult!.throughputMbSec} MB/s)`
@@ -554,8 +583,11 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
           } else if (stepIdx === 2) {
             let verifyOk = Boolean(writeResult?.verifiedZeros);
             if (mediaReady) {
+              const rT0 = performance.now();
               const readRes = await queryTauriRawSectorBytes(driveSnapshot, lba, 1);
+              const rMs = Math.max(0.05, performance.now() - rT0);
               if (readRes.supported && readRes.bytes.length > 0) {
+                repairTrackerRef.current.recordIoSample(readRes.bytes.length, rMs);
                 verifyOk = readRes.bytes.every(byte => byte === 0);
               }
             }
@@ -573,7 +605,12 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
           // firmware_realloc (4 steps)
           if (stepIdx === 0) {
             if (mediaReady) {
-              await queryTauriRawSectorBytes(driveSnapshot, lba, 1);
+              const rT0 = performance.now();
+              const preRes = await queryTauriRawSectorBytes(driveSnapshot, lba, 1);
+              const rMs = Math.max(0.05, performance.now() - rT0);
+              if (preRes.supported && preRes.bytes.length > 0) {
+                repairTrackerRef.current.recordIoSample(preRes.bytes.length, rMs);
+              }
             }
             setRepairLogs(prev => [
               ...prev,
@@ -585,6 +622,10 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
               sectorFailed = true;
               sectorFailureMsg = writeResult.unsupportedReason || '물리 섹터 쓰기 권한 거부됨';
             } else {
+              repairTrackerRef.current.recordIoSample(
+                blockByteFootprint,
+                Math.max(0.05, writeResult.latencyMs)
+              );
               setRepairLogs(prev => [
                 ...prev,
                 `[${timeStr}] [${i + 1}/${totalToRepair}] LBA #${lba.toLocaleString()} [Step 2/4] 0x00 덮어쓰기 완료 (${writeResult!.throughputMbSec} MB/s)`
@@ -597,6 +638,10 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
               sectorFailed = true;
               sectorFailureMsg = secondPass.unsupportedReason || '컨트롤러 예비 트랙 재할당 실패';
             } else {
+              repairTrackerRef.current.recordIoSample(
+                blockByteFootprint,
+                Math.max(0.05, secondPass.latencyMs)
+              );
               setRepairLogs(prev => [
                 ...prev,
                 `[${timeStr}] [${i + 1}/${totalToRepair}] LBA #${lba.toLocaleString()} [Step 3/4] 05h 예비 트랙 컨트롤러 재할당 통과 (${secondPass.latencyMs}ms)`
@@ -605,8 +650,11 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
           } else if (stepIdx === 3) {
             let verifyOk = Boolean(writeResult?.verifiedZeros);
             if (mediaReady) {
+              const rT0 = performance.now();
               const readRes = await queryTauriRawSectorBytes(driveSnapshot, lba, 1);
+              const rMs = Math.max(0.05, performance.now() - rT0);
               if (readRes.supported && readRes.bytes.length > 0) {
+                repairTrackerRef.current.recordIoSample(readRes.bytes.length, rMs);
                 verifyOk = readRes.bytes.every(byte => byte === 0);
               }
             }
@@ -635,12 +683,40 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
             `[${timeStr}] [미지원/실패] LBA #${lba.toLocaleString()} [블록 #${targetBlockId}] — ${sectorFailureMsg}`
           ]);
           completedPipelineSteps = (i + 1) * totalStepsPerSector;
-          setProgress(Math.round((completedPipelineSteps / totalPipelineSteps) * 100));
+          const pct = Math.round((completedPipelineSteps / totalPipelineSteps) * 100);
+          setProgress(pct);
+          const snap = repairTrackerRef.current.updateProgress({
+            percent: pct,
+            completedUnits: completedPipelineSteps,
+            totalUnits: totalPipelineSteps,
+            stageKey: `remap_${repairMode}`
+          });
+          setLiveTelemetry({
+            speedMbSec: snap.speedMbSec,
+            elapsedSec: Math.round(snap.activeElapsedMs / 1000),
+            etaSeconds: snap.etaSeconds
+          });
           break;
         }
 
         completedPipelineSteps++;
-        setProgress(Math.round((completedPipelineSteps / totalPipelineSteps) * 100));
+        const pct = Math.round((completedPipelineSteps / totalPipelineSteps) * 100);
+        setProgress(pct);
+        const snap = repairTrackerRef.current.updateProgress({
+          percent: pct,
+          completedUnits: completedPipelineSteps,
+          totalUnits: totalPipelineSteps,
+          measuredSpeedMbSec:
+            writeResult?.success && writeResult.throughputMbSec > 0
+              ? writeResult.throughputMbSec
+              : undefined,
+          stageKey: `remap_${repairMode}`
+        });
+        setLiveTelemetry({
+          speedMbSec: snap.speedMbSec,
+          elapsedSec: Math.round(snap.activeElapsedMs / 1000),
+          etaSeconds: snap.etaSeconds
+        });
         await new Promise(r => setTimeout(r, 35));
       }
 
@@ -1159,7 +1235,25 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
                       : `수복 진행 중... (현재 LBA: #${currentLba.toLocaleString()})`}
                   </span>
                 </span>
-                <span className="text-white font-bold tabular-nums">{progress}%</span>
+                <div className="flex flex-wrap items-center gap-3 text-[11px] tabular-nums">
+                  <span className="text-cyan-400 font-semibold">
+                    {liveTelemetry && liveTelemetry.speedMbSec > 0
+                      ? `${liveTelemetry.speedMbSec.toFixed(1)} MB/s`
+                      : '측정 중'}
+                  </span>
+                  <span className="text-slate-400">
+                    경과 {formatScanDuration(liveTelemetry?.elapsedSec ?? 0)}
+                  </span>
+                  <span className="text-amber-400 font-semibold">
+                    남은{' '}
+                    {liveTelemetry && liveTelemetry.etaSeconds !== null
+                      ? liveTelemetry.etaSeconds === 0
+                        ? '0초'
+                        : `~${formatScanDuration(liveTelemetry.etaSeconds)}`
+                      : '계산 중'}
+                  </span>
+                  <span className="text-white font-bold">{progress}%</span>
+                </div>
               </div>
               <div className="w-full bg-slate-800 rounded-full h-2 overflow-hidden">
                 <div

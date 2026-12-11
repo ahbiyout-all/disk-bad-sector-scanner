@@ -33,6 +33,8 @@ import {
 import { evaluateRecoveryOverwriteRisk, isOverwriteSafe } from '../utils/recoveryOverwriteGuard';
 import { computeCrc32Ieee } from '../utils/storedZip';
 import { DiskDrive } from '../types';
+import { AdaptiveScanTracker, formatScanDuration } from '../utils/scanSpeedAndEta';
+import { formatByteSize } from '../utils/recovery/recoveryMediaIo';
 
 interface BitCarvingRecoveryModalProps {
   isOpen: boolean;
@@ -86,6 +88,12 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [isSweeping, setIsSweeping] = useState<boolean>(false);
   const [sweepProgress, setSweepProgress] = useState<{ scanned: number; total: number } | null>(null);
+  const [sweepStats, setSweepStats] = useState<{
+    speedMbSec: number;
+    scannedBytes: number;
+    etaSeconds: number | null;
+    elapsedSec: number;
+  } | null>(null);
   const [sweepHits, setSweepHits] = useState<
     Array<{
       lba: number;
@@ -124,6 +132,7 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
     setIsProcessing(false);
     setIsSweeping(false);
     setSweepProgress(null);
+    setSweepStats(null);
     if (isOpen) {
       setTargetLba(initialLba);
       setResult(null);
@@ -329,8 +338,11 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
     sweepAbortRef.current = false;
     setIsSweeping(true);
     setSweepHits([]);
+    setSweepStats(null);
     const total = Math.max(1, drive.totalSectors || 4096);
     const maxScanSectors = Math.min(total, 65536);
+    const totalTargetBytes = maxScanSectors * secSize;
+    const sweepTracker = new AdaptiveScanTracker({ windowMs: 2500, pauseGapThresholdMs: 1200 });
     setSweepProgress({ scanned: 0, total: maxScanSectors });
 
     const found: Array<{
@@ -353,9 +365,30 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
           break;
         }
         const take = Math.min(256, maxScanSectors - start);
+        const ioT0 = performance.now();
         const batch = await queryTauriRawSectorBytes(drive, start, take);
+        const ioMs = Math.max(0.05, performance.now() - ioT0);
+        const scannedNow = Math.min(maxScanSectors, start + take);
+        if (batch.supported && batch.bytes.length > 0) {
+          sweepTracker.recordIoSample(batch.bytes.length, ioMs);
+        }
+        const snap = sweepTracker.updateProgress({
+          percent: (scannedNow / Math.max(1, maxScanSectors)) * 100,
+          completedUnits: scannedNow,
+          totalUnits: maxScanSectors,
+          scannedBytes: scannedNow * secSize,
+          totalTargetBytes,
+          stageKey: 'bit_carving_sweep',
+          byteLinearStage: true
+        });
         if (!batch.supported || batch.bytes.length < secSize) {
-          setSweepProgress({ scanned: Math.min(maxScanSectors, start + take), total: maxScanSectors });
+          setSweepProgress({ scanned: scannedNow, total: maxScanSectors });
+          setSweepStats({
+            speedMbSec: snap.speedMbSec,
+            scannedBytes: snap.scannedBytes,
+            etaSeconds: snap.etaSeconds,
+            elapsedSec: Math.round(snap.activeElapsedMs / 1000)
+          });
           continue;
         }
 
@@ -397,8 +430,15 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
           activeDriveIdRef.current === reqDriveId &&
           carveReqIdRef.current === reqId
         ) {
+          const postSnap = sweepTracker.getSnapshot();
           setSweepHits([...found]);
-          setSweepProgress({ scanned: Math.min(maxScanSectors, start + take), total: maxScanSectors });
+          setSweepProgress({ scanned: scannedNow, total: maxScanSectors });
+          setSweepStats({
+            speedMbSec: postSnap.speedMbSec,
+            scannedBytes: postSnap.scannedBytes,
+            etaSeconds: postSnap.etaSeconds,
+            elapsedSec: Math.round(postSnap.activeElapsedMs / 1000)
+          });
         }
         await new Promise(r => setTimeout(r, 0));
       }
@@ -419,6 +459,7 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
       if (isMountedRef.current && activeDriveIdRef.current === reqDriveId && carveReqIdRef.current === reqId) {
         setIsSweeping(false);
         setSweepProgress(null);
+        setSweepStats(null);
       }
     }
   };
@@ -655,11 +696,32 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
 
             {sweepProgress && (
               <div className="space-y-1">
-                <div className="flex items-center justify-between text-[10px] font-mono text-emerald-700 dark:text-emerald-300">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono tabular-nums text-emerald-700 dark:text-emerald-300">
                   <span>섹터 단위 시그니처 전체 스캔 진행 중...</span>
-                  <span>
-                    {sweepProgress.scanned.toLocaleString()} / {sweepProgress.total.toLocaleString()} LBA (발견 {sweepHits.length}건)
-                  </span>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <span title="표준 SI 디스크 검색 속도 (1 MB/s = 1,000,000 B/s)">
+                      속도:{' '}
+                      <strong className="text-cyan-700 dark:text-cyan-300">
+                        {sweepStats && sweepStats.speedMbSec > 0
+                          ? `${sweepStats.speedMbSec.toFixed(1)} MB/s`
+                          : '측정 중'}
+                      </strong>
+                      {sweepStats && sweepStats.scannedBytes > 0
+                        ? ` (${formatByteSize(sweepStats.scannedBytes)})`
+                        : ''}
+                    </span>
+                    <span>
+                      경과 {formatScanDuration(sweepStats?.elapsedSec ?? 0)} · 남은{' '}
+                      <strong className="text-amber-700 dark:text-amber-300">
+                        {sweepStats && sweepStats.etaSeconds !== null
+                          ? `~${formatScanDuration(sweepStats.etaSeconds)}`
+                          : '계산 중'}
+                      </strong>
+                    </span>
+                    <span>
+                      {sweepProgress.scanned.toLocaleString()} / {sweepProgress.total.toLocaleString()} LBA (발견 {sweepHits.length}건)
+                    </span>
+                  </div>
                 </div>
                 <div className="w-full h-1.5 rounded bg-slate-200 dark:bg-slate-800 overflow-hidden">
                   <div

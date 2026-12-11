@@ -16,8 +16,11 @@ import { detectVbrBootInfo, parsePartitionTableFromRawBytes } from "../partition
 import { runRecoveryDdrescuePlan } from "../recoveryDllBridge";
 import { traceAffectedFilesForLba } from "../lbaFileTracer";
 import {
+  beginMediaIoMeter,
   classifyExtensionCategory,
+  createScopedProgressReporter,
   decodeUtf16LeSegment,
+  endMediaIoMeter,
   formatByteSize,
   getMediaSectorSize,
   getMediaTotalBytes,
@@ -27,6 +30,7 @@ import {
   readU32Le,
   readU64Le,
   RealCloneRecoveryResult,
+  recordMediaIoSample,
   RecoveredFileArtifact,
   RecoveryProgressCallback,
   unwrapBaseMediaTarget,
@@ -48,28 +52,51 @@ export async function traceLbaWizardReal(
   onProgress?: RecoveryProgressCallback,
   signal?: AbortSignal
 ): Promise<LbaFileTraceResult> {
+  beginMediaIoMeter(target);
+  const scopedProgress = createScopedProgressReporter(target, onProgress);
+  try {
+    return await traceLbaWizardRealImpl(target, targetLbaInput, onLog, scopedProgress, signal);
+  } finally {
+    endMediaIoMeter(target);
+  }
+}
+
+async function traceLbaWizardRealImpl(
+  target: RawMediaTarget,
+  targetLbaInput: number,
+  onLog?: (msg: string) => void,
+  onProgress?: RecoveryProgressCallback,
+  signal?: AbortSignal
+): Promise<LbaFileTraceResult> {
   if (target.kind === 'tauri_drive') {
     onProgress?.({
       percent: 15,
-      statusText: `마운트 드라이브 LBA #${targetLbaInput.toLocaleString()} 파일시스템 역추적 실행 중...`
+      statusText: `마운트 드라이브 LBA #${targetLbaInput.toLocaleString()} 파일시스템 역추적 실행 중...`,
+      stageKey: 'lba_trace_init'
     });
     onLog?.(`[MFT Tracer] Invoking traceAffectedFilesForLba on LBA #${targetLbaInput}...`);
     const res = await traceAffectedFilesForLba(target.drive, targetLbaInput, {
       signal,
-      onProgress: (count, note) => {
+      onProgress: (count, note, stats) => {
         onLog?.(`[MFT Tracer] ${note}`);
         onProgress?.({
           percent: Math.min(95, 20 + Math.round((count / 2048) * 75)),
           statusText: note,
           processedUnits: count,
-          totalUnits: 2048
+          totalUnits: 2048,
+          scannedBytes: stats?.scannedBytes,
+          scanSpeedMbSec: stats && stats.throughputMbSec > 0 ? stats.throughputMbSec : undefined,
+          etaSeconds: stats?.etaSeconds,
+          stageKey: 'lba_trace_native'
         });
       }
     });
     onProgress?.({
       percent: 100,
       statusText: res.diagnosticNote,
-      foundCount: res.affectedFiles.length
+      foundCount: res.affectedFiles.length,
+      etaSeconds: 0,
+      stageKey: 'lba_trace_native'
     });
     return res;
   }
@@ -571,6 +598,10 @@ export async function traceLbaWizardReal(
         statusText: `NTFS $MFT 레코드 역추적 중: ${scanned.toLocaleString()} / ${maxNtfsTraceRecords.toLocaleString()} (LCN #${targetLcn})`,
         processedUnits: scanned,
         totalUnits: maxNtfsTraceRecords,
+        scannedBytes: scanned * safeRecSize,
+        totalScanBytes: maxNtfsTraceRecords * safeRecSize,
+        stageKey: 'ntfs_lba_trace',
+        byteLinearStage: true,
         foundCount: matchedEntries.length
       });
       await yieldToUi();
@@ -658,6 +689,29 @@ export async function runWizardDdrescueCloneReal(
     signal?: AbortSignal;
   } = {}
 ): Promise<RealCloneRecoveryResult> {
+  beginMediaIoMeter(target);
+  const scopedProgress = createScopedProgressReporter(target, options.onProgress);
+  try {
+    return await runWizardDdrescueCloneRealImpl(target, {
+      ...options,
+      onProgress: scopedProgress
+    });
+  } finally {
+    endMediaIoMeter(target);
+  }
+}
+
+async function runWizardDdrescueCloneRealImpl(
+  target: RawMediaTarget,
+  options: {
+    startLba?: number;
+    maxSectors?: number;
+    chunkSectors?: number;
+    onLog?: (msg: string) => void;
+    onProgress?: RecoveryProgressCallback;
+    signal?: AbortSignal;
+  } = {}
+): Promise<RealCloneRecoveryResult> {
   const sectorSize = getMediaSectorSize(target);
   const totalSectors = Math.max(1, Math.floor(getMediaTotalBytes(target) / sectorSize));
   const rangeStartLba = Math.max(0, options.startLba ?? 0);
@@ -665,6 +719,7 @@ export async function runWizardDdrescueCloneReal(
   const spanSectors = Math.max(1, Math.min(totalSectors - rangeStartLba, options.maxSectors ?? defaultSpan));
   const rangeEndLba = rangeStartLba + spanSectors - 1;
   const chunkSectors = Math.max(16, Math.min(256, options.chunkSectors ?? 128));
+  const targetTotalBytes = spanSectors * sectorSize;
 
   const intervals: LbaCloneDomainInterval[] = [];
   let clonedBytesCount = 0;
@@ -677,6 +732,10 @@ export async function runWizardDdrescueCloneReal(
     statusText: `ddrescue 구간 복제 시작: LBA #${rangeStartLba.toLocaleString()}..#${rangeEndLba.toLocaleString()}`,
     processedUnits: 0,
     totalUnits: spanSectors,
+    scannedBytes: 0,
+    totalScanBytes: targetTotalBytes,
+    stageKey: 'ddrescue_clone',
+    byteLinearStage: true,
     foundCount: 0
   });
 
@@ -698,10 +757,13 @@ export async function runWizardDdrescueCloneReal(
     let errCode = 0;
 
     if (baseTarget.kind === 'tauri_drive' && isTauriDesktopRuntime() && Number.isFinite(driveIndex) && driveIndex >= 0) {
+      const probeT0 = performance.now();
       const scanRes = await queryTauriScanBlock(driveIndex, cur, count);
+      const probeMs = Math.max(0.05, performance.now() - probeT0);
       if (scanRes && scanRes.statusCode >= 4) {
         chunkOk = false;
         errCode = Number(scanRes.win32ErrorCode || 111);
+        recordMediaIoSample(target, count * sectorSize, probeMs);
       } else {
         const raw = await readMediaByteRange(target, cur * sectorSize, count * sectorSize);
         if (raw.length > 0) {
@@ -741,6 +803,10 @@ export async function runWizardDdrescueCloneReal(
       statusText: `ddrescue 섹터 복제 중: LBA #${Math.min(cur, rangeEndLba).toLocaleString()} / #${rangeEndLba.toLocaleString()} (${formatByteSize(clonedBytesCount)} 추출, Bad ${badSectorsCount})`,
       processedUnits: processedSectors,
       totalUnits: spanSectors,
+      scannedBytes: processedSectors * sectorSize,
+      totalScanBytes: targetTotalBytes,
+      stageKey: 'ddrescue_clone',
+      byteLinearStage: true,
       foundCount: intervals.length
     });
     await yieldToUi();
@@ -750,7 +816,10 @@ export async function runWizardDdrescueCloneReal(
     percent: 98,
     statusText: 'ddrescue 도메인 맵(.map.json) 병합 및 이미지 버퍼 조립 중...',
     processedUnits: spanSectors,
-    totalUnits: spanSectors
+    totalUnits: spanSectors,
+    scannedBytes: targetTotalBytes,
+    totalScanBytes: targetTotalBytes,
+    stageKey: 'ddrescue_finalize'
   });
 
   const plan = await runRecoveryDdrescuePlan(intervals, chunkSectors);
@@ -783,6 +852,10 @@ export async function runWizardDdrescueCloneReal(
     statusText: `ddrescue 복제 완료 (${formatByteSize(clonedBytesCount)} · ${plan.intervals.length}개 병합 구간)`,
     processedUnits: spanSectors,
     totalUnits: spanSectors,
+    scannedBytes: targetTotalBytes,
+    totalScanBytes: targetTotalBytes,
+    etaSeconds: 0,
+    stageKey: 'ddrescue_finalize',
     foundCount: 1
   });
   options.onLog?.(

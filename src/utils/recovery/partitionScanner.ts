@@ -92,7 +92,8 @@ async function scanLostPartitionsRealImpl(
 
   onProgress?.({
     percent: 4,
-    statusText: `LBA 0..33 MBR/GPT 헤더 판독 중 (${34 * sectorSize} B)...`
+    statusText: `LBA 0..33 MBR/GPT 헤더 판독 중 (${34 * sectorSize} B)...`,
+    stageKey: 'partition_header'
   });
   onLog?.(`[Partition Engine] Reading LBA 0..33 (${34 * sectorSize} bytes, sectorSize=${sectorSize}B, depth=${depth})...`);
   const hdrRead = await readFaultTolerantRange(target, 0, 34 * sectorSize, badRanges, {
@@ -105,7 +106,8 @@ async function scanLostPartitionsRealImpl(
 
   onProgress?.({
     percent: 12,
-    statusText: 'MBR / Primary GPT 헤더·엔트리 배열 CRC32 검증 중...'
+    statusText: 'MBR / Primary GPT 헤더·엔트리 배열 CRC32 검증 중...',
+    stageKey: 'partition_header'
   });
   const inspection: ForensicsPartitionInspection = await runForensicsPartitionInspection(
     Array.from(headerBytes),
@@ -138,7 +140,8 @@ async function scanLostPartitionsRealImpl(
     const tailLen = (totalSectors - backupTailStartLba) * sectorSize;
     onProgress?.({
       percent: 18,
-      statusText: `디스크 말단 Backup GPT 영역 (LBA #${backupTailStartLba.toLocaleString()}~#${(totalSectors - 1).toLocaleString()}) 검증 중...`
+      statusText: `디스크 말단 Backup GPT 영역 (LBA #${backupTailStartLba.toLocaleString()}~#${(totalSectors - 1).toLocaleString()}) 검증 중...`,
+      stageKey: 'partition_header'
     });
     const tailRead = await readFaultTolerantRange(
       target,
@@ -337,7 +340,10 @@ async function scanLostPartitionsRealImpl(
 
     onProgress?.({
       percent: 22 + Math.round(((eIdx + 1) / Math.max(1, parsed.entries.length)) * 10),
-      statusText: `파티션 #${entry.index} VBR·슈퍼블록 (LBA #${entry.startLba.toLocaleString()}) 검증 중...`
+      statusText: `파티션 #${entry.index} VBR·슈퍼블록 (LBA #${entry.startLba.toLocaleString()}) 검증 중...`,
+      processedUnits: eIdx + 1,
+      totalUnits: Math.max(1, parsed.entries.length),
+      stageKey: 'partition_verify'
     });
 
     const verified = await verifyStartAndRoot(entry.startLba, entry.sectorCount, entry.typeName);
@@ -560,6 +566,7 @@ async function scanLostPartitionsRealImpl(
           statusText: `전체 디스크 VBR·슈퍼블록 탐색 중: LBA #${candLba.toLocaleString()} (${scannedOffsets}/${candidateList.length})`,
           processedUnits: scannedOffsets,
           totalUnits: candidateList.length,
+          stageKey: 'partition_stride_scan',
           foundCount: partialEnriched.partitions.length,
           partialPartitions: partialEnriched.partitions
         });

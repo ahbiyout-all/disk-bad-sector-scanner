@@ -4,6 +4,7 @@ import {
   SmartThresholdComparison
 } from '../types';
 import { safeStorage } from './safeStorage';
+import { EXTENDED_SMART_DEFINITIONS } from './smartAttributeCatalog';
 
 const CUSTOM_SMART_THRESHOLDS_STORAGE_KEY = 'disk_custom_smart_thresholds_v1';
 
@@ -17,134 +18,16 @@ export interface SmartAttributeCatalogEntry {
   note: string;
 }
 
-export const SMART_ATTRIBUTE_CATALOG: SmartAttributeCatalogEntry[] = [
-  {
-    id: 1,
-    name: 'Raw Read Error Rate',
-    nameKo: '원시 읽기 오류율',
-    defaultMode: 'normalized_below',
-    defaultWarning: 55,
-    defaultCritical: 35,
-    note: '정규화 점수(Current) 하락 기준으로 평가 (Seagate 48-bit 패킹 Raw 값 오탐 방지)'
-  },
-  {
-    id: 5,
-    name: 'Reallocated Sector Count',
-    nameKo: '치환 섹터 수',
-    defaultMode: 'raw_above',
-    defaultWarning: 1,
-    defaultCritical: 16,
-    note: '예비 트랙으로 재매핑된 불량 섹터 누적 카운트'
-  },
-  {
-    id: 7,
-    name: 'Seek Error Rate',
-    nameKo: '탐색 오류율',
-    defaultMode: 'normalized_below',
-    defaultWarning: 55,
-    defaultCritical: 35,
-    note: 'HDD 헤드 탐색 정밀도 정규화 점수'
-  },
-  {
-    id: 10,
-    name: 'Spin Retry Count',
-    nameKo: '스핀 재시도 횟수',
-    defaultMode: 'raw_above',
-    defaultWarning: 1,
-    defaultCritical: 5,
-    note: 'HDD 스핀들 모터 기동 재시도 횟수'
-  },
-  {
-    id: 177,
-    name: 'Wear Leveling Count',
-    nameKo: 'SSD 웨어 레벨링 횟수',
-    defaultMode: 'normalized_below',
-    defaultWarning: 25,
-    defaultCritical: 10,
-    note: 'NAND 플래시 P/E 사이클 잔여 수명 백분율'
-  },
-  {
-    id: 187,
-    name: 'Reported Uncorrectable Errors',
-    nameKo: '보고된 복구 불가 오류',
-    defaultMode: 'raw_above',
-    defaultWarning: 1,
-    defaultCritical: 10,
-    note: '하드웨어 ECC로 복구되지 않은 읽기 오류 수'
-  },
-  {
-    id: 188,
-    name: 'Command Timeout',
-    nameKo: '명령 타임아웃 횟수',
-    defaultMode: 'raw_above',
-    defaultWarning: 3,
-    defaultCritical: 15,
-    note: '디스크 응답 시간 초과(Timeout) 중단 횟수'
-  },
-  {
-    id: 194,
-    name: 'Temperature Celsius',
-    nameKo: '디스크 작동 온도 (°C)',
-    defaultMode: 'raw_above',
-    defaultWarning: 50,
-    defaultCritical: 60,
-    note: '드라이브 내부 온도 센서 섭씨(°C) 기준'
-  },
-  {
-    id: 196,
-    name: 'Reallocation Event Count',
-    nameKo: '재할당 이벤트 횟수',
-    defaultMode: 'raw_above',
-    defaultWarning: 1,
-    defaultCritical: 16,
-    note: '섹터 재할당 시도 총 이벤트 횟수'
-  },
-  {
-    id: 197,
-    name: 'Current Pending Sector Count',
-    nameKo: '보류 섹터 수',
-    defaultMode: 'raw_above',
-    defaultWarning: 1,
-    defaultCritical: 8,
-    note: '불안정하여 재매핑 대기 중인 섹터 수'
-  },
-  {
-    id: 198,
-    name: 'Uncorrectable Sector Count',
-    nameKo: '복구 불가 섹터 수',
-    defaultMode: 'raw_above',
-    defaultWarning: 1,
-    defaultCritical: 5,
-    note: '오프라인 검사에서 복구 실패한 영구 손상 섹터 수'
-  },
-  {
-    id: 199,
-    name: 'UltraDMA CRC Error Count',
-    nameKo: 'UDMA CRC 전송 오류',
-    defaultMode: 'raw_above',
-    defaultWarning: 5,
-    defaultCritical: 50,
-    note: 'SATA 케이블/포트 신호 무결성 CRC 오류 누적'
-  },
-  {
-    id: 231,
-    name: 'SSD Life Left',
-    nameKo: 'SSD 잔여 수명 (%)',
-    defaultMode: 'normalized_below',
-    defaultWarning: 20,
-    defaultCritical: 10,
-    note: '잔여 수명 점수 하락 기준 경보'
-  },
-  {
-    id: 233,
-    name: 'Media Wearout Indicator',
-    nameKo: '미디어 마모 지표',
-    defaultMode: 'normalized_below',
-    defaultWarning: 20,
-    defaultCritical: 10,
-    note: 'Intel/NVMe/SATA SSD NAND 마모 잔여치'
-  }
-];
+export const SMART_ATTRIBUTE_CATALOG: SmartAttributeCatalogEntry[] =
+  EXTENDED_SMART_DEFINITIONS.map(def => ({
+    id: def.id,
+    name: def.name,
+    nameKo: def.nameKo,
+    defaultMode: def.defaultMode,
+    defaultWarning: def.defaultWarning,
+    defaultCritical: def.defaultCritical,
+    note: def.descriptionKo
+  }));
 
 const DEFAULT_RULE_IDS = [1, 5, 197, 198, 187, 199, 10, 194, 231];
 
@@ -200,30 +83,37 @@ export function parseAttributeIdInput(input: string): number | null {
 export function parseSmartAttributeNumericRaw(attr?: DriveSmartAttribute): number | null {
   if (!attr) return null;
   const rawStr = String(attr.raw ?? '').trim();
+  let parsedNumeric: number | null = null;
 
   if (rawStr) {
     const hexMatch = rawStr.match(/^0x([0-9a-fA-F]+)/);
     if (hexMatch) {
       const parsedHex = parseInt(hexMatch[1], 16);
-      if (Number.isFinite(parsedHex)) return parsedHex;
+      if (Number.isFinite(parsedHex)) parsedNumeric = parsedHex;
     }
 
-    const headToken = rawStr.split(/[(/:\s°℃]+/)[0]?.replace(/,/g, '') ?? '';
-    if (/^-?\d+(\.\d+)?$/.test(headToken)) {
-      const parsedDec = Number(headToken);
-      if (Number.isFinite(parsedDec)) return Math.max(0, parsedDec);
+    if (parsedNumeric === null) {
+      const headToken = rawStr.split(/[(/:\s°℃]+/)[0]?.replace(/,/g, '') ?? '';
+      if (/^-?\d+(\.\d+)?$/.test(headToken)) {
+        const parsedDec = Number(headToken);
+        if (Number.isFinite(parsedDec)) parsedNumeric = Math.max(0, parsedDec);
+      }
     }
   }
 
-  if (attr.rawHex) {
+  if (parsedNumeric === null && attr.rawHex) {
     const cleanHex = attr.rawHex.trim().replace(/^0x/i, '');
     if (/^[0-9a-fA-F]+$/.test(cleanHex)) {
       const parsed = parseInt(cleanHex, 16);
-      if (Number.isFinite(parsed)) return parsed;
+      if (Number.isFinite(parsed)) parsedNumeric = parsed;
     }
   }
 
-  return null;
+  if (parsedNumeric !== null && (attr.id === 190 || attr.id === 194) && parsedNumeric > 255) {
+    return parsedNumeric & 0xFF;
+  }
+
+  return parsedNumeric;
 }
 
 export function validateThresholdPair(

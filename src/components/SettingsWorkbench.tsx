@@ -7,6 +7,7 @@ import {
   SettingsPanelTab
 } from '../types';
 import { DiskSentinelMigrationBundle } from '../utils/dataMigration';
+import { UserSmartAliasRecord } from '../utils/smartAttributeCatalog';
 import { Cpu, HelpCircle, Info, Settings } from 'lucide-react';
 import { OptionsModal, OptionsModalSubTab } from './OptionsModal';
 import { DllDocsModal } from './DllDocsModal';
@@ -32,6 +33,7 @@ export interface SettingsWorkbenchProps {
   onToggleAutoRepairMode: () => void;
   customSmartThresholds: CustomSmartThresholdRule[];
   onUpdateCustomSmartThresholds: (rules: CustomSmartThresholdRule[]) => void;
+  customSmartAliases?: UserSmartAliasRecord[];
   activeDriveSmartAttributes: DriveSmartAttribute[];
   scanRecords: SavedScanRecord[];
   onImportMigration: (
@@ -68,6 +70,7 @@ export const SettingsWorkbench: React.FC<SettingsWorkbenchProps> = ({
   onToggleAutoRepairMode,
   customSmartThresholds,
   onUpdateCustomSmartThresholds,
+  customSmartAliases = [],
   activeDriveSmartAttributes,
   scanRecords,
   onImportMigration,
@@ -162,6 +165,7 @@ export const SettingsWorkbench: React.FC<SettingsWorkbenchProps> = ({
             onToggleAutoRepairMode={onToggleAutoRepairMode}
             customSmartThresholds={customSmartThresholds}
             onUpdateCustomSmartThresholds={onUpdateCustomSmartThresholds}
+            customSmartAliases={customSmartAliases}
             activeDriveSmartAttributes={activeDriveSmartAttributes}
             scanRecords={scanRecords}
             onImportMigration={onImportMigration}

@@ -245,6 +245,9 @@ async function scanSignatureCarvingRealImpl(
     statusText: `원시 시그니처 카빙 시작 (총 ${formatByteSize(Math.max(0, maxScanBytes - startByte))} 대상)...`,
     processedUnits: 0,
     totalUnits: Math.max(1, Math.ceil((maxScanBytes - startByte) / sectorSize)),
+    totalScanBytes: Math.max(0, maxScanBytes - startByte),
+    stageKey: 'signature_carve',
+    byteLinearStage: true,
     foundCount: 0
   });
 
@@ -554,6 +557,10 @@ async function scanSignatureCarvingRealImpl(
       statusText: `섹터 시그니처 스캔 중: ${formatByteSize(spanDone)} / ${formatByteSize(spanTotal)} (LBA #${currentLba.toLocaleString()}) · ${found.length}건 식별`,
       processedUnits: Math.ceil(spanDone / sectorSize),
       totalUnits: Math.ceil(spanTotal / sectorSize),
+      scannedBytes: spanDone,
+      totalScanBytes: spanTotal,
+      stageKey: 'signature_carve',
+      byteLinearStage: true,
       foundCount: found.length,
       partialFiles: shouldEmitPartial ? found.slice() : undefined
     });
@@ -568,6 +575,10 @@ async function scanSignatureCarvingRealImpl(
     statusText: `시그니처 카빙 완료 (${formatByteSize(totalDone)} 스캔 · ${found.length}개 파일 식별)`,
     processedUnits: Math.ceil(totalDone / sectorSize),
     totalUnits: Math.ceil(totalGoal / sectorSize),
+    scannedBytes: totalDone,
+    totalScanBytes: totalGoal,
+    stageKey: 'signature_carve',
+    byteLinearStage: true,
     foundCount: found.length,
     partialFiles: found.slice()
   });

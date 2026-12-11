@@ -47,6 +47,7 @@ import {
   parseSmartAttributeNumericRaw,
   validateThresholdPair
 } from '../utils/smartThresholds';
+import { UserSmartAliasRecord } from '../utils/smartAttributeCatalog';
 
 export type OptionsModalSubTab =
   | 'general'
@@ -75,6 +76,7 @@ export interface OptionsModalProps {
   onToggleAutoRepairMode?: () => void;
   customSmartThresholds?: CustomSmartThresholdRule[];
   onUpdateCustomSmartThresholds?: (rules: CustomSmartThresholdRule[]) => void;
+  customSmartAliases?: UserSmartAliasRecord[];
   activeDriveSmartAttributes?: DriveSmartAttribute[];
   scanRecords: SavedScanRecord[];
   onImportMigration: (
@@ -109,6 +111,7 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
   onToggleAutoRepairMode,
   customSmartThresholds = [],
   onUpdateCustomSmartThresholds,
+  customSmartAliases = [],
   activeDriveSmartAttributes = [],
   scanRecords,
   onImportMigration,
@@ -196,7 +199,8 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
           notificationPermissionState: notificationPermission,
           scanSpeedMultiplier,
           isAutoRepairMode,
-          customSmartThresholds
+          customSmartThresholds,
+          customSmartAliases
         },
         scanRecords
       );

@@ -14,6 +14,7 @@ import {
   RecoveryToolTab,
   RecoveryUiMode
 } from '../types';
+import { AdaptiveScanTracker } from '../utils/scanSpeedAndEta';
 import {
   applyMultiSegmentPatchToMountedOrLocalImage,
   applyPatchToMountedOrLocalImage,
@@ -246,6 +247,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     foundCount?: number;
     scannedBytes?: number;
     scanSpeedMbSec?: number;
+    etaSeconds?: number | null;
     coverageReport?: ScanCoverageReport;
   }>({});
   const abortControllerRef = useRef<AbortController | null>(null);
@@ -365,48 +367,35 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   } | null>(null);
   const previewReqIdRef = useRef<number>(0);
 
-  // Scan execution elapsed & ETA time counters (paused-time aware)
+  // Scan execution elapsed & multi-factor ETA counters (paused-time & stage-aware)
   const [scanElapsedSec, setScanElapsedSec] = useState<number>(0);
   const [scanEstimatedRemainingSec, setScanEstimatedRemainingSec] = useState<number>(0);
-  const scanStartTimeRef = useRef<number>(0);
-  const pausedTotalMsRef = useRef<number>(0);
-  const pausedStartedAtRef = useRef<number | null>(null);
+  const wizardScanTrackerRef = useRef<AdaptiveScanTracker>(
+    new AdaptiveScanTracker({ windowMs: 2500, pauseGapThresholdMs: 1200 })
+  );
   const progressPctRef = useRef<number>(progressPct);
   progressPctRef.current = progressPct;
 
   useEffect(() => {
     if (!isExecuting) {
-      scanStartTimeRef.current = 0;
-      pausedTotalMsRef.current = 0;
-      pausedStartedAtRef.current = null;
+      wizardScanTrackerRef.current.reset();
       setScanElapsedSec(0);
       setScanEstimatedRemainingSec(0);
       return;
     }
-    if (scanStartTimeRef.current === 0) {
-      scanStartTimeRef.current = Date.now();
-    }
+    wizardScanTrackerRef.current.setPaused(isPaused);
     if (isPaused) {
-      if (pausedStartedAtRef.current === null) {
-        pausedStartedAtRef.current = Date.now();
-      }
+      const snap = wizardScanTrackerRef.current.getSnapshot();
+      setScanElapsedSec(Math.round(snap.activeElapsedMs / 1000));
       return;
     }
-    if (pausedStartedAtRef.current !== null) {
-      pausedTotalMsRef.current += Date.now() - pausedStartedAtRef.current;
-      pausedStartedAtRef.current = null;
-    }
     const updateTimers = () => {
-      const activeMs = Math.max(0, Date.now() - scanStartTimeRef.current - pausedTotalMsRef.current);
-      const elapsed = Math.max(1, Math.round(activeMs / 1000));
-      setScanElapsedSec(elapsed);
-      const pct = progressPctRef.current;
-      if (pct >= 2 && pct < 100) {
-        const totalEstimated = (elapsed / pct) * 100;
-        const remaining = Math.max(0, Math.round(totalEstimated - elapsed));
-        setScanEstimatedRemainingSec(remaining);
-      } else {
+      const snap = wizardScanTrackerRef.current.getSnapshot();
+      setScanElapsedSec(Math.max(0, Math.round(snap.activeElapsedMs / 1000)));
+      if (progressPctRef.current >= 100) {
         setScanEstimatedRemainingSec(0);
+      } else if (snap.etaSeconds !== null) {
+        setScanEstimatedRemainingSec(snap.etaSeconds);
       }
     };
     updateTimers();
@@ -1328,6 +1317,9 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       URL.revokeObjectURL(previewMediaUrl.url);
       setPreviewMediaUrl(null);
     }
+    wizardScanTrackerRef.current.reset();
+    setScanElapsedSec(0);
+    setScanEstimatedRemainingSec(0);
     setProgressPct(0);
     setProgressDetail({});
     setProgressStatusText(
@@ -1372,18 +1364,48 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     }
 
     const streamedSeenIds = new Set<string>();
-    const handleRealProgress = (info: RecoveryProgressInfo) => {
+    const applyWizardProgress = (info: RecoveryProgressInfo) => {
       if (controller.signal.aborted) return;
-      setProgressPct(Math.max(0, Math.min(100, Math.round(info.percent))));
+      const pct = Math.max(0, Math.min(100, Math.round(info.percent)));
+      const snap = wizardScanTrackerRef.current.updateProgress({
+        percent: info.percent,
+        completedUnits: info.processedUnits,
+        totalUnits: info.totalUnits,
+        scannedBytes: info.scannedBytes,
+        totalTargetBytes: info.totalScanBytes,
+        measuredSpeedMbSec: info.scanSpeedMbSec,
+        stageKey: info.stageKey,
+        byteLinearStage: info.byteLinearStage
+      });
+      const resolvedEta =
+        pct >= 100
+          ? 0
+          : info.etaSeconds !== undefined && info.etaSeconds !== null
+          ? info.etaSeconds
+          : snap.etaSeconds;
+      const resolvedSpeed =
+        info.scanSpeedMbSec !== undefined
+          ? info.scanSpeedMbSec
+          : snap.speedMbSec > 0
+          ? snap.speedMbSec
+          : undefined;
+      setProgressPct(pct);
       setProgressStatusText(info.statusText);
+      setScanEstimatedRemainingSec(resolvedEta !== null && resolvedEta > 0 ? resolvedEta : 0);
       setProgressDetail(prev => ({
         processedUnits: info.processedUnits,
         totalUnits: info.totalUnits,
         foundCount: info.foundCount,
         scannedBytes: info.scannedBytes ?? prev.scannedBytes,
-        scanSpeedMbSec: info.scanSpeedMbSec !== undefined ? info.scanSpeedMbSec : prev.scanSpeedMbSec,
+        scanSpeedMbSec: resolvedSpeed !== undefined ? resolvedSpeed : prev.scanSpeedMbSec,
+        etaSeconds: resolvedEta,
         coverageReport: info.coverageReport ?? prev.coverageReport
       }));
+    };
+
+    const handleRealProgress = (info: RecoveryProgressInfo) => {
+      if (controller.signal.aborted) return;
+      applyWizardProgress(info);
       if (info.partialFiles && info.partialFiles.length > 0) {
         const incoming = info.partialFiles;
         const newlySeen: RecoveredFileArtifact[] = [];
@@ -1935,6 +1957,9 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     setIsExecuting(true);
     setExecutionError(null);
     setExportNotice(null);
+    wizardScanTrackerRef.current.reset();
+    setScanElapsedSec(0);
+    setScanEstimatedRemainingSec(0);
     setProgressPct(5);
     setProgressStatusText(
       en
@@ -1984,14 +2009,39 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
         onLog: m => appendLog(logs, m),
         onProgress: info => {
           if (controller.signal.aborted) return;
-          setProgressPct(Math.max(0, Math.min(100, Math.round(info.percent))));
+          const pct = Math.max(0, Math.min(100, Math.round(info.percent)));
+          const snap = wizardScanTrackerRef.current.updateProgress({
+            percent: info.percent,
+            completedUnits: info.processedUnits,
+            totalUnits: info.totalUnits,
+            scannedBytes: info.scannedBytes,
+            totalTargetBytes: info.totalScanBytes,
+            measuredSpeedMbSec: info.scanSpeedMbSec,
+            stageKey: info.stageKey,
+            byteLinearStage: info.byteLinearStage
+          });
+          const resolvedEta =
+            pct >= 100
+              ? 0
+              : info.etaSeconds !== undefined && info.etaSeconds !== null
+              ? info.etaSeconds
+              : snap.etaSeconds;
+          const resolvedSpeed =
+            info.scanSpeedMbSec !== undefined
+              ? info.scanSpeedMbSec
+              : snap.speedMbSec > 0
+              ? snap.speedMbSec
+              : undefined;
+          setProgressPct(pct);
           setProgressStatusText(info.statusText);
+          setScanEstimatedRemainingSec(resolvedEta !== null && resolvedEta > 0 ? resolvedEta : 0);
           setProgressDetail(prev => ({
             processedUnits: info.processedUnits,
             totalUnits: info.totalUnits,
             foundCount: info.foundCount,
             scannedBytes: info.scannedBytes ?? prev.scannedBytes,
-            scanSpeedMbSec: info.scanSpeedMbSec !== undefined ? info.scanSpeedMbSec : prev.scanSpeedMbSec,
+            scanSpeedMbSec: resolvedSpeed !== undefined ? resolvedSpeed : prev.scanSpeedMbSec,
+            etaSeconds: resolvedEta,
             coverageReport: info.coverageReport ?? prev.coverageReport
           }));
           if (info.partialFiles && info.partialFiles.length > 0) {
@@ -2947,6 +2997,9 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     setSelectedArtifactIds(new Set());
     setPreviewArtifactId(null);
     setPreviewBytes(null);
+    wizardScanTrackerRef.current.reset();
+    setScanElapsedSec(0);
+    setScanEstimatedRemainingSec(0);
     setProgressPct(0);
     setProgressDetail({});
     setProgressStatusText(
@@ -2974,14 +3027,39 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
         onLog: m => appendLog(logs, m),
         onProgress: info => {
           if (controller.signal.aborted) return;
-          setProgressPct(Math.max(0, Math.min(100, Math.round(info.percent))));
+          const pct = Math.max(0, Math.min(100, Math.round(info.percent)));
+          const snap = wizardScanTrackerRef.current.updateProgress({
+            percent: info.percent,
+            completedUnits: info.processedUnits,
+            totalUnits: info.totalUnits,
+            scannedBytes: info.scannedBytes,
+            totalTargetBytes: info.totalScanBytes,
+            measuredSpeedMbSec: info.scanSpeedMbSec,
+            stageKey: info.stageKey,
+            byteLinearStage: info.byteLinearStage
+          });
+          const resolvedEta =
+            pct >= 100
+              ? 0
+              : info.etaSeconds !== undefined && info.etaSeconds !== null
+              ? info.etaSeconds
+              : snap.etaSeconds;
+          const resolvedSpeed =
+            info.scanSpeedMbSec !== undefined
+              ? info.scanSpeedMbSec
+              : snap.speedMbSec > 0
+              ? snap.speedMbSec
+              : undefined;
+          setProgressPct(pct);
           setProgressStatusText(info.statusText);
+          setScanEstimatedRemainingSec(resolvedEta !== null && resolvedEta > 0 ? resolvedEta : 0);
           setProgressDetail(prev => ({
             processedUnits: info.processedUnits,
             totalUnits: info.totalUnits,
             foundCount: info.foundCount,
             scannedBytes: info.scannedBytes ?? prev.scannedBytes,
-            scanSpeedMbSec: info.scanSpeedMbSec !== undefined ? info.scanSpeedMbSec : prev.scanSpeedMbSec,
+            scanSpeedMbSec: resolvedSpeed !== undefined ? resolvedSpeed : prev.scanSpeedMbSec,
+            etaSeconds: resolvedEta,
             coverageReport: info.coverageReport ?? prev.coverageReport
           }));
           if (info.partialFiles && info.partialFiles.length > 0) {
@@ -5167,15 +5245,16 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                       <span>
                         {en ? 'Elapsed:' : '진행 시간:'} <strong className="text-slate-900 dark:text-slate-100">{formatTimeDisplay(scanElapsedSec)}</strong>
                       </span>
-                      {scanEstimatedRemainingSec > 0 && (
-                        <span>
-                          {en ? 'ETA:' : '예상 남은 시간:'}{' '}
-                          <strong className="text-amber-600 dark:text-amber-400">
-                            {en ? '~' : '약 '}
-                            {formatTimeDisplay(scanEstimatedRemainingSec)}
-                          </strong>
-                        </span>
-                      )}
+                      <span>
+                        {en ? 'ETA:' : '예상 남은 시간:'}{' '}
+                        <strong className="text-amber-600 dark:text-amber-400">
+                          {scanEstimatedRemainingSec > 0
+                            ? `${en ? '~' : '약 '}${formatTimeDisplay(scanEstimatedRemainingSec)}`
+                            : en
+                            ? 'Estimating'
+                            : '계산 중'}
+                        </strong>
+                      </span>
                       <span
                         title={
                           en

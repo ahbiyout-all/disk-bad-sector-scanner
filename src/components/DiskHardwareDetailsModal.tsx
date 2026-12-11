@@ -2,6 +2,11 @@ import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { DiskDrive, DiskHardwareSpecs, DriveIdentifySnapshot, DriveIdentifyField } from '../types';
 import { measureNativeDriveIoBenchmark, NativeIoBenchmarkResult, queryTauriDriveIdentify } from '../utils/nativeDriveEngine';
 import { classifyFutureDriveStandards } from '../utils/vendorDiagnostics';
+import {
+  loadUserSmartAliases,
+  resolveSmartAttributeInfo,
+  UserSmartAliasRecord
+} from '../utils/smartAttributeCatalog';
 import { PROJECT_INFO } from '../config/projectInfo';
 import {
   X,
@@ -27,6 +32,7 @@ interface DiskHardwareDetailsModalProps {
   isOpen: boolean;
   onClose: () => void;
   drive: DiskDrive;
+  userSmartAliases?: UserSmartAliasRecord[];
   onRescanHardware?: () => Promise<void>;
   onOpenBenchmarkProfiler?: () => void;
   onOpenHexInspector?: (lba?: number) => void;
@@ -37,6 +43,7 @@ export const DiskHardwareDetailsModal: React.FC<DiskHardwareDetailsModalProps> =
   isOpen,
   onClose,
   drive,
+  userSmartAliases,
   onRescanHardware,
   onOpenBenchmarkProfiler,
   onOpenHexInspector,
@@ -781,19 +788,45 @@ export const DiskHardwareDetailsModal: React.FC<DiskHardwareDetailsModalProps> =
                   </div>
                 ) : (
                   <div className="space-y-1.5 text-xs">
-                    {drive.smartAttributes.map(attr => (
-                      <div key={attr.id} className="flex items-center justify-between py-1.5 px-2.5 rounded bg-white dark:bg-slate-900 border border-slate-200/60 dark:border-slate-800">
-                        <div className="flex items-center gap-2">
-                          <span className={`w-2 h-2 rounded-full shrink-0 ${
-                            attr.status === 'critical' ? 'bg-red-500' : attr.status === 'warning' ? 'bg-amber-500' : 'bg-emerald-500'
-                          }`} />
-                          <span className="font-mono text-slate-400 text-[11px] w-6">0x{attr.id.toString(16).padStart(2, '0').toUpperCase()}</span>
-                          <span className="font-semibold text-slate-800 dark:text-slate-200">{attr.name}</span>
-                          <span className="text-[10px] text-slate-400 hidden sm:inline">{attr.description}</span>
+                    {drive.smartAttributes.map(attr => {
+                      const resolved = resolveSmartAttributeInfo(
+                        attr,
+                        drive,
+                        userSmartAliases ?? loadUserSmartAliases()
+                      );
+                      const showUnit =
+                        resolved.decodedRaw.unitSummary &&
+                        resolved.decodedRaw.unitSummary !== attr.raw &&
+                        resolved.decodedRaw.unitSummary !== String(resolved.decodedRaw.u48);
+                      return (
+                        <div key={attr.id} className="flex items-center justify-between gap-3 py-1.5 px-2.5 rounded bg-white dark:bg-slate-900 border border-slate-200/60 dark:border-slate-800">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <span className={`w-2 h-2 rounded-full shrink-0 ${
+                              attr.status === 'critical' ? 'bg-red-500' : attr.status === 'warning' ? 'bg-amber-500' : 'bg-emerald-500'
+                            }`} />
+                            <span className="font-mono text-slate-400 text-[11px] w-8 shrink-0 tabular-nums">{resolved.hexId}</span>
+                            <div className="min-w-0">
+                              <div className="font-semibold text-slate-800 dark:text-slate-200 truncate">
+                                {resolved.resolvedName}
+                              </div>
+                              <div className="text-[10px] text-slate-400 truncate">
+                                {resolved.resolvedNameKo} · {resolved.sourceLabel}
+                              </div>
+                            </div>
+                          </div>
+                          <div className="text-right shrink-0">
+                            <div className="font-mono font-bold text-slate-900 dark:text-slate-100 tabular-nums">
+                              {attr.raw}
+                            </div>
+                            {showUnit && (
+                              <div className="text-[10px] text-blue-600 dark:text-blue-400">
+                                {resolved.decodedRaw.unitSummary}
+                              </div>
+                            )}
+                          </div>
                         </div>
-                        <span className="font-mono font-bold text-slate-900 dark:text-slate-100">{attr.raw}</span>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 )}
               </div>

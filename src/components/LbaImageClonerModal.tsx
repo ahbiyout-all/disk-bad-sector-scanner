@@ -63,6 +63,7 @@ import {
   saveCloneCheckpoint,
   saveClonePartialBytesToOpfs
 } from '../utils/cloneCheckpoint';
+import { AdaptiveScanTracker, formatScanDuration } from '../utils/scanSpeedAndEta';
 
 interface LbaImageClonerModalProps {
   isOpen: boolean;
@@ -130,6 +131,9 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
   maxRetriesRef.current = maxRetries;
   const autoZeroFillRef = useRef<boolean>(autoZeroFillBad);
   autoZeroFillRef.current = autoZeroFillBad;
+  const clonerTrackerRef = useRef<AdaptiveScanTracker>(new AdaptiveScanTracker({ windowMs: 3000 }));
+  const prevPollBytesRef = useRef<number>(0);
+  const prevPollTsRef = useRef<number>(0);
   const tauriActive = isTauriDesktopRuntime() && drive.id.startsWith('drive-tauri-physical-');
   const browserImageActive = isBrowserMountedDrive(drive);
   const mediaActive = tauriActive || browserImageActive;
@@ -273,6 +277,9 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
     lastCheckpointSaveAtRef.current = 0;
     lastOpfsSaveAtRef.current = 0;
     latestTauriSnapRef.current = null;
+    clonerTrackerRef.current.reset();
+    prevPollBytesRef.current = 0;
+    prevPollTsRef.current = 0;
 
     let cancelled = false;
     if (mediaActive) {
@@ -295,6 +302,16 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
           liveSnap.isRunning &&
           (expectedIdx === null || liveSnap.driveIndex === expectedIdx)
         ) {
+          clonerTrackerRef.current.seedCheckpoint({
+            activeElapsedSec: liveSnap.elapsedMs / 1000,
+            speedMbPerSec: liveSnap.throughputMbSec,
+            completedUnits: liveSnap.finishedSectors + liveSnap.badSectors,
+            totalUnits: liveSnap.totalSectors,
+            scannedBytes: liveSnap.bytesWritten,
+            totalTargetBytes: liveSnap.totalSectors * (liveSnap.sectorSize || sectorSize)
+          });
+          prevPollBytesRef.current = liveSnap.bytesWritten;
+          prevPollTsRef.current = performance.now();
           latestTauriSnapRef.current = liveSnap;
           syncSnapshotToSession(liveSnap);
           setIsRunning(true);
@@ -372,12 +389,49 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
     const poll = async () => {
       const snap = await queryTauriDdrescueBackupStatus();
       if (!snap) return;
-      latestTauriSnapRef.current = snap;
-      syncSnapshotToSession(snap);
+      const now = performance.now();
+      const prevBytes = prevPollBytesRef.current;
+      const prevTs = prevPollTsRef.current;
+      if (prevTs > 0 && snap.bytesWritten > prevBytes) {
+        clonerTrackerRef.current.recordIoSample(
+          snap.bytesWritten - prevBytes,
+          Math.max(5, now - prevTs)
+        );
+      }
+      prevPollBytesRef.current = snap.bytesWritten;
+      prevPollTsRef.current = now;
 
-      if (!snap.isRunning) {
+      const effSecSize = snap.sectorSize || sectorSize;
+      const totalTargetBytes = Math.max(1, snap.totalSectors * effSecSize);
+      const doneWorkUnits =
+        snap.phase === 'copying'
+          ? Math.max(0, snap.totalSectors - snap.nonTriedSectors)
+          : snap.finishedSectors + snap.badSectors;
+      const trackerSnap = clonerTrackerRef.current.updateProgress({
+        percent:
+          snap.phase === 'completed'
+            ? 100
+            : (doneWorkUnits / Math.max(1, snap.totalSectors)) * 100,
+        completedUnits: doneWorkUnits,
+        totalUnits: snap.totalSectors,
+        scannedBytes: snap.bytesWritten,
+        totalTargetBytes,
+        measuredSpeedMbSec: snap.throughputMbSec > 0 ? snap.throughputMbSec : undefined,
+        stageKey: `ddrescue_${snap.phase}`,
+        byteLinearStage: snap.phase === 'copying'
+      });
+
+      const enrichedSnap: DdrescueBackendStatus = {
+        ...snap,
+        etaSeconds: snap.phase === 'completed' ? 0 : trackerSnap.etaSeconds
+      };
+
+      latestTauriSnapRef.current = enrichedSnap;
+      syncSnapshotToSession(enrichedSnap);
+
+      if (!enrichedSnap.isRunning) {
         setIsRunning(false);
-        persistCheckpointFromSnap(snap, { force: true });
+        persistCheckpointFromSnap(enrichedSnap, { force: true });
         if (snap.phase === 'completed') {
           setStatusMessage(
             `다중 패스 백업 완료 — 복구 ${snap.finishedSectors.toLocaleString()} 섹터 (재시도 구출 ${snap.rescuedOnRetrySectors.toLocaleString()}건, 영구 BAD ${snap.badSectors.toLocaleString()}건)`
@@ -760,6 +814,7 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
           ? baseSession.updatedAt - baseSession.startedAt
           : 0;
       const startedAt = Date.now() - priorElapsedMs;
+      clonerTrackerRef.current.reset();
       const workingIntervals = [...baseSession.intervals];
       const existingFinished = workingIntervals.filter(iv => iv.status === 'finished');
       const nextIntervals = [...workingIntervals.filter(iv => iv.status === 'finished' || iv.status === 'bad_sector')];
@@ -768,6 +823,16 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
       let badSectors = workingIntervals
         .filter(iv => iv.status === 'bad_sector')
         .reduce((acc, iv) => acc + iv.sectorCount, 0);
+
+      if (resumeExisting && priorElapsedMs > 0) {
+        clonerTrackerRef.current.seedCheckpoint({
+          activeElapsedSec: priorElapsedMs / 1000,
+          completedUnits: finishedSectors + badSectors,
+          totalUnits: totalCloneSectors,
+          scannedBytes: finishedSectors * sectorSize,
+          totalTargetBytes: totalBytes
+        });
+      }
 
       // Hydrate pre-existing finished intervals from the mounted image when resuming without OPFS/in-memory bytes
       if (resumeExisting && !reusedExistingBuffer && existingFinished.length > 0) {
@@ -814,7 +879,13 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
           const take = Math.min(effChunkSectors, rem);
           const byteOffset = cursor * sectorSize;
           const byteLen = take * sectorSize;
+          const readT0 = performance.now();
           const chunkBytes = await readMountedBrowserImageRange(drive.id, byteOffset, byteLen);
+          const readMs = Math.max(0.05, performance.now() - readT0);
+          clonerTrackerRef.current.recordIoSample(
+            chunkBytes.length > 0 ? chunkBytes.length : byteLen,
+            readMs
+          );
           const destOffset = (cursor - baseSession.rangeStartLba) * sectorSize;
           if (chunkBytes.length > 0 && destOffset >= 0 && destOffset + chunkBytes.length <= imageBuf.length) {
             imageBuf.set(chunkBytes, destOffset);
@@ -840,7 +911,20 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
 
           const elapsedMs = Math.max(1, Date.now() - startedAt);
           const bytesWritten = finishedSectors * sectorSize;
-          const throughputMbSec = bytesWritten / 1_000_000 / (elapsedMs / 1000);
+          const doneUnits = finishedSectors + badSectors;
+          const trackerSnap = clonerTrackerRef.current.updateProgress({
+            percent: (doneUnits / Math.max(1, totalCloneSectors)) * 100,
+            completedUnits: doneUnits,
+            totalUnits: totalCloneSectors,
+            scannedBytes: bytesWritten,
+            totalTargetBytes: totalBytes,
+            stageKey: 'ddrescue_copying',
+            byteLinearStage: true
+          });
+          const throughputMbSec =
+            trackerSnap.speedMbSec > 0
+              ? trackerSnap.speedMbSec
+              : bytesWritten / 1_000_000 / (elapsedMs / 1000);
           const remainingCurrentSeg =
             rem > 0 ? [{ startLba: cursor, sectorCount: rem, status: 'non_tried' as const, attempts: 0 }] : [];
           const remainingOtherSegs = pendingWork.slice(segIdx + 1).map(p => ({
@@ -887,6 +971,7 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
             bytesWritten,
             elapsedMs,
             throughputMbSec,
+            etaSeconds: trackerSnap.etaSeconds,
             intervals: snapshotIntervals,
             recentEvents: []
           };
@@ -950,7 +1035,10 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
         totalRetryAttempts: 0,
         bytesWritten: finalBytesWritten,
         elapsedMs: finalElapsedMs,
-        throughputMbSec: finalBytesWritten / 1_000_000 / (finalElapsedMs / 1000),
+        throughputMbSec:
+          clonerTrackerRef.current.getSnapshot().speedMbSec ||
+          finalBytesWritten / 1_000_000 / (finalElapsedMs / 1000),
+        etaSeconds: finalPhase === 'completed' ? 0 : clonerTrackerRef.current.getSnapshot().etaSeconds,
         intervals: coalescedFinal,
         recentEvents: []
       };
@@ -990,6 +1078,21 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
       return;
     }
 
+    clonerTrackerRef.current.reset();
+    if (resumeExisting && activeSession) {
+      const priorSec = Math.max(0, (activeSession.updatedAt - activeSession.startedAt) / 1000);
+      clonerTrackerRef.current.seedCheckpoint({
+        activeElapsedSec: priorSec,
+        completedUnits: activeSession.copiedSectors + activeSession.badSectors,
+        totalUnits: Math.max(1, activeSession.rangeEndLba - activeSession.rangeStartLba + 1),
+        scannedBytes: activeSession.bytesWritten,
+        totalTargetBytes:
+          Math.max(1, activeSession.rangeEndLba - activeSession.rangeStartLba + 1) *
+          (activeSession.sectorSize || sectorSize)
+      });
+    }
+    prevPollBytesRef.current = res.status.bytesWritten;
+    prevPollTsRef.current = performance.now();
     latestTauriSnapRef.current = res.status;
     syncSnapshotToSession(res.status);
     persistCheckpointFromSnap(res.status, { force: true });
@@ -1421,6 +1524,15 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
               <div className="flex items-center gap-3 font-mono tabular-nums text-[11px]">
                 <span className="text-slate-500 dark:text-slate-400">{writtenMb} MB</span>
                 <span className="text-slate-500 dark:text-slate-400">{elapsedSec}s</span>
+                {backendStatus && (backendStatus.isRunning || backendStatus.phase === 'paused') && (
+                  <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                    {backendStatus.etaSeconds === 0
+                      ? '남은 0초'
+                      : typeof backendStatus.etaSeconds === 'number' && backendStatus.etaSeconds > 0
+                      ? `~${formatScanDuration(backendStatus.etaSeconds)}`
+                      : '계산 중'}
+                  </span>
+                )}
                 <span className="text-blue-600 dark:text-blue-400 font-bold">
                   {backendStatus ? `${backendStatus.throughputMbSec.toFixed(1)} MB/s` : '0.0 MB/s'}
                 </span>

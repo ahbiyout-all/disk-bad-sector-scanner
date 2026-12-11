@@ -13,9 +13,11 @@
     "lint": "node ./node_modules/typescript/bin/tsc --noEmit",
     "test": "node --import tsx --test \"tests/**/*.test.ts\"",
     "package": "node scripts/package-cross-platform.mjs",
+    "package:winpe": "node scripts/package-winpe.mjs",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
-    "tauri:build": "tauri build"
+    "tauri:build": "tauri build",
+    "tauri:build:winpe": "tauri build --config src-tauri/tauri.winpe.conf.json --no-bundle"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

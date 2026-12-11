@@ -18,6 +18,7 @@ import {
   UsbTopologyMetadata,
   UsbTransportProtocol,
 } from '../types';
+import { computeWeightedThroughputMbSec } from './scanSpeedAndEta';
 
 export interface UsbMatrixProfileSpec {
   profileKey: string;
@@ -649,12 +650,32 @@ export async function runFakeCapacityGuardScan(
   }
 
   if (isTauri && driveIndex !== null) {
+    const guardT0 = performance.now();
     try {
       const res = await (window as any).__TAURI__.core.invoke('probe_fake_capacity_checkpoints', {
         driveIndex,
         writeVerifyMode: options.tier === 'tier2_prng_roundtrip',
         allowDestructiveWrite: Boolean(options.allowDestructiveWrite),
       });
+      const elapsedMs = Math.max(1, Math.round(performance.now() - guardT0));
+      const checkpoints: FakeCapacityCheckpointResult[] = Array.isArray(res?.checkpoints)
+        ? res.checkpoints.map((cp: any): FakeCapacityCheckpointResult => ({
+            label: String(cp.label || ''),
+            lba: Number(cp.lba || 0),
+            offsetBytes: Number(cp.offsetBytes || 0),
+            crc32Hex: String(cp.crc32Hex || '00000000'),
+            entropyBits: Number(cp.entropyBits || 0),
+            isAllZero: Boolean(cp.isAllZero),
+            latencyMs: Number(cp.latencyMs || 0),
+            status: cp.status || 'PASS',
+            note: String(cp.note || ''),
+          }))
+        : [];
+      const measuredMbSec = computeWeightedThroughputMbSec(
+        checkpoints
+          .filter(cp => cp.latencyMs > 0)
+          .map(cp => ({ bytesTransferred: 4096, elapsedMs: cp.latencyMs }))
+      );
       return {
         driveId: drive.id,
         driveIndex,
@@ -666,20 +687,10 @@ export async function runFakeCapacityGuardScan(
             ? 'SUSPECTED_FAKE_CAPACITY'
             : 'GENUINE_CAPACITY_VERIFIED',
         summary: String(res?.summary || 'LBA 체크포인트 검사 완료'),
-        checkpoints: Array.isArray(res?.checkpoints)
-          ? res.checkpoints.map((cp: any): FakeCapacityCheckpointResult => ({
-              label: String(cp.label || ''),
-              lba: Number(cp.lba || 0),
-              offsetBytes: Number(cp.offsetBytes || 0),
-              crc32Hex: String(cp.crc32Hex || '00000000'),
-              entropyBits: Number(cp.entropyBits || 0),
-              isAllZero: Boolean(cp.isAllZero),
-              latencyMs: Number(cp.latencyMs || 0),
-              status: cp.status || 'PASS',
-              note: String(cp.note || ''),
-            }))
-          : [],
+        checkpoints,
         executedAt: Date.now(),
+        measuredThroughputMbSec: measuredMbSec > 0 ? measuredMbSec : null,
+        elapsedMs,
       };
     } catch (err: any) {
       return {

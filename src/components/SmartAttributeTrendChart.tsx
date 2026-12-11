@@ -16,6 +16,10 @@ import {
 } from '../utils/predictiveAnalyticsBridge';
 import { isTauriDesktopRuntime } from '../utils/nativeDriveEngine';
 import {
+  resolveSmartAttributeInfo,
+  UserSmartAliasRecord
+} from '../utils/smartAttributeCatalog';
+import {
   TrendingUp,
   AlertTriangle,
   AlertOctagon,
@@ -31,6 +35,7 @@ interface SmartAttributeTrendChartProps {
   scanRecords: SavedScanRecord[];
   smartSnapshots?: SmartHistorySnapshot[];
   customSmartThresholds?: CustomSmartThresholdRule[];
+  userSmartAliases?: UserSmartAliasRecord[];
   onStartScan?: () => void;
   onRecordSmartSnapshot?: (drive: DiskDrive) => void;
 }
@@ -299,6 +304,7 @@ export const SmartAttributeTrendChart: React.FC<SmartAttributeTrendChartProps> =
   scanRecords,
   smartSnapshots = [],
   customSmartThresholds = [],
+  userSmartAliases = [],
   onStartScan,
   onRecordSmartSnapshot
 }) => {
@@ -441,8 +447,17 @@ export const SmartAttributeTrendChart: React.FC<SmartAttributeTrendChartProps> =
       const inHistory = timelinePoints.some(pt => !!findMatchingAttr(pt.attributes, cfg));
       const inLive = !!findMatchingAttr(drive.smartAttributes, cfg);
       return inHistory || inLive || cfg.id === 198;
+    }).map(cfg => {
+      const liveMatch = findMatchingAttr(drive.smartAttributes, cfg);
+      if (!liveMatch) return cfg;
+      const resolved = resolveSmartAttributeInfo(liveMatch, drive, userSmartAliases);
+      return {
+        ...cfg,
+        name: resolved.resolvedName,
+        nameKo: resolved.resolvedNameKo
+      };
     });
-  }, [timelinePoints, drive.smartAttributes]);
+  }, [timelinePoints, drive, userSmartAliases]);
 
   const seriesAnalyses: SeriesAnalysis[] = useMemo(() => {
     return availableAttributes.map(config => {

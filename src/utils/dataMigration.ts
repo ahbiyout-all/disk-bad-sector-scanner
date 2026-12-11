@@ -1,6 +1,7 @@
 import { CustomSmartThresholdRule, DriveSmartAttribute, SavedScanRecord } from '../types';
 import { PROJECT_INFO } from '../config/projectInfo';
 import { normalizeCustomSmartThresholdRules } from './smartThresholds';
+import { normalizeUserSmartAliases, UserSmartAliasRecord } from './smartAttributeCatalog';
 
 export interface MigrationUserSettings {
   isDarkMode: boolean;
@@ -11,6 +12,7 @@ export interface MigrationUserSettings {
   scanSpeedMultiplier: number;
   isAutoRepairMode: boolean;
   customSmartThresholds?: CustomSmartThresholdRule[];
+  customSmartAliases?: UserSmartAliasRecord[];
 }
 
 export interface DiskSentinelMigrationBundle {
@@ -52,6 +54,13 @@ export function buildMigrationBundle(
         ? {
             customSmartThresholds: normalizeCustomSmartThresholdRules(
               settings.customSmartThresholds
+            )
+          }
+        : {}),
+      ...(Array.isArray(settings.customSmartAliases)
+        ? {
+            customSmartAliases: normalizeUserSmartAliases(
+              settings.customSmartAliases
             )
           }
         : {})
@@ -260,6 +269,13 @@ export function parseAndValidateMigrationJson(rawText: string): MigrationValidat
           ? {
               customSmartThresholds: normalizeCustomSmartThresholdRules(
                 rawSettings.customSmartThresholds
+              )
+            }
+          : {}),
+        ...(Array.isArray(rawSettings.customSmartAliases)
+          ? {
+              customSmartAliases: normalizeUserSmartAliases(
+                rawSettings.customSmartAliases
               )
             }
           : {})
