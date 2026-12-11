@@ -1321,7 +1321,7 @@ fn probe_fake_capacity_checkpoints_sync(
     let mut rw_handle: *mut std::ffi::c_void = std::ptr::null_mut();
     #[cfg(windows)]
     {
-        if write_verify_mode && allow_destructive_write && drive_index != 0 && !is_c_drive {
+        if write_verify_mode && allow_destructive_write && !is_sys_drive {
             use windows_sys::Win32::Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE};
             use windows_sys::Win32::Storage::FileSystem::{
                 CreateFileW, FILE_FLAG_NO_BUFFERING, FILE_FLAG_WRITE_THROUGH,
@@ -10380,33 +10380,40 @@ fn evaluate_same_drive_overwrite_safety(
         None
     };
 
+    #[allow(unused_mut)]
     let mut source_disk_num = parse_physical_drive_num(src_trim);
+    #[allow(unused_variables)]
     let source_vol_letter = parse_drive_letter(src_trim);
+    #[allow(unused_mut)]
     let mut dest_disk_num: Option<u32> = None;
-    let mut dest_vol: Option<String> = None;
 
     #[cfg(windows)]
-    {
+    let dest_vol: Option<String> = {
         if source_disk_num.is_none() {
             if let Some(ch) = source_vol_letter {
                 let dev = format!("\\\\.\\{}:", ch);
                 source_disk_num = query_win32_device_number_for_handle_path(&dev);
             }
         }
-        dest_vol = resolve_win32_volume_root_for_path(dest_trim);
-        if let Some(ref dv) = dest_vol {
+        let resolved_dest_vol = resolve_win32_volume_root_for_path(dest_trim);
+        if let Some(ref dv) = resolved_dest_vol {
             dest_disk_num = query_win32_device_number_for_handle_path(dv);
         }
-    }
+        resolved_dest_vol
+    };
 
     #[cfg(not(windows))]
-    {
+    let dest_vol: Option<String> = {
         if let Some(b) = dest_trim.as_bytes().first() {
             if dest_trim.len() >= 2 && dest_trim.as_bytes()[1] == b':' && b.is_ascii_alphabetic() {
-                dest_vol = Some(format!("{}:\\", (*b as char).to_ascii_uppercase()));
+                Some(format!("{}:\\", (*b as char).to_ascii_uppercase()))
+            } else {
+                None
             }
+        } else {
+            None
         }
-    }
+    };
 
     // 1. Direct physical disk match (PhysicalDriveN or source volume -> same PhysicalDrive)
     if let (Some(sd), Some(dd)) = (source_disk_num, dest_disk_num) {
