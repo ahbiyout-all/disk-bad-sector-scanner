@@ -5,7 +5,7 @@
 - **소속**: [CISNet](https://www.cisnet.co.kr)
 - **공식 기술 블로그**: [ahbiyoutvibe.blogspot.com](https://ahbiyoutvibe.blogspot.com/)
 - **라이선스**: Apache-2.0
-- **버전**: v4.6.9 (최신 감사 및 버전 동기화 완료)
+- **버전**: v4.7.0 (최신 감사 및 버전 동기화 완료)
 
 ---
 
@@ -45,6 +45,7 @@ Disk Bad Sector Scanner는 고성능 하드웨어 표면 정밀 진단 시스템
 | **15. 삭제/파티션 복구 고도화 및 전면 100% 표면 검사 심층 감사 수정 (v4.6.7)** | `full_surface` 일시정지 후 즉시 재개 시 절반만 스위프된 블록 커밋 레이스 컨디션, `%` 부분 범위 검사 시 전체 디스크 모수로 인한 커버리지 `%` 왜곡, 블록 재검사 후 텔레메트리 누적치 미동기화 및 기존 `pinpointedLba` 미포함, `SectorGrid` falsy `0` 렌더 및 블록 시작점 LBA 전달 | `PrecisionBlockProbeResult.aborted` + `abortedMidBlock` 가드로 미완료 블록 커밋 차단, `precisionAggregate` 및 `createScanRecordFromSession` 구간 범위(`startBlock..endBlock`) 모수 정렬, 단건 재검사 `sectorsSwept`/누적 통계 재계산 및 `pinpointedLba` 우선 프로빙, `SectorGrid` `typeof === 'number'` 가드·핀포인트 LBA 라우팅 및 `ScanCompletionSummaryModal`/`ReportModal` 정밀 지표 통합 |
 | **16. 50k LBA 지도 휠·드래그 팬, 스토리지·ReDoS/경로 격리 & 버전 동기화 (v4.6.8)** | 4k→1k 해상도 축소 시 `viewCenterIndex` 범위 이탈·DOM 타일 키 재생성·`blur` 패닝 고착, `safeStorage.setItem` 예외 삼킴으로 인한 `writeAllCheckpoints` 쿼터 Eviction 데드코드, 정규식 ReDoS·JSON 프로토타입 키·Tauri 복구 폴더 Windows 예약명/심볼릭 링크 탈출 위험, `package.json`·Tauri·Cargo·런처·인스톨러 버전(`4.6.0` vs `4.6.7`) 불일치 | `SectorGrid` 비수동 커서 휠 확대·2D 팬·`blur`/경계 클램핑·`block.id` 키 최적화, `safeStorage.setItem` boolean 반환 기반 체크포인트 회수 복구, 정규식 길이/중첩 제한·안전 JSON `reviver`·Tauri `resolve_confined_recovery_dest`(`canonicalize` 격리+예약명 무해화), 전 계층 **`v4.6.8`** 동기화 및 `ci.yml` 교차 검증 강화 |
 | **17. 독립 창 복구 마법사, 원본 파일명 복원 & 훅/확장자/중복 감사 수정 (v4.6.9)** | `UserRecoveryWizardModal` 조건부 조기 반환 이후 훅 순서 불일치 크래시 및 Tauri 동기 창 생성 시 WebView2 UI 스레드 데드락, 중복 병합(`deduplicateRecoveredArtifacts`) 시 저품질 파일명 덮어쓰기, 확장자 없는 정상 `ext4` 파일의 `.bin`/컨테이너 오개명 및 FAT32 제목 첫 단어 절삭, `src-tauri/app.manifest` 버전(`4.6.0.0`) 누락 | 모든 React 훅 상단 고정 및 `open_recovery_wizard_window` `async fn` 분리·`storage` 이벤트 실시간 동기화, NTFS/FAT32/ext4/JBD2/`$Recycle.Bin`/내부 헤더 기반 원본 파일명 복원 및 출처 표시, 무확장자 파일·다어절 제목·동일 제목 카빙 충돌 교정, 전 계층 + `app.manifest` **`v4.6.9`** 동기화 및 CI 검증 편입 |
+| **18. WinPE 보호 경계 일원화, 미디어 EWMA·COM 누수 & CRT 빌드 감사 수정 (v4.7.0)** | `probe_fake_capacity_checkpoints_sync`·`isSafeEraseTarget`·`isFakeCapacityTier2ProtectedOsDrive`가 WinPE에서도 `PhysicalDrive0`/`C:`를 차단하던 오탐 및 `checkNativeEngineConnection` 비동기 레이스, `pick_integrity_paths_sync` `CoUninitialize()` 누락, `snapshotMediaIoStats` 단발성 EWMA Carryover 왜곡, `build-winpe.bat` `RUSTFLAGS=+crt-static` vs `webview2-com-sys` `LNK2038` 위험 및 `package-winpe.mjs` CLI 인자/복사 오류 미검증 | 전 계층 WinPE(`MiniNT`/`X:`) 부팅 매체 전용 보호·`A-Z` 단일 문자 검증·런타임 선행 프로브(`await`) 통일, `CoUninitialize()` 정리 추가, `snapshotMediaIoStats` 순수 윈도우 실측 환원, `build-winpe.bat` 정적/동적 CRT 충돌 제거(`--winpe` `/MT` 6-DLL 유지), `Start_DiskSentinel_WinPE.cmd` 인자 전달(`%*`) 및 `robocopy` 종료코드 검증 적용 |
 
 ### 2.3 3대 순수 창작 알고리즘 및 Zero-Copy I/O 동작 원리
 
@@ -183,13 +184,21 @@ Disk Bad Sector Scanner는 고성능 하드웨어 표면 정밀 진단 시스템
 - 공개 **`smartmontools/drivedb.h`** 모델/펌웨어 정규식 프리셋(Samsung DC/Consumer/SpinPoint, SandForce SF-2281, Kingston Phison, Silicon Motion SM225x, Crucial/Micron, Intel/Solidigm, Toshiba HK4R `32MiB`, SK hynix, Seagate HDD/SSD, WD/SanDisk)과 **`check_smartdb.json`** 평가 기준(`VALUE` vs `RAW_VALUE`)을 통합했습니다.
 - `사용자 지정 별칭` → `모델 정규식 규칙` → `제조사 기본 오버라이드` → `표준 ATA DB(75+ ID)` 순으로 속성을 판별하며, 48비트 Hex 바이트 분해, 단위 환산(`°C`, `GiB/TiB`, `32MiB`, `512B LBA`, Seagate `Hi16/Lo32`), 시리얼 마스킹 JSON 기여 내보내기를 제공합니다 ([상세 명세서](SMART_Vendor_Database_Specification.md)).
 
+### 3.19 통합 SI 십진법 속도 & 적응형 다중요소 ETA 엔진 (`src/utils/scanSpeedAndEta.ts`, `src/utils/recovery/*`)
+- 표면 검사 텔레메트리와 동일한 **SI 십진법(`1 MB/s = 1,000,000 B/s`)** 기반 `computeSiThroughputMbSec` 및 가중 조화/실측 바이트-시간 합산기 `computeWeightedThroughputMbSec`를 삭제·파티션·카빙·LBA 추적·ddrescue 클론·병렬 드라이브 스캔·복구 마법사에 일괄 적용했습니다.
+- `AdaptiveScanProgressTracker`는 일시정지/대기 시간(`pauseGapThresholdMs`)을 자동 제외하고 단기 EWMA + 중기 슬라이딩 윈도우·바이트/단계 보정 ETA를 결합해 진행률·속도 변동이 큰 작업에서도 안정적인 남은 시간을 제공합니다.
+
+### 3.20 WinPE 전용 스탠드얼론 에디션 (`src-tauri/src/main.rs`, `src-tauri/tauri.winpe.conf.json`, `build-winpe.bat`, `scripts/package-winpe.mjs`)
+- `HKLM\SYSTEM\CurrentControlSet\Control\MiniNT` 및 `X:\` 부팅 경로 감지로 WinPE 환경을 식별하고, Fixed Version WebView2(`--no-sandbox` + `./WebView2Runtime`), 쓰기 가능한 `WebView2Data`, Explorer 미실행 환경 안전 트레이 바이패스를 적용합니다.
+- WinPE 모드에서는 현재 부팅 매체(`X:`)만 쓰기/소거/Tier-2 차단 대상으로 보호하고 오프라인 OS 디스크(`PhysicalDrive0`/`C:`) 정밀 진단·복구를 허용합니다.
+
 ---
 
 ## 4. 빌드 및 배포 자동화 파이프라인
 
-- **`build-dll.bat`**: MSVC (`cl.exe`) 및 MinGW (`g++.exe`)를 자동 감지하여 `DiskSentinelNativeCore.dll`, `DiskSentinelForensics.dll`, `DiskSentinelPredictive.dll`, `DiskSentinelRecovery.dll`, `DiskSentinelIntegrity.dll` 5종을 원클릭 동시 빌드.
-- **`build.bat`**: Vite 기반 웹 애플리케이션 프로덕션 패키징 및 산출물 자동 오픈.
-- **`setup.iss`**: Inno Setup 전용 무인 설치(`/VERYSILENT`), 폴더 풀림 개별 파일 설치, 기존 설치본 감지/덮어쓰기 질의, `DiskSentinelForensics.dll`·`DiskSentinelPredictive.dll`·`DiskSentinelRecovery.dll`·`DiskSentinelIntegrity.dll` 포함 5종 네이티브 바이너리 배포 및 Windows 방화벽 규칙 자동 등록.
-- **`.github/workflows/tauri-desktop.yml`**: Windows MSVC x64 환경에서 5종 순수 창작 DLL을 컴파일·`bin/native/` 스테이징한 뒤 Tauri v2 데스크톱 앱(`DiskBadSectorScanner.exe`, NSIS, MSI) `bundle.resources`에 포함해 빌드·배포.
-- **`git-push-auto.bat`**: 민감 정보 및 임시 파일을 자동 필터링하고 `bundle:release`와 연동하여 필수 소스만 GitHub에 자동 반영.
-- **`scripts/bundle-essential-release.mjs`**: 일반 디렉터리 `github-release/`와 숨김 디렉터리 `.github-release/`를 동시 생성 및 실시간 동기화.
+- **`build-dll.bat`**: MSVC (`cl.exe`) 및 MinGW (`g++.exe`)를 자동 감지하여 `DiskSentinelNativeCore.dll`, `DiskSentinelForensics.dll`, `DiskSentinelPredictive.dll`, `DiskSentinelRecovery.dll`, `DiskSentinelDeepRecover.dll`, `DiskSentinelIntegrity.dll` 6종을 원클릭 동시 빌드(`--winpe` 정적 CRT `/MT`·`-static` 지원).
+- **`build.bat`**: Vite 기반 웹 애플리케이션 프로덕션 패키징 및 Inno Setup 공식 인스톨러(`Output\DiskBadSectorScanner_Setup_v4.7.0.exe`) 자동 생성.
+- **`build-winpe.bat` & `scripts/package-winpe.mjs`**: 정적 CRT 6종 DLL, `tauri.winpe.conf.json` 바이너리(`DiskBadSectorScanner_WinPE.exe`), WebView2 Fixed Runtime, `Start_DiskSentinel_WinPE.cmd`, DISM `boot.wim` 주입 스크립트(`Inject_WinPE_BootWim.ps1`) 일괄 스테이징.
+- **`setup.iss`**: Inno Setup 전용 무인 설치(`/VERYSILENT`), 폴더 풀림 개별 파일 설치, 기존 설치본 감지/덮어쓰기 질의, 6종 네이티브 바이너리 배포 및 Windows 방화벽 규칙 자동 등록.
+- **`.github/workflows/tauri-desktop.yml`**: Windows MSVC x64 환경에서 6종 순수 창작 DLL을 컴파일·`bin/native/` 스테이징한 뒤 Tauri v2 데스크톱 앱(`DiskBadSectorScanner.exe`, NSIS, MSI) 및 WinPE 스탠드얼론 아카이브(`DiskBadSectorScanner-WinPE-v4.7.0-x64.zip`)를 빌드·배포.
+- **`git-push-auto.bat`**: 민감 정보 및 임시 파일을 자동 필터링하고 필수 소스만 GitHub에 안전 반영.

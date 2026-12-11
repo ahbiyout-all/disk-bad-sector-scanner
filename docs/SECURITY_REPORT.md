@@ -45,16 +45,21 @@ This document specifies the protocols used to ensure that no confidential data, 
   - `src-tauri/src/main.rs` (`open_recovery_wizard_window`) executes WebView2 window creation asynchronously (`async fn`) to eliminate UI-thread deadlocks, while `UserRecoveryWizardModal.tsx` fixes hook ordering strictly before early returns.
   - `recoveryEnhancements.ts` and `realRecoveryEngine.ts` sanitize embedded container metadata filenames (`sanitizeRecoveredFilenameBase`), prevent false `.bin`/magic renaming of genuine extensionless files, deduplicate colliding carved names (`_2`, `_3`), and enforce exact 8.3 LFN checksums and JBD2 64-bit bounds.
   - `ci.yml` extends cross-manifest parity checks to include `src-tauri/app.manifest` (`4.6.9.0`).
+- **v4.7.0 Deep Audit: WinPE System-Drive Guard Parity, ReDoS-Safe Vendor DB, COM Cleanup & Build Hardening**:
+  - `src-tauri/src/main.rs` (`probe_fake_capacity_checkpoints_sync`), `nativeDriveEngine.ts` (`isSafeEraseTarget`), and `usbScanMatrix.ts` (`isFakeCapacityTier2ProtectedOsDrive`) unify WinPE (`MiniNT` / `X:`) system-drive isolation with strict single-letter `A-Z` drive-letter validation so only active WinPE boot media is write-protected while offline `PhysicalDrive0` / `C:` targets remain inspectable.
+  - `pick_integrity_paths_sync` (`src-tauri/src/main.rs`) pairs `CoInitializeEx` (`S_OK` / `S_FALSE`) with `CoUninitialize()` to eliminate Win32 COM apartment leaks across repeated folder selections.
+  - `smartDriveDatabase.ts` enforces ReDoS-safe regex patterns (zero nested quantifiers) for all S.M.A.R.T. vendor/controller rules, and `smartAttributeCatalog.ts` masks serial numbers by default when exporting contribution JSON bundles.
+  - `build-winpe.bat` & `package-winpe.mjs` enforce static CRT (`/MT`) native DLL linkage, CLI argument forwarding (`--batch %*`), `robocopy` exit-code validation (`LASTEXITCODE >= 8`), and strict runtime scoping for `--no-sandbox` WebView2 inside isolated WinPE sessions only (standard desktop builds keep default sandbox protections intact).
 
 5. **Security Scan Checklist**:
    - [x] No personal API keys or OAuth tokens in code.
    - [x] No personal email addresses exposed across source, docs, or workflows.
    - [x] Local push script (`git-push-auto.bat`) excluded from GitHub uploads.
-   - [x] Release assets restricted strictly to verified Windows Installer (`.exe`) binaries.
+   - [x] Release assets restricted strictly to verified Windows Installer / Tauri Desktop / WinPE Standalone binaries.
    - [x] Native OS notifications and Win32 helper commands isolated from command-string interpolation and console popups.
    - [x] Local HTTP native bridge restricted to loopback Origin callers.
-   - [x] Kernel retrieval-pointer reads and FFI buffer lengths bounds-checked; file handles closed on all paths.
+   - [x] Kernel retrieval-pointer reads and FFI buffer lengths bounds-checked; Win32 file handles and COM apartments closed/uninitialized on all paths.
    - [x] Directory traversal and file hashing guard against symlink/junction loops; recovery directory writes canonical-confined and CSV export fields sanitized against formula prefix injection.
-   - [x] Same-drive overwrite protection blocks recovery output onto scanning or source physical disks/partitions at both UI and Rust/Win32 layers.
+   - [x] Same-drive overwrite protection and WinPE boot-media (`X:`) isolation protect active/boot volumes at both UI and Rust/Win32 layers.
    - [x] Partition table recovery requires pre-patch raw LBA backup and Diff verification with rollback support; full-surface scans reject partial aborted blocks on resume.
-   - [x] Regex filters guard against nested quantifiers and imported JSON documents strip prototype-pollution keys.
+   - [x] Regex filters and S.M.A.R.T. vendor rules guard against nested quantifiers, and imported JSON documents strip prototype-pollution keys.

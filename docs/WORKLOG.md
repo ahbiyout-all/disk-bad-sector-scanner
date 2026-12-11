@@ -1,5 +1,20 @@
 # Disk Bad Sector Scanner - Developer Work Log (작업 로그)
 
+### 2026-12-11 (v4.7.0 S.M.A.R.T. 제조사/모델 정규식 DB · 통합 SI 속도/적응형 ETA · WinPE 스탠드얼론 에디션 & 자아성찰 심층 감사)
+- **S.M.A.R.T. 표준 확장·제조사별 모델 정규식 DB & 48비트 디코더 구축 (`smartDriveDatabase.ts`, `smartAttributeCatalog.ts`, `HealthSummaryDashboard.tsx`, `DiskHardwareDetailsModal.tsx`, `tests/smartAttributeCatalog.test.ts`)**:
+  - `smartmontools/drivedb.h` 모델/펌웨어 정규식 규칙(13개 제품군/컨트롤러 계열, 중첩 수량자 배제 ReDoS-Safe) 및 `check_smartdb.json` 평가 기준(`VALUE` vs `RAW_VALUE`)을 통합.
+  - 48비트 Hex 바이트 분해 디코더(`temp_minmax`, `seagate_48bit`, `hours_and_ms`, `lba_512b`, `gib_units`, `units_32mib`, `u16_words`, `bitfield_hex`, `percent_left`), 한국어 상세 설명·단위 환산, 미확인 속성 전용 필터, 사용자 지정 별칭/메모 편집(임계치 감시 연동) 및 시리얼 마스킹 JSON 기여 내보내기 구현 (`docs/SMART_Vendor_Database_Specification.md` 작성).
+- **모든 디스크 검색/복구 작업 SI 십진법 속도 & 적응형 다중요소 ETA 통합 (`scanSpeedAndEta.ts`, `recoveryMediaIo.ts`, `deletedFilesScanner.ts`, `partitionScanner.ts`, `signatureCarver.ts`, `lbaTraceAndClone.ts`, `lbaFileTracer.ts`, `UserRecoveryWizardModal.tsx`, `ParallelDriveScanModal.tsx`, `LbaImageClonerModal.tsx`, `LbaFileTracerModal.tsx`, `TelemetryPanel.tsx`, `App.tsx`)**:
+  - 표면 검사 기준(`1 MB/s = 1,000,000 B/s`)의 가중 실측 속도 계산 및 일시정지 시간 자동 배제·2계층 EWMA+윈도우·바이트/단계 보정 `AdaptiveScanProgressTracker`를 전 검색/복구/카빙/클론/추적 경로에 일괄 연동.
+  - `snapshotMediaIoStats` 단발성 EWMA Carryover 결함을 수정하고 `tests/scanSpeedAndEta.test.ts`(5개 케이스) 검증 완료.
+- **WinPE 전용 스탠드얼론 에디션 추가 빌드 & 런타임 환경 적응 (`src-tauri/src/main.rs`, `tauri.winpe.conf.json`, `build-dll.bat`, `build-winpe.bat`, `package-winpe.mjs`, `nativeDriveEngine.ts`, `App.tsx`, `src/native/rust/src/main.rs`, `.github/workflows/*`, `tests/winpeEdition.test.ts`)**:
+  - WinPE(`MiniNT` 레지스트리 / `X:\`) 자동 감지, Fixed Version WebView2(`--no-sandbox` + `./WebView2Runtime`), 쓰기 가능 `WebView2Data`, Explorer 미실행 환경 트레이/토스트 바이패스, `X:` 부팅 드라이브 보호 vs 오프라인 `C:`/`PhysicalDrive0` 진단 허용 분기 구현.
+  - `build-dll.bat --winpe` 정적 CRT(`/MT`, `-static`), `build-winpe.bat`, `Start_DiskSentinel_WinPE.cmd` 및 DISM `boot.wim` 주입 스크립트(`Inject_WinPE_BootWim.ps1`) 구축 및 GitHub Actions 릴리스 자산 연동.
+- **자아성찰(Self-Reflection) 심층 감사 오류 수정 & `v4.7.0` 전 계층 버전 동기화**:
+  - `src-tauri/src/main.rs`의 `probe_fake_capacity_checkpoints_sync` 하드코딩 `PhysicalDrive0`/`C:` 차단 및 `pick_integrity_paths_sync` COM `CoUninitialize()` 누락 수정.
+  - `nativeDriveEngine.ts` `isSafeEraseTarget` WinPE 통합, `usbScanMatrix.ts` `isFakeCapacityTier2ProtectedOsDrive` 글로벌 WinPE 상태 연동 및 `sysLetter` 단일 문자 정규식 가드, `App.tsx` 엔진 연결 시 런타임 환경 프로브 선행 완료(`await`) 적용.
+  - `build-winpe.bat` `RUSTFLAGS=+crt-static` vs `webview2-com-sys` `LNK2038` 위험 제거, `package-winpe.mjs` CLI 인자 전달 및 `robocopy` 종료코드 검증 추가, 전 매니페스트·런처·인스톨러·테스트·`docs/*` **`v4.7.0`** 동기화.
+
 ### 2026-12-06 (v4.6.9 독립 창 복구 마법사 · 원본 파일명 복원 · 현존/복구 구분 · 자아성찰 심층 감사 & 버전 관리)
 - **전문가 복구 마법사 독립 창 실행 & WebView2/훅 안정화 (`src-tauri/src/main.rs`, `src/App.tsx`, `UserRecoveryWizardModal.tsx`)**:
   - `open_recovery_wizard_window` 비동기(`async fn`) Tauri 커맨드와 `window.__DS_WINDOW_MODE__ = 'recovery-wizard'` 초기화 스크립트를 연결하고, `storage` 이벤트 리스너로 열린 독립 창에 선택 드라이브·배드섹터 범위를 실시간 동기화.

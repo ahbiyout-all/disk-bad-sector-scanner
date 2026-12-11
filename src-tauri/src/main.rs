@@ -14,7 +14,7 @@ extern "system" {
 
 #[tauri::command]
 fn get_native_engine_version() -> String {
-    "4.6.9".to_string()
+    "4.7.0".to_string()
 }
 
 static WINPE_DETECTED_CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -1264,15 +1264,11 @@ fn probe_fake_capacity_checkpoints_sync(
     write_verify_mode: bool,
     allow_destructive_write: bool,
 ) -> Result<serde_json::Value, String> {
-    let vol_map = get_volume_mappings();
-    let is_c_drive = vol_map
-        .get(&drive_index)
-        .map(|vols| vols.iter().any(|v| v.drive_letter.eq_ignore_ascii_case("C:")))
-        .unwrap_or(false);
+    let (is_sys_drive, _) = is_os_system_drive(drive_index);
 
-    if write_verify_mode && (drive_index == 0 || is_c_drive || !allow_destructive_write) {
+    if write_verify_mode && (is_sys_drive || !allow_destructive_write) {
         return Err(
-            "OS/System boot drive (PhysicalDrive0 / C:) is permanently protected from Tier-2 write verification."
+            "Active OS/System boot drive is permanently protected from Tier-2 write verification."
                 .to_string(),
         );
     }
@@ -9420,16 +9416,25 @@ fn pick_integrity_paths_sync(pick_folder: bool) -> Result<Vec<String>, String> {
                 } else {
                     None
                 };
+                let p_co_uninit = if h_ole != 0 {
+                    unsafe { GetProcAddress(h_ole, b"CoUninitialize\0".as_ptr()) }
+                } else {
+                    None
+                };
                 let p_co_free = if h_ole != 0 {
                     unsafe { GetProcAddress(h_ole, b"CoTaskMemFree\0".as_ptr()) }
                 } else {
                     None
                 };
 
+                let mut com_initialized = false;
                 if let Some(f_init) = p_co_init {
                     type FnCoInit = unsafe extern "system" fn(isize, u32) -> i32;
                     let co_init: FnCoInit = unsafe { std::mem::transmute(f_init) };
-                    unsafe { co_init(0, 0x2) }; // COINIT_APARTMENTTHREADED
+                    let hr = unsafe { co_init(0, 0x2) }; // COINIT_APARTMENTTHREADED
+                    if hr == 0 || hr == 1 {
+                        com_initialized = true;
+                    }
                 }
 
                 if let (Some(f_browse), Some(f_get_path)) = (p_browse, p_get_path) {
@@ -9471,6 +9476,13 @@ fn pick_integrity_paths_sync(pick_folder: bool) -> Result<Vec<String>, String> {
                             let co_free: FnFree = unsafe { std::mem::transmute(f_free) };
                             unsafe { co_free(pidl) };
                         }
+                    }
+                }
+                if com_initialized {
+                    if let Some(f_uninit) = p_co_uninit {
+                        type FnCoUninit = unsafe extern "system" fn();
+                        let co_uninit: FnCoUninit = unsafe { std::mem::transmute(f_uninit) };
+                        unsafe { co_uninit() };
                     }
                 }
                 unsafe { FreeLibrary(h_shell) };

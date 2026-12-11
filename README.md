@@ -1,4 +1,4 @@
-# Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기 v4.6.9)
+# Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기 v4.7.0)
 
 > **고성능 물리 스토리지 정밀 진단 · HDDScan 방식 4종 표면 검사 · D3 레이턴시 히스토그램 · 자동 수복 엔진**  
 > **Official Repository**: [https://github.com/AhBiYout-all/disk-bad-sector-scanner](https://github.com/AhBiYout-all/disk-bad-sector-scanner)  
@@ -56,6 +56,10 @@
   - **전문가 복구 마법사 독립 OS 창 실행**: Tauri `WebviewWindow` 비동기 창 분리(`recovery-wizard`), 메인 창 드라이브/결함 LBA 실시간 동기화 및 React 훅 순서/WebView2 데드락 차단.
   - **원본 파일명 우선 복원 파이프라인 (`recoveryEnhancements.ts`, `realRecoveryEngine.ts`, `DiskSentinelDeepRecover.cpp`)**: NTFS `$MFT`/`$I30`/`$UsnJrnl`(Win32 롱네임 > DOS 8.3 `~1`), FAT32/exFAT `0xE5` 삭제 LFN(체크섬·클러스터 체인 추적·EUC-KR 폴백), Linux `ext4`/JBD2 디스크립터, `$Recycle.Bin`(`$I`/`$R` + 크기·형식 매칭), 파일 내부 헤더 메타데이터(GZIP `FNAME`, PE `OriginalFilename`, PDF `/Title`·XMP, OOXML `core.xml`, ID3v2 `TOFN`/`TIT2`, EXIF, PNG `tEXt`, RIFF `INAM`, MP4 `©nam`, HTML `<title>`) 추출 및 출처 표시.
   - **현존 파일 vs 복구 대상 파일 구분 & 도구 구조 개선**: 삭제 복구 목록에서 현재 폴더 현존 파일(`현존`, 에메랄드 산세리프)과 삭제/카빙 복구 대상(`복구·삭제`/`복구·카빙`, 로즈·앰버 고정폭 이탤릭)을 구분 표시하고, 표면검사 화면을 서브탭으로 분리하며 보관 폴더 손상 점검을 복구 하위 도구로 정돈.
+- **S.M.A.R.T. 제조사·모델 정규식 DB · SI 통합 속도/적응형 ETA & WinPE 전용 스탠드얼론 에디션 (`v4.7.0`)**:
+  - **S.M.A.R.T. 제조사·컨트롤러 DB & 48비트 Raw 디코더 (`smartDriveDatabase.ts`, `smartAttributeCatalog.ts`)**: `smartmontools/drivedb.h`·`check_smartdb.json` 패턴을 반영한 13종 제조사/컨트롤러 모델 정규식 매칭(Samsung DC/Consumer, SandForce, Phison, SMI, Crucial/Micron, Intel/Solidigm, Toshiba HK4R `32MiB`, SK hynix, Seagate HDD/SSD, WD/SanDisk), `VALUE`/`RAW_VALUE` 평가 기준, 48비트 Hex 바이트 분해·단위 환산, 미확인 속성 필터, 사용자 지정 별칭·메모 편집 및 시리얼 마스킹 진단 JSON 기여 복사를 제공 ([상세 명세서](docs/SMART_Vendor_Database_Specification.md)).
+  - **전 워크플로우 SI 십진법 속도 & 적응형 다중요소 ETA (`scanSpeedAndEta.ts`)**: 표면검사 기준(`1 MB/s = 1,000,000 B/s`)의 실측 속도 측정과 일시정지/사용자 대기시간 자동 배제(2계층 단기 EWMA + 중기 슬라이딩 윈도우 · 단계별/바이트 보정 ETA)를 삭제파일·파티션·카빙·LBA 추적·ddrescue 클론·복구 마법사·표면검사 전반에 통합.
+  - **WinPE 전용 스탠드얼론 에디션 (`build-winpe.bat`, `tauri.winpe.conf.json`, `package-winpe.mjs`)**: Windows 사전 설치 환경(`MiniNT` / `X:\`)을 자동 감지해 정적 CRT(`/MT`) 6-DLL, Fixed Version WebView2(`--no-sandbox`), 쓰기 가능 `WebView2Data`, Explorer 미실행 환경 안전 트레이 바이패스를 제공하며 `X:` 부팅 매체만 보호하고 오프라인 `C:`·`PhysicalDrive0` 진단·복구를 허용(DISM `boot.wim` 자동 주입 스크립트 `Inject_WinPE_BootWim.ps1` 포함).
 
 ---
 
@@ -68,18 +72,19 @@
 ├── .github/workflows/           # GitHub Actions CI/CD (ci.yml, tauri-desktop.yml - Tauri v2 Desktop Only)
 ├── docs/                        # 기술 아키텍처, 네이티브 DLL 명세서, 보안 보고서, 작업로그, 패치노트
 ├── public/                      # 정적 웹 자산
-├── scripts/                     # Unpacked 스테이징 감사 및 패키징 스크립트 (package-cross-platform.mjs)
+├── scripts/                     # Unpacked 스테이징 감사 및 WinPE 패키징 스크립트 (package-cross-platform.mjs, package-winpe.mjs)
 ├── src/                         # React/TypeScript UI 컴포넌트, 진단 엔진, 상태 관리
 │   ├── components/              # D3 히스토그램, 섹터 그리드, 플릿 대시보드, LBA 무결성 감시, 커맨드 팔레트, S.M.A.R.T. 비교 뷰
 │   ├── config/                  # 프로젝트 버전 및 GitHub 저장소 메타데이터 (projectInfo.ts)
-│   ├── native/                  # C++/C#/Rust 네이티브 런처 및 5대(Penta-DLL) 순수 창작 DLL 소스 코드
-│   └── utils/                   # 진단 엔진, 예측 분석, LBA 무결성·체크포인트·Diff·Watchdog·i18n·리포트 생성기
-├── src-tauri/                   # Tauri v2 / Rust 데스크톱 빌드 구성
+│   ├── native/                  # C++/C#/Rust 네이티브 런처 및 6대(Hexa-DLL) 순수 창작 DLL 소스 코드
+│   └── utils/                   # 진단 엔진, 예측 분석, S.M.A.R.T. 제조사 DB, SI 속도/ETA, LBA 무결성·체크포인트·i18n
+├── src-tauri/                   # Tauri v2 / Rust 데스크톱 및 WinPE 빌드 구성 (tauri.conf.json, tauri.winpe.conf.json)
 ├── .env.example                 # 개발 환경 변수 템플릿
 ├── .gitignore                   # 빌드 산출물, 바이너리, 푸시 스크립트 및 비밀정보 제외 규칙
 ├── build.bat                    # Windows 원클릭 프로덕션 빌드 & Inno Setup 인스톨러 파이프라인
-├── build-dll.bat                # C/C++ 네이티브 DLL & Host EXE 컴파일 배치 스크립트
+├── build-dll.bat                # C/C++ 네이티브 DLL & Host EXE 컴파일 배치 스크립트 (--winpe 정적 CRT 지원)
 ├── build-rust.bat               # Rust 네이티브 코어 컴파일 배치 스크립트
+├── build-winpe.bat              # WinPE 스탠드얼론 에디션 원클릭 빌드 & Fixed WebView2 스테이징 스크립트
 ├── index.html                   # HTML 진입점 및 메타데이터
 ├── metadata.json                # 앱 메타데이터 및 권한 정의
 ├── package.json                 # npm 패키지 의존성 및 스크립트 정의
@@ -96,24 +101,32 @@
 - **Node.js**: **v22 LTS / v24 권장** (Node.js 20 EOL 공식 지원 종료 대응)
 - **npm**: v10.0.0 이상
 - **Windows OS**: Windows 10 / 11 (네이티브 런처 컴파일 시 .NET Framework 4.0+ `csc.exe` 내장)
-- *(인스톨러 컴파일 시)* **Inno Setup 6**: `setup.iss`를 통해 `Output\DiskBadSectorScanner_Setup_v4.6.9.exe` 생성
+- *(인스톨러 컴파일 시)* **Inno Setup 6**: `setup.iss`를 통해 `Output\DiskBadSectorScanner_Setup_v4.7.0.exe` 생성
 
 ### 2. 의존성 설치 및 검증
 ```bash
 npm install
 npm run lint
+npm test
 npm run build
 ```
 
 ### 3. Windows 원클릭 인스톨러 빌드 파이프라인 (`build.bat`)
 프로젝트 루트에서 `build.bat`을 실행하면 다음 단계가 전자동으로 실행됩니다:
-1. `package.json`에서 최신 버전(`4.6.9`) 동적 파싱 및 Node.js 점검
+1. `package.json`에서 최신 버전(`4.7.0`) 동적 파싱 및 Node.js 점검
 2. `npm run lint` TypeScript 정적 타입 검증 & `npm run build`
 3. 네이티브 엔진 6종(`DiskSentinelNativeCore.dll`, `DiskSentinelForensics.dll`, `DiskSentinelPredictive.dll`, `DiskSentinelRecovery.dll`, `DiskSentinelDeepRecover.dll`, `DiskSentinelIntegrity.dll`) 및 데스크톱 실행 파일(`DiskBadSectorScanner.exe`) 컴파일
 4. `package-cross-platform.mjs`로 불필요한 문서·포터블 파일·임시 파일 제거 감사 및 Unpacked 스테이징 검증
-5. `ISCC.exe /DAppVersion=%APP_VERSION% setup.iss` 컴파일 → **`Output\DiskBadSectorScanner_Setup_v4.6.9.exe`** 단일 공식 인스톨러 생성
+5. `ISCC.exe /DAppVersion=%APP_VERSION% setup.iss` 컴파일 → **`Output\DiskBadSectorScanner_Setup_v4.7.0.exe`** 단일 공식 인스톨러 생성
 
-> **GitHub Actions 릴리스 정책**: GitHub Releases에는 **Tauri v2 데스크톱 앱(`DiskBadSectorScanner.exe`, NSIS/MSI 설치 파일)**만 생성·첨부하며, CI 워크플로우가 6종 순수 창작 DLL(`NativeCore`, `Forensics`, `Predictive`, `Recovery`, `DeepRecover`, `Integrity`)을 MSVC x64로 함께 컴파일해 `bundle.resources`에 포함·스테이징합니다.
+### 4. WinPE 전용 스탠드얼론 에디션 빌드 (`build-winpe.bat`)
+Windows PE 복구 USB / `boot.wim` 환경에서 MSVC 재배포 패키지나 시스템 Edge WebView2 없이 단독 실행 가능한 패키지를 생성합니다:
+```cmd
+build-winpe.bat
+```
+- 정적 CRT(`/MT`, `-static`) 6종 DLL + Tauri WinPE 바이너리(`DiskBadSectorScanner_WinPE.exe`) + `WebView2Runtime` Fixed Runtime + 쓰기 가능 `WebView2Data` + `Start_DiskSentinel_WinPE.cmd` + `Inject_WinPE_BootWim.ps1`를 `dist-packages\DiskBadSectorScanner-WinPE-v4.7.0\`에 생성합니다.
+
+> **GitHub Actions 릴리스 정책**: GitHub Releases에는 **Tauri v2 데스크톱 앱(`DiskBadSectorScanner.exe`, NSIS/MSI 설치 파일)** 및 **WinPE 스탠드얼론 복구 에디션(`DiskBadSectorScanner-WinPE-v4.7.0-x64.zip`)**을 생성·첨부하며, CI 워크플로우가 6종 순수 창작 DLL(`NativeCore`, `Forensics`, `Predictive`, `Recovery`, `DeepRecover`, `Integrity`)을 MSVC x64로 함께 컴파일해 `bundle.resources`에 포함·스테이징합니다.
 
 ---
 

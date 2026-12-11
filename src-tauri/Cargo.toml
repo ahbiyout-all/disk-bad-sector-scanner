@@ -1,6 +1,6 @@
 [package]
 name = "disksentinel-pro-app"
-version = "4.6.9"
+version = "4.7.0"
 description = "Disk Bad Sector Scanner Desktop Native Application"
 authors = ["AhBiYout <https://github.com/AhBiYout-all>"]
 license = "Apache-2.0"

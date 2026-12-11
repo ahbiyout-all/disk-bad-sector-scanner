@@ -11,6 +11,7 @@ import {
   isSystemOrBootDrive,
   probeTauriRuntimeEnvironment
 } from '../src/utils/nativeDriveEngine';
+import { isFakeCapacityTier2ProtectedOsDrive } from '../src/utils/usbScanMatrix';
 import { DiskDrive } from '../src/types';
 
 const rootDir = path.resolve(import.meta.dirname, '..');
@@ -72,11 +73,12 @@ describe('WinPE Standalone Recovery Edition Configuration & Guards', () => {
     assert.match(cmd, /WEBVIEW2_BROWSER_EXECUTABLE_FOLDER/);
     assert.match(cmd, /WEBVIEW2_USER_DATA_FOLDER/);
     assert.match(cmd, /--no-sandbox/);
-    assert.match(cmd, /--batch --action quick-verify/);
+    assert.match(cmd, /--batch %\*|--batch --action quick-verify/);
 
-    const ps1 = buildWinpeDismlScript('DiskBadSectorScanner-WinPE-v4.6.9');
+    const ps1 = buildWinpeDismlScript('DiskBadSectorScanner-WinPE-v4.7.0');
     assert.match(ps1, /dism \/Mount-Image/);
     assert.match(ps1, /startnet\.cmd/);
+    assert.match(ps1, /LASTEXITCODE -ge 8/);
 
     const staged = stageWinpePackage({ dryRun: true });
     assert.ok(fs.existsSync(path.join(staged.outRoot, 'Start_DiskSentinel_WinPE.cmd')));
@@ -90,6 +92,7 @@ describe('WinPE Standalone Recovery Edition Configuration & Guards', () => {
 
   it('protects only the WinPE system drive (X:) while unlocking offline PhysicalDrive0 / C: in WinPE mode', async () => {
     const prevWin = (globalThis as any).window;
+    const prevRuntimeEnv = (globalThis as any).__DS_RUNTIME_ENV__;
     (globalThis as any).window = {
       __TAURI__: {
         core: {
@@ -123,11 +126,21 @@ describe('WinPE Standalone Recovery Edition Configuration & Guards', () => {
       assert.equal(isSystemOrBootDrive(offlineOsDrive), false);
       assert.equal(isSystemOrBootDrive(unmountedRawDrive), false);
       assert.equal(isSystemOrBootDrive(winpeUsbDrive), true);
+
+      // Verify Tier-2 Fake Capacity Guard also respects global WinPE runtime state
+      assert.equal(isFakeCapacityTier2ProtectedOsDrive(offlineOsDrive).protected, false);
+      assert.equal(isFakeCapacityTier2ProtectedOsDrive(unmountedRawDrive).protected, false);
+      assert.equal(isFakeCapacityTier2ProtectedOsDrive(winpeUsbDrive).protected, true);
     } finally {
       if (prevWin === undefined) {
         delete (globalThis as any).window;
       } else {
         (globalThis as any).window = prevWin;
+      }
+      if (prevRuntimeEnv === undefined) {
+        delete (globalThis as any).__DS_RUNTIME_ENV__;
+      } else {
+        (globalThis as any).__DS_RUNTIME_ENV__ = prevRuntimeEnv;
       }
     }
   });

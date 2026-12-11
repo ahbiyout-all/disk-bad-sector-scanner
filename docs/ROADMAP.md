@@ -1,7 +1,7 @@
 # Disk Bad Sector Scanner - Project Implementation Roadmap (ROADMAP.md)
 
 - **Application**: Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기)
-- **Current Version**: v4.6.9 (Original Filename Recovery, Standalone Wizard & Deep Audit)
+- **Current Version**: v4.7.0 (S.M.A.R.T. Vendor DB, Unified SI Speed/ETA, WinPE Standalone Edition & Deep Audit)
 - **Author**: AhBiYout (GitHub: [AhBiYout-all](https://github.com/AhBiYout-all))
 - **Affiliation**: CISNet (https://www.cisnet.co.kr)
 - **Official Blog**: https://ahbiyoutvibe.blogspot.com/
@@ -569,4 +569,39 @@
 - **Current Status**: `VERIFIED`
 - **Remaining Blockers**: None
 
+---
 
+### [TASK-SMART-25] S.M.A.R.T. Vendor/Model Regex DB & 48-Bit Raw Byte Decoder
+- **Description**: `smartmontools/drivedb.h` 모델/펌웨어 정규식 프리셋(13개 제품군)과 `check_smartdb.json` 평가 기준(`VALUE` vs `RAW_VALUE`), 48비트 Hex 바이트 분해·단위 환산, 미확인 필터·사용자 별칭 편집·진단 JSON 기여 복사 구현.
+- **Priority**: P0
+- **Dependencies**: `[TASK-AUDIT-24]`
+- **Target Files**:
+  - `src/utils/smartDriveDatabase.ts`, `src/utils/smartAttributeCatalog.ts`, `src/components/HealthSummaryDashboard.tsx`, `src/components/DiskHardwareDetailsModal.tsx`, `docs/SMART_Vendor_Database_Specification.md`, `tests/smartAttributeCatalog.test.ts`
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None
+
+---
+
+### [TASK-PERF-26] Unified SI Decimal Speed Meter & Pause-Immune Adaptive Multi-Factor ETA
+- **Description**: 표면 검사 기준 SI 십진법 속도(`1 MB/s = 1,000,000 B/s`)와 일시정지 배제 2계층 EWMA+윈도우·바이트/단계 보정 적응형 ETA(`AdaptiveScanProgressTracker`)를 모든 스캔·복구·카빙·클론·추적 워크플로우에 통합.
+- **Priority**: P0
+- **Dependencies**: `[TASK-SMART-25]`
+- **Target Files**:
+  - `src/utils/scanSpeedAndEta.ts`, `src/utils/recovery/recoveryMediaIo.ts`, `src/utils/recovery/*.ts`, `src/components/UserRecoveryWizardModal.tsx`, `src/components/ParallelDriveScanModal.tsx`, `src/components/LbaImageClonerModal.tsx`, `src/components/LbaFileTracerModal.tsx`, `src/components/TelemetryPanel.tsx`, `src/App.tsx`, `tests/scanSpeedAndEta.test.ts`
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None
+
+---
+
+### [TASK-WINPE-27] WinPE Standalone Recovery Edition & Self-Reflection Deep Audit (v4.7.0)
+- **Description**: WinPE(`MiniNT`/`X:\`) 자동 감지, 정적 CRT(`/MT`) 6-DLL + Fixed WebView2(`--no-sandbox`) 패키징 및 DISM `boot.wim` 주입, WinPE 오프라인 `PhysicalDrive0`/`C:` 진단 해제 및 COM/호환성 자아성찰 감사 수정, 전 계층 `v4.7.0` 버전 동기화.
+- **Priority**: P0
+- **Dependencies**: `[TASK-PERF-26]`
+- **Target Files**:
+  - `src-tauri/src/main.rs`, `src-tauri/tauri.winpe.conf.json`, `build-dll.bat`, `build-winpe.bat`, `scripts/package-winpe.mjs`, `src/utils/nativeDriveEngine.ts`, `src/utils/usbScanMatrix.ts`, `src/App.tsx`, `tests/winpeEdition.test.ts`
+  - `package.json`, `package-lock.json`, `src/config/projectInfo.ts`, `src-tauri/*`, `src/native/*`, `setup.iss`, `build.bat`, `.github/workflows/*`, `README.md`, `docs/*`
+- **Validation**:
+  - `npm test` (11 suites / 54+ tests): PASS
+  - `npm run lint` & `npm run build` & manifest sync audit: PASS (0 errors)
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None

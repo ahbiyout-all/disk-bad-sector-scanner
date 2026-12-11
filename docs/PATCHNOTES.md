@@ -4,6 +4,32 @@ All notable changes to this project will be documented in this file. This projec
 
 ---
 
+## [v4.7.0] - 2026-12-11
+### Added & Enhanced
+- **S.M.A.R.T. 표준·제조사별 모델 정규식 DB 확장 & 48비트 Raw 디코더 (`smartDriveDatabase.ts`, `smartAttributeCatalog.ts`, `HealthSummaryDashboard.tsx`, `DiskHardwareDetailsModal.tsx`, `docs/SMART_Vendor_Database_Specification.md`)**:
+  - **`smartmontools/drivedb.h` · `check_smartdb.json` 패턴 통합**: 13개 제조사/컨트롤러 제품군(Samsung DC/Consumer/SpinPoint, SandForce SF-2281, Kingston Phison S10~S12, Silicon Motion SM2258/SM2259, Crucial MX/Micron Enterprise, Intel/Solidigm, Toshiba/Kioxia HK4R `32MiB`, SK hynix, Seagate HDD/SSD, WD/SanDisk) ReDoS-Safe 모델 정규식 매칭 및 `VALUE` vs `RAW_VALUE` 평가 기준 적용.
+  - **48비트 Hex 바이트 분해·단위 환산 & UI 강화**: `temp_minmax`, `seagate_48bit`(`u16Hi/u32Lo`), `hours_and_ms`, `lba_512b`, `gib_units`, `units_32mib`, `u16_words`, `bitfield_hex`, `percent_left` 디코더와 한국어 상세 설명, 미확인 속성 전용 필터, 사용자 지정 속성명·메모 편집(임계치 감시 연동) 및 시리얼 마스킹 기반 진단 JSON 기여 복사 탑재.
+- **전 워크플로우 SI 십진법 속도 표기 & 적응형 다중요소 ETA 엔진 통합 (`src/utils/scanSpeedAndEta.ts`, `recoveryMediaIo.ts`, `deletedFilesScanner.ts`, `partitionScanner.ts`, `signatureCarver.ts`, `lbaTraceAndClone.ts`, `lbaFileTracer.ts`, `UserRecoveryWizardModal.tsx`, `ParallelDriveScanModal.tsx`, `LbaImageClonerModal.tsx`, `LbaFileTracerModal.tsx`, `TelemetryPanel.tsx`, `App.tsx`)**:
+  - 표면 검사 기준과 동일한 **SI 십진법 메가바이트 속도(`1 MB/s = 1,000,000 B/s`)**(`computeSiThroughputMbSec`, `computeWeightedThroughputMbSec`)로 모든 검색·카빙·파티션 스캔·LBA 추적·ddrescue 클론 속도 표기 통일.
+  - 일시정지 및 사용자 대기 시간(`pauseGapThresholdMs`)을 자동 배제하는 `AdaptiveScanProgressTracker`로 단기 EWMA + 중기 슬라이딩 윈도우 및 단계별·바이트 선형 보정을 결합해 정확한 실시간 **ETA(예상 남은 시간)** 산출 (`tests/scanSpeedAndEta.test.ts` 5개 단위 테스트 검증).
+- **WinPE 전용 스탠드얼론 에디션 구축 (`src-tauri/src/main.rs`, `src-tauri/tauri.winpe.conf.json`, `build-dll.bat`, `build-winpe.bat`, `scripts/package-winpe.mjs`, `src/utils/nativeDriveEngine.ts`, `src/native/rust/src/main.rs`, `.github/workflows/tauri-desktop.yml`, `tests/winpeEdition.test.ts`)**:
+  - `HKLM\SYSTEM\CurrentControlSet\Control\MiniNT` 레지스트리 + `X:\` 부팅 경로 기반 `is_winpe_environment()` 자동 감지, 로컬 `./WebView2Runtime` Fixed Runtime·쓰기 가능 `WebView2Data` 자동 바인딩, Explorer 미실행 WinPE 환경 트레이/토스트 안전 바이패스 및 `get_runtime_environment` IPC 커맨드 제공.
+  - WinPE 부팅 시 현재 램디스크/부팅 미디어(`X:`)만 보호하고 오프라인 대상 시스템 디스크(`PhysicalDrive0` / `C:`)의 정밀 진단·복구·위조 용량 검사를 정상 해제(`is_os_system_drive`, `isSystemOrBootDrive`).
+  - `build-dll.bat --winpe` 정적 CRT(`/MT`, `-static`) 6-DLL 빌드, `build-winpe.bat` 원클릭 패키저, `Start_DiskSentinel_WinPE.cmd` 런처 및 DISM `boot.wim` 자동 통합 스크립트(`Inject_WinPE_BootWim.ps1`) 구현.
+
+### Fixed (Self-Reflection Deep Audit)
+- **WinPE 오프라인 `PhysicalDrive0` / `C:` 차단 잔여 경로 전수 시정 (`src-tauri/src/main.rs`, `src/utils/nativeDriveEngine.ts`, `src/utils/usbScanMatrix.ts`, `src/App.tsx`)**:
+  - `probe_fake_capacity_checkpoints_sync`가 WinPE 모드에서도 `drive_index == 0 || is_c_drive`를 무조건 차단하던 문제를 `is_os_system_drive(drive_index)` 위임으로 교정하고, `isSafeEraseTarget()` 역시 `isSystemOrBootDrive(drive)`로 일원화.
+  - `usbScanMatrix.ts`의 `isFakeCapacityTier2ProtectedOsDrive()`가 `globalThis.__DS_RUNTIME_ENV__`를 참조하도록 연동하고, `sysLetter` 정규식 추출을 `A-Z` 단일 문자로 제한하며 `checkNativeEngineConnection()`이 드라이브 스캔 전에 `probeTauriRuntimeEnvironment()`를 먼저 완료하도록 초기화 순서 보강.
+- **Win32 COM 수명·미디어 I/O EWMA 누적·WinPE 빌드 호환성 수정 (`src-tauri/src/main.rs`, `src/utils/recovery/recoveryMediaIo.ts`, `build-winpe.bat`, `scripts/package-winpe.mjs`)**:
+  - `pick_integrity_paths_sync`에서 `CoInitializeEx` 성공(`S_OK`/`S_FALSE`) 후 누락되어 있던 `CoUninitialize()` 정리 호출을 추가해 반복 폴더 선택 시 COM 아파트먼트 누수 차단.
+  - `snapshotMediaIoStats`가 정지/일시정지 구간을 포함한 단발성 EWMA를 덮어쓰지 않고 순수 슬라이딩 윈도우 `rawWindowMbSec`를 반환하도록 보정.
+  - `build-winpe.bat`에서 `webview2-com-sys` 정적/동적 CRT 불일치(`LNK2038`)를 유발할 수 있던 `RUSTFLAGS=+crt-static` 폴백을 제거하고(`vcruntime140*.dll`/`msvcp140.dll` 동봉 + 6-DLL `/MT` 유지), `Start_DiskSentinel_WinPE.cmd` 추가 인자 전달(`shift` + `--batch %*`) 및 `Inject_WinPE_BootWim.ps1` `robocopy` 종료 코드(`>= 8`) 검증 추가.
+- **전 계층 버전(`v4.7.0`) 동기화 & 보안 검증**:
+  - `package.json`, `package-lock.json`, `projectInfo.ts`, `tauri.conf.json`, `tauri.winpe.conf.json`, `Cargo.toml`, `src-tauri/app.manifest`, 런처(`C++/C#/Rust`), `setup.iss`, `build*.bat`, 패키징 스크립트, CI/CD 워크플로 및 `docs/*`를 **`v4.7.0`**으로 일관 동기화.
+
+---
+
 ## [v4.6.9] - 2026-12-06
 ### Added & Enhanced
 - **전문가 복구 마법사 독립 창 실행 (`src-tauri/src/main.rs`, `src/App.tsx`, `UserRecoveryWizardModal.tsx`)**:

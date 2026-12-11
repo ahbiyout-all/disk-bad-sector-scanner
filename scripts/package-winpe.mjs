@@ -19,7 +19,7 @@ const rootDir = path.resolve(__dirname, '..');
 
 const args = process.argv.slice(2);
 const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-const cleanVersion = (args.find((a) => !a.startsWith('--')) || pkg.version || '4.6.9')
+const cleanVersion = (args.find((a) => !a.startsWith('--')) || pkg.version || '4.7.0')
   .replace(/^v/, '')
   .trim();
 const versionTag = `v${cleanVersion}`;
@@ -77,12 +77,15 @@ export function buildWinpeLauncherCmd(exeName = 'DiskBadSectorScanner_WinPE.exe'
     'set "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--no-sandbox --disable-gpu-sandbox --disable-dev-shm-usage --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection"',
     'set "DISK_SENTINEL_FORCE_WINPE=1"',
     '',
-    'if "%1"=="--cli" goto RUN_CLI',
+    'if /i "%1"=="--cli" (',
+    '    shift',
+    '    goto RUN_CLI',
+    ')',
     'if not defined WEBVIEW2_BROWSER_EXECUTABLE_FOLDER (',
     '    if /i "%SystemDrive%"=="X:" (',
     '        echo [WARN] WebView2Runtime folder not found in WinPE.',
     '        echo        Falling back to headless WinPE CLI diagnostic audit...',
-    '        goto RUN_CLI',
+    '        goto RUN_CLI_DEFAULT',
     '    )',
     ')',
     '',
@@ -90,6 +93,11 @@ export function buildWinpeLauncherCmd(exeName = 'DiskBadSectorScanner_WinPE.exe'
     'exit /b %ERRORLEVEL%',
     '',
     ':RUN_CLI',
+    'if "%1"=="" goto RUN_CLI_DEFAULT',
+    `"%APP_DIR%\\${exeName}" --batch %*`,
+    'exit /b %ERRORLEVEL%',
+    '',
+    ':RUN_CLI_DEFAULT',
     `"%APP_DIR%\\${exeName}" --batch --action quick-verify --format json`,
     'exit /b %ERRORLEVEL%',
     ''
@@ -121,6 +129,7 @@ export function buildWinpeDismlScript(folderName) {
     '  Write-Host "[2/4] Copying WinPE standalone runtime to $TargetDir..." -ForegroundColor Cyan',
     '  New-Item -ItemType Directory -Force -Path $TargetDir | Out-Null',
     '  robocopy "$SourceDir" "$TargetDir" /E /XD "WebView2Data" /XF "Inject_WinPE_BootWim.ps1" /NFL /NDL /NJH /NJS | Out-Null',
+    '  if ($LASTEXITCODE -ge 8) { throw "robocopy failed with exit code $LASTEXITCODE" }',
     '  if ($AutoStart) {',
     '    $StartNet = Join-Path $MountDir "Windows\\System32\\startnet.cmd"',
     '    if (Test-Path $StartNet) {',

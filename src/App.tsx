@@ -534,14 +534,14 @@ export default function App() {
     const run = (async (): Promise<DiskDrive[]> => {
       setBridgeDiagnostics(prev => ({ ...prev, checking: true }));
       try {
-        const [envInfo, discoveredDrives, bridgeOk] = await Promise.all([
-          probeTauriRuntimeEnvironment(forceRefresh),
-          rescanAllDrives([], forceRefresh),
-          detectNativeBridgeAvailable(true)
-        ]);
+        const envInfo = await probeTauriRuntimeEnvironment(forceRefresh);
         if (envInfo) {
           setRuntimeEnv(envInfo);
         }
+        const [discoveredDrives, bridgeOk] = await Promise.all([
+          rescanAllDrives([], forceRefresh),
+          detectNativeBridgeAvailable(true)
+        ]);
         const tauriOk = isTauriDesktopRuntime();
 
         let allDrives = discoveredDrives;

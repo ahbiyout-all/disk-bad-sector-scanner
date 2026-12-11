@@ -31,9 +31,9 @@ export interface ReleaseInfo {
 export const PROJECT_INFO = {
   appName: 'Disk Bad Sector Scanner',
   appKoreanName: '디스크 배드섹터 검사기',
-  version: 'v4.6.9',
-  versionNumber: '4.6.9',
-  buildDate: '2026-12-06',
+  version: 'v4.7.0',
+  versionNumber: '4.7.0',
+  buildDate: '2026-12-11',
   
   // Developer & Official Channels
   developer: {

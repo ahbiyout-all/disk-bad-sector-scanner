@@ -601,11 +601,32 @@ export function computePowerOf2Checkpoints(
   return points;
 }
 
-export function isFakeCapacityTier2ProtectedOsDrive(drive: DiskDrive): {
+export function isFakeCapacityTier2ProtectedOsDrive(
+  drive: DiskDrive,
+  runtimeOverride: { isWinPE?: boolean; systemDrive?: string } | null | undefined = (
+    globalThis as { __DS_RUNTIME_ENV__?: { isWinPE?: boolean; systemDrive?: string } }
+  ).__DS_RUNTIME_ENV__
+): {
   protected: boolean;
   reason?: string;
 } {
   const partitions = drive.hardwareSpecs?.partitions || [];
+  if (runtimeOverride?.isWinPE) {
+    const sysLetter = (/([A-Za-z])/.exec(runtimeOverride.systemDrive || 'X')?.[1] || 'X').toUpperCase();
+    const sysRegex = new RegExp(`\\b${sysLetter}:`, 'i');
+    const startsRegex = new RegExp(`^${sysLetter}:`, 'i');
+    const isWinpeBootMedia =
+      sysRegex.test(drive.mountPoint || '') ||
+      partitions.some(p => startsRegex.test(p.letterOrMount || ''));
+    if (isWinpeBootMedia) {
+      return {
+        protected: true,
+        reason: `WinPE 부팅 매체(${sysLetter}:)는 Tier-2 쓰기-검증 복원 테스트가 차단됩니다.`
+      };
+    }
+    return { protected: false };
+  }
+
   const hasCDrive =
     /\bC:/i.test(drive.mountPoint || '') ||
     partitions.some(p => /^C:/i.test(p.letterOrMount || ''));

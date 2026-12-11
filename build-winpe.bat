@@ -22,7 +22,7 @@ if errorlevel 1 (
 )
 
 for /f "delims=" %%v in ('node -p "require('./package.json').version"') do set "APP_VERSION=%%v"
-if "%APP_VERSION%"=="" set "APP_VERSION=4.6.9"
+if "%APP_VERSION%"=="" set "APP_VERSION=4.7.0"
 
 echo [STEP 1/5] Verifying TypeScript & Building Vite UI (v%APP_VERSION%)...
 call npm run lint
@@ -44,14 +44,8 @@ if not exist "bin\winpe\WebView2Runtime\msedgewebview2.exe" (
 )
 
 echo [STEP 4/5] Building Tauri v2 WinPE Standalone Executable...
-set "RUSTFLAGS=-C target-feature=+crt-static"
 call npm run tauri:build:winpe
-if errorlevel 1 (
-    echo [WARN] Static CRT Rust build failed; retrying standard CRT + VC runtime staging...
-    set "RUSTFLAGS="
-    call npm run tauri:build:winpe
-    if errorlevel 1 exit /b 1
-)
+if errorlevel 1 exit /b 1
 
 echo [STEP 5/5] Staging Self-Contained WinPE Recovery Package...
 call node scripts/package-winpe.mjs "%APP_VERSION%"

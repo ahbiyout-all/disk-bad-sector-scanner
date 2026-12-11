@@ -19,7 +19,7 @@
         │                             │                             │
    Cargo Build                 Tauri WebView2 Bundler        Inno Setup Compiler (ISCC)
         │                             │                             │
- DiskBadSectorScanner.exe   DiskBadSectorScanner.exe   DiskBadSectorScanner_Setup_v4.6.9.exe
+ DiskBadSectorScanner.exe   DiskBadSectorScanner.exe   DiskBadSectorScanner_Setup_v4.7.0.exe
         │                             │                             │
  6종 순수 창작 C ABI DLL 링크   Rust Direct FFI Bridge        Unpacked 설치 + 방화벽 자동구성
 ```
@@ -34,7 +34,7 @@ Rust 툴체인이 설치된 환경에서 단 한 번의 명령어로 DLL과 단�
 build-rust.bat
 ```
 
-- 산출물: `bin\native\DiskBadSectorScanner.exe` 및 5종 순수 창작 DLL(`DiskSentinelNativeCore.dll`, `DiskSentinelForensics.dll`, `DiskSentinelPredictive.dll`, `DiskSentinelRecovery.dll`, `DiskSentinelIntegrity.dll`)
+- 산출물: `bin\native\DiskBadSectorScanner.exe` 및 6종 순수 창작 DLL(`DiskSentinelNativeCore.dll`, `DiskSentinelForensics.dll`, `DiskSentinelPredictive.dll`, `DiskSentinelRecovery.dll`, `DiskSentinelDeepRecover.dll`, `DiskSentinelIntegrity.dll`)
 
 ---
 
@@ -52,7 +52,7 @@ npm run tauri:build
 
 ## 📦 경로 3. Inno Setup 6 폴더 풀림(Unpacked Multi-File) 공식 인스톨러 (`build.bat`)
 
-엔드유저 배포를 위한 Windows 공식 설치 프로그램(`Output\DiskBadSectorScanner_Setup_v4.6.9.exe`)을 생성합니다. *(포터블 ZIP 및 불필요한 문서는 인스톨러에 포함하지 않습니다.)*
+엔드유저 배포를 위한 Windows 공식 설치 프로그램(`Output\DiskBadSectorScanner_Setup_v4.7.0.exe`)을 생성합니다. *(포터블 ZIP 및 불필요한 문서는 인스톨러에 포함하지 않습니다.)*
 
 ```cmd
 build.bat
@@ -81,3 +81,17 @@ build.bat
 build-dll.bat
 ```
 컴파일러 미설치 Windows 환경에서도 `build.bat`이 Windows 내장 `.NET csc.exe`를 이용해 `bin\native\DiskBadSectorScanner.exe`를 자동 생성합니다.
+
+---
+
+## 🧩 경로 5. WinPE 전용 스탠드얼론 에디션 (`build-winpe.bat` + `package-winpe.mjs`)
+
+시스템 Edge WebView2나 MSVC 재배포 패키지가 없는 Windows PE(`X:\`) 복구 환경에서도 즉시 실행할 수 있는 독립 패키지를 생성합니다.
+
+```cmd
+build-winpe.bat
+```
+
+- **정적 CRT 6-DLL 빌드**: `build-dll.bat --winpe`로 6종 네이티브 DLL을 `/MT`(MSVC) 또는 `-static`(MinGW)으로 링크해 `vcruntime`/`ucrt` 부재 오류를 방지합니다.
+- **Fixed Version WebView2 & 쓰기 가능 데이터 경로**: `src-tauri/tauri.winpe.conf.json` (`--no-sandbox`)과 동봉 `WebView2Runtime`, 쓰기 전용 `WebView2Data`, `Start_DiskSentinel_WinPE.cmd`를 생성합니다.
+- **`boot.wim` 자동 통합**: 동봉된 `Inject_WinPE_BootWim.ps1` (DISM 마운트·`startnet.cmd` 등록·언마운트 커밋)으로 부팅 이미지에 원클릭 탑재할 수 있습니다.

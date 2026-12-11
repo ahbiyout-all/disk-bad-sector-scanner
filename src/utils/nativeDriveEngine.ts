@@ -1411,18 +1411,13 @@ export function isSafeEraseTarget(drive: DiskDrive): {
     };
   }
 
-  const driveIndex = parseInt(drive.id.replace('drive-tauri-physical-', ''), 10);
-  const partitions = drive.hardwareSpecs?.partitions || [];
-  const hasSystemPartition =
-    /\bC:/i.test(drive.mountPoint || '') ||
-    partitions.some(p => /^C:/i.test(p.letterOrMount || ''));
-  const isLikelyBootDriveZero = driveIndex === 0 && (hasSystemPartition || partitions.length === 0);
-
-  if (hasSystemPartition || isLikelyBootDriveZero) {
+  if (isSystemOrBootDrive(drive)) {
     return {
       allowed: false,
       targetLabel: path,
-      reason: 'OS 시스템/부트 드라이브 보호: C: 또는 부트 파티션이 포함된 기본 디스크(PhysicalDrive0)는 Erase 쓰기가 차단됩니다. 외장/보조 물리 디스크를 선택하세요.'
+      reason: cachedRuntimeEnvironment?.isWinPE
+        ? `WinPE 실행 디스크(${cachedRuntimeEnvironment.systemDrive}) 보호: 현재 부팅 중인 WinPE 매체는 Erase 쓰기가 차단됩니다.`
+        : 'OS 시스템/부트 드라이브 보호: C: 또는 부트 파티션이 포함된 기본 디스크(PhysicalDrive0)는 Erase 쓰기가 차단됩니다. 외장/보조 물리 디스크를 선택하세요.'
     };
   }
 
@@ -3443,7 +3438,7 @@ export function isSystemOrBootDrive(drive: DiskDrive): boolean {
   const driveIndex = parseInt(drive.id.replace('drive-tauri-physical-', ''), 10);
   const partitions = drive.hardwareSpecs?.partitions || [];
   if (cachedRuntimeEnvironment?.isWinPE) {
-    const sysLetter = cachedRuntimeEnvironment.systemDrive.replace(/[:\\]/g, '').toUpperCase() || 'X';
+    const sysLetter = (/([A-Za-z])/.exec(cachedRuntimeEnvironment.systemDrive || 'X')?.[1] || 'X').toUpperCase();
     const sysRegex = new RegExp(`\\b${sysLetter}:`, 'i');
     const startsRegex = new RegExp(`^${sysLetter}:`, 'i');
     return (
@@ -4958,6 +4953,10 @@ export interface NativeRuntimeEnvironment {
 
 let cachedRuntimeEnvironment: NativeRuntimeEnvironment | null = null;
 
+export function getCachedRuntimeEnvironment(): NativeRuntimeEnvironment | null {
+  return cachedRuntimeEnvironment;
+}
+
 /**
  * Queries the native Tauri backend to check whether the app is executing inside
  * Windows Preinstallation Environment (WinPE) or Portable/Desktop Windows.
@@ -4993,6 +4992,7 @@ export async function probeTauriRuntimeEnvironment(
         hasExplorerShell: (res as any).hasExplorerShell !== false
       };
       cachedRuntimeEnvironment = parsed;
+      (globalThis as any).__DS_RUNTIME_ENV__ = parsed;
       return parsed;
     }
   } catch {

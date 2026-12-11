@@ -1,5 +1,6 @@
 # S.M.A.R.T. 표준·제조사별 속성 데이터베이스 & 모델 정규식 매칭 명세서
 
+- **문서 버전**: v4.7.0
 - **관련 코드 모듈**:
   - `src/utils/smartDriveDatabase.ts` (모델/펌웨어 정규식 규칙 및 컨트롤러 계열 매핑)
   - `src/utils/smartAttributeCatalog.ts` (표준·벤더 속성 사전, 48비트 Raw 디코더, 사용자 별칭, 진단 JSON 번들 생성기)
