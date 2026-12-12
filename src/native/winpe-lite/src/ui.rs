@@ -536,7 +536,7 @@ impl WinpeLiteApp {
                 }
             };
             let total_scan_bytes = span * (ss as u64);
-            let mut tracker = AdaptiveScanTracker::new(total_scan_bytes);
+            let mut tracker = AdaptiveScanTracker::default();
             let mut cur = start;
 
             while cur <= end {
@@ -544,19 +544,34 @@ impl WinpeLiteApp {
                     let _ = tx.send(WorkerEvent::ScanFinished("사용자에 의해 스캔이 중지되었습니다.".to_string()));
                     return;
                 }
+                let mut was_paused = false;
                 while pause_flag.load(Ordering::Relaxed) {
                     if cancel_flag.load(Ordering::Relaxed) {
                         let _ = tx.send(WorkerEvent::ScanFinished("스캔이 중지되었습니다.".to_string()));
                         return;
                     }
-                    let done_bytes = (cur - start) * (ss as u64);
-                    let snap = tracker.update(AdaptiveScanProgressInput {
-                        processed_bytes: done_bytes,
-                        total_bytes: total_scan_bytes,
-                        paused: true,
-                        elapsed_override_sec: None,
+                    if !was_paused {
+                        tracker.set_paused(true, None);
+                        was_paused = true;
+                    }
+                    let done_secs = cur - start;
+                    let done_bytes = done_secs * (ss as u64);
+                    let pct = if total_scan_bytes > 0 {
+                        (done_bytes as f64 / total_scan_bytes as f64) * 100.0
+                    } else {
+                        0.0
+                    };
+                    let snap = tracker.update_progress(&AdaptiveScanProgressInput {
+                        percent: Some(pct),
+                        completed_units: Some(done_secs as f64),
+                        total_units: Some(span as f64),
+                        scanned_bytes: Some(done_bytes),
+                        total_target_bytes: Some(total_scan_bytes),
+                        stage_key: Some("surface_scan".to_string()),
+                        byte_linear_stage: Some(true),
+                        ..Default::default()
                     });
-                    let cell_idx = (((cur - start) / spc) as usize).min(cells - 1);
+                    let cell_idx = ((done_secs / spc) as usize).min(cells - 1);
                     let _ = tx.send(WorkerEvent::ScanCell {
                         cell_idx,
                         status: 0,
@@ -565,16 +580,30 @@ impl WinpeLiteApp {
                     });
                     thread::sleep(std::time::Duration::from_millis(120));
                 }
+                if was_paused {
+                    tracker.set_paused(false, None);
+                }
 
                 let take = ((end - cur + 1).min(burst as u64)) as u32;
                 let res = mh.scan_lba_block(cur, take);
+                tracker.record_io_sample((take as u64) * (ss as u64), res.latency_ms, None);
                 cur += take as u64;
-                let done_bytes = (cur - start).min(span) * (ss as u64);
-                let snap = tracker.update(AdaptiveScanProgressInput {
-                    processed_bytes: done_bytes,
-                    total_bytes: total_scan_bytes,
-                    paused: false,
-                    elapsed_override_sec: None,
+                let done_secs = (cur - start).min(span);
+                let done_bytes = done_secs * (ss as u64);
+                let pct = if total_scan_bytes > 0 {
+                    (done_bytes as f64 / total_scan_bytes as f64) * 100.0
+                } else {
+                    100.0
+                };
+                let snap = tracker.update_progress(&AdaptiveScanProgressInput {
+                    percent: Some(pct),
+                    completed_units: Some(done_secs as f64),
+                    total_units: Some(span as f64),
+                    scanned_bytes: Some(done_bytes),
+                    total_target_bytes: Some(total_scan_bytes),
+                    stage_key: Some("surface_scan".to_string()),
+                    byte_linear_stage: Some(true),
+                    ..Default::default()
                 });
                 let cell_idx = ((((cur - take as u64) - start) / spc) as usize).min(cells - 1);
                 let _ = tx.send(WorkerEvent::ScanCell {
@@ -1082,13 +1111,29 @@ impl WinpeLiteApp {
 
         if let Some(ref snap) = self.scan_snapshot {
             ui.add_space(6.0);
-            let frac = (snap.progress_percent / 100.0).clamp(0.0, 1.0) as f32;
+            let ss = self
+                .current_target()
+                .map(|(_, s, _)| s as u64)
+                .unwrap_or(512);
+            let s_lba = self.scan_start_lba.trim().parse::<u64>().unwrap_or(0);
+            let e_lba = self.scan_end_lba.trim().parse::<u64>().unwrap_or(s_lba);
+            let span_bytes = e_lba.saturating_sub(s_lba).saturating_add(1).saturating_mul(ss);
+            let pct = if span_bytes > 0 {
+                ((snap.scanned_bytes as f64 / span_bytes as f64) * 100.0).clamp(0.0, 100.0)
+            } else {
+                0.0
+            };
+            let frac = (pct / 100.0) as f32;
+            let eta_txt = snap
+                .eta_seconds
+                .map(|s| format_scan_duration(s as f64, true))
+                .unwrap_or_else(|| "계산 중...".to_string());
             let bar_txt = format!(
                 "{:.1}% | 속도: {:.1} MB/s (SI) | 경과: {} | 남은 시간(ETA): {}",
-                snap.progress_percent,
-                snap.throughput_mb_sec,
-                format_scan_duration(snap.elapsed_active_sec, true),
-                format_scan_duration(snap.eta_seconds, true)
+                pct,
+                snap.speed_mb_sec,
+                format_scan_duration(snap.active_elapsed_sec as f64, true),
+                eta_txt
             );
             ui.add(egui::ProgressBar::new(frac).text(bar_txt));
         }
@@ -1192,10 +1237,12 @@ impl WinpeLiteApp {
 
                 ui.add_space(6.0);
                 ui.label(RichText::new(format!("지연/불량 LBA 목록 ({}개)", self.bad_lba_list.len())).strong());
+                let bad_preview: Vec<(u64, f64, u32)> =
+                    self.bad_lba_list.iter().take(200).copied().collect();
                 egui::ScrollArea::vertical()
                     .id_salt("bad_lba_list_scroll")
                     .show(ui, |ui| {
-                        for &(lba, lat, st) in self.bad_lba_list.iter().take(200) {
+                        for (lba, lat, st) in bad_preview {
                             let col = if st >= 4 { COL_BAD } else { COL_SLOW };
                             if ui
                                 .selectable_label(
@@ -1685,14 +1732,22 @@ impl WinpeLiteApp {
             ));
             if let Some(ref snap) = self.dd_snapshot {
                 ui.add_space(6.0);
+                let total_bytes = map.total_sectors.saturating_mul(map.sector_size.max(512) as u64);
+                let done_bytes = fin.saturating_add(bad);
+                let pct = if total_bytes > 0 {
+                    ((done_bytes as f64 / total_bytes as f64) * 100.0).clamp(0.0, 100.0)
+                } else {
+                    0.0
+                };
+                let eta_txt = snap
+                    .eta_seconds
+                    .map(|s| format_scan_duration(s as f64, true))
+                    .unwrap_or_else(|| "계산 중...".to_string());
                 ui.add(
-                    egui::ProgressBar::new((snap.progress_percent / 100.0).clamp(0.0, 1.0) as f32)
-                        .text(format!(
-                            "{:.1}% | {:.1} MB/s | ETA {}",
-                            snap.progress_percent,
-                            snap.throughput_mb_sec,
-                            format_scan_duration(snap.eta_seconds, true)
-                        )),
+                    egui::ProgressBar::new((pct / 100.0) as f32).text(format!(
+                        "{:.1}% | {:.1} MB/s | ETA {}",
+                        pct, snap.speed_mb_sec, eta_txt
+                    )),
                 );
             }
         }
@@ -1797,16 +1852,20 @@ impl WinpeLiteApp {
                     }
                 });
                 if let Some((done, total, ref snap)) = self.wipe_progress {
+                    let pct = if total > 0 {
+                        ((done as f64 / total as f64) * 100.0).clamp(0.0, 100.0)
+                    } else {
+                        0.0
+                    };
+                    let eta_txt = snap
+                        .eta_seconds
+                        .map(|s| format_scan_duration(s as f64, true))
+                        .unwrap_or_else(|| "계산 중...".to_string());
                     ui.add(
-                        egui::ProgressBar::new((snap.progress_percent / 100.0).clamp(0.0, 1.0) as f32)
-                            .text(format!(
-                                "{}/{} 섹터 ({:.1}%) | {:.1} MB/s | ETA {}",
-                                done,
-                                total,
-                                snap.progress_percent,
-                                snap.throughput_mb_sec,
-                                format_scan_duration(snap.eta_seconds, true)
-                            )),
+                        egui::ProgressBar::new((pct / 100.0) as f32).text(format!(
+                            "{}/{} 섹터 ({:.1}%) | {:.1} MB/s | ETA {}",
+                            done, total, pct, snap.speed_mb_sec, eta_txt
+                        )),
                     );
                 }
             });

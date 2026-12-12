@@ -959,7 +959,7 @@ pub fn enumerate_physical_drives() -> Vec<PhysicalDriveInfo> {
             let bus_type = cstr_bytes(&detail.bus_type);
             let device_path = cstr_bytes(&detail.device_path);
             let vendor = detect_vendor(&model, &bus_type, &firmware_rev);
-            let db_match = match_smart_drive_rule(&model, &bus_type, &firmware_rev);
+            let db_match = match_smart_drive_rule(&model, &model, &firmware_rev);
 
             let mut raw_smart = [std::mem::zeroed::<DSSmartEntry>(); 64];
             let smart_cnt = DS_GetSmartTelemetry(h, raw_smart.as_mut_ptr(), 64);
@@ -978,32 +978,39 @@ pub fn enumerate_physical_drives() -> Vec<PhysicalDriveInfo> {
                     let info = resolve_smart_attribute_info(
                         e.attribute_id,
                         &raw_name,
-                        &model,
-                        &bus_type,
-                        &firmware_rev,
-                        e.raw_value,
                         e.current_value,
                         e.worst_value,
                         e.threshold_value,
-                        true,
+                        e.raw_value,
+                        &model,
+                        &firmware_rev,
+                        e.health_status,
                     );
+                    let display_name = if !info.resolved_name_ko.is_empty()
+                        && info.resolved_name_ko != info.resolved_name
+                    {
+                        format!("{} ({})", info.resolved_name_ko, info.resolved_name)
+                    } else {
+                        info.resolved_name.clone()
+                    };
+                    let source_kind = if info.is_vendor_specific_match {
+                        "Vendor Override"
+                    } else {
+                        "Standard"
+                    };
                     EnrichedSmartEntry {
                         id: e.attribute_id,
-                        id_hex: format!("0x{:02X}", e.attribute_id),
+                        id_hex: info.hex_id,
                         raw_name,
-                        display_name: info.display_name,
+                        display_name,
                         current: e.current_value,
                         worst: e.worst_value,
                         threshold: e.threshold_value,
                         raw_value: e.raw_value,
-                        decoded_text: info.decoded.text,
-                        health_status: e.health_status,
-                        description: info.description,
-                        source_kind: if info.is_vendor_override {
-                            "Vendor Override"
-                        } else {
-                            "Standard"
-                        },
+                        decoded_text: info.decoded_raw.unit_summary,
+                        health_status: info.evaluated_status,
+                        description: info.description_ko,
+                        source_kind,
                     }
                 })
                 .collect();
@@ -1170,7 +1177,7 @@ pub fn enumerate_physical_drives() -> Vec<PhysicalDriveInfo> {
                     0
                 },
                 vendor,
-                matched_db_family: db_match.map(|m| m.family),
+                matched_db_family: db_match.map(|m| m.family_name.to_string()),
                 volume_letters: drive_vols,
                 partition_style: ext_caps.partition_style,
                 alignment_status: ext_caps.alignment_status,
@@ -3113,7 +3120,8 @@ where
         .open(dest_image)
         .map_err(|e| format!("복제 대상 이미지 열기 실패: {}", e))?;
 
-    let mut tracker = AdaptiveScanTracker::new(map.total_sectors * ss);
+    let total_target_bytes = map.total_sectors.saturating_mul(ss);
+    let mut tracker = AdaptiveScanTracker::default();
     let mut last_ckpt = Instant::now();
 
     let copy_chunk = |media: &mut RawMediaHandle,
@@ -3136,6 +3144,33 @@ where
         }
     };
 
+    let emit_progress = |tracker: &mut AdaptiveScanTracker,
+                         map: &DdrescueMap,
+                         stage: &str,
+                         io_bytes: u64,
+                         io_ms: f64,
+                         on_progress: &mut F| {
+        tracker.record_io_sample(io_bytes, io_ms, None);
+        let (fin, _, _, _, bad) = map.stats_bytes();
+        let done_bytes = fin.saturating_add(bad);
+        let pct = if total_target_bytes > 0 {
+            (done_bytes as f64 / total_target_bytes as f64) * 100.0
+        } else {
+            0.0
+        };
+        let snap = tracker.update_progress(&AdaptiveScanProgressInput {
+            percent: Some(pct),
+            completed_units: Some(done_bytes as f64),
+            total_units: Some(total_target_bytes as f64),
+            scanned_bytes: Some(done_bytes),
+            total_target_bytes: Some(total_target_bytes),
+            stage_key: Some(stage.to_string()),
+            byte_linear_stage: Some(true),
+            ..Default::default()
+        });
+        on_progress(map, &snap);
+    };
+
     // Pass 1: Fast Copy Sweep (256 sectors per block)
     map.current_pass = "Pass 1: Copy".to_string();
     loop {
@@ -3150,19 +3185,21 @@ where
             .cloned();
         let Some(span) = next_span else { break };
         let take = span.sector_count.min(256);
+        let t_io = Instant::now();
         if copy_chunk(media, &mut out_file, span.start_lba, take, map.start_lba) {
             map.set_range(span.start_lba, take, DdrescueSectorState::Finished);
         } else {
             map.set_range(span.start_lba, take, DdrescueSectorState::NonTrimmed);
         }
-        let (fin, _, _, _, bad) = map.stats_bytes();
-        let snap = tracker.update(AdaptiveScanProgressInput {
-            processed_bytes: fin + bad,
-            total_bytes: map.total_sectors * ss,
-            paused: false,
-            elapsed_override_sec: None,
-        });
-        on_progress(&map, &snap);
+        let io_ms = t_io.elapsed().as_secs_f64() * 1000.0;
+        emit_progress(
+            &mut tracker,
+            &map,
+            "ddrescue_copy",
+            take.saturating_mul(ss),
+            io_ms,
+            &mut on_progress,
+        );
         if last_ckpt.elapsed().as_secs() >= 2 {
             let _ = map.save_atomic(map_path);
             last_ckpt = Instant::now();
@@ -3182,12 +3219,14 @@ where
             .find(|e| e.state == DdrescueSectorState::NonTrimmed)
             .cloned();
         let Some(span) = next_span else { break };
-        if span.sector_count <= 1 {
+        let t_io = Instant::now();
+        let attempted_secs = if span.sector_count <= 1 {
             if copy_chunk(media, &mut out_file, span.start_lba, 1, map.start_lba) {
                 map.set_range(span.start_lba, 1, DdrescueSectorState::Finished);
             } else {
                 map.set_range(span.start_lba, 1, DdrescueSectorState::NonScraped);
             }
+            1
         } else {
             let take = span.sector_count.min(16);
             if copy_chunk(media, &mut out_file, span.start_lba, take, map.start_lba) {
@@ -3195,15 +3234,17 @@ where
             } else {
                 map.set_range(span.start_lba, 1, DdrescueSectorState::NonScraped);
             }
-        }
-        let (fin, _, _, _, bad) = map.stats_bytes();
-        let snap = tracker.update(AdaptiveScanProgressInput {
-            processed_bytes: fin + bad,
-            total_bytes: map.total_sectors * ss,
-            paused: false,
-            elapsed_override_sec: None,
-        });
-        on_progress(&map, &snap);
+            take
+        };
+        let io_ms = t_io.elapsed().as_secs_f64() * 1000.0;
+        emit_progress(
+            &mut tracker,
+            &map,
+            "ddrescue_trim",
+            attempted_secs.saturating_mul(ss),
+            io_ms,
+            &mut on_progress,
+        );
     }
 
     // Pass 3: Scrape single bad sectors with retries
@@ -3220,6 +3261,7 @@ where
             .cloned();
         let Some(span) = next_span else { break };
         let lba = span.start_lba;
+        let t_io = Instant::now();
         let mut recovered = false;
         for _ in 0..max_retries.max(1) {
             if cancel_flag.load(Ordering::Relaxed) {
@@ -3240,14 +3282,8 @@ where
             let _ = out_file.write_all(&zeros);
             map.set_range(lba, 1, DdrescueSectorState::Bad);
         }
-        let (fin, _, _, _, bad) = map.stats_bytes();
-        let snap = tracker.update(AdaptiveScanProgressInput {
-            processed_bytes: fin + bad,
-            total_bytes: map.total_sectors * ss,
-            paused: false,
-            elapsed_override_sec: None,
-        });
-        on_progress(&map, &snap);
+        let io_ms = t_io.elapsed().as_secs_f64() * 1000.0;
+        emit_progress(&mut tracker, &map, "ddrescue_scrape", ss, io_ms, &mut on_progress);
     }
 
     map.current_pass = "Completed".to_string();
@@ -3447,7 +3483,7 @@ where
 
     let ss = sector_size.max(512) as u64;
     let total_bytes = sector_count.saturating_mul(ss);
-    let mut tracker = AdaptiveScanTracker::new(total_bytes);
+    let mut tracker = AdaptiveScanTracker::default();
     let mut prng = Xoshiro256StarStar::from_entropy();
     let chunk_secs = 256u64;
     let mut done_secs = 0u64;
@@ -3469,6 +3505,7 @@ where
             WipePattern::NistPrng => prng.fill_bytes(&mut buf),
         }
 
+        let t_io = Instant::now();
         let cur_lba = start_lba + done_secs;
         write_sectors_to_target(target, sector_size, cur_lba, &buf, false)?;
 
@@ -3479,13 +3516,25 @@ where
                 verified_mismatches += 1;
             }
         }
+        let io_ms = t_io.elapsed().as_secs_f64() * 1000.0;
 
         done_secs += take;
-        let snap = tracker.update(AdaptiveScanProgressInput {
-            processed_bytes: done_secs * ss,
-            total_bytes,
-            paused: false,
-            elapsed_override_sec: None,
+        let done_bytes = done_secs.saturating_mul(ss);
+        tracker.record_io_sample(take.saturating_mul(ss), io_ms, None);
+        let pct = if total_bytes > 0 {
+            (done_bytes as f64 / total_bytes as f64) * 100.0
+        } else {
+            100.0
+        };
+        let snap = tracker.update_progress(&AdaptiveScanProgressInput {
+            percent: Some(pct),
+            completed_units: Some(done_secs as f64),
+            total_units: Some(sector_count as f64),
+            scanned_bytes: Some(done_bytes),
+            total_target_bytes: Some(total_bytes),
+            stage_key: Some("nist_wipe".to_string()),
+            byte_linear_stage: Some(true),
+            ..Default::default()
         });
         on_progress(done_secs, sector_count, &snap);
     }
