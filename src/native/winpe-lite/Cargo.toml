@@ -1,0 +1,31 @@
+[package]
+name = "disksentinel-winpe-lite"
+version = "4.7.0"
+edition = "2021"
+authors = ["AhBiYout <https://github.com/AhBiYout-all>"]
+description = "Ultra-Lightweight Pure-Rust Native GUI WinPE Edition for Disk Bad Sector Scanner (Zero WebView2 / GPU Driver Dependencies)"
+license = "Apache-2.0"
+
+[[bin]]
+name = "DiskBadSectorScanner_WinPE_Lite"
+path = "src/main.rs"
+
+[dependencies]
+egui = { version = "0.29", default-features = false, features = ["default_fonts"] }
+disksentinel-core = { path = "../rust" }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_System_LibraryLoader"
+] }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

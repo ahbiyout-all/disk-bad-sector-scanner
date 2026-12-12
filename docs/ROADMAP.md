@@ -593,15 +593,16 @@
 
 ---
 
-### [TASK-WINPE-27] WinPE Standalone Recovery Edition & Self-Reflection Deep Audit (v4.7.0)
-- **Description**: WinPE(`MiniNT`/`X:\`) 자동 감지, 정적 CRT(`/MT`) 6-DLL + Fixed WebView2(`--no-sandbox`) 패키징 및 DISM `boot.wim` 주입, WinPE 오프라인 `PhysicalDrive0`/`C:` 진단 해제 및 COM/호환성 자아성찰 감사 수정, 전 계층 `v4.7.0` 버전 동기화.
+### [TASK-WINPE-27] WinPE Standalone & Ultra-Light Pure-Rust Lite Edition + Deep Audit (v4.7.0)
+- **Description**: WinPE(`MiniNT`/`X:\`) 자동 감지, 정적 CRT(`/MT`) 6-DLL + Fixed WebView2(`--no-sandbox`) Full 에디션, WebView2/GPU 비의존 초경량 Pure-Rust 네이티브 GUI(`winpe-lite`, `DiskBadSectorScanner_WinPE_Lite.exe`, 목표 4~8 MB), 공유 순수 Rust 진단·복구·BitLocker/LUKS 암호 복호화 코어(`recovery_core`, `volume_crypto`), Mode 1/2/3 패키징 및 DISM `-Edition` `boot.wim` 주입, 오프라인 `PhysicalDrive0`/`C:` 해제·COM/WinPE 호환성 자아성찰 감사 및 `v4.7.0` 버전 동기화.
 - **Priority**: P0
 - **Dependencies**: `[TASK-PERF-26]`
 - **Target Files**:
-  - `src-tauri/src/main.rs`, `src-tauri/tauri.winpe.conf.json`, `build-dll.bat`, `build-winpe.bat`, `scripts/package-winpe.mjs`, `src/utils/nativeDriveEngine.ts`, `src/utils/usbScanMatrix.ts`, `src/App.tsx`, `tests/winpeEdition.test.ts`
+  - `src-tauri/src/main.rs`, `src-tauri/tauri.winpe.conf.json`, `src/native/rust/src/{recovery_core,volume_crypto,smart_db,speed_eta}.rs`, `src/native/winpe-lite/`
+  - `build-dll.bat`, `build-winpe.bat`, `build-winpe-lite.bat`, `scripts/package-winpe.mjs`, `src/utils/nativeDriveEngine.ts`, `src/utils/usbScanMatrix.ts`, `src/App.tsx`, `tests/winpeEdition.test.ts`
   - `package.json`, `package-lock.json`, `src/config/projectInfo.ts`, `src-tauri/*`, `src/native/*`, `setup.iss`, `build.bat`, `.github/workflows/*`, `README.md`, `docs/*`
 - **Validation**:
-  - `npm test` (11 suites / 54+ tests): PASS
-  - `npm run lint` & `npm run build` & manifest sync audit: PASS (0 errors)
+  - `npm test` (all binary/unit/WinPE suites): PASS
+  - `npm run lint` & `npm run build` & 9-file manifest sync audit: PASS (0 errors)
 - **Current Status**: `VERIFIED`
 - **Remaining Blockers**: None

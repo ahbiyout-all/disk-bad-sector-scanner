@@ -5,6 +5,9 @@ import path from 'node:path';
 import {
   buildWinpeDismlScript,
   buildWinpeLauncherCmd,
+  stageAllWinpePackages,
+  stageWinpeLiteDllPackage,
+  stageWinpeLiteSinglePackage,
   stageWinpePackage
 } from '../scripts/package-winpe.mjs';
 import {
@@ -48,20 +51,31 @@ function makePhysicalDrive(index: number, mountLetters: string[]): DiskDrive {
   };
 }
 
-describe('WinPE Standalone Recovery Edition Configuration & Guards', () => {
-  it('syncs tauri.winpe.conf.json version and enforces fixedRuntime + no-sandbox WebView2 args', () => {
+describe('WinPE Standalone & Ultra-Lightweight Lite Edition Configuration & Guards', () => {
+  it('syncs tauri.winpe.conf.json & winpe-lite Cargo.toml versions and enforces size/WebView2 profiles', () => {
     const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
     const winpeConf = JSON.parse(
       fs.readFileSync(path.join(rootDir, 'src-tauri', 'tauri.winpe.conf.json'), 'utf8')
+    );
+    const liteCargo = fs.readFileSync(
+      path.join(rootDir, 'src', 'native', 'winpe-lite', 'Cargo.toml'),
+      'utf8'
     );
 
     assert.equal(winpeConf.version, pkg.version);
     assert.equal(winpeConf.bundle.windows.webviewInstallMode.type, 'fixedRuntime');
     assert.match(winpeConf.app.windows[0].additionalBrowserArgs, /--no-sandbox/);
     assert.match(winpeConf.app.windows[0].additionalBrowserArgs, /--disable-gpu-sandbox/);
+
+    assert.ok(liteCargo.includes(`version = "${pkg.version}"`));
+    assert.match(liteCargo, /name = "DiskBadSectorScanner_WinPE_Lite"/);
+    assert.match(liteCargo, /opt-level = "z"/);
+    assert.match(liteCargo, /lto = "fat"/);
+    assert.match(liteCargo, /panic = "abort"/);
+    assert.match(liteCargo, /strip = true/);
   });
 
-  it('supports zero-dependency static CRT linkage flags in build-dll.bat --winpe and safe CMD syntax in build-winpe.bat', () => {
+  it('supports zero-dependency static CRT linkage flags in build-dll.bat --winpe and safe CMD syntax in build-winpe*.bat', () => {
     const buildDll = fs.readFileSync(path.join(rootDir, 'build-dll.bat'), 'utf8');
     assert.match(buildDll, /--winpe/);
     assert.match(buildDll, /SET MSVC_CRT=\/MT/);
@@ -72,28 +86,58 @@ describe('WinPE Standalone Recovery Edition Configuration & Guards', () => {
     assert.match(buildWinpe, /package-winpe\.mjs --prepare-webview2/);
     assert.doesNotMatch(buildWinpe, /\$\{env:ProgramFiles\(x86\)\}/);
     assert.doesNotMatch(buildWinpe, /!\(Test-Path/);
+
+    const buildWinpeLite = fs.readFileSync(path.join(rootDir, 'build-winpe-lite.bat'), 'utf8');
+    assert.match(buildWinpeLite, /cargo build --release --manifest-path src\/native\/winpe-lite\/Cargo\.toml/);
+    assert.match(buildWinpeLite, /call build-dll\.bat --winpe --no-pause/);
+    assert.match(buildWinpeLite, /package-winpe\.mjs --edition=%EDITION_MODE%/);
+    assert.doesNotMatch(buildWinpeLite, /^echo .*[^^>&]&/m);
   });
 
-  it('generates WinPE launcher cmd, DISM boot.wim injector, and standalone staging folder', () => {
-    const cmd = buildWinpeLauncherCmd('DiskBadSectorScanner_WinPE.exe');
+  it('generates WinPE launcher cmd (--lite/--full/--cli), DISM boot.wim injector (-Edition), and Mode 1/2/3 packages', () => {
+    const cmd = buildWinpeLauncherCmd(
+      'DiskBadSectorScanner_WinPE.exe',
+      'DiskBadSectorScanner_WinPE_Lite.exe'
+    );
     assert.match(cmd, /WEBVIEW2_BROWSER_EXECUTABLE_FOLDER/);
     assert.match(cmd, /WEBVIEW2_USER_DATA_FOLDER/);
     assert.match(cmd, /--no-sandbox/);
+    assert.match(cmd, /--lite/);
+    assert.match(cmd, /--full/);
+    assert.match(cmd, /--cli/);
+    assert.match(cmd, /DiskBadSectorScanner_WinPE_Lite\.exe/);
     assert.match(cmd, /--batch %\*|--batch --action quick-verify/);
 
     const ps1 = buildWinpeDismlScript('DiskBadSectorScanner-WinPE-v4.7.0');
     assert.match(ps1, /dism \/Mount-Image/);
+    assert.match(ps1, /ValidateSet\("Full","LiteSingle","LiteDll","Both"\)/);
     assert.match(ps1, /startnet\.cmd/);
     assert.match(ps1, /LASTEXITCODE -ge 8/);
 
-    const staged = stageWinpePackage({ dryRun: true });
-    assert.ok(fs.existsSync(path.join(staged.outRoot, 'Start_DiskSentinel_WinPE.cmd')));
-    assert.ok(fs.existsSync(path.join(staged.outRoot, 'Inject_WinPE_BootWim.ps1')));
-    assert.ok(fs.existsSync(path.join(staged.outRoot, 'WINPE_README.txt')));
-    assert.ok(fs.existsSync(path.join(staged.outRoot, 'WebView2Data')));
+    try {
+      const mode1 = stageWinpeLiteSinglePackage({ dryRun: true });
+      assert.ok(fs.existsSync(path.join(mode1.outRoot, 'Inject_WinPE_BootWim.ps1')));
+      assert.ok(fs.existsSync(path.join(mode1.outRoot, 'WINPE_LITE_README.txt')));
 
-    // Clean up test staging folder so workspace stays spotless
-    fs.rmSync(path.join(rootDir, 'dist-packages'), { recursive: true, force: true });
+      const mode2 = stageWinpeLiteDllPackage({ dryRun: true });
+      assert.ok(fs.existsSync(path.join(mode2.outRoot, 'Start_DiskSentinel_WinPE.cmd')));
+      assert.ok(fs.existsSync(path.join(mode2.outRoot, 'Inject_WinPE_BootWim.ps1')));
+      assert.ok(fs.existsSync(path.join(mode2.outRoot, 'WINPE_LITE_README.txt')));
+
+      const mode3 = stageWinpePackage({ dryRun: true });
+      assert.ok(fs.existsSync(path.join(mode3.outRoot, 'Start_DiskSentinel_WinPE.cmd')));
+      assert.ok(fs.existsSync(path.join(mode3.outRoot, 'Inject_WinPE_BootWim.ps1')));
+      assert.ok(fs.existsSync(path.join(mode3.outRoot, 'WINPE_README.txt')));
+      assert.ok(fs.existsSync(path.join(mode3.outRoot, 'WebView2Data')));
+
+      const all = stageAllWinpePackages({ dryRun: true, edition: 'all' });
+      assert.ok(all.liteSingle?.outRoot);
+      assert.ok(all.liteDll?.outRoot);
+      assert.ok(all.full?.outRoot);
+    } finally {
+      // Clean up test staging folder so workspace stays spotless
+      fs.rmSync(path.join(rootDir, 'dist-packages'), { recursive: true, force: true });
+    }
   });
 
   it('protects only the WinPE system drive (X:) while unlocking offline PhysicalDrive0 / C: in WinPE mode', async () => {

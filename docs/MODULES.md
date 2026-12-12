@@ -188,9 +188,10 @@ Disk Bad Sector Scanner는 고성능 하드웨어 표면 정밀 진단 시스템
 - 표면 검사 텔레메트리와 동일한 **SI 십진법(`1 MB/s = 1,000,000 B/s`)** 기반 `computeSiThroughputMbSec` 및 가중 조화/실측 바이트-시간 합산기 `computeWeightedThroughputMbSec`를 삭제·파티션·카빙·LBA 추적·ddrescue 클론·병렬 드라이브 스캔·복구 마법사에 일괄 적용했습니다.
 - `AdaptiveScanProgressTracker`는 일시정지/대기 시간(`pauseGapThresholdMs`)을 자동 제외하고 단기 EWMA + 중기 슬라이딩 윈도우·바이트/단계 보정 ETA를 결합해 진행률·속도 변동이 큰 작업에서도 안정적인 남은 시간을 제공합니다.
 
-### 3.20 WinPE 전용 스탠드얼론 에디션 (`src-tauri/src/main.rs`, `src-tauri/tauri.winpe.conf.json`, `build-winpe.bat`, `scripts/package-winpe.mjs`)
-- `HKLM\SYSTEM\CurrentControlSet\Control\MiniNT` 및 `X:\` 부팅 경로 감지로 WinPE 환경을 식별하고, Fixed Version WebView2(`--no-sandbox` + `./WebView2Runtime`), 쓰기 가능한 `WebView2Data`, Explorer 미실행 환경 안전 트레이 바이패스를 적용합니다.
-- WinPE 모드에서는 현재 부팅 매체(`X:`)만 쓰기/소거/Tier-2 차단 대상으로 보호하고 오프라인 OS 디스크(`PhysicalDrive0`/`C:`) 정밀 진단·복구를 허용합니다.
+### 3.20 WinPE 전용 스탠드얼론 & 초경량 Pure-Rust Lite 에디션 (`src-tauri/src/main.rs`, `src/native/rust/`, `src/native/winpe-lite/`, `build-winpe-lite.bat`, `scripts/package-winpe.mjs`)
+- **Full WinPE WebView2 에디션**: `HKLM\SYSTEM\CurrentControlSet\Control\MiniNT` 및 `X:\` 부팅 경로 감지로 WinPE 환경을 식별하고, Fixed Version WebView2(`--no-sandbox` + `./WebView2Runtime`), 쓰기 가능한 `WebView2Data`, Explorer 미실행 환경 안전 트레이 바이패스를 적용합니다.
+- **초경량 Pure-Rust WinPE Lite GUI (`DiskBadSectorScanner_WinPE_Lite.exe`, 목표 4~8 MB)**: WebView2 및 GPU 드라이버(OpenGL/DirectX) 없이 동작하도록 `src/native/winpe-lite/`에 `egui 0.29` 순수 CPU 소프트웨어 래스터라이저(`sw_rasterizer.rs`)와 Win32 `HWND` + `StretchDIBits` 호스트(`win32_host.rs`), 6-화면 Slate + Cobalt Blue 워크벤치(`ui.rs`)를 구현했습니다.
+- **공유 순수 Rust 코어(`src/native/rust/src/`)**: `speed_eta.rs`(SI 속도/일시정지 배제 ETA), `smart_db.rs`(13-계열 제조사 정규식 & 48비트 디코더), `volume_crypto.rs`(FIPS 197 AES/XTS/CBC/CCM BitLocker & LUKS v1/v2 휘발성 오버레이), `recovery_core.rs`(32-드라이브 탐색·50k LBA 검사·삭제/카빙·MBR/GPT 복원·3-Pass `ddrescue`·소프트 수복·NIST 소거 + 선택적 6-DLL 가속기)를 내장하며, WinPE 모드에서는 부팅 매체(`X:`)만 쓰기/소거/Tier-2 보호하고 오프라인 OS 디스크(`PhysicalDrive0`/`C:`)를 정상 해제합니다.
 
 ---
 
@@ -198,7 +199,7 @@ Disk Bad Sector Scanner는 고성능 하드웨어 표면 정밀 진단 시스템
 
 - **`build-dll.bat`**: MSVC (`cl.exe`) 및 MinGW (`g++.exe`)를 자동 감지하여 `DiskSentinelNativeCore.dll`, `DiskSentinelForensics.dll`, `DiskSentinelPredictive.dll`, `DiskSentinelRecovery.dll`, `DiskSentinelDeepRecover.dll`, `DiskSentinelIntegrity.dll` 6종을 원클릭 동시 빌드(`--winpe` 정적 CRT `/MT`·`-static` 지원).
 - **`build.bat`**: Vite 기반 웹 애플리케이션 프로덕션 패키징 및 Inno Setup 공식 인스톨러(`Output\DiskBadSectorScanner_Setup_v4.7.0.exe`) 자동 생성.
-- **`build-winpe.bat` & `scripts/package-winpe.mjs`**: 정적 CRT 6종 DLL, `tauri.winpe.conf.json` 바이너리(`DiskBadSectorScanner_WinPE.exe`), WebView2 Fixed Runtime, `Start_DiskSentinel_WinPE.cmd`, DISM `boot.wim` 주입 스크립트(`Inject_WinPE_BootWim.ps1`) 일괄 스테이징.
+- **`build-winpe-lite.bat` & `build-winpe.bat` & `scripts/package-winpe.mjs`**: Mode 1(단일 무의존 Lite EXE), Mode 2(Lite EXE + 정적 CRT 6-DLL), Mode 3(Full `DiskBadSectorScanner_WinPE.exe` + `DiskBadSectorScanner_WinPE_Lite.exe` + 6-DLL + WebView2 Fixed Runtime 공존), `--lite`/`--full`/`--cli` 통합 `Start_DiskSentinel_WinPE.cmd` 및 `-Edition Full|LiteSingle|LiteDll|Both` DISM `boot.wim` 주입 스크립트(`Inject_WinPE_BootWim.ps1`) 일괄 스테이징.
 - **`setup.iss`**: Inno Setup 전용 무인 설치(`/VERYSILENT`), 폴더 풀림 개별 파일 설치, 기존 설치본 감지/덮어쓰기 질의, 6종 네이티브 바이너리 배포 및 Windows 방화벽 규칙 자동 등록.
-- **`.github/workflows/tauri-desktop.yml`**: Windows MSVC x64 환경에서 6종 순수 창작 DLL을 컴파일·`bin/native/` 스테이징한 뒤 Tauri v2 데스크톱 앱(`DiskBadSectorScanner.exe`, NSIS, MSI) 및 WinPE 스탠드얼론 아카이브(`DiskBadSectorScanner-WinPE-v4.7.0-x64.zip`)를 빌드·배포.
+- **`.github/workflows/tauri-desktop.yml`**: Windows MSVC x64 환경에서 6종 순수 창작 DLL을 컴파일·`bin/native/` 스테이징한 뒤 Tauri v2 데스크톱 앱(`DiskBadSectorScanner.exe`, NSIS, MSI) 및 WinPE 3종 아카이브(`DiskBadSectorScanner-WinPE-Lite-Single-v4.7.0-x64.zip`, `DiskBadSectorScanner-WinPE-Lite-v4.7.0-x64.zip`, `DiskBadSectorScanner-WinPE-v4.7.0-x64.zip`)를 빌드·배포.
 - **`git-push-auto.bat`**: 민감 정보 및 임시 파일을 자동 필터링하고 필수 소스만 GitHub에 안전 반영.

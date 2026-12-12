@@ -84,14 +84,20 @@ build-dll.bat
 
 ---
 
-## 🧩 경로 5. WinPE 전용 스탠드얼론 에디션 (`build-winpe.bat` + `package-winpe.mjs`)
+## 🧩 경로 5. WinPE 전용 스탠드얼론 & 초경량 Lite 에디션 (`build-winpe-lite.bat`, `build-winpe.bat`, `package-winpe.mjs`)
 
-시스템 Edge WebView2나 MSVC 재배포 패키지가 없는 Windows PE(`X:\`) 복구 환경에서도 즉시 실행할 수 있는 독립 패키지를 생성합니다.
+시스템 Edge WebView2나 MSVC 재배포 패키지가 없는 Windows PE(`X:\`) 복구 환경에서도 즉시 실행할 수 있는 3가지 패키지를 생성합니다.
 
 ```cmd
+:: 초경량 Pure-Rust Native GUI (Mode 1 단일 EXE / Mode 2 Lite+6DLL)
+build-winpe-lite.bat
+
+:: Full WebView2 + Lite 공존 패키지 (Mode 3) 및 전체(Mode 1/2/3) 동시 스테이징
 build-winpe.bat
+node scripts/package-winpe.mjs --edition=all
 ```
 
-- **정적 CRT 6-DLL 빌드**: `build-dll.bat --winpe`로 6종 네이티브 DLL을 `/MT`(MSVC) 또는 `-static`(MinGW)으로 링크해 `vcruntime`/`ucrt` 부재 오류를 방지합니다.
-- **Fixed Version WebView2 & 쓰기 가능 데이터 경로**: `src-tauri/tauri.winpe.conf.json` (`--no-sandbox`)과 동봉 `WebView2Runtime`, 쓰기 전용 `WebView2Data`, `Start_DiskSentinel_WinPE.cmd`를 생성합니다.
-- **`boot.wim` 자동 통합**: 동봉된 `Inject_WinPE_BootWim.ps1` (DISM 마운트·`startnet.cmd` 등록·언마운트 커밋)으로 부팅 이미지에 원클릭 탑재할 수 있습니다.
+- **Mode 1 (`DiskBadSectorScanner_WinPE_Lite.exe`, 목표 4~8 MB)**: WebView2·외부 DLL 없이 Pure-Rust `egui` CPU 소프트웨어 래스터라이저 + Win32 `StretchDIBits`로 기본 VGA 화면에서도 단독 구동됩니다.
+- **Mode 2 (`Lite EXE + 6-DLL`)**: `DiskBadSectorScanner_WinPE_Lite.exe`와 `/MT`(MSVC)·`-static`(MinGW) 정적 CRT 6종 네이티브 DLL을 함께 배치해 가속하며, DLL 제거 시 순수 Rust 코어로 자동 폴백합니다.
+- **Mode 3 (`Full + Lite 듀얼 에디션`)**: `src-tauri/tauri.winpe.conf.json` (`--no-sandbox`) + 동봉 `WebView2Runtime` + 쓰기 전용 `WebView2Data` + `DiskBadSectorScanner_WinPE_Lite.exe` + `Start_DiskSentinel_WinPE.cmd`(`--lite`/`--full`/`--cli` 및 WebView2 부재 시 자동 Lite 폴백)를 생성합니다.
+- **`boot.wim` 자동 통합**: 동봉된 `Inject_WinPE_BootWim.ps1 -Edition Full|LiteSingle|LiteDll|Both -AutoStart` (DISM 마운트·`startnet.cmd` 등록·언마운트 커밋)로 부팅 이미지에 원클릭 탑재할 수 있습니다.

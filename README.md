@@ -59,7 +59,7 @@
 - **S.M.A.R.T. 제조사·모델 정규식 DB · SI 통합 속도/적응형 ETA & WinPE 전용 스탠드얼론 에디션 (`v4.7.0`)**:
   - **S.M.A.R.T. 제조사·컨트롤러 DB & 48비트 Raw 디코더 (`smartDriveDatabase.ts`, `smartAttributeCatalog.ts`)**: `smartmontools/drivedb.h`·`check_smartdb.json` 패턴을 반영한 13종 제조사/컨트롤러 모델 정규식 매칭(Samsung DC/Consumer, SandForce, Phison, SMI, Crucial/Micron, Intel/Solidigm, Toshiba HK4R `32MiB`, SK hynix, Seagate HDD/SSD, WD/SanDisk), `VALUE`/`RAW_VALUE` 평가 기준, 48비트 Hex 바이트 분해·단위 환산, 미확인 속성 필터, 사용자 지정 별칭·메모 편집 및 시리얼 마스킹 진단 JSON 기여 복사를 제공 ([상세 명세서](docs/SMART_Vendor_Database_Specification.md)).
   - **전 워크플로우 SI 십진법 속도 & 적응형 다중요소 ETA (`scanSpeedAndEta.ts`)**: 표면검사 기준(`1 MB/s = 1,000,000 B/s`)의 실측 속도 측정과 일시정지/사용자 대기시간 자동 배제(2계층 단기 EWMA + 중기 슬라이딩 윈도우 · 단계별/바이트 보정 ETA)를 삭제파일·파티션·카빙·LBA 추적·ddrescue 클론·복구 마법사·표면검사 전반에 통합.
-  - **WinPE 전용 스탠드얼론 에디션 (`build-winpe.bat`, `tauri.winpe.conf.json`, `package-winpe.mjs`)**: Windows 사전 설치 환경(`MiniNT` / `X:\`)을 자동 감지해 정적 CRT(`/MT`) 6-DLL, Fixed Version WebView2(`--no-sandbox`), 쓰기 가능 `WebView2Data`, Explorer 미실행 환경 안전 트레이 바이패스를 제공하며 `X:` 부팅 매체만 보호하고 오프라인 `C:`·`PhysicalDrive0` 진단·복구를 허용(DISM `boot.wim` 자동 주입 스크립트 `Inject_WinPE_BootWim.ps1` 포함).
+  - **WinPE 전용 스탠드얼론 & 초경량 Lite 에디션 (`build-winpe.bat`, `build-winpe-lite.bat`, `package-winpe.mjs`)**: Windows 사전 설치 환경(`MiniNT` / `X:\`)을 자동 감지해 정적 CRT(`/MT`) 6-DLL, Fixed Version WebView2(`--no-sandbox`)를 지원하는 **Full WinPE 에디션(`DiskBadSectorScanner_WinPE.exe`)** 과, WebView2/GPU 드라이버 없이 CPU 소프트웨어 래스터라이저 + Win32 `StretchDIBits`로 동작하는 **초경량 Pure-Rust 네이티브 GUI 에디션(`DiskBadSectorScanner_WinPE_Lite.exe`, 4~8 MB)** 을 **Mode 1(단일 EXE) · Mode 2(Lite + 6-DLL) · Mode 3(Full + Lite 공존)** 3가지 형태로 제공합니다. `X:` 부팅 매체만 보호하고 오프라인 `C:`·`PhysicalDrive0`의 S.M.A.R.T.·표면 검사·50k LBA 지도·삭제/파티션 복구·BitLocker/LUKS 해제·`ddrescue` 클론·소프트 수복·보안 소거를 지원하며 DISM `boot.wim` 자동 주입 스크립트(`Inject_WinPE_BootWim.ps1`)를 포함합니다.
 
 ---
 
@@ -76,7 +76,7 @@
 ├── src/                         # React/TypeScript UI 컴포넌트, 진단 엔진, 상태 관리
 │   ├── components/              # D3 히스토그램, 섹터 그리드, 플릿 대시보드, LBA 무결성 감시, 커맨드 팔레트, S.M.A.R.T. 비교 뷰
 │   ├── config/                  # 프로젝트 버전 및 GitHub 저장소 메타데이터 (projectInfo.ts)
-│   ├── native/                  # C++/C#/Rust 네이티브 런처 및 6대(Hexa-DLL) 순수 창작 DLL 소스 코드
+│   ├── native/                  # C++/C#/Rust 네이티브 런처, 6대 순수 창작 DLL 및 초경량 WinPE Lite GUI (`rust/`, `winpe-lite/`)
 │   └── utils/                   # 진단 엔진, 예측 분석, S.M.A.R.T. 제조사 DB, SI 속도/ETA, LBA 무결성·체크포인트·i18n
 ├── src-tauri/                   # Tauri v2 / Rust 데스크톱 및 WinPE 빌드 구성 (tauri.conf.json, tauri.winpe.conf.json)
 ├── .env.example                 # 개발 환경 변수 템플릿
@@ -84,7 +84,8 @@
 ├── build.bat                    # Windows 원클릭 프로덕션 빌드 & Inno Setup 인스톨러 파이프라인
 ├── build-dll.bat                # C/C++ 네이티브 DLL & Host EXE 컴파일 배치 스크립트 (--winpe 정적 CRT 지원)
 ├── build-rust.bat               # Rust 네이티브 코어 컴파일 배치 스크립트
-├── build-winpe.bat              # WinPE 스탠드얼론 에디션 원클릭 빌드 & Fixed WebView2 스테이징 스크립트
+├── build-winpe.bat              # WinPE Full + Lite 듀얼 스탠드얼론 에디션 빌드 & Fixed WebView2 스테이징 스크립트
+├── build-winpe-lite.bat         # 초경량 Pure-Rust WinPE Lite (Mode 1 단일 EXE / Mode 2 Lite+6DLL) 원클릭 빌드 스크립트
 ├── index.html                   # HTML 진입점 및 메타데이터
 ├── metadata.json                # 앱 메타데이터 및 권한 정의
 ├── package.json                 # npm 패키지 의존성 및 스크립트 정의
@@ -119,14 +120,21 @@ npm run build
 4. `package-cross-platform.mjs`로 불필요한 문서·포터블 파일·임시 파일 제거 감사 및 Unpacked 스테이징 검증
 5. `ISCC.exe /DAppVersion=%APP_VERSION% setup.iss` 컴파일 → **`Output\DiskBadSectorScanner_Setup_v4.7.0.exe`** 단일 공식 인스톨러 생성
 
-### 4. WinPE 전용 스탠드얼론 에디션 빌드 (`build-winpe.bat`)
-Windows PE 복구 USB / `boot.wim` 환경에서 MSVC 재배포 패키지나 시스템 Edge WebView2 없이 단독 실행 가능한 패키지를 생성합니다:
+### 4. WinPE 스탠드얼론 & 초경량 Lite 에디션 빌드 (`build-winpe-lite.bat`, `build-winpe.bat`)
+Windows PE 복구 USB / `boot.wim` 환경에서 MSVC 재배포 패키지나 시스템 Edge WebView2 없이 단독 실행 가능한 3가지 WinPE 패키지를 생성합니다:
 ```cmd
-build-winpe.bat
-```
-- 정적 CRT(`/MT`, `-static`) 6종 DLL + Tauri WinPE 바이너리(`DiskBadSectorScanner_WinPE.exe`) + `WebView2Runtime` Fixed Runtime + 쓰기 가능 `WebView2Data` + `Start_DiskSentinel_WinPE.cmd` + `Inject_WinPE_BootWim.ps1`를 `dist-packages\DiskBadSectorScanner-WinPE-v4.7.0\`에 생성합니다.
+:: 초경량 Pure-Rust Native GUI (Mode 1 단일 EXE / Mode 2 Lite+6DLL)
+build-winpe-lite.bat
 
-> **GitHub Actions 릴리스 정책**: GitHub Releases에는 **Tauri v2 데스크톱 앱(`DiskBadSectorScanner.exe`, NSIS/MSI 설치 파일)** 및 **WinPE 스탠드얼론 복구 에디션(`DiskBadSectorScanner-WinPE-v4.7.0-x64.zip`)**을 생성·첨부하며, CI 워크플로우가 6종 순수 창작 DLL(`NativeCore`, `Forensics`, `Predictive`, `Recovery`, `DeepRecover`, `Integrity`)을 MSVC x64로 함께 컴파일해 `bundle.resources`에 포함·스테이징합니다.
+:: Full WebView2 + Lite 공존 패키지 (Mode 3) 및 전체(Mode 1/2/3) 동시 스테이징
+build-winpe.bat
+npm run package:winpe-lite -- --edition=all
+```
+- **Mode 1 (`DiskBadSectorScanner-WinPE-Lite-Single-v4.7.0/`)**: WebView2·외부 DLL 의존성이 전혀 없는 단일 `DiskBadSectorScanner_WinPE_Lite.exe`(4~8 MB 목표) + `Inject_WinPE_BootWim.ps1` (`-Edition LiteSingle`).
+- **Mode 2 (`DiskBadSectorScanner-WinPE-Lite-v4.7.0/`)**: `DiskBadSectorScanner_WinPE_Lite.exe` + 정적 CRT(`/MT`, `-static`) 6종 네이티브 C++ DLL + `Start_DiskSentinel_WinPE.cmd` + `Inject_WinPE_BootWim.ps1` (`-Edition LiteDll`).
+- **Mode 3 (`DiskBadSectorScanner-WinPE-v4.7.0/`)**: `DiskBadSectorScanner_WinPE.exe` + `DiskBadSectorScanner_WinPE_Lite.exe` + 6종 정적 CRT DLL + `WebView2Runtime` Fixed Runtime + `Start_DiskSentinel_WinPE.cmd`(`--lite`/`--full`/`--cli` 자동 폴백) + `Inject_WinPE_BootWim.ps1` (`-Edition Both`).
+
+> **GitHub Actions 릴리스 정책**: GitHub Releases에는 **Tauri v2 데스크톱 앱(`DiskBadSectorScanner.exe`, NSIS/MSI 설치 파일)** 및 **WinPE 스탠드얼론 · 초경량 Lite 3종 아카이브(`DiskBadSectorScanner-WinPE-Lite-Single-v4.7.0-x64.zip`, `DiskBadSectorScanner-WinPE-Lite-v4.7.0-x64.zip`, `DiskBadSectorScanner-WinPE-v4.7.0-x64.zip`)**를 생성·첨부하며, CI 워크플로우가 6종 순수 창작 DLL(`NativeCore`, `Forensics`, `Predictive`, `Recovery`, `DeepRecover`, `Integrity`)을 MSVC x64로 함께 컴파일해 `bundle.resources`에 포함·스테이징합니다.
 
 ---
 

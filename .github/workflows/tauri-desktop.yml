@@ -45,7 +45,9 @@ jobs:
       - name: Cache Rust Dependencies
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri
+          workspaces: |
+            src-tauri
+            src/native/winpe-lite
 
       - name: Install Frontend & Tauri CLI Dependencies
         shell: pwsh
@@ -145,21 +147,32 @@ jobs:
       - name: Build Tauri v2 Desktop Executable & Installers
         run: npm run tauri:build
 
-      - name: Build Dedicated WinPE Standalone Edition (Static CRT + Fixed WebView2)
+      - name: Build Dedicated WinPE Standalone & Lite Editions (Mode 1/2/3)
         shell: cmd
-        run: call build-winpe.bat --no-pause
+        run: |
+          call cargo build --release --manifest-path src/native/winpe-lite/Cargo.toml
+          if errorlevel 1 exit /b 1
+          call build-winpe.bat --no-pause
+          if errorlevel 1 exit /b 1
+          call node scripts/package-winpe.mjs --edition=all
+          if errorlevel 1 exit /b 1
 
-      - name: Package WinPE Standalone Edition ZIP
+      - name: Package WinPE Standalone & Lite Archives ZIP
         shell: pwsh
         run: |
           $pkgVer = node -p "require('./package.json').version"
-          $winpeDir = "dist-packages/DiskBadSectorScanner-WinPE-v$pkgVer"
-          if (!(Test-Path $winpeDir)) {
-            throw "Expected WinPE staging directory not found: $winpeDir"
+          $archives = @(
+            @{ Dir = "dist-packages/DiskBadSectorScanner-WinPE-Lite-Single-v$pkgVer"; Zip = "dist-packages/DiskBadSectorScanner-WinPE-Lite-Single-v$pkgVer-x64.zip" },
+            @{ Dir = "dist-packages/DiskBadSectorScanner-WinPE-Lite-v$pkgVer"; Zip = "dist-packages/DiskBadSectorScanner-WinPE-Lite-v$pkgVer-x64.zip" },
+            @{ Dir = "dist-packages/DiskBadSectorScanner-WinPE-v$pkgVer"; Zip = "dist-packages/DiskBadSectorScanner-WinPE-v$pkgVer-x64.zip" }
+          )
+          foreach ($a in $archives) {
+            if (!(Test-Path $a.Dir)) {
+              throw "Expected WinPE staging directory not found: $($a.Dir)"
+            }
+            Compress-Archive -Path "$($a.Dir)\*" -DestinationPath $a.Zip -Force
+            Write-Host "Created WinPE Archive: $($a.Zip)"
           }
-          $zipOut = "dist-packages/DiskBadSectorScanner-WinPE-v$pkgVer-x64.zip"
-          Compress-Archive -Path "$winpeDir\*" -DestinationPath $zipOut -Force
-          Write-Host "Created WinPE Standalone Archive: $zipOut"
 
       - name: Resolve Release Tag & Notes
         id: version_info
@@ -187,11 +200,13 @@ jobs:
           ## Disk Bad Sector Scanner $tag (Tauri v2 Desktop App)
 
           - **Executable**: ``DiskBadSectorScanner.exe`` (Tauri v2 + Rust Direct Win32 I/O Core)
-          - **WinPE Standalone Edition**: ``DiskBadSectorScanner-WinPE-*-x64.zip`` (Zero-dependency static CRT DLLs + Fixed WebView2 + DISM ``boot.wim`` injector)
+          - **WinPE Lite Mode 1 (Single Static EXE)**: ``DiskBadSectorScanner-WinPE-Lite-Single-*-x64.zip`` (Pure-Rust GUI, ~4-8 MB, Zero WebView2)
+          - **WinPE Lite Mode 2 (Lite + 6 Native DLLs)**: ``DiskBadSectorScanner-WinPE-Lite-*-x64.zip`` (Lite GUI + Static-CRT Hexa-DLLs)
+          - **WinPE Full + Lite Dual Edition**: ``DiskBadSectorScanner-WinPE-*-x64.zip`` (Fixed WebView2 + Lite GUI + DISM ``boot.wim`` injector)
           - **NSIS Installer**: ``DiskBadSectorScanner_*_x64-setup.exe``
           - **MSI Installer**: ``DiskBadSectorScanner_*_x64_en-US.msi``
 
-          > GitHub Releases publishes Tauri v2 desktop builds & WinPE Standalone Recovery Edition.
+          > GitHub Releases publishes Tauri v2 desktop builds & WinPE Standalone/Lite Recovery Editions.
           "@
           $notes | Out-File -FilePath "RELEASE_NOTES.md" -Encoding utf8
 
@@ -204,6 +219,7 @@ jobs:
           retention-days: 30
           path: |
             src-tauri/target/release/DiskBadSectorScanner.exe
+            src/native/winpe-lite/target/release/DiskBadSectorScanner_WinPE_Lite.exe
             src-tauri/target/release/DiskSentinelNativeCore.dll
             src-tauri/target/release/DiskSentinelForensics.dll
             src-tauri/target/release/DiskSentinelPredictive.dll
@@ -212,7 +228,7 @@ jobs:
             src-tauri/target/release/DiskSentinelIntegrity.dll
             src-tauri/target/release/bundle/nsis/*.exe
             src-tauri/target/release/bundle/msi/*.msi
-            dist-packages/DiskBadSectorScanner-WinPE-*-x64.zip
+            dist-packages/DiskBadSectorScanner-WinPE-*.zip
           if-no-files-found: error
 
       - name: Publish Tauri Desktop App Only to GitHub Releases
@@ -228,12 +244,14 @@ jobs:
           }
 
           $assets = @($exePath)
+          $liteExePath = "src/native/winpe-lite/target/release/DiskBadSectorScanner_WinPE_Lite.exe"
+          if (Test-Path $liteExePath) { $assets += $liteExePath }
           $nsis = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis/*.exe" -ErrorAction SilentlyContinue
           foreach ($f in $nsis) { $assets += $f.FullName }
           $msi = Get-ChildItem -Path "src-tauri/target/release/bundle/msi/*.msi" -ErrorAction SilentlyContinue
           foreach ($f in $msi) { $assets += $f.FullName }
-          $winpeZip = Get-ChildItem -Path "dist-packages/DiskBadSectorScanner-WinPE-*-x64.zip" -ErrorAction SilentlyContinue
-          foreach ($f in $winpeZip) { $assets += $f.FullName }
+          $winpeZips = Get-ChildItem -Path "dist-packages/DiskBadSectorScanner-WinPE-*.zip" -ErrorAction SilentlyContinue
+          foreach ($f in $winpeZips) { $assets += $f.FullName }
 
           $releaseJson = gh release view $tag --json assets 2>$null
           if ($LASTEXITCODE -ne 0) {

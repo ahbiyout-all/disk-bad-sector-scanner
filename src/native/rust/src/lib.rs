@@ -8,6 +8,11 @@
 use std::ffi::c_void;
 use std::time::Instant;
 
+pub mod recovery_core;
+pub mod smart_db;
+pub mod speed_eta;
+pub mod volume_crypto;
+
 #[repr(u32)]
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum DSSectorStatus {

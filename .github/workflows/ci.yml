@@ -65,6 +65,10 @@ jobs:
             if (!rustCargo.includes('version = \"' + pkgVer + '\"')) {
               throw new Error('Version mismatch in src/native/rust/Cargo.toml (expected ' + pkgVer + ')');
             }
+            const winpeLiteCargo = fs.readFileSync('src/native/winpe-lite/Cargo.toml', 'utf8');
+            if (!winpeLiteCargo.includes('version = \"' + pkgVer + '\"')) {
+              throw new Error('Version mismatch in src/native/winpe-lite/Cargo.toml (expected ' + pkgVer + ')');
+            }
             const projInfo = fs.readFileSync('src/config/projectInfo.ts', 'utf8');
             if (!projInfo.includes(\"versionNumber: '\" + pkgVer + \"'\")) {
               throw new Error('Version mismatch in src/config/projectInfo.ts (expected ' + pkgVer + ')');

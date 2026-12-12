@@ -7,13 +7,15 @@
 - **모든 디스크 검색/복구 작업 SI 십진법 속도 & 적응형 다중요소 ETA 통합 (`scanSpeedAndEta.ts`, `recoveryMediaIo.ts`, `deletedFilesScanner.ts`, `partitionScanner.ts`, `signatureCarver.ts`, `lbaTraceAndClone.ts`, `lbaFileTracer.ts`, `UserRecoveryWizardModal.tsx`, `ParallelDriveScanModal.tsx`, `LbaImageClonerModal.tsx`, `LbaFileTracerModal.tsx`, `TelemetryPanel.tsx`, `App.tsx`)**:
   - 표면 검사 기준(`1 MB/s = 1,000,000 B/s`)의 가중 실측 속도 계산 및 일시정지 시간 자동 배제·2계층 EWMA+윈도우·바이트/단계 보정 `AdaptiveScanProgressTracker`를 전 검색/복구/카빙/클론/추적 경로에 일괄 연동.
   - `snapshotMediaIoStats` 단발성 EWMA Carryover 결함을 수정하고 `tests/scanSpeedAndEta.test.ts`(5개 케이스) 검증 완료.
-- **WinPE 전용 스탠드얼론 에디션 추가 빌드 & 런타임 환경 적응 (`src-tauri/src/main.rs`, `tauri.winpe.conf.json`, `build-dll.bat`, `build-winpe.bat`, `package-winpe.mjs`, `nativeDriveEngine.ts`, `App.tsx`, `src/native/rust/src/main.rs`, `.github/workflows/*`, `tests/winpeEdition.test.ts`)**:
+- **WinPE 전용 스탠드얼론 & 초경량 Pure-Rust 네이티브 GUI 에디션 구축 (`src-tauri/src/main.rs`, `tauri.winpe.conf.json`, `src/native/rust/`, `src/native/winpe-lite/`, `build-dll.bat`, `build-winpe.bat`, `build-winpe-lite.bat`, `package-winpe.mjs`, `nativeDriveEngine.ts`, `App.tsx`, `.github/workflows/*`, `tests/winpeEdition.test.ts`)**:
   - WinPE(`MiniNT` 레지스트리 / `X:\`) 자동 감지, Fixed Version WebView2(`--no-sandbox` + `./WebView2Runtime`), 쓰기 가능 `WebView2Data`, Explorer 미실행 환경 트레이/토스트 바이패스, `X:` 부팅 드라이브 보호 vs 오프라인 `C:`/`PhysicalDrive0` 진단 허용 분기 구현.
-  - `build-dll.bat --winpe` 정적 CRT(`/MT`, `-static`), `build-winpe.bat`, `Start_DiskSentinel_WinPE.cmd` 및 DISM `boot.wim` 주입 스크립트(`Inject_WinPE_BootWim.ps1`) 구축 및 GitHub Actions 릴리스 자산 연동.
+  - WebView2/GPU 드라이버 비의존 **초경량 Pure-Rust 네이티브 GUI(`src/native/winpe-lite/`, `DiskBadSectorScanner_WinPE_Lite.exe`, 목표 4~8 MB)** 구축: `egui 0.29` 순수 CPU `Vec<u32>` 소프트웨어 래스터라이저(`sw_rasterizer.rs`) + Win32 `HWND`/`StretchDIBits` 호스트(`win32_host.rs`) + 6-화면 Slate+Cobalt Blue 워크벤치(`ui.rs`).
+  - 순수 Rust 코어(`src/native/rust/src/{recovery_core,volume_crypto,smart_db,speed_eta}.rs`)에 32-드라이브 탐색·S.M.A.R.T.·50k LBA 표면 검사·삭제/카빙/NTFS/ext4/FAT32/exFAT 복구·FIPS 197 AES/XTS/CCM BitLocker/LUKS 휘발성 복호화·MBR/GPT/DP 파티션 복원·3-Pass `ddrescue`·소프트 수복·NIST SP 800-88 보안 소거 및 선택적 6-DLL `NativeDllAccelerator` 통합.
+  - `build-dll.bat --winpe` 정적 CRT(`/MT`, `-static`), `build-winpe-lite.bat` & `build-winpe.bat`, Mode 1/2/3 통합 `package-winpe.mjs`(`--edition=lite-single|lite-dll|full|all`), `--lite`/`--full`/`--cli` 런처, DISM `-Edition Full|LiteSingle|LiteDll|Both` 주입 스크립트 및 GitHub Actions 3종 ZIP 릴리스 연동.
 - **자아성찰(Self-Reflection) 심층 감사 오류 수정 & `v4.7.0` 전 계층 버전 동기화**:
   - `src-tauri/src/main.rs`의 `probe_fake_capacity_checkpoints_sync` 하드코딩 `PhysicalDrive0`/`C:` 차단 및 `pick_integrity_paths_sync` COM `CoUninitialize()` 누락 수정.
   - `nativeDriveEngine.ts` `isSafeEraseTarget` WinPE 통합, `usbScanMatrix.ts` `isFakeCapacityTier2ProtectedOsDrive` 글로벌 WinPE 상태 연동 및 `sysLetter` 단일 문자 정규식 가드, `App.tsx` 엔진 연결 시 런타임 환경 프로브 선행 완료(`await`) 적용.
-  - `build-winpe.bat` `RUSTFLAGS=+crt-static` vs `webview2-com-sys` `LNK2038` 위험 제거, `package-winpe.mjs` CLI 인자 전달 및 `robocopy` 종료코드 검증 추가, 전 매니페스트·런처·인스톨러·테스트·`docs/*` **`v4.7.0`** 동기화.
+  - `build-winpe.bat` `RUSTFLAGS=+crt-static` vs `webview2-com-sys` `LNK2038` 위험 제거, `winpe-lite`(`windows-sys 0.52` `HMODULE`·`FreeLibrary`·Explorer 미실행 WinPE 폴더 다이얼로그 안전 플래그, `recovery_core` `Arc<VolatileDecryptedOverlay>` 다중 해독 섹터 매핑, `ui.rs` borrow checker 수정), `package-winpe.mjs` CLI 인자 전달 및 `robocopy` 종료코드 검증 추가, 전 매니페스트(`winpe-lite/Cargo.toml` 포함)·런처·인스톨러·테스트·`docs/*` **`v4.7.0`** 동기화.
 
 ### 2026-12-06 (v4.6.9 독립 창 복구 마법사 · 원본 파일명 복원 · 현존/복구 구분 · 자아성찰 심층 감사 & 버전 관리)
 - **전문가 복구 마법사 독립 창 실행 & WebView2/훅 안정화 (`src-tauri/src/main.rs`, `src/App.tsx`, `UserRecoveryWizardModal.tsx`)**:

@@ -14,6 +14,8 @@
     "test": "node --import tsx --test \"tests/**/*.test.ts\"",
     "package": "node scripts/package-cross-platform.mjs",
     "package:winpe": "node scripts/package-winpe.mjs",
+    "package:winpe-lite": "node scripts/package-winpe.mjs --edition=lite",
+    "build:winpe-lite": "cargo build --release --manifest-path src/native/winpe-lite/Cargo.toml",
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
