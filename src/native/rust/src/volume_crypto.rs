@@ -1272,6 +1272,7 @@ pub struct LuksHeaderSummary {
 
 /// Minimal zero-dependency JSON parser for LUKS2 metadata headers.
 #[derive(Debug, Clone)]
+#[allow(dead_code)]
 enum JsonVal {
     Str(String),
     Num(f64),

@@ -28,7 +28,7 @@ use disksentinel_core::volume_crypto::{
     validate_bitlocker_recovery_password, wipe_bytes, BitLockerCredential, VolatileDecryptedOverlay,
     VolumeCryptoKind,
 };
-use disksentinel_core::{DSSanitizeCapabilities, DSSectorStatus};
+use disksentinel_core::DSSanitizeCapabilities;
 
 use crate::win32_host::{Win32EguiApp, Win32HostServices};
 
@@ -64,7 +64,7 @@ enum TargetSelection {
     Image,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CryptoModalKind {
     BitLocker,
     Luks,
@@ -658,7 +658,7 @@ impl WinpeLiteApp {
                 egui::Frame::none()
                     .fill(COL_SURFACE)
                     .inner_margin(egui::Margin::symmetric(12.0, 8.0))
-                    .stroke(Stroke::new(1.0, COL_BORDER)),
+                    .stroke(Stroke::new(1.0_f32, COL_BORDER)),
             )
             .show(ctx, |ui| {
                 ui.horizontal_wrapped(|ui| {
@@ -812,7 +812,7 @@ impl WinpeLiteApp {
                 egui::Frame::none()
                     .fill(COL_SURFACE)
                     .inner_margin(egui::Margin::same(10.0))
-                    .stroke(Stroke::new(1.0, COL_BORDER)),
+                    .stroke(Stroke::new(1.0_f32, COL_BORDER)),
             )
             .show(ctx, |ui| {
                 ui.label(
@@ -938,7 +938,7 @@ impl WinpeLiteApp {
             for (k, v, col) in cards {
                 egui::Frame::none()
                     .fill(COL_CARD)
-                    .stroke(Stroke::new(1.0, COL_BORDER))
+                    .stroke(Stroke::new(1.0_f32, COL_BORDER))
                     .rounding(Rounding::same(6.0))
                     .inner_margin(egui::Margin::same(10.0))
                     .show(ui, |ui| {
@@ -952,7 +952,7 @@ impl WinpeLiteApp {
         ui.add_space(8.0);
         egui::Frame::none()
             .fill(COL_SURFACE)
-            .stroke(Stroke::new(1.0, COL_BORDER))
+            .stroke(Stroke::new(1.0_f32, COL_BORDER))
             .rounding(Rounding::same(6.0))
             .inner_margin(egui::Margin::same(10.0))
             .show(ui, |ui| {
@@ -982,7 +982,7 @@ impl WinpeLiteApp {
             ui.add_space(6.0);
             egui::Frame::none()
                 .fill(Color32::from_rgb(40, 28, 12))
-                .stroke(Stroke::new(1.0, COL_SLOW))
+                .stroke(Stroke::new(1.0_f32, COL_SLOW))
                 .rounding(Rounding::same(6.0))
                 .inner_margin(egui::Margin::same(8.0))
                 .show(ui, |ui| {
@@ -1149,7 +1149,7 @@ impl WinpeLiteApp {
                 ui.allocate_exact_size(Vec2::new(grid_w, grid_h), egui::Sense::click_and_drag());
             let painter = ui.painter_at(rect);
             painter.rect_filled(rect, Rounding::same(4.0), COL_SURFACE);
-            painter.rect_stroke(rect, Rounding::same(4.0), Stroke::new(1.0, COL_BORDER));
+            painter.rect_stroke(rect, Rounding::same(4.0), Stroke::new(1.0_f32, COL_BORDER));
 
             if resp.dragged() {
                 self.grid_pan_y = (self.grid_pan_y - resp.drag_delta().y).max(0.0);
@@ -1758,7 +1758,7 @@ impl WinpeLiteApp {
         if write_locked {
             egui::Frame::none()
                 .fill(Color32::from_rgb(45, 22, 16))
-                .stroke(Stroke::new(1.0, COL_BAD))
+                .stroke(Stroke::new(1.0_f32, COL_BAD))
                 .rounding(Rounding::same(6.0))
                 .inner_margin(egui::Margin::same(10.0))
                 .show(ui, |ui| {
@@ -1774,7 +1774,7 @@ impl WinpeLiteApp {
         // 1. Soft Bad-Sector Repair
         egui::Frame::none()
             .fill(COL_CARD)
-            .stroke(Stroke::new(1.0, COL_BORDER))
+            .stroke(Stroke::new(1.0_f32, COL_BORDER))
             .rounding(Rounding::same(6.0))
             .inner_margin(egui::Margin::same(10.0))
             .show(ui, |ui| {
@@ -1801,7 +1801,7 @@ impl WinpeLiteApp {
         // 2. NIST SP 800-88 Software Wipe
         egui::Frame::none()
             .fill(COL_CARD)
-            .stroke(Stroke::new(1.0, COL_BORDER))
+            .stroke(Stroke::new(1.0_f32, COL_BORDER))
             .rounding(Rounding::same(6.0))
             .inner_margin(egui::Margin::same(10.0))
             .show(ui, |ui| {
@@ -1875,7 +1875,7 @@ impl WinpeLiteApp {
         // 3. Hardware Sanitize (ATA / NVMe)
         egui::Frame::none()
             .fill(COL_CARD)
-            .stroke(Stroke::new(1.0, COL_BORDER))
+            .stroke(Stroke::new(1.0_f32, COL_BORDER))
             .rounding(Rounding::same(6.0))
             .inner_margin(egui::Margin::same(10.0))
             .show(ui, |ui| {
@@ -2211,7 +2211,7 @@ impl Win32EguiApp for WinpeLiteApp {
                 egui::Frame::none()
                     .fill(COL_SURFACE)
                     .inner_margin(egui::Margin::symmetric(12.0, 5.0))
-                    .stroke(Stroke::new(1.0, COL_BORDER)),
+                    .stroke(Stroke::new(1.0_f32, COL_BORDER)),
             )
             .show(ctx, |ui| {
                 let (is_err, ref msg) = self.status_banner;

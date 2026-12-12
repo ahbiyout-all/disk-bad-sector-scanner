@@ -12,18 +12,18 @@ struct SwTexture {
 }
 
 impl SwTexture {
-    fn from_color_image(img: &egui::ColorImage) -> Self {
-        let pixels = img.pixels.iter().map(|c| c.to_array()).collect();
+    fn from_pixels(size: [usize; 2], src_pixels: &[egui::Color32]) -> Self {
+        let pixels = src_pixels.iter().map(|c| c.to_array()).collect();
         Self {
-            width: img.size[0],
-            height: img.size[1],
+            width: size[0],
+            height: size[1],
             pixels,
         }
     }
 
-    fn patch_color_image(&mut self, pos: [usize; 2], img: &egui::ColorImage) {
+    fn patch_pixels(&mut self, pos: [usize; 2], size: [usize; 2], src_pixels: &[egui::Color32]) {
         let [px, py] = pos;
-        let [pw, ph] = img.size;
+        let [pw, ph] = size;
         for y in 0..ph {
             let dy = py + y;
             if dy >= self.height {
@@ -34,7 +34,7 @@ impl SwTexture {
                 if dx >= self.width {
                     break;
                 }
-                self.pixels[dy * self.width + dx] = img.pixels[y * pw + x].to_array();
+                self.pixels[dy * self.width + dx] = src_pixels[y * pw + x].to_array();
             }
         }
     }
@@ -96,17 +96,28 @@ impl SoftwareRasterizer {
 
     pub fn update_textures(&mut self, delta: &egui::TexturesDelta) {
         for (id, image_delta) in &delta.set {
-            let egui::ImageData::Color(color_img) = &image_delta.image;
+            let (size, pixels_owned);
+            let pixels_slice: &[egui::Color32] = match &image_delta.image {
+                egui::ImageData::Color(color_img) => {
+                    size = color_img.size;
+                    &color_img.pixels
+                }
+                egui::ImageData::Font(font_img) => {
+                    size = font_img.size;
+                    pixels_owned = font_img.srgba_pixels(None).collect::<Vec<_>>();
+                    &pixels_owned
+                }
+            };
             if let Some(pos) = image_delta.pos {
                 if let Some(existing) = self.textures.get_mut(id) {
-                    existing.patch_color_image(pos, color_img);
+                    existing.patch_pixels(pos, size, pixels_slice);
                 } else {
                     self.textures
-                        .insert(*id, SwTexture::from_color_image(color_img));
+                        .insert(*id, SwTexture::from_pixels(size, pixels_slice));
                 }
             } else {
                 self.textures
-                    .insert(*id, SwTexture::from_color_image(color_img));
+                    .insert(*id, SwTexture::from_pixels(size, pixels_slice));
             }
         }
         for id in &delta.free {
