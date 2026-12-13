@@ -524,6 +524,8 @@ export default function App() {
   const userUnmountedDiagnosticRef = useRef<boolean>(false);
   const selectedDriveIdRef = useRef<string>(selectedDriveId);
   selectedDriveIdRef.current = selectedDriveId;
+  const topDrivesRef = useRef<DiskDrive[]>([]);
+  topDrivesRef.current = drives;
   const engineCheckPromiseRef = useRef<Promise<DiskDrive[]> | null>(null);
 
   const checkNativeEngineConnection = useCallback(async (forceRefresh = false): Promise<DiskDrive[]> => {
@@ -539,7 +541,7 @@ export default function App() {
           setRuntimeEnv(envInfo);
         }
         const [discoveredDrives, bridgeOk] = await Promise.all([
-          rescanAllDrives([], forceRefresh),
+          rescanAllDrives(topDrivesRef.current, forceRefresh),
           detectNativeBridgeAvailable(true)
         ]);
         const tauriOk = isTauriDesktopRuntime();
@@ -553,7 +555,7 @@ export default function App() {
         ) {
           try {
             await createAndMountOpfsDiagnosticDrive();
-            allDrives = await rescanAllDrives([], true);
+            allDrives = await rescanAllDrives(topDrivesRef.current, true);
           } catch {
             // ignore OPFS auto-mount failure if storage is unavailable
           }
@@ -635,6 +637,7 @@ export default function App() {
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
         sendHeartbeat();
+        void checkNativeEngineConnection();
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
@@ -644,7 +647,7 @@ export default function App() {
       window.clearInterval(timerId);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, [bridgeDiagnostics.bridgeReachable]);
+  }, [bridgeDiagnostics.bridgeReachable, checkNativeEngineConnection]);
 
   const localImageInputRef = useRef<HTMLInputElement | null>(null);
   const [isMountingImage, setIsMountingImage] = useState<boolean>(false);
