@@ -60,6 +60,7 @@ impl Win32HostServices {
         }
     }
 
+    #[allow(dead_code)]
     pub fn set_clipboard_text(&self, text: &str) {
         #[cfg(windows)]
         clipboard_set_win32(self.hwnd, text);
@@ -67,6 +68,7 @@ impl Win32HostServices {
         let _ = text;
     }
 
+    #[allow(dead_code)]
     pub fn get_clipboard_text(&self) -> Option<String> {
         #[cfg(windows)]
         {
@@ -1037,7 +1039,7 @@ fn clipboard_get_win32(hwnd: windows_sys::Win32::Foundation::HWND) -> Option<Str
     }
     #[link(name = "kernel32")]
     extern "system" {
-        fn GlobalLock(h_mem: isize) -> *const u16;
+        fn GlobalLock(h_mem: isize) -> *mut u16;
         fn GlobalUnlock(h_mem: isize) -> i32;
     }
     const CF_UNICODETEXT: u32 = 13;
