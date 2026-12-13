@@ -14,6 +14,7 @@ fn main() {
         let resolved_str = resolved.to_string_lossy();
         let clean_path = resolved_str.strip_prefix(r"\\?\").unwrap_or(&resolved_str);
         println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+        println!("cargo:rustc-link-arg=/MANIFESTUAC:NO");
         println!("cargo:rustc-link-arg=/MANIFESTINPUT:{clean_path}");
     }
 }
