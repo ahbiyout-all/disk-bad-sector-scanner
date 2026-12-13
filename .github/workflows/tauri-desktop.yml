@@ -147,6 +147,79 @@ jobs:
       - name: Build Tauri v2 Desktop Executable & Installers
         run: npm run tauri:build
 
+      - name: Build Inno Setup Installer & Stage Desktop Portable Package
+        shell: pwsh
+        run: |
+          $pkgVer = node -p "require('./package.json').version"
+          $desktopExe = "src-tauri/target/release/DiskBadSectorScanner.exe"
+          if (!(Test-Path $desktopExe)) {
+            throw "Expected Tauri desktop executable not found: $desktopExe"
+          }
+
+          # Ensure legacy native host EXE exists for setup.iss (build.bat parity)
+          if (!(Test-Path "bin/native/DiskBadSectorScanner.exe") -and (Test-Path "src/native/DiskSentinelLauncher.cs")) {
+            $csc = @("$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe", "$env:WINDIR\Microsoft.NET\Framework\v4.0.30319\csc.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if ($csc) {
+              & $csc /nologo /target:winexe /optimize+ /out:bin\native\DiskBadSectorScanner.exe src\native\DiskSentinelLauncher.cs
+            }
+          }
+
+          # Stage unpacked files cleanly BEFORE creating ZIP archives (package-cross-platform.mjs resets dist-packages/)
+          node scripts/package-cross-platform.mjs $pkgVer
+          if ($LASTEXITCODE -ne 0) {
+            throw "package-cross-platform.mjs failed with exit code $LASTEXITCODE"
+          }
+
+          # Locate or install Inno Setup 6 Compiler (ISCC.exe) and compile setup.iss
+          $isccCandidates = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+            "$env:LocalAppData\Programs\Inno Setup 6\ISCC.exe"
+          )
+          $iscc = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            $cmdIscc = Get-Command iscc.exe -ErrorAction SilentlyContinue
+            if ($cmdIscc) { $iscc = $cmdIscc.Source }
+          }
+          if (-not $iscc) {
+            Write-Host "Installing Inno Setup 6 via Chocolatey..."
+            choco install innosetup -y --no-progress
+            $iscc = $isccCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+            if (-not $iscc) {
+              $cmdIscc = Get-Command iscc.exe -ErrorAction SilentlyContinue
+              if ($cmdIscc) { $iscc = $cmdIscc.Source }
+            }
+          }
+          if (-not $iscc) {
+            throw "Inno Setup Compiler (ISCC.exe) could not be found or installed."
+          }
+
+          New-Item -ItemType Directory -Force -Path "Output" | Out-Null
+          & $iscc "/DAppVersion=$pkgVer" "/OOutput" setup.iss
+          if ($LASTEXITCODE -ne 0) {
+            throw "ISCC.exe failed with exit code $LASTEXITCODE"
+          }
+          $innoExe = "Output/DiskBadSectorScanner_Setup_v$pkgVer.exe"
+          if (!(Test-Path $innoExe)) {
+            throw "Expected Inno Setup installer not found: $innoExe"
+          }
+          Write-Host "Created Inno Setup Installer: $innoExe"
+
+          # Stage Desktop Portable ZIP (Tauri Desktop EXE + 6 Desktop /MD Native DLLs) before WinPE rebuild overwrites target/release/
+          $portableDir = "dist-packages/DiskBadSectorScanner-Desktop-Portable-v$pkgVer"
+          New-Item -ItemType Directory -Force -Path $portableDir | Out-Null
+          Copy-Item $desktopExe -Destination (Join-Path $portableDir "DiskBadSectorScanner.exe") -Force
+          foreach ($dll in @("DiskSentinelNativeCore.dll", "DiskSentinelForensics.dll", "DiskSentinelPredictive.dll", "DiskSentinelRecovery.dll", "DiskSentinelDeepRecover.dll", "DiskSentinelIntegrity.dll")) {
+            $dllSrc = Join-Path "src-tauri/target/release" $dll
+            if (!(Test-Path $dllSrc)) {
+              throw "Missing desktop native DLL for portable package: $dllSrc"
+            }
+            Copy-Item $dllSrc -Destination (Join-Path $portableDir $dll) -Force
+          }
+          $portableZip = "dist-packages/DiskBadSectorScanner-Desktop-Portable-v$pkgVer-x64.zip"
+          Compress-Archive -Path "$portableDir\*" -DestinationPath $portableZip -Force
+          Write-Host "Created Desktop Portable Archive: $portableZip"
+
       - name: Build Dedicated WinPE Standalone & Lite Editions (Mode 1/2/3)
         shell: cmd
         run: |
@@ -157,7 +230,7 @@ jobs:
           call node scripts/package-winpe.mjs --edition=all
           if errorlevel 1 exit /b 1
 
-      - name: Package WinPE Standalone & Lite Archives ZIP
+      - name: Package WinPE Standalone & Lite Archives & Restore Desktop EXE
         shell: pwsh
         run: |
           $pkgVer = node -p "require('./package.json').version"
@@ -172,6 +245,12 @@ jobs:
             }
             Compress-Archive -Path "$($a.Dir)\*" -DestinationPath $a.Zip -Force
             Write-Host "Created WinPE Archive: $($a.Zip)"
+          }
+
+          # Restore genuine Desktop EXE overwritten by tauri:build:winpe
+          $preservedDesktopExe = "dist-packages/DiskBadSectorScanner-Desktop-Portable-v$pkgVer/DiskBadSectorScanner.exe"
+          if (Test-Path $preservedDesktopExe) {
+            Copy-Item $preservedDesktopExe -Destination "src-tauri/target/release/DiskBadSectorScanner.exe" -Force
           }
 
       - name: Resolve Release Tag & Notes
@@ -200,13 +279,15 @@ jobs:
           ## Disk Bad Sector Scanner $tag (Tauri v2 Desktop App)
 
           - **Executable**: ``DiskBadSectorScanner.exe`` (Tauri v2 + Rust Direct Win32 I/O Core)
+          - **Desktop Portable (EXE + 6 Native DLLs)**: ``DiskBadSectorScanner-Desktop-Portable-*-x64.zip``
+          - **Inno Setup Installer**: ``DiskBadSectorScanner_Setup_v*.exe``
           - **WinPE Lite Mode 1 (Single Static EXE)**: ``DiskBadSectorScanner-WinPE-Lite-Single-*-x64.zip`` (Pure-Rust GUI, ~4-8 MB, Zero WebView2)
           - **WinPE Lite Mode 2 (Lite + 6 Native DLLs)**: ``DiskBadSectorScanner-WinPE-Lite-*-x64.zip`` (Lite GUI + Static-CRT Hexa-DLLs)
           - **WinPE Full + Lite Dual Edition**: ``DiskBadSectorScanner-WinPE-*-x64.zip`` (Fixed WebView2 + Lite GUI + DISM ``boot.wim`` injector)
           - **NSIS Installer**: ``DiskBadSectorScanner_*_x64-setup.exe``
           - **MSI Installer**: ``DiskBadSectorScanner_*_x64_en-US.msi``
 
-          > GitHub Releases publishes Tauri v2 desktop builds & WinPE Standalone/Lite Recovery Editions.
+          > GitHub Releases publishes Tauri v2 desktop builds, Desktop Portable ZIP, Inno Setup installer, and WinPE Standalone/Lite Recovery Editions.
           "@
           $notes | Out-File -FilePath "RELEASE_NOTES.md" -Encoding utf8
 
@@ -228,10 +309,12 @@ jobs:
             src-tauri/target/release/DiskSentinelIntegrity.dll
             src-tauri/target/release/bundle/nsis/*.exe
             src-tauri/target/release/bundle/msi/*.msi
+            Output/DiskBadSectorScanner_Setup_v*.exe
+            dist-packages/DiskBadSectorScanner-Desktop-Portable-*.zip
             dist-packages/DiskBadSectorScanner-WinPE-*.zip
           if-no-files-found: error
 
-      - name: Publish Tauri Desktop App Only to GitHub Releases
+      - name: Publish Desktop & WinPE Releases to GitHub Releases
         if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
         shell: pwsh
         env:
@@ -250,6 +333,10 @@ jobs:
           foreach ($f in $nsis) { $assets += $f.FullName }
           $msi = Get-ChildItem -Path "src-tauri/target/release/bundle/msi/*.msi" -ErrorAction SilentlyContinue
           foreach ($f in $msi) { $assets += $f.FullName }
+          $inno = Get-ChildItem -Path "Output/DiskBadSectorScanner_Setup_v*.exe" -ErrorAction SilentlyContinue
+          foreach ($f in $inno) { $assets += $f.FullName }
+          $desktopZip = Get-ChildItem -Path "dist-packages/DiskBadSectorScanner-Desktop-Portable-*.zip" -ErrorAction SilentlyContinue
+          foreach ($f in $desktopZip) { $assets += $f.FullName }
           $winpeZips = Get-ChildItem -Path "dist-packages/DiskBadSectorScanner-WinPE-*.zip" -ErrorAction SilentlyContinue
           foreach ($f in $winpeZips) { $assets += $f.FullName }
 
@@ -261,16 +348,6 @@ jobs:
             }
           } else {
             gh release edit $tag --title "Disk Bad Sector Scanner $tag" --notes-file RELEASE_NOTES.md --latest *> $null
-            try {
-              $existing = ($releaseJson | ConvertFrom-Json).assets
-              foreach ($a in $existing) {
-                if ($a.name -like "DiskBadSectorScanner_Setup_*.exe") {
-                  gh release delete-asset $tag $a.name --yes *> $null
-                }
-              }
-            } catch {
-              Write-Host "Skipping legacy asset cleanup check"
-            }
           }
 
           gh release upload $tag @assets --clobber
@@ -278,6 +355,6 @@ jobs:
             Start-Sleep -Seconds 3
             gh release upload $tag @assets --clobber
             if ($LASTEXITCODE -ne 0) {
-              throw "Failed to upload Tauri release assets to GitHub tag $tag"
+              throw "Failed to upload release assets to GitHub tag $tag"
             }
           }
