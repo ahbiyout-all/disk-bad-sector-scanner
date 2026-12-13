@@ -101,3 +101,5 @@ node scripts/package-winpe.mjs --edition=all
 - **Mode 2 (`Lite EXE + 6-DLL`)**: `DiskBadSectorScanner_WinPE_Lite.exe`와 `/MT`(MSVC)·`-static`(MinGW) 정적 CRT 6종 네이티브 DLL을 함께 배치해 가속하며, DLL 제거 시 순수 Rust 코어로 자동 폴백합니다.
 - **Mode 3 (`Full + Lite 듀얼 에디션`)**: `src-tauri/tauri.winpe.conf.json` (`--no-sandbox`) + 동봉 `WebView2Runtime` + 쓰기 전용 `WebView2Data` + `DiskBadSectorScanner_WinPE_Lite.exe` + `Start_DiskSentinel_WinPE.cmd`(`--lite`/`--full`/`--cli` 및 WebView2 부재 시 자동 Lite 폴백)를 생성합니다.
 - **`boot.wim` 자동 통합**: 동봉된 `Inject_WinPE_BootWim.ps1 -Edition Full|LiteSingle|LiteDll|Both -AutoStart` (DISM 마운트·`startnet.cmd` 등록·언마운트 커밋)로 부팅 이미지에 원클릭 탑재할 수 있습니다.
+- **GitHub Actions 통합 배포 (`.github/workflows/tauri-desktop.yml`)**: CI 파이프라인에서 데스크톱 `DiskBadSectorScanner.exe` + `/MD` 6-DLL을 사전 스테이징해 **Desktop 포터블 ZIP(`DiskBadSectorScanner-Desktop-Portable-v4.7.0-x64.zip`)** 과 **Inno Setup 인스톨러(`DiskBadSectorScanner_Setup_v4.7.0.exe`)** 를 NSIS/MSI 및 WinPE 3종 ZIP과 함께 자동 릴리스합니다.
+

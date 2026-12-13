@@ -74,7 +74,7 @@ DSP_API bool DSP_CALL DSP_GetPredictiveEngineInfo(DSPEngineInfo* outInfo) {
     memset(outInfo, 0, sizeof(DSPEngineInfo));
 
     dsp_safe_strncpy(outInfo->engineName, "DiskSentinelPredictive Pure Creative Engine", sizeof(outInfo->engineName));
-    dsp_safe_strncpy(outInfo->version, "4.6.0", sizeof(outInfo->version));
+    dsp_safe_strncpy(outInfo->version, "4.7.0", sizeof(outInfo->version));
     outInfo->abiVersion = 1U;
     outInfo->capabilitiesMask =
         DSP_CAP_WEIBULL_RUL |

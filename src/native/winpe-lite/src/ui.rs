@@ -12,13 +12,17 @@ use egui::{Color32, RichText, Rounding, Stroke, Vec2};
 
 use disksentinel_core::recovery_core::{
     backup_lba_0_33, diff_lba_0_33_against_backup, enumerate_physical_drives,
-    execute_hardware_sanitize, execute_nist_software_wipe, extract_recovered_item_to_file,
-    get_volume_mappings, inspect_bitlocker_at, inspect_hardware_sanitize, inspect_luks_at,
-    is_output_path_blocked_by_source, is_winpe_environment, repair_primary_gpt_crc,
-    repair_soft_bad_sector, restore_lba_0_33_from_backup, run_ddrescue_clone, scan_deleted_files,
-    scan_partitions_and_vbr, scan_signature_carving, unlock_bitlocker_at, unlock_luks_at,
-    write_mbr_from_selected_candidates, DdrescueMap, MediaTarget, NativeDllAccelerator,
-    PartitionAuditReport, PhysicalDriveInfo, RawMediaHandle, RecoveredArtifactItem, WipePattern,
+    execute_hardware_sanitize, execute_nist_software_wipe, extract_recovered_item_to_file_advanced,
+    get_volume_mappings, inspect_bitlocker_at, inspect_carve_buffer_bytes, inspect_hardware_sanitize,
+    inspect_luks_at, is_output_path_blocked_by_source, is_winpe_environment,
+    read_recovered_item_preview, repair_primary_gpt_crc, repair_soft_bad_sector,
+    restore_lba_0_33_from_backup, run_ddrescue_clone, scan_deleted_files_advanced,
+    scan_partitions_and_vbr, trace_lba_owners, unlock_bitlocker_at, unlock_luks_at,
+    write_mbr_from_selected_candidates, ArtifactCategory, ArtifactPreviewData,
+    CarveInspectionHit, CollisionStatus, DdrescueMap, LbaTraceHit, MediaTarget,
+    NativeDllAccelerator, PartitionAuditReport, PhysicalDriveInfo, RawMediaHandle,
+    RecoveredArtifactItem, RecoveryProgressUpdate, RecoveryScanMode, RecoveryScanOptions,
+    ScanDepthMode, ValidationStatus, WipePattern,
 };
 use disksentinel_core::smart_db::format_human_bytes;
 use disksentinel_core::speed_eta::{
@@ -80,6 +84,20 @@ enum PendingDangerAction {
     HardwareSanitize { action_code: u32, label: String },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RecoverySubTab {
+    DeletedAndCarve,
+    LbaTracer,
+    BitCarver,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CollisionFilter {
+    All,
+    IntactOnly,
+    RiskyOnly,
+}
+
 enum WorkerEvent {
     DrivesRefreshed(Vec<PhysicalDriveInfo>),
     ScanCell {
@@ -89,8 +107,12 @@ enum WorkerEvent {
         snapshot: AdaptiveScanSnapshot,
     },
     ScanFinished(String),
+    RecoveryProgress(RecoveryProgressUpdate),
     FilesFound(Result<Vec<RecoveredArtifactItem>, String>),
     ExtractFinished(Result<String, String>),
+    TraceComplete(Result<Vec<LbaTraceHit>, String>),
+    BitCarveComplete(Result<(Vec<u8>, CarveInspectionHit), String>),
+    PreviewLoaded(usize, ArtifactPreviewData),
     PartitionsScanned(Result<PartitionAuditReport, String>),
     DdrescueProgress(DdrescueMap, AdaptiveScanSnapshot),
     DdrescueFinished(Result<DdrescueMap, String>),
@@ -130,7 +152,17 @@ pub struct WinpeLiteApp {
     scan_cancel: Arc<AtomicBool>,
     bad_lba_list: Vec<(u64, f64, u32)>,
 
-    // File recovery & Carving
+    // File recovery, LBA tracer & Expert Bit Carver
+    recovery_sub_tab: RecoverySubTab,
+    recovery_depth: ScanDepthMode,
+    recovery_mode: RecoveryScanMode,
+    recovery_include_live: bool,
+    recovery_partition_idx: Option<usize>,
+    recovery_preserve_hierarchy: bool,
+    recovery_category: ArtifactCategory,
+    recovery_collision_filter: CollisionFilter,
+    recovery_progress: Option<RecoveryProgressUpdate>,
+    recovery_cancel: Arc<AtomicBool>,
     recovered_items: Vec<RecoveredArtifactItem>,
     selected_item_ids: BTreeSet<usize>,
     file_filter_text: String,
@@ -139,6 +171,16 @@ pub struct WinpeLiteApp {
     carve_sector_count: String,
     extract_dest_dir: String,
     file_worker_busy: bool,
+    preview_item_id: Option<usize>,
+    preview_data: Option<ArtifactPreviewData>,
+    lba_trace_input: String,
+    lba_trace_hits: Vec<LbaTraceHit>,
+    lba_trace_busy: bool,
+    bit_carve_lba_input: String,
+    bit_carve_byte_count: String,
+    bit_carve_hex_input: String,
+    bit_carve_result: Option<(Vec<u8>, CarveInspectionHit)>,
+    bit_carve_busy: bool,
 
     // Partition & VBR recovery
     partition_report: Option<PartitionAuditReport>,
@@ -219,6 +261,16 @@ impl WinpeLiteApp {
             scan_cancel: Arc::new(AtomicBool::new(false)),
             bad_lba_list: Vec::new(),
 
+            recovery_sub_tab: RecoverySubTab::DeletedAndCarve,
+            recovery_depth: ScanDepthMode::Standard,
+            recovery_mode: RecoveryScanMode::Combined,
+            recovery_include_live: false,
+            recovery_partition_idx: None,
+            recovery_preserve_hierarchy: true,
+            recovery_category: ArtifactCategory::All,
+            recovery_collision_filter: CollisionFilter::All,
+            recovery_progress: None,
+            recovery_cancel: Arc::new(AtomicBool::new(false)),
             recovered_items: Vec::new(),
             selected_item_ids: BTreeSet::new(),
             file_filter_text: String::new(),
@@ -227,6 +279,16 @@ impl WinpeLiteApp {
             carve_sector_count: "200000".to_string(),
             extract_dest_dir: String::new(),
             file_worker_busy: false,
+            preview_item_id: None,
+            preview_data: None,
+            lba_trace_input: "0".to_string(),
+            lba_trace_hits: Vec::new(),
+            lba_trace_busy: false,
+            bit_carve_lba_input: "2048".to_string(),
+            bit_carve_byte_count: "65536".to_string(),
+            bit_carve_hex_input: String::new(),
+            bit_carve_result: None,
+            bit_carve_busy: false,
 
             partition_report: None,
             selected_partition_ids: BTreeSet::new(),
@@ -317,6 +379,10 @@ impl WinpeLiteApp {
             self.bad_lba_list.clear();
             self.selected_lba = None;
             self.selected_sector_hex.clear();
+            self.preview_item_id = None;
+            self.preview_data = None;
+            self.lba_trace_hits.clear();
+            self.bit_carve_result = None;
             self.hw_caps = None;
             if let Some(d) = self.current_drive() {
                 if let Ok(caps) = inspect_hardware_sanitize(d.drive_index) {
@@ -407,14 +473,20 @@ impl WinpeLiteApp {
                     self.scan_running = false;
                     self.status_banner = (false, msg);
                 }
+                WorkerEvent::RecoveryProgress(prog) => {
+                    self.recovery_progress = Some(prog);
+                }
                 WorkerEvent::FilesFound(res) => {
                     self.file_worker_busy = false;
+                    self.recovery_progress = None;
                     match res {
                         Ok(items) => {
                             self.selected_item_ids.clear();
+                            self.preview_item_id = None;
+                            self.preview_data = None;
                             let cnt = items.len();
                             self.recovered_items = items;
-                            self.status_banner = (false, format!("복구 가능한 파일 {}개 탐지됨", cnt));
+                            self.status_banner = (false, format!("정밀 복구 후보 {}개 탐지됨", cnt));
                         }
                         Err(e) => self.status_banner = (true, e),
                     }
@@ -425,6 +497,44 @@ impl WinpeLiteApp {
                         Ok(m) => self.status_banner = (false, m),
                         Err(e) => self.status_banner = (true, e),
                     }
+                }
+                WorkerEvent::TraceComplete(res) => {
+                    self.lba_trace_busy = false;
+                    match res {
+                        Ok(hits) => {
+                            let cnt = hits.len();
+                            self.lba_trace_hits = hits;
+                            self.status_banner = (
+                                false,
+                                if cnt == 0 {
+                                    "LBA 역추적 완료: 해당 섹터를 소유한 파일 메타데이터 없음".to_string()
+                                } else {
+                                    format!("LBA 역추적 완료: 연관 파일 {}건 탐지됨", cnt)
+                                },
+                            );
+                        }
+                        Err(e) => self.status_banner = (true, e),
+                    }
+                }
+                WorkerEvent::BitCarveComplete(res) => {
+                    self.bit_carve_busy = false;
+                    match res {
+                        Ok((bytes, hit)) => {
+                            self.status_banner = (
+                                false,
+                                format!(
+                                    "비트 카빙 판별: {} ({}, {} bytes, CRC32 {})",
+                                    hit.signature_name, hit.extension, hit.estimated_size, hit.crc32_hex
+                                ),
+                            );
+                            self.bit_carve_result = Some((bytes, hit));
+                        }
+                        Err(e) => self.status_banner = (true, e),
+                    }
+                }
+                WorkerEvent::PreviewLoaded(id, data) => {
+                    self.preview_item_id = Some(id);
+                    self.preview_data = Some(data);
                 }
                 WorkerEvent::PartitionsScanned(res) => {
                     self.part_worker_busy = false;
@@ -825,7 +935,7 @@ impl WinpeLiteApp {
                 let tabs = [
                     (NavTab::Dashboard, "1. 대시보드 · S.M.A.R.T."),
                     (NavTab::SurfaceGrid, "2. 표면 검사 · LBA 격자"),
-                    (NavTab::FileRecovery, "3. 삭제 파일 · BitLocker/LUKS"),
+                    (NavTab::FileRecovery, "3. 정밀 복구 · BitLocker/LUKS"),
                     (NavTab::PartitionRecovery, "4. 파티션 · MBR/GPT 복원"),
                     (NavTab::DdrescueClone, "5. ddrescue 디스크 복제"),
                     (NavTab::RepairSanitize, "6. 섹터 수복 · 보안 소거"),
@@ -1210,7 +1320,7 @@ impl WinpeLiteApp {
                 ui.set_min_width((avail.x - grid_w - 16.0).max(240.0));
                 if let Some(lba) = self.selected_lba {
                     ui.label(RichText::new(format!("선택 섹터 LBA #{}", lba)).strong());
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if ui.button("🔧 이 LBA 수복 이동").clicked() {
                             self.repair_lba_input = lba.to_string();
                             self.active_tab = NavTab::RepairSanitize;
@@ -1218,6 +1328,13 @@ impl WinpeLiteApp {
                         if ui.button("🔍 주변 카빙").clicked() {
                             self.carve_start_lba = lba.saturating_sub(64).to_string();
                             self.carve_sector_count = "65536".to_string();
+                            self.recovery_mode = RecoveryScanMode::RawCarving;
+                            self.recovery_sub_tab = RecoverySubTab::DeletedAndCarve;
+                            self.active_tab = NavTab::FileRecovery;
+                        }
+                        if ui.button("🧬 LBA 파일 역추적").clicked() {
+                            self.lba_trace_input = lba.to_string();
+                            self.recovery_sub_tab = RecoverySubTab::LbaTracer;
                             self.active_tab = NavTab::FileRecovery;
                         }
                     });
@@ -1260,74 +1377,28 @@ impl WinpeLiteApp {
     }
 
     fn render_file_recovery(&mut self, ui: &mut egui::Ui, host: &Win32HostServices) {
+        // Sub-tab switcher & Volume Crypto unlock bar
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(!self.file_worker_busy, egui::Button::new("🔍 삭제 파일 탐색 (NTFS/FAT32/exFAT/ext4)").fill(COL_ACCENT))
-                .clicked()
-            {
-                if let Some((target, _, _)) = self.current_target() {
-                    self.file_worker_busy = true;
-                    let overlays = self.overlays.clone();
-                    let tx = self.tx.clone().unwrap();
-                    thread::spawn(move || {
-                        let res = RawMediaHandle::open_readonly(target).and_then(|mut mh| {
-                            mh.overlays = overlays;
-                            let mut all = Vec::new();
-                            let audit = scan_partitions_and_vbr(&mut mh, false)?;
-                            let ss = mh.sector_size.max(512) as u64;
-                            if audit.candidates.is_empty() {
-                                if let Ok(mut root_items) = scan_deleted_files(&mut mh, 0, 8192) {
-                                    all.append(&mut root_items);
-                                }
-                            } else {
-                                for c in &audit.candidates {
-                                    if let Ok(mut sub) =
-                                        scan_deleted_files(&mut mh, c.start_lba * ss, 8192)
-                                    {
-                                        all.append(&mut sub);
-                                    }
-                                }
-                            }
-                            for (idx, it) in all.iter_mut().enumerate() {
-                                it.id = idx + 1;
-                            }
-                            Ok(all)
-                        });
-                        let _ = tx.send(WorkerEvent::FilesFound(res));
-                    });
-                }
-            }
-
-            if ui
-                .add_enabled(!self.file_worker_busy, egui::Button::new("🧬 16종 시그니처 카빙"))
-                .clicked()
-            {
-                if let Some((target, _, _)) = self.current_target() {
-                    let start = self.carve_start_lba.trim().parse::<u64>().unwrap_or(0);
-                    let cnt = self
-                        .carve_sector_count
-                        .trim()
-                        .parse::<u64>()
-                        .unwrap_or(200_000);
-                    self.file_worker_busy = true;
-                    let overlays = self.overlays.clone();
-                    let tx = self.tx.clone().unwrap();
-                    thread::spawn(move || {
-                        let res = RawMediaHandle::open_readonly(target).and_then(|mut mh| {
-                            mh.overlays = overlays;
-                            scan_signature_carving(&mut mh, start, cnt, 1500)
-                        });
-                        let _ = tx.send(WorkerEvent::FilesFound(res));
-                    });
+            let sub_tabs = [
+                (RecoverySubTab::DeletedAndCarve, "🗂 통합 삭제/카빙 복구"),
+                (RecoverySubTab::LbaTracer, "🧬 LBA 파일 역추적 (Tracer)"),
+                (RecoverySubTab::BitCarver, "🔬 전문가 비트 카빙 (Hex/LBA)"),
+            ];
+            for (st, label) in sub_tabs {
+                let active = self.recovery_sub_tab == st;
+                let btn = egui::Button::new(
+                    RichText::new(label)
+                        .size(12.0)
+                        .color(if active { Color32::WHITE } else { COL_TEXT }),
+                )
+                .fill(if active { COL_ACCENT } else { COL_CARD })
+                .rounding(Rounding::same(4.0));
+                if ui.add(btn).clicked() {
+                    self.recovery_sub_tab = st;
                 }
             }
 
             ui.separator();
-            ui.label("카빙 시작 LBA:");
-            ui.add(egui::TextEdit::singleline(&mut self.carve_start_lba).desired_width(80.0));
-            ui.label("섹터 수:");
-            ui.add(egui::TextEdit::singleline(&mut self.carve_sector_count).desired_width(80.0));
-
             let probes = self
                 .current_drive()
                 .map(|d| d.encrypted_probes.clone())
@@ -1344,36 +1415,292 @@ impl WinpeLiteApp {
                     self.open_crypto_modal(mk, *off);
                 }
             }
-            if ui.button("🔑 수동 BitLocker/LUKS 해제").clicked() {
+            if ui.button("🔑 BitLocker/LUKS 수동 해제").clicked() {
                 self.open_crypto_modal(CryptoModalKind::BitLocker, 0);
+            }
+            if !self.overlays.is_empty() {
+                ui.label(
+                    RichText::new(format!("🔓 복호화 오버레이 {}개 활성", self.overlays.len()))
+                        .size(11.5)
+                        .color(COL_GOOD),
+                );
             }
         });
 
         ui.add_space(6.0);
+        ui.separator();
+        ui.add_space(6.0);
+
+        match self.recovery_sub_tab {
+            RecoverySubTab::DeletedAndCarve => self.render_recovery_deleted_and_carve(ui, host),
+            RecoverySubTab::LbaTracer => self.render_recovery_lba_tracer(ui),
+            RecoverySubTab::BitCarver => self.render_recovery_bit_carver(ui, host),
+        }
+    }
+
+    fn render_recovery_deleted_and_carve(&mut self, ui: &mut egui::Ui, host: &Win32HostServices) {
+        // Scan configuration controls
+        ui.horizontal_wrapped(|ui| {
+            ui.label("탐색 깊이:");
+            egui::ComboBox::from_id_salt("rec_depth_combo")
+                .width(155.0)
+                .selected_text(self.recovery_depth.label())
+                .show_ui(ui, |ui| {
+                    for d in [ScanDepthMode::Standard, ScanDepthMode::Deep, ScanDepthMode::Full] {
+                        ui.selectable_value(&mut self.recovery_depth, d, d.label());
+                    }
+                });
+
+            ui.label("스캔 모드:");
+            let mode_label = |m: RecoveryScanMode| -> &'static str {
+                match m {
+                    RecoveryScanMode::FilesystemAndJournal => "FS + 저널 + 휴지통",
+                    RecoveryScanMode::RawCarving => "RAW 28종 카빙만",
+                    RecoveryScanMode::Combined => "통합 (FS+저널+28종 카빙)",
+                }
+            };
+            egui::ComboBox::from_id_salt("rec_mode_combo")
+                .width(175.0)
+                .selected_text(mode_label(self.recovery_mode))
+                .show_ui(ui, |ui| {
+                    for m in [
+                        RecoveryScanMode::Combined,
+                        RecoveryScanMode::FilesystemAndJournal,
+                        RecoveryScanMode::RawCarving,
+                    ] {
+                        ui.selectable_value(&mut self.recovery_mode, m, mode_label(m));
+                    }
+                });
+
+            ui.checkbox(&mut self.recovery_include_live, "활성(정상) 파일 포함");
+
+            if let Some(ref rep) = self.partition_report {
+                let selected_part_lbl = match self.recovery_partition_idx {
+                    None => format!("전체 파티션 ({}개)", rep.candidates.len()),
+                    Some(idx) => rep
+                        .candidates
+                        .get(idx)
+                        .map(|c| format!("P{}: {} @LBA {}", idx + 1, c.fs_type, c.start_lba))
+                        .unwrap_or_else(|| "전체 파티션".to_string()),
+                };
+                egui::ComboBox::from_id_salt("rec_part_combo")
+                    .width(175.0)
+                    .selected_text(selected_part_lbl)
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.recovery_partition_idx, None, "전체 파티션 스캔");
+                        for (idx, c) in rep.candidates.iter().enumerate() {
+                            ui.selectable_value(
+                                &mut self.recovery_partition_idx,
+                                Some(idx),
+                                format!(
+                                    "P{}: {} ({} @LBA {})",
+                                    idx + 1,
+                                    c.fs_type,
+                                    format_human_bytes(c.sector_count * 512),
+                                    c.start_lba
+                                ),
+                            );
+                        }
+                    });
+            }
+
+            ui.label("카빙 시작 LBA:");
+            ui.add(egui::TextEdit::singleline(&mut self.carve_start_lba).desired_width(72.0));
+            ui.label("섹터 수:");
+            ui.add(egui::TextEdit::singleline(&mut self.carve_sector_count).desired_width(78.0));
+
+            if ui
+                .add_enabled(
+                    !self.file_worker_busy,
+                    egui::Button::new("🚀 통합 정밀 복구 스캔").fill(COL_ACCENT),
+                )
+                .clicked()
+            {
+                if let Some((target, ss, _)) = self.current_target() {
+                    let part_off = self.recovery_partition_idx.and_then(|idx| {
+                        self.partition_report
+                            .as_ref()
+                            .and_then(|r| r.candidates.get(idx))
+                            .map(|c| c.start_lba * (ss as u64))
+                    });
+                    let opts = RecoveryScanOptions {
+                        depth: self.recovery_depth,
+                        mode: self.recovery_mode,
+                        include_live_active: self.recovery_include_live,
+                        partition_offset_bytes: part_off,
+                        carve_start_lba: self.carve_start_lba.trim().parse::<u64>().unwrap_or(0),
+                        carve_sector_count: self
+                            .carve_sector_count
+                            .trim()
+                            .parse::<u64>()
+                            .unwrap_or(0),
+                        max_results: match self.recovery_depth {
+                            ScanDepthMode::Standard => 4_000,
+                            ScanDepthMode::Deep => 12_000,
+                            ScanDepthMode::Full => 30_000,
+                        },
+                    };
+                    self.file_worker_busy = true;
+                    self.recovery_cancel.store(false, Ordering::Relaxed);
+                    self.recovery_progress = Some(RecoveryProgressUpdate {
+                        stage: "스캔 초기화 중...".to_string(),
+                        percent: 1.0,
+                        found_count: 0,
+                    });
+                    let overlays = self.overlays.clone();
+                    let cancel = self.recovery_cancel.clone();
+                    let tx = self.tx.clone().unwrap();
+                    thread::spawn(move || {
+                        let res = RawMediaHandle::open_readonly(target).and_then(|mut mh| {
+                            mh.overlays = overlays;
+                            scan_deleted_files_advanced(&mut mh, &opts, &cancel, |upd| {
+                                let _ = tx.send(WorkerEvent::RecoveryProgress(upd));
+                            })
+                        });
+                        let _ = tx.send(WorkerEvent::FilesFound(res));
+                    });
+                }
+            }
+
+            if self.file_worker_busy {
+                if ui.button("⏹ 스캔 중단").clicked() {
+                    self.recovery_cancel.store(true, Ordering::Relaxed);
+                }
+            }
+        });
+
+        if let Some(ref prog) = self.recovery_progress {
+            ui.add_space(4.0);
+            ui.add(
+                egui::ProgressBar::new((prog.percent / 100.0).clamp(0.0, 1.0))
+                    .show_percentage()
+                    .text(format!("{} (탐지 {}개)", prog.stage, prog.found_count)),
+            );
+        }
+
+        ui.add_space(6.0);
+        // Filter & Extraction Controls
         ui.horizontal_wrapped(|ui| {
             ui.label("검색:");
-            ui.add(egui::TextEdit::singleline(&mut self.file_filter_text).desired_width(160.0));
+            ui.add(egui::TextEdit::singleline(&mut self.file_filter_text).desired_width(135.0));
+
+            ui.label("분류:");
+            egui::ComboBox::from_id_salt("cat_filter_combo")
+                .width(120.0)
+                .selected_text(self.recovery_category.label())
+                .show_ui(ui, |ui| {
+                    for c in [
+                        ArtifactCategory::All,
+                        ArtifactCategory::Documents,
+                        ArtifactCategory::Images,
+                        ArtifactCategory::VideoAudio,
+                        ArtifactCategory::Archives,
+                        ArtifactCategory::DatabaseExec,
+                        ArtifactCategory::SystemOther,
+                    ] {
+                        ui.selectable_value(&mut self.recovery_category, c, c.label());
+                    }
+                });
+
+            ui.label("충돌 상태:");
+            let col_lbl = |cf: CollisionFilter| -> &'static str {
+                match cf {
+                    CollisionFilter::All => "전체 상태",
+                    CollisionFilter::IntactOnly => "완전 보존만",
+                    CollisionFilter::RiskyOnly => "덮어쓰기/미상",
+                }
+            };
+            egui::ComboBox::from_id_salt("collision_filter_combo")
+                .width(105.0)
+                .selected_text(col_lbl(self.recovery_collision_filter))
+                .show_ui(ui, |ui| {
+                    for cf in [
+                        CollisionFilter::All,
+                        CollisionFilter::IntactOnly,
+                        CollisionFilter::RiskyOnly,
+                    ] {
+                        ui.selectable_value(&mut self.recovery_collision_filter, cf, col_lbl(cf));
+                    }
+                });
+
             ui.label("확장자:");
             egui::ComboBox::from_id_salt("ext_filter_combo")
-                .width(90.0)
+                .width(78.0)
                 .selected_text(&self.file_ext_filter)
                 .show_ui(ui, |ui| {
-                    for ext in ["ALL", "JPG", "PNG", "PDF", "ZIP", "MP4", "DOCX", "BIN"] {
+                    for ext in [
+                        "ALL", "JPG", "PNG", "PDF", "DOCX", "XLSX", "PPTX", "ZIP", "RAR", "7Z",
+                        "MP4", "WAV", "SQLITE", "EXE", "CR2", "PSD", "BIN",
+                    ] {
                         ui.selectable_value(&mut self.file_ext_filter, ext.to_string(), ext);
                     }
                 });
 
             ui.separator();
-            ui.label("추출 폴더:");
-            ui.add(egui::TextEdit::singleline(&mut self.extract_dest_dir).desired_width(220.0));
+            ui.checkbox(&mut self.recovery_preserve_hierarchy, "폴더 트리 복원");
+            ui.label("추출 경로:");
+            ui.add(egui::TextEdit::singleline(&mut self.extract_dest_dir).desired_width(175.0));
             if ui.button("📁 선택").clicked() {
                 if let Some(dir) = host.pick_folder("복구 파일을 저장할 안전한 대상 드라이브/폴더 선택") {
                     self.extract_dest_dir = dir.display().to_string();
                 }
             }
+        });
 
-            if ui.button("전체 선택").clicked() {
-                self.selected_item_ids = self.recovered_items.iter().map(|i| i.id).collect();
+        let q = self.file_filter_text.to_ascii_lowercase();
+        let ext_f = self.file_ext_filter.clone();
+        let cat_f = self.recovery_category;
+        let col_f = self.recovery_collision_filter;
+
+        let visible_ids: Vec<usize> = self
+            .recovered_items
+            .iter()
+            .filter(|it| {
+                if !q.is_empty()
+                    && !it.filename.to_ascii_lowercase().contains(&q)
+                    && !it.full_path.to_ascii_lowercase().contains(&q)
+                {
+                    return false;
+                }
+                if cat_f != ArtifactCategory::All && it.category != cat_f {
+                    return false;
+                }
+                if ext_f != "ALL" && !it.extension.eq_ignore_ascii_case(&ext_f) {
+                    return false;
+                }
+                match col_f {
+                    CollisionFilter::All => true,
+                    CollisionFilter::IntactOnly => matches!(
+                        it.collision_status,
+                        CollisionStatus::Intact | CollisionStatus::CarvedUnallocated
+                    ),
+                    CollisionFilter::RiskyOnly => matches!(
+                        it.collision_status,
+                        CollisionStatus::PartiallyOverwritten
+                            | CollisionStatus::HeavilyOverwritten
+                            | CollisionStatus::EncryptedLocked
+                            | CollisionStatus::Unknown
+                    ),
+                }
+            })
+            .map(|it| it.id)
+            .collect();
+
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(
+                RichText::new(format!(
+                    "표시됨: {} / 총 {}개",
+                    visible_ids.len(),
+                    self.recovered_items.len()
+                ))
+                .size(11.5)
+                .color(COL_MUTED),
+            );
+            if ui.button("표시 항목 전체 선택").clicked() {
+                for id in &visible_ids {
+                    self.selected_item_ids.insert(*id);
+                }
             }
             if ui.button("선택 해제").clicked() {
                 self.selected_item_ids.clear();
@@ -1402,16 +1729,28 @@ impl WinpeLiteApp {
                             .cloned()
                             .collect();
                         let overlays = self.overlays.clone();
+                        let preserve = self.recovery_preserve_hierarchy;
                         let tx = self.tx.clone().unwrap();
                         self.file_worker_busy = true;
                         thread::spawn(move || {
                             let res = RawMediaHandle::open_readonly(target).and_then(|mut mh| {
                                 mh.overlays = overlays;
                                 let mut ok_cnt = 0usize;
+                                let mut total_bytes = 0u64;
+                                let mut padded_secs = 0u64;
                                 let mut last_err = String::new();
                                 for item in &chosen {
-                                    match extract_recovered_item_to_file(&mut mh, item, &dest) {
-                                        Ok(_) => ok_cnt += 1,
+                                    match extract_recovered_item_to_file_advanced(
+                                        &mut mh,
+                                        item,
+                                        &dest,
+                                        preserve,
+                                    ) {
+                                        Ok(rep) => {
+                                            ok_cnt += 1;
+                                            total_bytes += rep.bytes_written;
+                                            padded_secs += rep.zero_padded_sectors;
+                                        }
                                         Err(e) => last_err = e,
                                     }
                                 }
@@ -1419,9 +1758,11 @@ impl WinpeLiteApp {
                                     Err(last_err)
                                 } else {
                                     Ok(format!(
-                                        "{}/{}개 파일 복구 추출 완료 -> {}",
+                                        "{}/{}개 복구 완료 ({}, Zero-Pad 불량 섹터: {}개) -> {}",
                                         ok_cnt,
                                         chosen.len(),
+                                        format_human_bytes(total_bytes),
+                                        padded_secs,
                                         dest.display()
                                     ))
                                 }
@@ -1434,43 +1775,391 @@ impl WinpeLiteApp {
         });
 
         ui.add_space(6.0);
-        let q = self.file_filter_text.to_ascii_lowercase();
-        let ext_f = self.file_ext_filter.clone();
+        let visible_set: BTreeSet<usize> = visible_ids.into_iter().collect();
+        let avail_h = ui.available_height();
+        let table_h = if self.preview_data.is_some() {
+            (avail_h - 220.0).max(150.0)
+        } else {
+            avail_h.max(180.0)
+        };
+
+        let mut inspect_req: Option<RecoveredArtifactItem> = None;
+        let mut toggle_ids: Vec<(usize, bool)> = Vec::new();
+
         egui::ScrollArea::vertical()
             .id_salt("recovered_files_scroll")
+            .max_height(table_h)
             .show(ui, |ui| {
                 egui::Grid::new("recovered_files_grid")
                     .striped(true)
                     .show(ui, |ui| {
-                        for h in ["선택", "파일명", "파일시스템", "크기", "시작 LBA", "신뢰도", "비고"] {
+                        for h in [
+                            "선택",
+                            "검사",
+                            "파일명 / 원래 경로",
+                            "출저",
+                            "충돌 상태",
+                            "크기",
+                            "시작 LBA",
+                            "삭제 시각",
+                            "검증 · 비고",
+                        ] {
                             ui.label(RichText::new(h).strong().color(COL_MUTED));
                         }
                         ui.end_row();
                         for it in &self.recovered_items {
-                            if !q.is_empty() && !it.filename.to_ascii_lowercase().contains(&q) {
-                                continue;
-                            }
-                            if ext_f != "ALL" && !it.extension.eq_ignore_ascii_case(&ext_f) {
+                            if !visible_set.contains(&it.id) {
                                 continue;
                             }
                             let mut checked = self.selected_item_ids.contains(&it.id);
                             if ui.checkbox(&mut checked, "").changed() {
-                                if checked {
-                                    self.selected_item_ids.insert(it.id);
-                                } else {
-                                    self.selected_item_ids.remove(&it.id);
-                                }
+                                toggle_ids.push((it.id, checked));
                             }
-                            ui.label(&it.filename);
-                            ui.label(&it.filesystem);
+                            let is_prev = self.preview_item_id == Some(it.id);
+                            if ui.selectable_label(is_prev, "👁").clicked() {
+                                inspect_req = Some(it.clone());
+                            }
+                            ui.vertical(|ui| {
+                                ui.label(RichText::new(&it.filename).strong().color(COL_TEXT));
+                                if it.full_path != it.filename && !it.full_path.is_empty() {
+                                    ui.label(
+                                        RichText::new(&it.full_path).size(10.5).color(COL_MUTED),
+                                    );
+                                }
+                            });
+                            ui.label(
+                                RichText::new(format!("{} [{}]", it.filesystem, it.source_kind.short_label()))
+                                    .size(11.0),
+                            );
+                            let col_color = match it.collision_status {
+                                CollisionStatus::Intact | CollisionStatus::CarvedUnallocated => {
+                                    COL_GOOD
+                                }
+                                CollisionStatus::PartiallyOverwritten => COL_SLOW,
+                                CollisionStatus::HeavilyOverwritten
+                                | CollisionStatus::EncryptedLocked => COL_BAD,
+                                CollisionStatus::Unknown => COL_MUTED,
+                            };
+                            ui.label(
+                                RichText::new(if it.collision_pct > 0 {
+                                    format!("{} ({}%)", it.collision_status.label(), it.collision_pct)
+                                } else {
+                                    it.collision_status.label().to_string()
+                                })
+                                .size(11.0)
+                                .color(col_color),
+                            );
                             ui.label(format_human_bytes(it.size_bytes));
                             ui.label(format!("{}", it.start_lba));
-                            ui.label(format!("{}%", it.confidence));
-                            ui.label(RichText::new(&it.note).size(11.0).color(COL_MUTED));
+                            ui.label(
+                                RichText::new(if it.deleted_timestamp.is_empty() {
+                                    "-"
+                                } else {
+                                    it.deleted_timestamp.as_str()
+                                })
+                                .size(11.0)
+                                .color(COL_MUTED),
+                            );
+                            let val_txt = match it.validation_status {
+                                ValidationStatus::VerifiedValid => {
+                                    format!("[검증됨] {}", it.note)
+                                }
+                                _ => it.note.clone(),
+                            };
+                            ui.label(RichText::new(val_txt).size(11.0).color(COL_MUTED));
                             ui.end_row();
                         }
                     });
             });
+
+        for (id, chk) in toggle_ids {
+            if chk {
+                self.selected_item_ids.insert(id);
+            } else {
+                self.selected_item_ids.remove(&id);
+            }
+        }
+
+        if let Some(req_item) = inspect_req {
+            if let Some((target, _, _)) = self.current_target() {
+                let overlays = self.overlays.clone();
+                let tx = self.tx.clone().unwrap();
+                let item_id = req_item.id;
+                thread::spawn(move || {
+                    if let Ok(mut mh) = RawMediaHandle::open_readonly(target) {
+                        mh.overlays = overlays;
+                        let pdata = read_recovered_item_preview(&mut mh, &req_item, 4096);
+                        let _ = tx.send(WorkerEvent::PreviewLoaded(item_id, pdata));
+                    }
+                });
+            }
+        }
+
+        if let Some(ref pdata) = self.preview_data.clone() {
+            ui.add_space(6.0);
+            egui::Frame::none()
+                .fill(COL_SURFACE)
+                .stroke(Stroke::new(1.0_f32, COL_BORDER))
+                .rounding(Rounding::same(6.0))
+                .inner_margin(egui::Margin::same(8.0))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new(format!(
+                                "🔍 인스펙터 미리보기 (#{} | CRC32: {} | 엔트로피: {:.2} | {})",
+                                self.preview_item_id.unwrap_or(0),
+                                pdata.crc32_hex,
+                                pdata.shannon_entropy,
+                                pdata.validation_status.label()
+                            ))
+                            .strong()
+                            .color(COL_TEXT),
+                        );
+                        if ui.button("✖ 닫기").clicked() {
+                            self.preview_data = None;
+                            self.preview_item_id = None;
+                        }
+                    });
+                    ui.separator();
+                    ui.columns(2, |cols| {
+                        egui::ScrollArea::vertical()
+                            .id_salt("preview_meta_scroll")
+                            .max_height(145.0)
+                            .show(&mut cols[0], |ui| {
+                                ui.label(RichText::new(&pdata.metadata_summary).size(11.5).color(COL_TEXT));
+                                ui.add_space(4.0);
+                                ui.label(RichText::new("ASCII 텍스트 스니펫:").size(11.0).color(COL_MUTED));
+                                ui.label(RichText::new(&pdata.text_snippet).monospace().size(10.5));
+                            });
+                        egui::ScrollArea::vertical()
+                            .id_salt("preview_hex_scroll")
+                            .max_height(145.0)
+                            .show(&mut cols[1], |ui| {
+                                ui.label(RichText::new(&pdata.hex_lines).monospace().size(10.5));
+                            });
+                    });
+                });
+        }
+    }
+
+    fn render_recovery_lba_tracer(&mut self, ui: &mut egui::Ui) {
+        ui.label(
+            RichText::new("LBA 역추적(Tracer) — 특정 불량 섹터 LBA가 현재 또는 삭제된 어떤 파일(MFT/FAT/exFAT/ext4)에 속하는지 역추적합니다.")
+                .size(12.0)
+                .color(COL_MUTED),
+        );
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label("대상 LBA:");
+            ui.add(egui::TextEdit::singleline(&mut self.lba_trace_input).desired_width(130.0));
+            if ui
+                .add_enabled(
+                    !self.lba_trace_busy,
+                    egui::Button::new("🔎 LBA 소유 파일 역추적 실행").fill(COL_ACCENT),
+                )
+                .clicked()
+            {
+                if let Ok(lba) = self.lba_trace_input.trim().parse::<u64>() {
+                    if let Some((target, _, _)) = self.current_target() {
+                        self.lba_trace_busy = true;
+                        let overlays = self.overlays.clone();
+                        let tx = self.tx.clone().unwrap();
+                        thread::spawn(move || {
+                            let res = RawMediaHandle::open_readonly(target).and_then(|mut mh| {
+                                mh.overlays = overlays;
+                                trace_lba_owners(&mut mh, lba)
+                            });
+                            let _ = tx.send(WorkerEvent::TraceComplete(res));
+                        });
+                    }
+                } else {
+                    self.status_banner = (true, "올바른 LBA 숫자를 입력하세요.".to_string());
+                }
+            }
+        });
+
+        ui.add_space(8.0);
+        egui::ScrollArea::vertical()
+            .id_salt("lba_trace_scroll")
+            .show(ui, |ui| {
+                egui::Grid::new("lba_trace_grid")
+                    .striped(true)
+                    .show(ui, |ui| {
+                        for h in [
+                            "파일명",
+                            "전체 경로",
+                            "파일시스템",
+                            "소유 상태",
+                            "크기",
+                            "시작 LBA",
+                            "Extent 범위",
+                        ] {
+                            ui.label(RichText::new(h).strong().color(COL_MUTED));
+                        }
+                        ui.end_row();
+                        for hit in &self.lba_trace_hits {
+                            ui.label(RichText::new(&hit.filename).strong());
+                            ui.label(&hit.full_path);
+                            ui.label(&hit.filesystem);
+                            ui.label(
+                                RichText::new(&hit.status_label).color(
+                                    if hit.status_label.contains("활성") {
+                                        COL_GOOD
+                                    } else {
+                                        COL_SLOW
+                                    },
+                                ),
+                            );
+                            ui.label(format_human_bytes(hit.file_size));
+                            ui.label(format!("{}", hit.start_lba));
+                            ui.label(RichText::new(&hit.extent_summary).monospace().size(11.0));
+                            ui.end_row();
+                        }
+                    });
+            });
+    }
+
+    fn render_recovery_bit_carver(&mut self, ui: &mut egui::Ui, host: &Win32HostServices) {
+        ui.label(
+            RichText::new("전문가 비트 레벨 카버 — 디스크 특정 LBA 범위 또는 붙여넣은 Hex 바이트 스트림에서 28종 포맷 시그니처/컨테이너 길이/엔트로피/CRC32를 즉시 판별·추출합니다.")
+                .size(12.0)
+                .color(COL_MUTED),
+        );
+        ui.add_space(6.0);
+        ui.horizontal_wrapped(|ui| {
+            ui.label("디스크 시작 LBA:");
+            ui.add(egui::TextEdit::singleline(&mut self.bit_carve_lba_input).desired_width(100.0));
+            ui.label("읽기 크기(Bytes):");
+            ui.add(egui::TextEdit::singleline(&mut self.bit_carve_byte_count).desired_width(100.0));
+            if ui
+                .add_enabled(
+                    !self.bit_carve_busy,
+                    egui::Button::new("📡 디스크 LBA 비트 카빙").fill(COL_ACCENT),
+                )
+                .clicked()
+            {
+                let lba = self.bit_carve_lba_input.trim().parse::<u64>().unwrap_or(0);
+                let byte_len = self
+                    .bit_carve_byte_count
+                    .trim()
+                    .parse::<usize>()
+                    .unwrap_or(65536)
+                    .clamp(512, 8 * 1024 * 1024);
+                if let Some((target, ss, _)) = self.current_target() {
+                    self.bit_carve_busy = true;
+                    let overlays = self.overlays.clone();
+                    let tx = self.tx.clone().unwrap();
+                    thread::spawn(move || {
+                        let res = RawMediaHandle::open_readonly(target).and_then(|mut mh| {
+                            mh.overlays = overlays;
+                            let buf = mh.read_decrypted_bytes(lba * (ss as u64), byte_len)?;
+                            let hit = inspect_carve_buffer_bytes(&buf);
+                            Ok((buf, hit))
+                        });
+                        let _ = tx.send(WorkerEvent::BitCarveComplete(res));
+                    });
+                }
+            }
+
+            if ui.button("🧪 입력 Hex 바이트 판별").clicked() {
+                let bytes = parse_hex_stream(&self.bit_carve_hex_input);
+                if bytes.is_empty() {
+                    self.status_banner = (true, "유효한 Hex 바이트(예: 89 50 4E 47...)를 입력하세요.".to_string());
+                } else {
+                    let hit = inspect_carve_buffer_bytes(&bytes);
+                    self.status_banner = (
+                        false,
+                        format!(
+                            "Hex 분석 완료: {} ({}, {} bytes, CRC32 {})",
+                            hit.signature_name, hit.extension, hit.estimated_size, hit.crc32_hex
+                        ),
+                    );
+                    self.bit_carve_result = Some((bytes, hit));
+                }
+            }
+
+            if let Some((ref bytes, ref hit)) = self.bit_carve_result {
+                if ui.button("💾 판별 데이터 파일로 저장").fill(COL_GOOD).clicked() {
+                    let def_name = format!("carved_expert.{}", hit.extension.to_ascii_lowercase());
+                    if let Some(save_p) = host.pick_save_file(
+                        "비트 카빙 추출 파일 저장",
+                        &def_name,
+                        &[("Carved Output", "*.*")],
+                    ) {
+                        let blocked = self.current_target().and_then(|(t, _, _)| {
+                            let vols = get_volume_mappings();
+                            is_output_path_blocked_by_source(&t, &save_p, &vols)
+                        });
+                        if let Some(b) = blocked {
+                            self.status_banner = (true, b);
+                        } else {
+                            let write_len = hit.estimated_size.min(bytes.len()).max(1);
+                            match std::fs::write(&save_p, &bytes[..write_len]) {
+                                Ok(_) => {
+                                    self.status_banner = (
+                                        false,
+                                        format!("비트 카빙 저장 완료 ({} bytes -> {})", write_len, save_p.display()),
+                                    );
+                                }
+                                Err(e) => {
+                                    self.status_banner = (true, format!("저장 실패: {}", e));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+
+        ui.add_space(6.0);
+        ui.label(RichText::new("직접 Hex 입력 (선택사항):").size(11.0).color(COL_MUTED));
+        ui.add(
+            egui::TextEdit::multiline(&mut self.bit_carve_hex_input)
+                .desired_rows(3)
+                .desired_width(f32::INFINITY)
+                .font(egui::TextStyle::Monospace),
+        );
+
+        if let Some((ref bytes, ref hit)) = self.bit_carve_result {
+            ui.add_space(8.0);
+            egui::Frame::none()
+                .fill(COL_SURFACE)
+                .stroke(Stroke::new(1.0_f32, COL_BORDER))
+                .rounding(Rounding::same(6.0))
+                .inner_margin(egui::Margin::same(10.0))
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(format!(
+                            "판별 포맷: {} (.{}) | 신뢰도: {}% | 검증: {}",
+                            hit.signature_name,
+                            hit.extension,
+                            hit.confidence,
+                            hit.validation_status.label()
+                        ))
+                        .strong()
+                        .color(COL_GOOD),
+                    );
+                    ui.label(format!(
+                        "시그니처 오프셋: +{}B | 추정 크기: {} ({} bytes) | 푸터(EOF) 확인: {} | CRC32: {} | Shannon 엔트로피: {:.3} bits/B",
+                        hit.offset_bytes,
+                        format_human_bytes(hit.estimated_size as u64),
+                        hit.estimated_size,
+                        if hit.footer_detected { "예" } else { "아니오" },
+                        hit.crc32_hex,
+                        hit.shannon_entropy
+                    ));
+                    if !hit.embedded_title.is_empty() {
+                        ui.label(format!("내부 제목/파일명: {}", hit.embedded_title));
+                    }
+                    ui.separator();
+                    let dump = format_hex_dump(0, &bytes[..bytes.len().min(512)]);
+                    egui::ScrollArea::vertical()
+                        .id_salt("bit_carve_hex_scroll")
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(dump).monospace().size(11.0));
+                        });
+                });
+        }
     }
 
     fn render_partition_recovery(&mut self, ui: &mut egui::Ui, host: &Win32HostServices) {
@@ -2199,6 +2888,8 @@ impl Win32EguiApp for WinpeLiteApp {
             || self.file_worker_busy
             || self.part_worker_busy
             || self.crypto_busy
+            || self.lba_trace_busy
+            || self.bit_carve_busy
         {
             ctx.request_repaint();
         }
@@ -2270,6 +2961,25 @@ fn format_hex_dump(lba: u64, data: &[u8]) -> String {
             out.push(ch);
         }
         out.push_str("|\n");
+    }
+    out
+}
+
+fn parse_hex_stream(input: &str) -> Vec<u8> {
+    let cleaned: String = input
+        .chars()
+        .filter(|c| c.is_ascii_hexdigit())
+        .collect();
+    let mut out = Vec::with_capacity(cleaned.len() / 2);
+    let bytes = cleaned.as_bytes();
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        if let Ok(hex_str) = std::str::from_utf8(&bytes[i..i + 2]) {
+            if let Ok(b) = u8::from_str_radix(hex_str, 16) {
+                out.push(b);
+            }
+        }
+        i += 2;
     }
     out
 }

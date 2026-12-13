@@ -767,28 +767,53 @@ static PHYSICAL_DRIVES_SINGLEFLIGHT: std::sync::OnceLock<
     std::sync::Mutex<Option<(std::time::Instant, Vec<serde_json::Value>)>>,
 > = std::sync::OnceLock::new();
 
-fn collect_physical_drives_sync() -> Result<Vec<serde_json::Value>, String> {
+fn collect_physical_drives_sync(force_refresh: bool) -> Result<Vec<serde_json::Value>, String> {
     let sf_lock = PHYSICAL_DRIVES_SINGLEFLIGHT.get_or_init(|| std::sync::Mutex::new(None));
-    let mut cache_guard = sf_lock.lock().map_err(|_| "Drive probe lock poisoned".to_string())?;
-    if let Some((ts, ref cached)) = *cache_guard {
-        if ts.elapsed() < std::time::Duration::from_millis(900) && !cached.is_empty() {
-            return Ok(cached.clone());
+    if !force_refresh {
+        let cache_guard = sf_lock.lock().map_err(|_| "Drive probe lock poisoned".to_string())?;
+        if let Some((ts, ref cached)) = *cache_guard {
+            if ts.elapsed() < std::time::Duration::from_millis(900) && !cached.is_empty() {
+                return Ok(cached.clone());
+            }
         }
     }
 
-    // Probe mounted volume letters concurrently in background thread with bounded timeout
+    // Probe mounted volume letters and SetupAPI GUID_DEVINTERFACE_DISK + PCI DevNode links ONCE concurrently
     let (vol_tx, vol_rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = vol_tx.send(get_volume_mappings());
     });
 
-    // Fast object-manager existence check across PhysicalDrive0..31 (<2ms)
-    let mut active_indices: Vec<u32> = Vec::new();
-    for i in 0..32u32 {
+    let (pci_tx, pci_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = pci_tx.send(probe_all_pci_devnode_links());
+    });
+
+    // Fast object-manager existence check across PhysicalDrive0..63 (<3ms)
+    let mut index_set: std::collections::BTreeSet<u32> = std::collections::BTreeSet::new();
+    for i in 0..64u32 {
         if physical_drive_exists_fast(i) {
-            active_indices.push(i);
+            index_set.insert(i);
         }
     }
+
+    // Wait briefly for SetupAPI disk list and volume map so we also catch drives >= 64 or mounted drives
+    let pci_link_map = pci_rx
+        .recv_timeout(std::time::Duration::from_millis(600))
+        .unwrap_or_default();
+    for &idx in pci_link_map.keys() {
+        index_set.insert(idx);
+    }
+
+    let volume_map = vol_rx
+        .recv_timeout(std::time::Duration::from_millis(650))
+        .unwrap_or_default();
+    for &idx in volume_map.keys() {
+        index_set.insert(idx);
+    }
+
+    let active_indices: Vec<u32> = index_set.into_iter().collect();
+    let shared_pci_map = std::sync::Arc::new(pci_link_map);
 
     let (stage1_tx, stage1_rx) = std::sync::mpsc::channel::<(u32, serde_json::Value)>();
     let (stage2_tx, stage2_rx) = std::sync::mpsc::channel::<(u32, serde_json::Value)>();
@@ -796,6 +821,7 @@ fn collect_physical_drives_sync() -> Result<Vec<serde_json::Value>, String> {
     for &i in &active_indices {
         let s1 = stage1_tx.clone();
         let s2 = stage2_tx.clone();
+        let pci_map = std::sync::Arc::clone(&shared_pci_map);
         std::thread::spawn(move || {
             let mut sector_size: u32 = 512;
             let handle = unsafe { DS_OpenDriveDirect(i, &mut sector_size) };
@@ -803,8 +829,9 @@ fn collect_physical_drives_sync() -> Result<Vec<serde_json::Value>, String> {
                 return;
             }
 
+            // Stage 1: ONLY fast kernel properties (<5ms, zero SMART/NVMe/USB/SetupAPI stalls!)
             let mut detail: DSPhysicalDriveDetail = unsafe { std::mem::zeroed() };
-            unsafe { DS_GetDriveDetails(handle, &mut detail) };
+            unsafe { ds_get_drive_basic_details(handle, &mut detail) };
 
             let bus = String::from_utf8_lossy(&detail.bus_type).trim_matches(char::from(0)).to_string();
             let model = String::from_utf8_lossy(&detail.model).trim_matches(char::from(0)).to_string();
@@ -813,7 +840,9 @@ fn collect_physical_drives_sync() -> Result<Vec<serde_json::Value>, String> {
             let path = String::from_utf8_lossy(&detail.device_path).trim_matches(char::from(0)).to_string();
 
             let is_sd_or_mmc = bus.eq_ignore_ascii_case("SD") || bus.eq_ignore_ascii_case("MMC");
-            let is_external = bus.eq_ignore_ascii_case("USB") || bus.to_lowercase().contains("usb") || is_sd_or_mmc;
+            let is_external = bus.eq_ignore_ascii_case("USB")
+                || bus.to_lowercase().contains("usb")
+                || is_sd_or_mmc;
             let connection_type = if is_sd_or_mmc { "sd_card" } else if is_external { "usb" } else { "internal" };
 
             let basic_temp: Option<u32> = if detail.temperature_celsius > 0 {
@@ -822,7 +851,6 @@ fn collect_physical_drives_sync() -> Result<Vec<serde_json::Value>, String> {
                 None
             };
 
-            // Stage 1 snapshot: guarantees immediate recognition even if Stage 2 USB/SMART IOCTLs stall
             let basic_json = serde_json::json!({
                 "driveIndex": i,
                 "devicePath": path,
@@ -863,7 +891,7 @@ fn collect_physical_drives_sync() -> Result<Vec<serde_json::Value>, String> {
             });
             let _ = s1.send((i, basic_json));
 
-            // Stage 2: SMART, NVMe log, Extended caps, Bus Link, USB Topology
+            // Stage 2: SMART, NVMe log, Extended caps, Bus Link (using cached SetupAPI map), USB Topology
             let mut health_report: DSDriveHealthReport = unsafe { std::mem::zeroed() };
             let mut smart_entries: [DSSmartEntry; 64] = unsafe { std::mem::zeroed() };
             let entry_count = if is_sd_or_mmc {
@@ -888,7 +916,13 @@ fn collect_physical_drives_sync() -> Result<Vec<serde_json::Value>, String> {
                 ds_probe_extended_drive_caps(handle, &bus, detail.physical_sector_size)
             };
 
-            let link_probe = probe_drive_bus_link_and_controller(i, handle, &bus, detail.is_ssd);
+            let link_probe = probe_drive_bus_link_and_controller_cached(
+                i,
+                handle,
+                &bus,
+                detail.is_ssd,
+                pci_map.get(&i).cloned(),
+            );
 
             // Close handle after all device handle telemetry is gathered
             unsafe { DS_CloseDrive(handle) };
@@ -928,7 +962,10 @@ fn collect_physical_drives_sync() -> Result<Vec<serde_json::Value>, String> {
             };
 
             let mut usb_info: DSUsbTopologyInfo = unsafe { std::mem::zeroed() };
-            let has_usb_probe = if is_external || bus.eq_ignore_ascii_case("NVMe") {
+            let looks_usb = is_external
+                || bus.eq_ignore_ascii_case("USB")
+                || model.to_ascii_lowercase().contains("usb");
+            let has_usb_probe = if looks_usb {
                 unsafe { DS_ProbeUsbTopology(i, &mut usb_info) }
             } else {
                 false
@@ -1041,7 +1078,7 @@ fn collect_physical_drives_sync() -> Result<Vec<serde_json::Value>, String> {
     drop(stage1_tx);
     drop(stage2_tx);
 
-    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1800);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(2200);
     let mut stage2_map: std::collections::HashMap<u32, serde_json::Value> = std::collections::HashMap::new();
     for _ in 0..active_indices.len() {
         let now = std::time::Instant::now();
@@ -1060,45 +1097,110 @@ fn collect_physical_drives_sync() -> Result<Vec<serde_json::Value>, String> {
     while let Ok((idx, val)) = stage1_rx.try_recv() {
         stage1_map.insert(idx, val);
     }
-
-    let volume_map = vol_rx
-        .recv_timeout(std::time::Duration::from_millis(350))
-        .unwrap_or_default();
+    // Brief drain for any remaining Stage-1 snapshots if nothing landed yet
+    if stage1_map.len() + stage2_map.len() < active_indices.len() {
+        let s1_deadline = std::time::Instant::now() + std::time::Duration::from_millis(120);
+        while std::time::Instant::now() < s1_deadline {
+            match stage1_rx.recv_timeout(s1_deadline.saturating_duration_since(std::time::Instant::now())) {
+                Ok((idx, val)) => {
+                    stage1_map.insert(idx, val);
+                }
+                Err(_) => break,
+            }
+        }
+    }
 
     let mut drives = Vec::with_capacity(active_indices.len());
     for i in active_indices {
-        if let Some(mut drive_json) = stage2_map.remove(&i).or_else(|| stage1_map.remove(&i)) {
-            let vol_infos = volume_map.get(&i).cloned().unwrap_or_default();
-            let mount_points: Vec<String> = vol_infos.iter().map(|v| v.drive_letter.clone()).collect();
-            let partitions_json: Vec<serde_json::Value> = vol_infos.iter().map(|v| {
-                let gb = 1024.0 * 1024.0 * 1024.0;
-                serde_json::json!({
-                    "driveLetter": v.drive_letter,
-                    "label": v.label,
-                    "filesystem": v.filesystem,
-                    "totalBytes": v.total_bytes,
-                    "freeBytes": v.free_bytes,
-                    "usedBytes": v.used_bytes,
-                    "totalGb": (v.total_bytes as f64 / gb).round() as u64,
-                    "usedGb": (v.used_bytes as f64 / gb).round() as u64
-                })
-            }).collect();
+        let vol_infos = volume_map.get(&i).cloned().unwrap_or_default();
+        let mount_points: Vec<String> = vol_infos.iter().map(|v| v.drive_letter.clone()).collect();
+        let vol_sum_bytes: u64 = vol_infos.iter().map(|v| v.total_bytes).sum();
+        let partitions_json: Vec<serde_json::Value> = vol_infos.iter().map(|v| {
+            let gb = 1024.0 * 1024.0 * 1024.0;
+            serde_json::json!({
+                "driveLetter": v.drive_letter,
+                "label": v.label,
+                "filesystem": v.filesystem,
+                "totalBytes": v.total_bytes,
+                "freeBytes": v.free_bytes,
+                "usedBytes": v.used_bytes,
+                "totalGb": (v.total_bytes as f64 / gb).round() as u64,
+                "usedGb": (v.used_bytes as f64 / gb).round() as u64
+            })
+        }).collect();
 
+        if let Some(mut drive_json) = stage2_map.remove(&i).or_else(|| stage1_map.remove(&i)) {
             if let Some(obj) = drive_json.as_object_mut() {
+                let cur_cap = obj
+                    .get("totalCapacityBytes")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                if cur_cap == 0 && vol_sum_bytes > 0 {
+                    obj.insert("totalCapacityBytes".to_string(), serde_json::json!(vol_sum_bytes));
+                    obj.insert("totalCapacityGb".to_string(), serde_json::json!(vol_sum_bytes / (1024 * 1024 * 1024)));
+                }
                 obj.insert("mountPoints".to_string(), serde_json::json!(mount_points));
                 obj.insert("partitions".to_string(), serde_json::json!(partitions_json));
             }
             drives.push(drive_json);
+        } else if !vol_infos.is_empty() {
+            // Fallback entry synthesized from mounted Windows volumes if direct handle open was denied
+            let primary_label = vol_infos
+                .iter()
+                .find(|v| !v.label.is_empty())
+                .map(|v| v.label.as_str())
+                .unwrap_or("Mounted Volume Disk");
+            drives.push(serde_json::json!({
+                "driveIndex": i,
+                "devicePath": format!("\\\\.\\PhysicalDrive{}", i),
+                "model": format!("PhysicalDrive{} ({})", i, primary_label),
+                "serialNumber": "",
+                "firmware": "N/A",
+                "busType": "Standard Storage",
+                "isSsd": false,
+                "isTrimSupported": false,
+                "isExternal": false,
+                "connectionType": "internal",
+                "usbTopology": serde_json::Value::Null,
+                "mountPoints": mount_points,
+                "partitions": partitions_json,
+                "totalCapacityBytes": vol_sum_bytes,
+                "totalCapacityGb": vol_sum_bytes / (1024 * 1024 * 1024),
+                "sectorSize": 512,
+                "physicalSectorSize": 512,
+                "partitionStyle": "Unknown",
+                "alignmentStatus": "N/A",
+                "misalignedPartitions": 0,
+                "isWriteCacheEnabled": false,
+                "volatileWriteCache": serde_json::Value::Null,
+                "writeCacheFlushSupported": serde_json::Value::Null,
+                "readLookAheadSupported": serde_json::Value::Null,
+                "ncqSupported": serde_json::Value::Null,
+                "queueDepth": serde_json::Value::Null,
+                "apmAamSupported": serde_json::Value::Null,
+                "rotationalSpeedRpm": serde_json::Value::Null,
+                "warningTempThresholdC": serde_json::Value::Null,
+                "temperatureC": serde_json::Value::Null,
+                "reliabilityScore": serde_json::Value::Null,
+                "powerOnHours": serde_json::Value::Null,
+                "reallocatedSectors": 0,
+                "linkProbe": serde_json::Value::Null,
+                "nvmeTelemetry": serde_json::Value::Null,
+                "smartAttributes": []
+            }));
         }
     }
 
-    *cache_guard = Some((std::time::Instant::now(), drives.clone()));
+    if let Ok(mut cache_guard) = sf_lock.lock() {
+        *cache_guard = Some((std::time::Instant::now(), drives.clone()));
+    }
     Ok(drives)
 }
 
 #[tauri::command]
-async fn get_physical_drives() -> Result<Vec<serde_json::Value>, String> {
-    tauri::async_runtime::spawn_blocking(collect_physical_drives_sync)
+async fn get_physical_drives(force_refresh: Option<bool>) -> Result<Vec<serde_json::Value>, String> {
+    let force = force_refresh.unwrap_or(false);
+    tauri::async_runtime::spawn_blocking(move || collect_physical_drives_sync(force))
         .await
         .map_err(|e| format!("Physical drive enumeration task failed: {}", e))?
 }
@@ -4189,7 +4291,7 @@ async fn inspect_predictive_dll_status() -> Result<serde_json::Value, String> {
         "engineSource": "rust-parity-fallback",
         "loadedPath": null,
         "engineName": "DiskSentinelPredictive Rust Parity Engine",
-        "version": "4.6.0",
+        "version": "4.7.0",
         "abiVersion": 1,
         "capabilitiesMask": 0b1111,
         "selfTestPassed": weibull_err < 1e-9 && (slope - 2.0).abs() < 1e-6 && r2 > 0.999999,
@@ -5035,7 +5137,7 @@ async fn inspect_forensics_dll_status() -> Result<serde_json::Value, String> {
         "engineSource": "rust-parity-fallback",
         "loadedPath": null,
         "engineName": "DiskSentinelForensics Rust Parity Engine",
-        "version": "4.6.0",
+        "version": "4.7.0",
         "capabilitiesMask": 0b11111,
         "crc32SelfTestValue": check_crc,
         "crc32SelfTestPassed": check_crc == 0xCBF43926
@@ -6249,7 +6351,7 @@ async fn inspect_recovery_dll_status() -> Result<serde_json::Value, String> {
     serde_json::json!({
         "nativeDllLoaded": false,
         "dllPath": serde_json::Value::Null,
-        "version": "4.6.0-rust-parity",
+        "version": "4.7.0-rust-parity",
         "capabilityMask": 0x0F,
         "selfTestPassed": crc == 0xCBF4_3926,
         "signatureRuleCount": 16,
@@ -7104,7 +7206,7 @@ fn run_cli_batch_mode(args: &[String]) -> i32 {
         i += 1;
     }
 
-    let all_drives = match collect_physical_drives_sync() {
+    let all_drives = match collect_physical_drives_sync(true) {
         Ok(d) => d,
         Err(e) => {
             eprintln!("Batch drive enumeration failed: {}", e);
@@ -7326,10 +7428,11 @@ fn pcie_effective_gbps(gen: u32, width: u32) -> Option<f64> {
     Some(((per_lane_gbps * (width as f64)) * 100.0).round() / 100.0)
 }
 
+type PciDevNodeLinkTuple = (Option<u32>, Option<u32>, Option<u32>, Option<u32>, Option<u16>, Option<u16>, Option<String>);
+
 #[cfg(windows)]
-fn probe_pci_devnode_link_for_drive(
-    drive_index: u32,
-) -> (Option<u32>, Option<u32>, Option<u32>, Option<u32>, Option<u16>, Option<u16>, Option<String>) {
+fn probe_all_pci_devnode_links() -> std::collections::HashMap<u32, PciDevNodeLinkTuple> {
+    let mut link_map: std::collections::HashMap<u32, PciDevNodeLinkTuple> = std::collections::HashMap::new();
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::Storage::FileSystem::{
         CreateFileW, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
@@ -7390,7 +7493,7 @@ fn probe_pci_devnode_link_for_drive(
         if h_cfg != 0 {
             unsafe { FreeLibrary(h_cfg) };
         }
-        return (None, None, None, None, None, None, None);
+        return link_map;
     }
 
     type FnGetClassDevsW = unsafe extern "system" fn(*const Guid, *const u16, isize, u32) -> isize;
@@ -7448,7 +7551,7 @@ fn probe_pci_devnode_link_for_drive(
             FreeLibrary(h_setup);
             FreeLibrary(h_cfg);
         }
-        return (None, None, None, None, None, None, None);
+        return link_map;
     };
 
     let setup_get_devs: FnGetClassDevsW = unsafe { std::mem::transmute(p_get_devs) };
@@ -7479,7 +7582,7 @@ fn probe_pci_devnode_link_for_drive(
             FreeLibrary(h_setup);
             FreeLibrary(h_cfg);
         }
-        return (None, None, None, None, None, None, None);
+        return link_map;
     }
 
     let devpkey_pci_guid = Guid {
@@ -7542,7 +7645,6 @@ fn probe_pci_devnode_link_for_drive(
         None
     };
 
-    let mut result = (None, None, None, None, None, None, None);
     let mut member_index: u32 = 0;
 
     loop {
@@ -7629,10 +7731,11 @@ fn probe_pci_devnode_link_for_drive(
         };
         unsafe { CloseHandle(h_disk) };
 
-        if io_ok == 0 || sdn.device_number != drive_index {
+        if io_ok == 0 {
             continue;
         }
 
+        let mut entry: PciDevNodeLinkTuple = (None, None, None, None, None, None, None);
         // Walk up parent DevNodes looking for a PCI\VEN_xxxx&DEV_yyyy controller
         let mut cur_inst = dev_info_data.dev_inst;
         for _ in 0..6 {
@@ -7669,11 +7772,11 @@ fn probe_pci_devnode_link_for_drive(
                 let max_wid = read_u32_prop(cur_inst, 12);
                 let desc = read_str_prop(cur_inst, 2);
 
-                result = (cur_spd, max_spd, cur_wid, max_wid, vid, did, desc);
+                entry = (cur_spd, max_spd, cur_wid, max_wid, vid, did, desc);
                 break;
             }
         }
-        break;
+        link_map.insert(sdn.device_number, entry);
     }
 
     unsafe {
@@ -7682,21 +7785,20 @@ fn probe_pci_devnode_link_for_drive(
         FreeLibrary(h_cfg);
     }
 
-    result
+    link_map
 }
 
 #[cfg(not(windows))]
-fn probe_pci_devnode_link_for_drive(
-    _drive_index: u32,
-) -> (Option<u32>, Option<u32>, Option<u32>, Option<u32>, Option<u16>, Option<u16>, Option<String>) {
-    (None, None, None, None, None, None, None)
+fn probe_all_pci_devnode_links() -> std::collections::HashMap<u32, PciDevNodeLinkTuple> {
+    std::collections::HashMap::new()
 }
 
-fn probe_drive_bus_link_and_controller(
-    drive_index: u32,
+fn probe_drive_bus_link_and_controller_cached(
+    _drive_index: u32,
     handle: *mut std::ffi::c_void,
     bus_type: &str,
     _is_ssd: bool,
+    cached_pci_link: Option<PciDevNodeLinkTuple>,
 ) -> serde_json::Value {
     let bus_upper = bus_type.to_ascii_uppercase();
 
@@ -7801,12 +7903,11 @@ fn probe_drive_bus_link_and_controller(
         }
     }
 
-    // Skip PCI DevNode traversal on USB/SD/MMC external buses to avoid stalling SetupAPI/CfgMgr32
     let (p_cur_spd, p_max_spd, p_cur_wid, p_max_wid, p_vid, p_did, p_desc) =
         if bus_upper.contains("USB") || bus_upper == "SD" || bus_upper == "MMC" || bus_upper == "UFS" {
             (None, None, None, None, None, None, None)
         } else {
-            probe_pci_devnode_link_for_drive(drive_index)
+            cached_pci_link.unwrap_or((None, None, None, None, None, None, None))
         };
 
     if let Some(v) = p_vid.or(nvme_vid) {
@@ -8271,7 +8372,7 @@ async fn inspect_integrity_dll_status() -> Result<serde_json::Value, String> {
     serde_json::json!({
         "nativeDllLoaded": false,
         "dllPath": serde_json::Value::Null,
-        "version": "4.6.0-rust-parity",
+        "version": "4.7.0-rust-parity",
         "capabilityMask": 0x0F,
         "selfTestPassed": sha_ok && crc_ok,
         "sha256KatPassed": sha_ok,
@@ -9871,7 +9972,7 @@ async fn inspect_deep_recover_dll_status() -> Result<serde_json::Value, String> 
     serde_json::json!({
         "nativeDllLoaded": false,
         "dllPath": serde_json::Value::Null,
-        "version": "4.8.0-rust-parity",
+        "version": "4.7.0-rust-parity",
         "capabilityMask": 0x1FF,
         "selfTestPassed": crc == 0xCBF4_3926,
         "supportedSignatureCount": 24,

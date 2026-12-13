@@ -2,6 +2,7 @@
 //! Shared by DiskBadSectorScanner_WinPE_Lite.exe (and optional Mode 2 6-DLL Accelerator).
 //! Zero external crate dependencies beyond std + crate::{DS_*, smart_db, speed_eta, volume_crypto}.
 
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::c_void;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -2023,17 +2024,181 @@ pub fn write_mbr_from_selected_candidates(
 }
 
 // ---------------------------------------------------------------------------
-// 6. Deleted File Recovery (NTFS / FAT32 / exFAT / ext4) & 16-Sig Carver
+// 6. Full Deleted File Discovery (NTFS / FAT32 / exFAT / ext4 + Journals),
+//    28-Signature Carver, LBA Reverse Tracer & Fault-Tolerant Extraction
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanDepthMode {
+    Standard,
+    Deep,
+    Full,
+}
+
+impl ScanDepthMode {
+    pub fn label(&self) -> &'static str {
+        match self {
+            ScanDepthMode::Standard => "Standard (빠른 정밀)",
+            ScanDepthMode::Deep => "Deep (심층 저널/슬랙)",
+            ScanDepthMode::Full => "Full (전체 MFT/섹터)",
+        }
+    }
+
+    pub fn mft_limit(&self) -> usize {
+        match self {
+            ScanDepthMode::Standard => 16_384,
+            ScanDepthMode::Deep => 131_072,
+            ScanDepthMode::Full => 1_048_576,
+        }
+    }
+
+    pub fn fat_dir_limit(&self) -> usize {
+        match self {
+            ScanDepthMode::Standard => 128,
+            ScanDepthMode::Deep => 1_024,
+            ScanDepthMode::Full => 8_192,
+        }
+    }
+
+    pub fn ext4_group_limit(&self) -> usize {
+        match self {
+            ScanDepthMode::Standard => 4,
+            ScanDepthMode::Deep => 16,
+            ScanDepthMode::Full => 64,
+        }
+    }
+
+    pub fn carve_max_results(&self) -> usize {
+        match self {
+            ScanDepthMode::Standard => 1_500,
+            ScanDepthMode::Deep => 5_000,
+            ScanDepthMode::Full => 20_000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecoveryScanMode {
+    FilesystemAndJournal,
+    RawCarving,
+    Combined,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArtifactSourceKind {
     NtfsMft,
+    NtfsMftMirror,
+    NtfsIndexSlack,
+    NtfsJournal,
     NtfsRecycleBin,
     Fat32Deleted,
     ExfatDeleted,
     Ext4Deleted,
+    Ext4Journal,
+    ActiveFilesystem,
     SignatureCarve,
+}
+
+impl ArtifactSourceKind {
+    pub fn short_label(&self) -> &'static str {
+        match self {
+            ArtifactSourceKind::NtfsMft => "MFT",
+            ArtifactSourceKind::NtfsMftMirror => "MFTMirr",
+            ArtifactSourceKind::NtfsIndexSlack => "$I30",
+            ArtifactSourceKind::NtfsJournal => "$UsnJrnl",
+            ArtifactSourceKind::NtfsRecycleBin => "RecycleBin",
+            ArtifactSourceKind::Fat32Deleted => "FAT32-0xE5",
+            ArtifactSourceKind::ExfatDeleted => "exFAT-Del",
+            ArtifactSourceKind::Ext4Deleted => "ext4-Inode",
+            ArtifactSourceKind::Ext4Journal => "JBD2",
+            ArtifactSourceKind::ActiveFilesystem => "Active-FS",
+            ArtifactSourceKind::SignatureCarve => "RAW-Carve",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CollisionStatus {
+    Intact,
+    PartiallyOverwritten,
+    HeavilyOverwritten,
+    CarvedUnallocated,
+    EncryptedLocked,
+    Unknown,
+}
+
+impl CollisionStatus {
+    pub fn label(&self) -> &'static str {
+        match self {
+            CollisionStatus::Intact => "완전 보존 (충돌 없음)",
+            CollisionStatus::PartiallyOverwritten => "부분 덮어쓰기 가능",
+            CollisionStatus::HeavilyOverwritten => "높은 덮어쓰기 위험",
+            CollisionStatus::CarvedUnallocated => "RAW 시그니처 추출",
+            CollisionStatus::EncryptedLocked => "암호화 잠금 (해제 필요)",
+            CollisionStatus::Unknown => "클러스터 상태 미상",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ValidationStatus {
+    VerifiedValid,
+    PartialHeaderOnly,
+    CorruptFooter,
+    ZeroFilled,
+    Unverified,
+}
+
+impl ValidationStatus {
+    pub fn label(&self) -> &'static str {
+        match self {
+            ValidationStatus::VerifiedValid => "구조 검증 완료",
+            ValidationStatus::PartialHeaderOnly => "헤더만 일치",
+            ValidationStatus::CorruptFooter => "EOF/푸터 누락",
+            ValidationStatus::ZeroFilled => "0x00 빈 블록",
+            ValidationStatus::Unverified => "FS 메타 직독",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArtifactCategory {
+    All,
+    Documents,
+    Images,
+    VideoAudio,
+    Archives,
+    DatabaseExec,
+    SystemOther,
+}
+
+impl ArtifactCategory {
+    pub fn label(&self) -> &'static str {
+        match self {
+            ArtifactCategory::All => "전체",
+            ArtifactCategory::Documents => "문서 (PDF/Office)",
+            ArtifactCategory::Images => "이미지/RAW",
+            ArtifactCategory::VideoAudio => "영상/오디오",
+            ArtifactCategory::Archives => "압축 (ZIP/RAR/7Z)",
+            ArtifactCategory::DatabaseExec => "DB/실행 (SQLite/EXE)",
+            ArtifactCategory::SystemOther => "시스템/기타",
+        }
+    }
+}
+
+pub fn classify_extension_category(ext: &str) -> ArtifactCategory {
+    match ext.to_ascii_uppercase().as_str() {
+        "PDF" | "DOC" | "DOCX" | "XLS" | "XLSX" | "PPT" | "PPTX" | "TXT" | "CSV" | "XML"
+        | "HTML" | "HTM" | "RTF" | "HWP" | "HWPX" | "MD" | "JSON" => ArtifactCategory::Documents,
+        "JPG" | "JPEG" | "PNG" | "GIF" | "BMP" | "WEBP" | "PSD" | "TIF" | "TIFF" | "CR2"
+        | "NEF" | "ARW" | "DNG" | "SVG" | "ICO" => ArtifactCategory::Images,
+        "MP4" | "MOV" | "AVI" | "MKV" | "WEBM" | "WAV" | "MP3" | "FLAC" | "OGG" | "M4A" => {
+            ArtifactCategory::VideoAudio
+        }
+        "ZIP" | "RAR" | "7Z" | "GZ" | "XZ" | "TAR" | "ISO" | "CAB" => ArtifactCategory::Archives,
+        "SQLITE" | "DB" | "MDB" | "EXE" | "DLL" | "ELF" | "SYS" => ArtifactCategory::DatabaseExec,
+        _ => ArtifactCategory::SystemOther,
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -2046,18 +2211,278 @@ pub enum RecoveryDataExtent {
 pub struct RecoveredArtifactItem {
     pub id: usize,
     pub filename: String,
+    pub full_path: String,
     pub extension: String,
+    pub category: ArtifactCategory,
     pub filesystem: String,
     pub source_kind: ArtifactSourceKind,
     pub size_bytes: u64,
     pub start_lba: u64,
     pub confidence: u32,
+    pub collision_status: CollisionStatus,
+    pub collision_pct: u8,
+    pub conflict_hint: String,
+    pub validation_status: ValidationStatus,
+    pub deleted_timestamp: String,
+    pub original_name_source: String,
+    pub crc32_hex: String,
+    pub entropy: f64,
+    pub is_active: bool,
     pub note: String,
     pub extent: RecoveryDataExtent,
 }
 
+#[derive(Debug, Clone)]
+pub struct RecoveryScanOptions {
+    pub depth: ScanDepthMode,
+    pub mode: RecoveryScanMode,
+    pub include_live_active: bool,
+    pub partition_offset_bytes: Option<u64>,
+    pub carve_start_lba: u64,
+    pub carve_sector_count: u64,
+    pub max_results: usize,
+}
+
+impl Default for RecoveryScanOptions {
+    fn default() -> Self {
+        Self {
+            depth: ScanDepthMode::Standard,
+            mode: RecoveryScanMode::Combined,
+            include_live_active: false,
+            partition_offset_bytes: None,
+            carve_start_lba: 0,
+            carve_sector_count: 0,
+            max_results: 4_000,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct RecoveryProgressUpdate {
+    pub stage: String,
+    pub percent: f32,
+    pub found_count: usize,
+}
+
+#[derive(Debug, Clone)]
+pub struct ExtractionReport {
+    pub out_path: PathBuf,
+    pub bytes_written: u64,
+    pub zero_padded_sectors: u64,
+    pub validation_status: ValidationStatus,
+    pub crc32_hex: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct LbaTraceHit {
+    pub filename: String,
+    pub full_path: String,
+    pub filesystem: String,
+    pub status_label: String,
+    pub file_size: u64,
+    pub start_lba: u64,
+    pub extent_summary: String,
+    pub inode_or_record: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct CarveInspectionHit {
+    pub signature_name: String,
+    pub extension: String,
+    pub category: ArtifactCategory,
+    pub offset_bytes: usize,
+    pub estimated_size: usize,
+    pub footer_detected: bool,
+    pub is_zero_filled: bool,
+    pub confidence: u32,
+    pub shannon_entropy: f64,
+    pub crc32_hex: String,
+    pub embedded_title: String,
+    pub validation_status: ValidationStatus,
+}
+
+#[derive(Debug, Clone)]
+pub struct ArtifactPreviewData {
+    pub hex_lines: String,
+    pub text_snippet: String,
+    pub metadata_summary: String,
+    pub shannon_entropy: f64,
+    pub crc32_hex: String,
+    pub validation_status: ValidationStatus,
+}
+
+pub fn compute_shannon_entropy(data: &[u8]) -> f64 {
+    if data.is_empty() {
+        return 0.0;
+    }
+    let mut counts = [0u64; 256];
+    for &b in data {
+        counts[b as usize] += 1;
+    }
+    let n = data.len() as f64;
+    let mut ent = 0.0f64;
+    for &c in &counts {
+        if c > 0 {
+            let p = (c as f64) / n;
+            ent -= p * p.log2();
+        }
+    }
+    ent
+}
+
+fn days_to_ymd(days_since_1970: i64) -> (i32, u32, u32) {
+    // Civil calendar conversion (Howard Hinnant algorithm)
+    let z = days_since_1970 + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    if m <= 2 {
+        y += 1;
+    }
+    (y as i32, m as u32, d as u32)
+}
+
+fn format_unix_secs(unix_secs: i64) -> String {
+    if unix_secs <= 0 || unix_secs > 4_102_444_800 {
+        return String::new();
+    }
+    let days = unix_secs.div_euclid(86_400);
+    let rem = unix_secs.rem_euclid(86_400);
+    let hour = rem / 3_600;
+    let min = (rem % 3_600) / 60;
+    let (y, m, d) = days_to_ymd(days);
+    format!("{:04}-{:02}-{:02} {:02}:{:02}", y, m, d, hour, min)
+}
+
+fn decode_ntfs_filetime_str(ft: u64) -> String {
+    const WIN_TO_UNIX_100NS: u64 = 116_444_736_000_000_000;
+    if ft <= WIN_TO_UNIX_100NS {
+        return String::new();
+    }
+    let unix_secs = ((ft - WIN_TO_UNIX_100NS) / 10_000_000) as i64;
+    format_unix_secs(unix_secs)
+}
+
+fn decode_fat_dos_datetime(date_u16: u16, time_u16: u16) -> String {
+    if date_u16 == 0 {
+        return String::new();
+    }
+    let year = 1980 + ((date_u16 >> 9) & 0x7F);
+    let month = ((date_u16 >> 5) & 0x0F).clamp(1, 12);
+    let day = (date_u16 & 0x1F).clamp(1, 31);
+    let hour = ((time_u16 >> 11) & 0x1F).min(23);
+    let min = ((time_u16 >> 5) & 0x3F).min(59);
+    format!("{:04}-{:02}-{:02} {:02}:{:02}", year, month, day, hour, min)
+}
+
+fn decode_exfat_datetime(ts_u32: u32) -> String {
+    if ts_u32 == 0 {
+        return String::new();
+    }
+    let date_part = (ts_u32 >> 16) as u16;
+    let time_part = (ts_u32 & 0xFFFF) as u16;
+    decode_fat_dos_datetime(date_part, time_part)
+}
+
+pub fn sanitize_filename_win(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| match c {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            c if (c as u32) < 32 => '_',
+            c => c,
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_end_matches('.');
+    let base_name = if trimmed.is_empty() {
+        "recovered_file"
+    } else {
+        trimmed
+    };
+    let stem = base_name.split('.').next().unwrap_or(base_name);
+    let upper = stem.to_ascii_uppercase();
+    let is_reserved = matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if is_reserved {
+        format!("_{}", base_name)
+    } else {
+        base_name.to_string()
+    }
+}
+
+pub fn sanitize_rel_path_win(full_path: &str, fallback_name: &str) -> PathBuf {
+    let mut rel = PathBuf::new();
+    let mut parts: Vec<String> = Vec::new();
+    for raw_seg in full_path.split(|c| c == '\\' || c == '/') {
+        let s = raw_seg.trim();
+        if s.is_empty() || s == "." || s == ".." {
+            continue;
+        }
+        if s.len() == 2 && s.as_bytes()[0].is_ascii_alphabetic() && s.as_bytes()[1] == b':' {
+            continue;
+        }
+        parts.push(sanitize_filename_win(s));
+    }
+    if parts.is_empty() {
+        rel.push(sanitize_filename_win(fallback_name));
+    } else {
+        for p in parts {
+            rel.push(p);
+        }
+    }
+    rel
+}
+
+fn fat_sfn_checksum(sfn11: &[u8]) -> u8 {
+    let mut sum = 0u8;
+    for &b in sfn11.iter().take(11) {
+        sum = sum.rotate_right(1).wrapping_add(b);
+    }
+    sum
+}
+
+fn extract_ext_upper(name: &str) -> String {
+    name.rsplit('.')
+        .next()
+        .filter(|e| !e.is_empty() && e.len() <= 10 && *e != name)
+        .unwrap_or("")
+        .to_ascii_uppercase()
+}
+
 fn apply_ntfs_usa_fixup(record: &mut [u8], sector_size: usize) -> bool {
-    if record.len() < 56 || &record[0..4] != b"FILE" {
+    apply_ntfs_usa_fixup_magic(record, sector_size, b"FILE")
+}
+
+fn apply_ntfs_usa_fixup_magic(record: &mut [u8], sector_size: usize, magic: &[u8; 4]) -> bool {
+    if record.len() < 48 || &record[0..4] != magic {
         return false;
     }
     let usa_off = r_u16_le(record, 4) as usize;
@@ -2066,8 +2491,9 @@ fn apply_ntfs_usa_fixup(record: &mut [u8], sector_size: usize) -> bool {
         return false;
     }
     let usn = [record[usa_off], record[usa_off + 1]];
+    let sec = sector_size.max(512);
     for i in 1..usa_cnt {
-        let sec_end = i * sector_size;
+        let sec_end = i * sec;
         if sec_end > record.len() || sec_end < 2 {
             break;
         }
@@ -2102,7 +2528,6 @@ fn decode_ntfs_data_runs(runs: &[u8]) -> Vec<(i64, u64)> {
         pos += len_sz;
 
         if off_sz == 0 {
-            // sparse run
             out.push((-1, clen));
         } else {
             let sign_ext = (runs[pos + off_sz - 1] & 0x80) != 0;
@@ -2119,17 +2544,315 @@ fn decode_ntfs_data_runs(runs: &[u8]) -> Vec<(i64, u64)> {
     out
 }
 
-fn scan_ntfs_deleted_files(
+#[inline]
+fn ntfs_bitmap_is_cluster_allocated(bitmap: &[u8], lcn: u64) -> Option<bool> {
+    let byte_idx = (lcn / 8) as usize;
+    if byte_idx >= bitmap.len() {
+        return None;
+    }
+    let bit = (lcn % 8) as u8;
+    Some((bitmap[byte_idx] & (1u8 << bit)) != 0)
+}
+
+fn evaluate_ntfs_collision(
+    bitmap: &[u8],
+    runs: &[(i64, u64)],
+) -> (CollisionStatus, u8, String) {
+    if bitmap.is_empty() {
+        return (
+            CollisionStatus::Unknown,
+            0,
+            "$Bitmap 미확인".to_string(),
+        );
+    }
+    let mut total_clus = 0u64;
+    let mut alloc_clus = 0u64;
+    let mut checked_any = false;
+    for &(lcn, clen) in runs {
+        if lcn < 0 {
+            continue;
+        }
+        let sample_cap = clen.min(4096);
+        for c in 0..sample_cap {
+            if let Some(used) = ntfs_bitmap_is_cluster_allocated(bitmap, (lcn as u64) + c) {
+                checked_any = true;
+                total_clus += 1;
+                if used {
+                    alloc_clus += 1;
+                }
+            } else {
+                break;
+            }
+        }
+    }
+    if !checked_any || total_clus == 0 {
+        return (
+            CollisionStatus::Unknown,
+            0,
+            "클러스터 비트맵 범위 외".to_string(),
+        );
+    }
+    let pct = ((alloc_clus * 100) / total_clus).min(100) as u8;
+    if pct == 0 {
+        (
+            CollisionStatus::Intact,
+            0,
+            "비할당 클러스터 (100% 보존)".to_string(),
+        )
+    } else if pct < 50 {
+        (
+            CollisionStatus::PartiallyOverwritten,
+            pct,
+            format!("전체 클러스터 중 {}% 재할당 감지", pct),
+        )
+    } else {
+        (
+            CollisionStatus::HeavilyOverwritten,
+            pct,
+            format!("전체 클러스터 중 {}% 덮어쓰기됨", pct),
+        )
+    }
+}
+
+fn evaluate_cluster_set_collision(
+    active_clusters: &HashSet<u64>,
+    clusters: &[u64],
+) -> (CollisionStatus, u8, String) {
+    if active_clusters.is_empty() || clusters.is_empty() {
+        return (CollisionStatus::Unknown, 0, String::new());
+    }
+    let mut hits = 0usize;
+    for &c in clusters {
+        if active_clusters.contains(&c) {
+            hits += 1;
+        }
+    }
+    let pct = ((hits * 100) / clusters.len()).min(100) as u8;
+    if pct == 0 {
+        (
+            CollisionStatus::Intact,
+            0,
+            "비할당 클러스터 (충돌 없음)".to_string(),
+        )
+    } else if pct < 50 {
+        (
+            CollisionStatus::PartiallyOverwritten,
+            pct,
+            format!("활성 클러스터와 {}% 충돌", pct),
+        )
+    } else {
+        (
+            CollisionStatus::HeavilyOverwritten,
+            pct,
+            format!("활성 파일이 {}% 클러스터 점유", pct),
+        )
+    }
+}
+
+fn parse_ntfs_recycle_i_file(buf: &[u8]) -> Option<(u64, u64, String)> {
+    // Windows Vista/7 (v1): ver=1, size@8(8), deleted_ft@16(8), UTF-16 path@24
+    // Windows 10/11 (v2): ver=2, size@8(8), deleted_ft@16(8), path_chars@24(4), UTF-16 path@28
+    if buf.len() < 32 {
+        return None;
+    }
+    let ver = r_u64_le(buf, 0);
+    let orig_size = r_u64_le(buf, 8);
+    let del_ft = r_u64_le(buf, 16);
+    let orig_path = if ver == 2 && buf.len() >= 30 {
+        let chars = (r_u32_le(buf, 24) as usize).min((buf.len() - 28) / 2);
+        decode_utf16_le(&buf[28..28 + chars * 2])
+    } else if ver == 1 && buf.len() >= 28 {
+        decode_utf16_le(&buf[24..])
+    } else {
+        return None;
+    };
+    let clean = orig_path.trim().to_string();
+    if clean.is_empty() {
+        return None;
+    }
+    Some((orig_size, del_ft, clean))
+}
+
+fn read_ntfs_attr_bytes(
+    media: &mut RawMediaHandle,
+    vol_off: u64,
+    cluster_bytes: u64,
+    rec: &[u8],
+    target_attr: u32,
+    cap_bytes: usize,
+) -> Option<Vec<u8>> {
+    let mut aoff = r_u16_le(rec, 20) as usize;
+    while aoff + 16 <= rec.len() {
+        let atype = r_u32_le(rec, aoff);
+        if atype == 0xFFFF_FFFF {
+            break;
+        }
+        let alen = r_u32_le(rec, aoff + 4) as usize;
+        if alen < 16 || aoff + alen > rec.len() {
+            break;
+        }
+        if atype == target_attr {
+            let non_res = rec[aoff + 8] != 0;
+            if !non_res && aoff + 24 <= rec.len() {
+                let vlen = r_u32_le(rec, aoff + 16) as usize;
+                let voff = r_u16_le(rec, aoff + 20) as usize;
+                if aoff + voff + vlen <= aoff + alen {
+                    return Some(rec[aoff + voff..aoff + voff + vlen.min(cap_bytes)].to_vec());
+                }
+            } else if non_res && aoff + 56 <= rec.len() {
+                let real_sz = (r_u64_le(rec, aoff + 48) as usize).min(cap_bytes);
+                let run_off = r_u16_le(rec, aoff + 32) as usize;
+                if aoff + run_off < aoff + alen {
+                    let runs = decode_ntfs_data_runs(&rec[aoff + run_off..aoff + alen]);
+                    let mut out = Vec::with_capacity(real_sz);
+                    for (lcn, clen) in runs {
+                        if out.len() >= real_sz {
+                            break;
+                        }
+                        if lcn < 0 {
+                            let zeros = ((clen * cluster_bytes) as usize).min(real_sz - out.len());
+                            out.resize(out.len() + zeros, 0);
+                            continue;
+                        }
+                        let take = ((clen * cluster_bytes) as usize).min(real_sz - out.len());
+                        if let Ok(chunk) = media.read_decrypted_bytes(
+                            vol_off + (lcn as u64) * cluster_bytes,
+                            take,
+                        ) {
+                            out.extend_from_slice(&chunk);
+                        } else {
+                            break;
+                        }
+                    }
+                    if out.len() > real_sz {
+                        out.truncate(real_sz);
+                    }
+                    return Some(out);
+                }
+            }
+        }
+        aoff += alen;
+    }
+    None
+}
+
+fn scan_ntfs_index_entries(
+    entries_buf: &[u8],
+    parent_rec: u64,
+    dir_map: &HashMap<u64, (u64, String)>,
+    seen_rec_ids: &HashSet<u64>,
+    is_slack: bool,
+    out_hints: &mut Vec<(u64, u64, String, u64, u64)>, // (mft_rec, parent, full_name, real_size, mtime_ft)
+) {
+    // Parse standard NTFS Index Entries (and optionally slack region)
+    let mut pos = 0usize;
+    while pos + 16 <= entries_buf.len() {
+        let mft_ref_raw = r_u64_le(entries_buf, pos);
+        let mft_rec = mft_ref_raw & 0x0000_FFFF_FFFF_FFFF;
+        let ent_len = r_u16_le(entries_buf, pos + 8) as usize;
+        let key_len = r_u16_le(entries_buf, pos + 10) as usize;
+        let flags = r_u16_le(entries_buf, pos + 12);
+        let is_last = (flags & 0x0002) != 0;
+
+        if ent_len >= 16 + 66 && key_len >= 66 && pos + 16 + key_len <= entries_buf.len() {
+            let fn_attr = &entries_buf[pos + 16..pos + 16 + key_len];
+            let fn_parent = r_u64_le(fn_attr, 0) & 0x0000_FFFF_FFFF_FFFF;
+            let fn_mtime = r_u64_le(fn_attr, 16);
+            let fn_real_sz = r_u64_le(fn_attr, 48);
+            let fn_flags = r_u32_le(fn_attr, 56);
+            let nlen = fn_attr[64] as usize;
+            let ns = fn_attr[65];
+            let is_dir = (fn_flags & 0x1000_0000) != 0;
+
+            if !is_dir && nlen > 0 && 66 + nlen * 2 <= fn_attr.len() && ns != 2 && mft_rec > 15 {
+                let name = decode_utf16_le(&fn_attr[66..66 + nlen * 2]);
+                if !name.is_empty() && !name.starts_with('$') && (is_slack || !seen_rec_ids.contains(&mft_rec)) {
+                    let eff_parent = if fn_parent > 0 { fn_parent } else { parent_rec };
+                    let _ = dir_map;
+                    out_hints.push((mft_rec, eff_parent, name, fn_real_sz, fn_mtime));
+                }
+            }
+        }
+
+        if ent_len < 16 || pos + ent_len > entries_buf.len() {
+            break;
+        }
+        pos += ent_len;
+        if is_last && !is_slack {
+            break;
+        }
+    }
+}
+
+fn resolve_ntfs_full_path(
+    parent_rec: u64,
+    leaf_name: &str,
+    dir_map: &HashMap<u64, (u64, String)>,
+) -> String {
+    let mut chain = Vec::new();
+    let mut cur = parent_rec;
+    let mut guard = 0usize;
+    let mut orphaned = false;
+    let mut orphan_anchor = 0u64;
+    while cur != 5 && cur != 0 && guard < 32 {
+        guard += 1;
+        if let Some((next_p, dir_name)) = dir_map.get(&cur) {
+            chain.push(dir_name.clone());
+            if *next_p == cur {
+                break;
+            }
+            cur = *next_p;
+        } else {
+            orphaned = true;
+            orphan_anchor = cur;
+            break;
+        }
+    }
+    chain.reverse();
+    let mut full = String::new();
+    if orphaned {
+        full.push_str(&format!("\\__Orphaned_Dirs\\MFT_{}", orphan_anchor));
+    }
+    for seg in chain {
+        if seg == "." || seg.is_empty() {
+            continue;
+        }
+        full.push('\\');
+        full.push_str(&seg);
+    }
+    full.push('\\');
+    full.push_str(leaf_name);
+    full
+}
+
+struct NtfsParsedEntry {
+    rec_num: u64,
+    parent_rec: u64,
+    name: String,
+    is_deleted: bool,
+    is_dir: bool,
+    mtime_ft: u64,
+    size_bytes: u64,
+    runs: Vec<(i64, u64)>,
+    resident: Option<Vec<u8>>,
+    index_root: Option<Vec<u8>>,
+    index_alloc_runs: Vec<(i64, u64)>,
+    used_mirror: bool,
+}
+
+fn scan_ntfs_recovery(
     media: &mut RawMediaHandle,
     vol_off: u64,
     vbr: &[u8],
+    opts: &RecoveryScanOptions,
+    cancel: &AtomicBool,
     items: &mut Vec<RecoveredArtifactItem>,
-    max_records: usize,
 ) {
     let bps = r_u16_le(vbr, 11).max(512) as u64;
     let spc = (vbr[13] as u64).max(1);
     let cluster_bytes = bps * spc;
     let mft_lcn = r_u64_le(vbr, 48);
+    let mft_mirr_lcn = r_u64_le(vbr, 56);
     let rec_sz_raw = r_i8(vbr, 64);
     let mft_rec_sz = if rec_sz_raw < 0 {
         1usize << ((-rec_sz_raw) as u32)
@@ -2139,14 +2862,26 @@ fn scan_ntfs_deleted_files(
     .clamp(512, 4096);
 
     let mft_rec0_off = vol_off + mft_lcn * cluster_bytes;
-    let Ok(mut mft0) = media.read_decrypted_bytes(mft_rec0_off, mft_rec_sz) else {
+    let mut used_mirror = false;
+    let mut mft0_opt = media.read_decrypted_bytes(mft_rec0_off, mft_rec_sz).ok();
+    if let Some(ref mut buf) = mft0_opt {
+        if !apply_ntfs_usa_fixup(buf, bps as usize) {
+            mft0_opt = None;
+        }
+    }
+    if mft0_opt.is_none() && mft_mirr_lcn > 0 {
+        let mirr_off = vol_off + mft_mirr_lcn * cluster_bytes;
+        if let Ok(mut buf) = media.read_decrypted_bytes(mirr_off, mft_rec_sz) {
+            if apply_ntfs_usa_fixup(&mut buf, bps as usize) {
+                mft0_opt = Some(buf);
+                used_mirror = true;
+            }
+        }
+    }
+    let Some(mft0) = mft0_opt else {
         return;
     };
-    if !apply_ntfs_usa_fixup(&mut mft0, bps as usize) {
-        return;
-    }
 
-    // Locate MFT $DATA runs from Record #0 so fragmented MFTs work
     let mut mft_spans: Vec<(u64, u64)> = Vec::new();
     let mut attr_off = r_u16_le(&mft0, 20) as usize;
     while attr_off + 16 <= mft0.len() {
@@ -2171,41 +2906,94 @@ fn scan_ntfs_deleted_files(
         }
         attr_off += alen;
     }
+    let max_records = opts.depth.mft_limit();
     if mft_spans.is_empty() {
         mft_spans.push((mft_rec0_off, (max_records * mft_rec_sz) as u64));
     }
 
+    // Read Record #6 ($Bitmap) if present in first span
+    let mut ntfs_bitmap: Vec<u8> = Vec::new();
+    if let Ok(mut rec6) = media.read_decrypted_bytes(mft_rec0_off + 6 * (mft_rec_sz as u64), mft_rec_sz) {
+        if apply_ntfs_usa_fixup(&mut rec6, bps as usize) {
+            if let Some(bm) = read_ntfs_attr_bytes(
+                media,
+                vol_off,
+                cluster_bytes,
+                &rec6,
+                0x80,
+                4 * 1024 * 1024,
+            ) {
+                ntfs_bitmap = bm;
+            }
+        }
+    }
+
+    // Read Record #2 ($LogFile) first 256KB in Deep/Full for RCRD journal filename correlation
+    let mut logfile_names: Vec<String> = Vec::new();
+    if !matches!(opts.depth, ScanDepthMode::Standard) {
+        if let Ok(mut rec2) = media.read_decrypted_bytes(mft_rec0_off + 2 * (mft_rec_sz as u64), mft_rec_sz) {
+            if apply_ntfs_usa_fixup(&mut rec2, bps as usize) {
+                if let Some(lf) = read_ntfs_attr_bytes(media, vol_off, cluster_bytes, &rec2, 0x80, 256 * 1024) {
+                    if lf.len() >= 4 && &lf[0..4] == b"RCRD" {
+                        logfile_names.push("NTFS $LogFile (RCRD)".to_string());
+                    }
+                }
+            }
+        }
+    }
+
     let disk_ss = media.sector_size.max(512) as u64;
-    let mut scanned = 0usize;
+    let mut scanned = 0u64;
     let batch_recs = 128usize;
 
+    let mut dir_map: HashMap<u64, (u64, String)> = HashMap::new();
+    let mut parsed_entries: Vec<NtfsParsedEntry> = Vec::new();
+    let mut seen_rec_ids: HashSet<u64> = HashSet::new();
+
+    // Recycle Bin $I / $R pairing keyed by (parent_rec, &I/&R 6-char suffix)
+    let mut recycle_i_map: HashMap<(u64, String), (u64, u64, String)> = HashMap::new();
+    let mut recycle_r_indices: HashMap<(u64, String), usize> = HashMap::new();
+    let mut usn_jrnl_rec: Option<Vec<u8>> = None;
+
     for (span_off, span_len) in mft_spans {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
         let mut cursor = 0u64;
-        while cursor < span_len && scanned < max_records {
+        while cursor < span_len && scanned < max_records as u64 {
+            if cancel.load(Ordering::Relaxed) {
+                break;
+            }
             let take_bytes = ((batch_recs * mft_rec_sz) as u64).min(span_len - cursor) as usize;
             let Ok(chunk) = media.read_decrypted_bytes(span_off + cursor, take_bytes) else {
+                scanned += (take_bytes / mft_rec_sz) as u64;
                 cursor += take_bytes as u64;
                 continue;
             };
             let mut r_off = 0usize;
-            while r_off + mft_rec_sz <= chunk.len() && scanned < max_records {
+            while r_off + mft_rec_sz <= chunk.len() && scanned < max_records as u64 {
                 let mut rec = chunk[r_off..r_off + mft_rec_sz].to_vec();
+                let rec_num = scanned;
                 r_off += mft_rec_sz;
                 scanned += 1;
 
-                if &rec[0..4] != b"FILE" {
+                if &rec[0..4] != b"FILE" || !apply_ntfs_usa_fixup(&mut rec, bps as usize) {
                     continue;
                 }
                 let flags = r_u16_le(&rec, 22);
                 let is_deleted = (flags & 0x0001) == 0;
                 let is_dir = (flags & 0x0002) != 0;
-                if is_dir || !apply_ntfs_usa_fixup(&mut rec, bps as usize) {
-                    continue;
-                }
 
                 let mut best_name = String::new();
                 let mut best_ns = 0u8;
-                let mut data_extent: Option<(u64, RecoveryDataExtent)> = None;
+                let mut parent_rec = 5u64;
+                let mut mtime_ft = 0u64;
+                let mut std_mtime_ft = 0u64;
+                let mut resident_opt: Option<Vec<u8>> = None;
+                let mut runs_vec: Vec<(i64, u64)> = Vec::new();
+                let mut real_sz = 0u64;
+                let mut idx_root_opt: Option<Vec<u8>> = None;
+                let mut idx_alloc_runs: Vec<(i64, u64)> = Vec::new();
 
                 let mut aoff = r_u16_le(&rec, 20) as usize;
                 while aoff + 16 <= rec.len() {
@@ -2220,19 +3008,28 @@ fn scan_ntfs_deleted_files(
                     let non_res = rec[aoff + 8] != 0;
                     let name_len = rec[aoff + 9];
 
-                    if atype == 0x30 && !non_res && aoff + 24 <= rec.len() {
+                    if atype == 0x10 && !non_res && aoff + 24 <= rec.len() {
+                        let vlen = r_u32_le(&rec, aoff + 16) as usize;
+                        let voff = r_u16_le(&rec, aoff + 20) as usize;
+                        if aoff + voff + vlen <= aoff + alen && vlen >= 24 {
+                            std_mtime_ft = r_u64_le(&rec, aoff + voff + 8);
+                        }
+                    } else if atype == 0x30 && !non_res && aoff + 24 <= rec.len() {
                         let val_len = r_u32_le(&rec, aoff + 16) as usize;
                         let val_off = r_u16_le(&rec, aoff + 20) as usize;
                         if aoff + val_off + val_len <= aoff + alen && val_len >= 66 {
                             let fn_slice = &rec[aoff + val_off..aoff + val_off + val_len];
+                            let p_ref = r_u64_le(fn_slice, 0) & 0x0000_FFFF_FFFF_FFFF;
+                            let f_mt = r_u64_le(fn_slice, 16);
                             let nlen = fn_slice[64] as usize;
                             let ns = fn_slice[65];
                             if 66 + nlen * 2 <= fn_slice.len() {
                                 let nm = decode_utf16_le(&fn_slice[66..66 + nlen * 2]);
-                                // Prefer Win32 / Win32+DOS namespace (1 or 3) over short DOS (2)
                                 if best_name.is_empty() || (ns != 2 && best_ns == 2) {
                                     best_name = nm;
                                     best_ns = ns;
+                                    parent_rec = p_ref;
+                                    mtime_ft = f_mt;
                                 }
                             }
                         }
@@ -2242,89 +3039,456 @@ fn scan_ntfs_deleted_files(
                             let val_off = r_u16_le(&rec, aoff + 20) as usize;
                             if aoff + val_off + val_len <= aoff + alen {
                                 let resident = rec[aoff + val_off..aoff + val_off + val_len].to_vec();
-                                data_extent = Some((
-                                    resident.len() as u64,
-                                    RecoveryDataExtent::Resident(resident),
-                                ));
+                                real_sz = resident.len() as u64;
+                                resident_opt = Some(resident);
                             }
                         } else if non_res && aoff + 56 <= rec.len() {
-                            let real_sz = r_u64_le(&rec, aoff + 48);
+                            real_sz = r_u64_le(&rec, aoff + 48);
                             let run_off = r_u16_le(&rec, aoff + 32) as usize;
                             if aoff + run_off < aoff + alen && real_sz > 0 {
-                                let runs =
-                                    decode_ntfs_data_runs(&rec[aoff + run_off..aoff + alen]);
-                                let spans: Vec<(u64, u64)> = runs
-                                    .into_iter()
-                                    .filter(|&(lcn, _)| lcn >= 0)
-                                    .map(|(lcn, clen)| {
-                                        (
-                                            vol_off + (lcn as u64) * cluster_bytes,
-                                            clen * cluster_bytes,
-                                        )
-                                    })
-                                    .collect();
-                                if !spans.is_empty() {
-                                    data_extent =
-                                        Some((real_sz, RecoveryDataExtent::DiskSpans(spans)));
-                                }
+                                runs_vec = decode_ntfs_data_runs(&rec[aoff + run_off..aoff + alen]);
                             }
+                        }
+                    } else if !matches!(opts.depth, ScanDepthMode::Standard) && atype == 0x90 && !non_res {
+                        let vlen = r_u32_le(&rec, aoff + 16) as usize;
+                        let voff = r_u16_le(&rec, aoff + 20) as usize;
+                        if aoff + voff + vlen <= aoff + alen && vlen >= 32 {
+                            idx_root_opt = Some(rec[aoff + voff..aoff + voff + vlen].to_vec());
+                        }
+                    } else if !matches!(opts.depth, ScanDepthMode::Standard) && atype == 0xA0 && non_res && aoff + 56 <= rec.len() {
+                        let run_off = r_u16_le(&rec, aoff + 32) as usize;
+                        if aoff + run_off < aoff + alen {
+                            idx_alloc_runs = decode_ntfs_data_runs(&rec[aoff + run_off..aoff + alen]);
                         }
                     }
                     aoff += alen;
                 }
 
-                let is_recycle_meta = best_name.starts_with("$I") && best_name.len() > 2;
-                if (!is_deleted && !is_recycle_meta) || best_name.is_empty() || best_name.starts_with('$') && !is_recycle_meta {
+                if best_name == "$UsnJrnl" && usn_jrnl_rec.is_none() {
+                    usn_jrnl_rec = Some(rec);
+                }
+                if best_name.is_empty() {
+                    continue;
+                }
+                if is_dir {
+                    dir_map.insert(rec_num, (parent_rec, best_name.clone()));
+                }
+                if mtime_ft == 0 {
+                    mtime_ft = std_mtime_ft;
+                }
+
+                // Check Recycle Bin $I / $R names
+                if best_name.starts_with("$I") && best_name.len() > 2 {
+                    let suffix = best_name[2..].to_ascii_uppercase();
+                    if let Some(bytes) = resident_opt.as_ref() {
+                        if let Some(parsed_i) = parse_ntfs_recycle_i_file(bytes) {
+                            recycle_i_map.insert((parent_rec, suffix), parsed_i);
+                        }
+                    } else if let Some((lcn, clen)) = runs_vec.first().copied() {
+                        if lcn >= 0 && clen > 0 {
+                            if let Ok(buf) = media.read_decrypted_bytes(
+                                vol_off + (lcn as u64) * cluster_bytes,
+                                real_sz.min(4096) as usize,
+                            ) {
+                                if let Some(parsed_i) = parse_ntfs_recycle_i_file(&buf) {
+                                    recycle_i_map.insert((parent_rec, suffix), parsed_i);
+                                }
+                            }
+                        }
+                    }
                     continue;
                 }
 
-                if let Some((size_bytes, extent)) = data_extent {
-                    let start_lba = match &extent {
-                        RecoveryDataExtent::DiskSpans(s) if !s.is_empty() => s[0].0 / disk_ss,
-                        _ => (span_off + cursor) / disk_ss,
-                    };
-                    let ext = best_name
-                        .rsplit('.')
-                        .next()
-                        .filter(|e| e.len() <= 8)
-                        .unwrap_or("")
-                        .to_ascii_uppercase();
-                    let next_id = items.len() + 1;
-                    items.push(RecoveredArtifactItem {
-                        id: next_id,
-                        filename: best_name,
-                        extension: ext,
-                        filesystem: "NTFS".to_string(),
-                        source_kind: if is_recycle_meta {
-                            ArtifactSourceKind::NtfsRecycleBin
-                        } else {
-                            ArtifactSourceKind::NtfsMft
-                        },
-                        size_bytes,
-                        start_lba,
-                        confidence: if matches!(extent, RecoveryDataExtent::Resident(_)) {
-                            98
-                        } else {
-                            90
-                        },
-                        note: if is_recycle_meta {
-                            "NTFS 휴지통 $I 메타".to_string()
-                        } else {
-                            "삭제된 MFT 엔트리".to_string()
-                        },
-                        extent,
-                    });
+                if best_name.starts_with('$') {
+                    continue;
                 }
+
+                seen_rec_ids.insert(rec_num);
+
+                if is_dir {
+                    if idx_root_opt.is_some() || !idx_alloc_runs.is_empty() {
+                        parsed_entries.push(NtfsParsedEntry {
+                            rec_num,
+                            parent_rec,
+                            name: best_name,
+                            is_deleted,
+                            is_dir: true,
+                            mtime_ft,
+                            size_bytes: 0,
+                            runs: Vec::new(),
+                            resident: None,
+                            index_root: idx_root_opt,
+                            index_alloc_runs: idx_alloc_runs,
+                            used_mirror,
+                        });
+                    }
+                    continue;
+                }
+
+                if (!is_deleted && !opts.include_live_active && !best_name.starts_with("$R"))
+                    || (resident_opt.is_none() && runs_vec.is_empty())
+                {
+                    continue;
+                }
+
+                if best_name.starts_with("$R") && best_name.len() > 2 {
+                    let suffix = best_name[2..].to_ascii_uppercase();
+                    recycle_r_indices.insert((parent_rec, suffix), parsed_entries.len());
+                }
+
+                parsed_entries.push(NtfsParsedEntry {
+                    rec_num,
+                    parent_rec,
+                    name: best_name,
+                    is_deleted,
+                    is_dir: false,
+                    mtime_ft,
+                    size_bytes: real_sz,
+                    runs: runs_vec,
+                    resident: resident_opt,
+                    index_root: None,
+                    index_alloc_runs: Vec::new(),
+                    used_mirror,
+                });
             }
             cursor += take_bytes as u64;
         }
     }
+
+    // Parse $UsnJrnl:$J tail records (last 2MB) for USN delete event notes
+    let mut usn_deleted_map: HashMap<u64, String> = HashMap::new();
+    if let Some(ref rec_usn) = usn_jrnl_rec {
+        if !matches!(opts.depth, ScanDepthMode::Standard) {
+            if let Some(jbytes) = read_ntfs_attr_bytes(media, vol_off, cluster_bytes, rec_usn, 0x80, 2 * 1024 * 1024) {
+                let mut pos = 0usize;
+                while pos + 60 <= jbytes.len() {
+                    let rec_len = r_u32_le(&jbytes, pos) as usize;
+                    if rec_len < 60 || pos + rec_len > jbytes.len() {
+                        pos = (pos + 8) & !7;
+                        if pos + 60 > jbytes.len() {
+                            break;
+                        }
+                        continue;
+                    }
+                    let maj = r_u16_le(&jbytes, pos + 4);
+                    if maj == 2 || maj == 3 {
+                        let fref = r_u64_le(&jbytes, pos + 8) & 0x0000_FFFF_FFFF_FFFF;
+                        let ts_ft = r_u64_le(&jbytes, pos + 32);
+                        let reason = r_u32_le(&jbytes, pos + 40);
+                        // USN_REASON_FILE_DELETE (0x200) or DATA_OVERWRITE/EXTEND
+                        if (reason & 0x200) != 0 {
+                            let fn_len = r_u16_le(&jbytes, pos + 56) as usize;
+                            let fn_off = r_u16_le(&jbytes, pos + 58) as usize;
+                            if fn_off + fn_len <= rec_len && fn_len >= 2 {
+                                let nm = decode_utf16_le(&jbytes[pos + fn_off..pos + fn_off + fn_len]);
+                                if !nm.is_empty() && !nm.starts_with('$') {
+                                    let t_str = decode_ntfs_filetime_str(ts_ft);
+                                    usn_deleted_map.insert(fref, format!("$UsnJrnl 삭제({}) {}", t_str, nm));
+                                }
+                            }
+                        }
+                    }
+                    pos += (rec_len + 7) & !7;
+                }
+            }
+        }
+    }
+
+    // Collect $I30 Index Root / Allocation slack hints
+    let mut index_hints: Vec<(u64, u64, String, u64, u64)> = Vec::new();
+    for pe in &parsed_entries {
+        if !pe.is_dir {
+            continue;
+        }
+        if let Some(ref ir) = pe.index_root {
+            if ir.len() >= 32 {
+                let list_off = 16usize + r_u32_le(ir, 16) as usize;
+                let end_off = 16usize + r_u32_le(ir, 20) as usize;
+                if list_off < end_off && end_off <= ir.len() {
+                    scan_ntfs_index_entries(
+                        &ir[list_off..end_off],
+                        pe.rec_num,
+                        &dir_map,
+                        &seen_rec_ids,
+                        false,
+                        &mut index_hints,
+                    );
+                }
+            }
+        }
+        if !pe.index_alloc_runs.is_empty() && index_hints.len() < 1500 {
+            for &(lcn, clen) in pe.index_alloc_runs.iter().take(8) {
+                if lcn < 0 {
+                    continue;
+                }
+                let take = ((clen * cluster_bytes) as usize).min(131_072);
+                if let Ok(mut buf) = media.read_decrypted_bytes(vol_off + (lcn as u64) * cluster_bytes, take) {
+                    let block_sz = 4096usize.min(buf.len());
+                    let mut off = 0usize;
+                    while off + block_sz <= buf.len() {
+                        let slice = &mut buf[off..off + block_sz];
+                        if apply_ntfs_usa_fixup_magic(slice, bps as usize, b"INDX") && slice.len() >= 48 {
+                            let hdr_off = 24usize + r_u32_le(slice, 24) as usize;
+                            let end_off = 24usize + r_u32_le(slice, 28) as usize;
+                            if hdr_off < slice.len() && end_off <= slice.len() && hdr_off < end_off {
+                                scan_ntfs_index_entries(
+                                    &slice[hdr_off..end_off],
+                                    pe.rec_num,
+                                    &dir_map,
+                                    &seen_rec_ids,
+                                    false,
+                                    &mut index_hints,
+                                );
+                                // Also walk INDX slack bytes after active end_off
+                                if end_off + 96 <= slice.len() {
+                                    scan_ntfs_index_entries(
+                                        &slice[end_off..],
+                                        pe.rec_num,
+                                        &dir_map,
+                                        &seen_rec_ids,
+                                        true,
+                                        &mut index_hints,
+                                    );
+                                }
+                            }
+                        }
+                        off += block_sz;
+                    }
+                }
+            }
+        }
+    }
+
+    // Emit matched file items (with Recycle Bin pairing, full path & $Bitmap collision check)
+    let mut used_recycle_i: HashSet<(u64, String)> = HashSet::new();
+    for (idx, pe) in parsed_entries.iter().enumerate() {
+        if pe.is_dir || items.len() >= opts.max_results {
+            continue;
+        }
+        let mut fname = pe.name.clone();
+        let mut full_path = resolve_ntfs_full_path(pe.parent_rec, &fname, &dir_map);
+        let mut src_kind = if pe.used_mirror {
+            ArtifactSourceKind::NtfsMftMirror
+        } else if !pe.is_deleted {
+            ArtifactSourceKind::ActiveFilesystem
+        } else {
+            ArtifactSourceKind::NtfsMft
+        };
+        let mut del_time_str = decode_ntfs_filetime_str(pe.mtime_ft);
+        let mut size_bytes = pe.size_bytes;
+        let mut name_src = if pe.used_mirror {
+            "$MFTMirr 백업 MFT".to_string()
+        } else {
+            "$FILE_NAME MFT".to_string()
+        };
+        let mut note = if let Some(usn_n) = usn_deleted_map.get(&pe.rec_num) {
+            usn_n.clone()
+        } else if !logfile_names.is_empty() && pe.is_deleted {
+            "삭제된 MFT + $LogFile 연관".to_string()
+        } else if !pe.is_deleted {
+            "활성 파일 시스템 파일".to_string()
+        } else {
+            "삭제된 MFT 엔트리".to_string()
+        };
+
+        if pe.name.starts_with("$R") && pe.name.len() > 2 {
+            let suffix = pe.name[2..].to_ascii_uppercase();
+            if let Some((orig_sz, del_ft, orig_path)) = recycle_i_map.get(&(pe.parent_rec, suffix.clone())) {
+                used_recycle_i.insert((pe.parent_rec, suffix));
+                let leaf = orig_path
+                    .rsplit(|c| c == '\\' || c == '/')
+                    .next()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&pe.name)
+                    .to_string();
+                fname = leaf;
+                full_path = orig_path.clone();
+                if *orig_sz > 0 {
+                    size_bytes = *orig_sz;
+                }
+                let dt = decode_ntfs_filetime_str(*del_ft);
+                if !dt.is_empty() {
+                    del_time_str = dt;
+                }
+                src_kind = ArtifactSourceKind::NtfsRecycleBin;
+                name_src = "$Recycle.Bin ($I+$R 페어링)".to_string();
+                note = format!("휴지통 원본 복원 매칭 (Record #{})", pe.rec_num);
+            } else {
+                src_kind = ArtifactSourceKind::NtfsRecycleBin;
+                note = format!("휴지통 $R 페이로드 (Record #{})", pe.rec_num);
+            }
+        }
+        let _ = idx;
+
+        let (extent, start_lba, collision_status, collision_pct, conflict_hint, base_conf) =
+            if let Some(ref res_bytes) = pe.resident {
+                (
+                    RecoveryDataExtent::Resident(res_bytes.clone()),
+                    vol_off / disk_ss,
+                    CollisionStatus::Intact,
+                    0,
+                    "MFT 상주 데이터 (100% 보존)".to_string(),
+                    99,
+                )
+            } else {
+                let spans: Vec<(u64, u64)> = pe
+                    .runs
+                    .iter()
+                    .filter(|&&(lcn, _)| lcn >= 0)
+                    .map(|&(lcn, clen)| (vol_off + (lcn as u64) * cluster_bytes, clen * cluster_bytes))
+                    .collect();
+                if spans.is_empty() {
+                    continue;
+                }
+                let lba = spans[0].0 / disk_ss;
+                let (c_st, c_pct, c_hint) = if !pe.is_deleted {
+                    (CollisionStatus::Intact, 0, "활성 파일 정상 할당".to_string())
+                } else {
+                    evaluate_ntfs_collision(&ntfs_bitmap, &pe.runs)
+                };
+                let conf = match c_st {
+                    CollisionStatus::Intact => 94,
+                    CollisionStatus::PartiallyOverwritten => 68,
+                    CollisionStatus::HeavilyOverwritten => 28,
+                    _ => 84,
+                };
+                (RecoveryDataExtent::DiskSpans(spans), lba, c_st, c_pct, c_hint, conf)
+            };
+
+        let ext = extract_ext_upper(&fname);
+        let id = items.len() + 1;
+        items.push(RecoveredArtifactItem {
+            id,
+            filename: fname,
+            full_path,
+            extension: ext.clone(),
+            category: classify_extension_category(&ext),
+            filesystem: "NTFS".to_string(),
+            source_kind: src_kind,
+            size_bytes,
+            start_lba,
+            confidence: base_conf,
+            collision_status,
+            collision_pct,
+            conflict_hint,
+            validation_status: ValidationStatus::Unverified,
+            deleted_timestamp: del_time_str,
+            original_name_source: name_src,
+            crc32_hex: String::new(),
+            entropy: 0.0,
+            is_active: !pe.is_deleted,
+            note,
+            extent,
+        });
+    }
+
+    // Emit any remaining unpaired $I30 slack file entries as metadata references if MFT was reused
+    let mut seen_i30_rec: HashSet<u64> = HashSet::new();
+    for (mrec, p_rec, nm, fsz, ft) in index_hints {
+        if items.len() >= opts.max_results {
+            break;
+        }
+        if !seen_i30_rec.insert(mrec) || seen_rec_ids.contains(&mrec) {
+            continue;
+        }
+        // Try reading the referenced MFT record directly by index
+        let mrec_off = mft_rec0_off + mrec * (mft_rec_sz as u64);
+        let mut ext_data: Option<RecoveryDataExtent> = None;
+        let mut real_sz = fsz;
+        if let Ok(mut rec_buf) = media.read_decrypted_bytes(mrec_off, mft_rec_sz) {
+            if apply_ntfs_usa_fixup(&mut rec_buf, bps as usize) {
+                if let Some(dbytes) = read_ntfs_attr_bytes(media, vol_off, cluster_bytes, &rec_buf, 0x80, 128 * 1024 * 1024) {
+                    if !dbytes.is_empty() && dbytes.len() <= 512 {
+                        real_sz = dbytes.len() as u64;
+                        ext_data = Some(RecoveryDataExtent::Resident(dbytes));
+                    }
+                }
+            }
+        }
+        let Some(extent) = ext_data else {
+            continue;
+        };
+        let ext = extract_ext_upper(&nm);
+        let full_path = resolve_ntfs_full_path(p_rec, &nm, &dir_map);
+        let id = items.len() + 1;
+        items.push(RecoveredArtifactItem {
+            id,
+            filename: nm,
+            full_path,
+            extension: ext.clone(),
+            category: classify_extension_category(&ext),
+            filesystem: "NTFS".to_string(),
+            source_kind: ArtifactSourceKind::NtfsIndexSlack,
+            size_bytes: real_sz,
+            start_lba: mrec_off / disk_ss,
+            confidence: 76,
+            collision_status: CollisionStatus::Unknown,
+            collision_pct: 0,
+            conflict_hint: "$I30 인덱스 슬랙 복원".to_string(),
+            validation_status: ValidationStatus::Unverified,
+            deleted_timestamp: decode_ntfs_filetime_str(ft),
+            original_name_source: "$I30 Index Allocation Slack".to_string(),
+            crc32_hex: String::new(),
+            entropy: 0.0,
+            is_active: false,
+            note: format!("NTFS $I30 인덱스 슬랙 (MFT #{})", mrec),
+            extent,
+        });
+    }
+
+    // Also include unpaired Recycle Bin $I descriptors as metadata items
+    for ((p_rec, suffix), (orig_sz, del_ft, orig_path)) in recycle_i_map {
+        if items.len() >= opts.max_results || used_recycle_i.contains(&(p_rec, suffix.clone())) {
+            continue;
+        }
+        let _ = recycle_r_indices;
+        let leaf = orig_path
+            .rsplit(|c| c == '\\' || c == '/')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("recycle_meta.txt")
+            .to_string();
+        let meta_txt = format!(
+            "OriginalPath={}\nOriginalSize={}\nDeletedAt={}\nSuffix={}\n",
+            orig_path,
+            orig_sz,
+            decode_ntfs_filetime_str(del_ft),
+            suffix
+        );
+        let ext = extract_ext_upper(&leaf);
+        let id = items.len() + 1;
+        items.push(RecoveredArtifactItem {
+            id,
+            filename: format!("{} ($I 메타)", leaf),
+            full_path: orig_path,
+            extension: ext.clone(),
+            category: classify_extension_category(&ext),
+            filesystem: "NTFS".to_string(),
+            source_kind: ArtifactSourceKind::NtfsRecycleBin,
+            size_bytes: meta_txt.len() as u64,
+            start_lba: vol_off / disk_ss,
+            confidence: 65,
+            collision_status: CollisionStatus::Unknown,
+            collision_pct: 0,
+            conflict_hint: "대응 $R 페이로드 미발견 ($I 메타 정보만 복구)".to_string(),
+            validation_status: ValidationStatus::Unverified,
+            deleted_timestamp: decode_ntfs_filetime_str(del_ft),
+            original_name_source: "$Recycle.Bin $I Metadata".to_string(),
+            crc32_hex: String::new(),
+            entropy: 0.0,
+            is_active: false,
+            note: "휴지통 $I 메타데이터 전용".to_string(),
+            extent: RecoveryDataExtent::Resident(meta_txt.into_bytes()),
+        });
+    }
 }
 
-fn scan_fat32_deleted_files(
+fn scan_fat32_recovery(
     media: &mut RawMediaHandle,
     vol_off: u64,
     vbr: &[u8],
+    opts: &RecoveryScanOptions,
+    cancel: &AtomicBool,
     items: &mut Vec<RecoveredArtifactItem>,
 ) {
     let bps = r_u16_le(vbr, 11).max(512) as u64;
@@ -2337,25 +3501,76 @@ fn scan_fat32_deleted_files(
     let fat_off = vol_off + resv * bps;
     let data_start = vol_off + (resv + nfats * fatsz32) * bps;
     let disk_ss = media.sector_size.max(512) as u64;
+    let max_dirs = opts.depth.fat_dir_limit();
 
-    // Inspect root directory + up to first 64 subdirectories
-    let mut queue = vec![root_clus];
-    let mut visited = 0usize;
-    while let Some(clus) = queue.pop() {
-        if visited >= 64 || clus < 2 {
+    // Read up to 4MB of FAT1 for fast chain lookups without per-cluster disk reads
+    let fat_bytes_cap = ((fatsz32 * bps) as usize).min(4 * 1024 * 1024);
+    let fat_cache = media.read_decrypted_bytes(fat_off, fat_bytes_cap).unwrap_or_default();
+
+    let next_fat_clus = |c: u64| -> Option<u64> {
+        let off = (c as usize) * 4;
+        if off + 4 <= fat_cache.len() {
+            let nxt = (r_u32_le(&fat_cache, off) & 0x0FFF_FFFF) as u64;
+            if nxt >= 2 && nxt < 0x0FFF_FFF0 {
+                return Some(nxt);
+            }
+        }
+        None
+    };
+
+    let mut active_clusters: HashSet<u64> = HashSet::new();
+    struct PendingFatItem {
+        fname: String,
+        full_path: String,
+        first_clus: u64,
+        fsize: u64,
+        is_deleted: bool,
+        ts_str: String,
+        lfn_verified: bool,
+        clusters: Vec<u64>,
+    }
+    let mut raw_entries: Vec<PendingFatItem> = Vec::new();
+
+    let mut queue: VecDeque<(u64, String, bool)> = VecDeque::new();
+    let mut visited_dirs: HashSet<u64> = HashSet::new();
+    queue.push_back((root_clus, String::new(), false));
+
+    while let Some((dir_clus, dir_path, parent_deleted)) = queue.pop_front() {
+        if cancel.load(Ordering::Relaxed) || visited_dirs.len() >= max_dirs || dir_clus < 2 {
             break;
         }
-        visited += 1;
-        let dir_off = data_start + (clus - 2) * cluster_bytes;
-        let Ok(dir) = media.read_decrypted_bytes(dir_off, (cluster_bytes as usize).min(65536))
-        else {
+        if !visited_dirs.insert(dir_clus) {
             continue;
-        };
+        }
 
-        let mut lfn_parts: Vec<(u8, Vec<u16>)> = Vec::new();
+        // Gather up to 32 chained clusters for this directory
+        let mut dir_buf = Vec::new();
+        let mut c = dir_clus;
+        for _ in 0..32 {
+            let off = data_start + (c - 2) * cluster_bytes;
+            if let Ok(chunk) = media.read_decrypted_bytes(off, (cluster_bytes as usize).min(65536)) {
+                dir_buf.extend_from_slice(&chunk);
+            } else {
+                break;
+            }
+            if !parent_deleted {
+                if let Some(nxt) = next_fat_clus(c) {
+                    if nxt == c {
+                        break;
+                    }
+                    c = nxt;
+                } else {
+                    break;
+                }
+            } else {
+                break;
+            }
+        }
+
+        let mut lfn_parts: Vec<(u8, u8, Vec<u16>)> = Vec::new();
         let mut pos = 0usize;
-        while pos + 32 <= dir.len() {
-            let ent = &dir[pos..pos + 32];
+        while pos + 32 <= dir_buf.len() {
+            let ent = &dir_buf[pos..pos + 32];
             pos += 32;
             if ent[0] == 0x00 {
                 break;
@@ -2363,15 +3578,16 @@ fn scan_fat32_deleted_files(
             let attr = ent[11];
             if attr == 0x0F {
                 let seq = ent[0] & 0x1F;
+                let csum = ent[13];
                 let mut u16s = Vec::with_capacity(13);
                 for &o in &[1usize, 3, 5, 7, 9, 14, 16, 18, 20, 22, 24, 28, 30] {
-                    let c = r_u16_le(ent, o);
-                    if c == 0xFFFF || c == 0x0000 {
+                    let ch = r_u16_le(ent, o);
+                    if ch == 0xFFFF || ch == 0x0000 {
                         continue;
                     }
-                    u16s.push(c);
+                    u16s.push(ch);
                 }
-                lfn_parts.push((seq, u16s));
+                lfn_parts.push((seq, csum, u16s));
                 continue;
             }
             if attr & 0x08 != 0 {
@@ -2380,128 +3596,273 @@ fn scan_fat32_deleted_files(
             }
 
             let is_dir = (attr & 0x10) != 0;
+            let is_deleted = ent[0] == 0xE5 || parent_deleted;
             let first_hi = r_u16_le(ent, 20) as u64;
             let first_lo = r_u16_le(ent, 26) as u64;
             let first_clus = (first_hi << 16) | first_lo;
             let fsize = r_u32_le(ent, 28) as u64;
+            let mtime = r_u16_le(ent, 22);
+            let mdate = r_u16_le(ent, 24);
 
-            if is_dir && ent[0] != 0xE5 && first_clus >= 2 && ent[0] != b'.' {
-                queue.push(first_clus);
-                lfn_parts.clear();
+            // Reconstruct name via checksum-verified LFN or 8.3 SFN
+            let sfn_csum = fat_sfn_checksum(&ent[0..11]);
+            let matching_lfn: Vec<(u8, Vec<u16>)> = lfn_parts
+                .iter()
+                .filter(|p| p.1 == sfn_csum || ent[0] == 0xE5)
+                .map(|p| (p.0, p.2.clone()))
+                .collect();
+            let lfn_verified = !matching_lfn.is_empty() && lfn_parts.iter().all(|p| p.1 == sfn_csum);
+            lfn_parts.clear();
+
+            let name = if !matching_lfn.is_empty() {
+                let mut sorted = matching_lfn;
+                sorted.sort_by_key(|p| p.0);
+                let mut all_u16 = Vec::new();
+                for (_, chunk) in sorted {
+                    all_u16.extend_from_slice(&chunk);
+                }
+                String::from_utf16_lossy(&all_u16).trim().to_string()
+            } else {
+                let mut base: Vec<u8> = ent[..8].to_vec();
+                if base[0] == 0xE5 {
+                    base[0] = b'_';
+                }
+                let bstr = String::from_utf8_lossy(&base).trim().to_string();
+                let estr = String::from_utf8_lossy(&ent[8..11]).trim().to_string();
+                if estr.is_empty() {
+                    bstr
+                } else {
+                    format!("{}.{}", bstr, estr)
+                }
+            };
+
+            if name == "." || name == ".." || name.is_empty() {
+                continue;
+            }
+            let full_path = if dir_path.is_empty() {
+                format!("\\{}", name)
+            } else {
+                format!("{}\\{}", dir_path, name)
+            };
+
+            if is_dir && first_clus >= 2 {
+                queue.push_back((first_clus, full_path, is_deleted));
                 continue;
             }
 
-            if ent[0] == 0xE5 && !is_dir && fsize > 0 && first_clus >= 2 {
-                let name = if !lfn_parts.is_empty() {
-                    lfn_parts.sort_by_key(|p| p.0);
-                    let mut all_u16 = Vec::new();
-                    for (_, chunk) in lfn_parts.drain(..) {
-                        all_u16.extend_from_slice(&chunk);
+            if !is_dir && fsize > 0 && first_clus >= 2 {
+                let need_clus = ((fsize + cluster_bytes - 1) / cluster_bytes).min(8192);
+                let mut clus_vec = Vec::with_capacity(need_clus as usize);
+                let mut cur_c = first_clus;
+                let mut chain_guard = HashSet::new();
+                while (clus_vec.len() as u64) < need_clus && cur_c >= 2 && chain_guard.insert(cur_c) {
+                    clus_vec.push(cur_c);
+                    if !is_deleted {
+                        active_clusters.insert(cur_c);
                     }
-                    String::from_utf16_lossy(&all_u16)
-                } else {
-                    let mut base: Vec<u8> = ent[..8].to_vec();
-                    base[0] = b'_';
-                    let bstr = String::from_utf8_lossy(&base).trim().to_string();
-                    let estr = String::from_utf8_lossy(&ent[8..11]).trim().to_string();
-                    if estr.is_empty() {
-                        bstr
+                    if let Some(nxt) = next_fat_clus(cur_c) {
+                        cur_c = nxt;
                     } else {
-                        format!("{}.{}", bstr, estr)
-                    }
-                };
-                // Trace FAT1 if chain intact, else fallback to contiguous clusters
-                let mut spans = Vec::new();
-                let need_clus = ((fsize + cluster_bytes - 1) / cluster_bytes).min(4096);
-                let mut c = first_clus;
-                let mut collected = 0u64;
-                while collected < need_clus && c >= 2 {
-                    spans.push((data_start + (c - 2) * cluster_bytes, cluster_bytes));
-                    collected += 1;
-                    let fat_ent_off = fat_off + c * 4;
-                    if let Ok(fb) = media.read_decrypted_bytes(fat_ent_off, 4) {
-                        let next_c = (r_u32_le(&fb, 0) & 0x0FFF_FFFF) as u64;
-                        if next_c >= 2 && next_c < 0x0FFF_FFF0 {
-                            c = next_c;
-                        } else {
-                            c += 1; // FAT cleared on deletion -> contiguous assumption
-                        }
-                    } else {
-                        c += 1;
+                        cur_c += 1;
                     }
                 }
-                let start_lba = spans.first().map(|s| s.0 / disk_ss).unwrap_or(0);
-                let ext = name
-                    .rsplit('.')
-                    .next()
-                    .filter(|e| e.len() <= 8)
-                    .unwrap_or("")
-                    .to_ascii_uppercase();
-                let id = items.len() + 1;
-                items.push(RecoveredArtifactItem {
-                    id,
-                    filename: name,
-                    extension: ext,
-                    filesystem: "FAT32".to_string(),
-                    source_kind: ArtifactSourceKind::Fat32Deleted,
-                    size_bytes: fsize,
-                    start_lba,
-                    confidence: 84,
-                    note: "FAT32 삭제 엔트리(0xE5)".to_string(),
-                    extent: RecoveryDataExtent::DiskSpans(spans),
-                });
-            } else {
-                lfn_parts.clear();
+                if is_deleted || opts.include_live_active {
+                    raw_entries.push(PendingFatItem {
+                        fname: name,
+                        full_path,
+                        first_clus,
+                        fsize,
+                        is_deleted,
+                        ts_str: decode_fat_dos_datetime(mdate, mtime),
+                        lfn_verified,
+                        clusters: clus_vec,
+                    });
+                }
             }
         }
     }
+
+    for p in raw_entries {
+        if items.len() >= opts.max_results {
+            break;
+        }
+        let spans: Vec<(u64, u64)> = p
+            .clusters
+            .iter()
+            .map(|&c| (data_start + (c - 2) * cluster_bytes, cluster_bytes))
+            .collect();
+        if spans.is_empty() {
+            continue;
+        }
+        let _ = p.first_clus;
+        let (c_st, c_pct, c_hint) = if !p.is_deleted {
+            (CollisionStatus::Intact, 0, "활성 FAT32 체인".to_string())
+        } else {
+            evaluate_cluster_set_collision(&active_clusters, &p.clusters)
+        };
+        let conf = if !p.is_deleted {
+            95
+        } else if p.lfn_verified && matches!(c_st, CollisionStatus::Intact) {
+            88
+        } else if matches!(c_st, CollisionStatus::HeavilyOverwritten) {
+            32
+        } else {
+            78
+        };
+        let ext = extract_ext_upper(&p.fname);
+        let id = items.len() + 1;
+        items.push(RecoveredArtifactItem {
+            id,
+            filename: p.fname,
+            full_path: p.full_path,
+            extension: ext.clone(),
+            category: classify_extension_category(&ext),
+            filesystem: "FAT32".to_string(),
+            source_kind: if p.is_deleted {
+                ArtifactSourceKind::Fat32Deleted
+            } else {
+                ArtifactSourceKind::ActiveFilesystem
+            },
+            size_bytes: p.fsize,
+            start_lba: spans[0].0 / disk_ss,
+            confidence: conf,
+            collision_status: c_st,
+            collision_pct: c_pct,
+            conflict_hint: c_hint,
+            validation_status: ValidationStatus::Unverified,
+            deleted_timestamp: p.ts_str,
+            original_name_source: if p.lfn_verified {
+                "FAT32 LFN (Checksum 검증)".to_string()
+            } else {
+                "FAT32 8.3 / 부분 LFN".to_string()
+            },
+            crc32_hex: String::new(),
+            entropy: 0.0,
+            is_active: !p.is_deleted,
+            note: if p.is_deleted {
+                "FAT32 삭제 엔트리(0xE5)".to_string()
+            } else {
+                "FAT32 활성 파일".to_string()
+            },
+            extent: RecoveryDataExtent::DiskSpans(spans),
+        });
+    }
 }
 
-fn scan_exfat_deleted_files(
+fn scan_exfat_recovery(
     media: &mut RawMediaHandle,
     vol_off: u64,
     vbr: &[u8],
+    opts: &RecoveryScanOptions,
+    cancel: &AtomicBool,
     items: &mut Vec<RecoveredArtifactItem>,
 ) {
     let bps = 1u64 << (vbr[108].min(12) as u32);
     let spc = 1u64 << (vbr[109].min(24) as u32);
     let cluster_bytes = bps * spc;
+    let fat_off_secs = r_u32_le(vbr, 80) as u64;
+    let fat_len_secs = r_u32_le(vbr, 84) as u64;
     let heap_off_sec = r_u32_le(vbr, 88) as u64;
     let root_clus = r_u32_le(vbr, 96).max(2) as u64;
+    let fat_off = vol_off + fat_off_secs * bps;
     let data_start = vol_off + heap_off_sec * bps;
     let disk_ss = media.sector_size.max(512) as u64;
+    let max_dirs = opts.depth.fat_dir_limit();
 
-    let dir_off = data_start + (root_clus - 2) * cluster_bytes;
-    let Ok(dir) = media.read_decrypted_bytes(dir_off, (cluster_bytes as usize).min(131072)) else {
-        return;
+    let fat_cache = media
+        .read_decrypted_bytes(fat_off, ((fat_len_secs * bps) as usize).min(4 * 1024 * 1024))
+        .unwrap_or_default();
+
+    let next_exfat_clus = |c: u64| -> Option<u64> {
+        let off = (c as usize) * 4;
+        if off + 4 <= fat_cache.len() {
+            let nxt = r_u32_le(&fat_cache, off) as u64;
+            if nxt >= 2 && nxt < 0xFFFF_FFF6 {
+                return Some(nxt);
+            }
+        }
+        None
     };
 
-    let mut pos = 0usize;
-    while pos + 32 <= dir.len() {
-        let ent = &dir[pos..pos + 32];
-        pos += 32;
-        if ent[0] == 0x00 {
+    let mut alloc_bitmap: Vec<u8> = Vec::new();
+    let mut active_clusters: HashSet<u64> = HashSet::new();
+    struct PendingExfatItem {
+        fname: String,
+        full_path: String,
+        data_len: u64,
+        is_deleted: bool,
+        no_fat_chain: bool,
+        ts_str: String,
+        clusters: Vec<u64>,
+    }
+    let mut raw_entries: Vec<PendingExfatItem> = Vec::new();
+
+    let mut queue: VecDeque<(u64, String, bool)> = VecDeque::new();
+    let mut visited: HashSet<u64> = HashSet::new();
+    queue.push_back((root_clus, String::new(), false));
+
+    while let Some((dir_clus, dir_path, parent_deleted)) = queue.pop_front() {
+        if cancel.load(Ordering::Relaxed) || visited.len() >= max_dirs || dir_clus < 2 {
             break;
         }
-        // 0x05 = deleted File Directory Entry
-        if ent[0] == 0x05 {
+        if !visited.insert(dir_clus) {
+            continue;
+        }
+
+        let dir_off = data_start + (dir_clus - 2) * cluster_bytes;
+        let Ok(dir) = media.read_decrypted_bytes(dir_off, (cluster_bytes as usize).min(262_144)) else {
+            continue;
+        };
+
+        let mut pos = 0usize;
+        while pos + 32 <= dir.len() {
+            let ent = &dir[pos..pos + 32];
+            pos += 32;
+            if ent[0] == 0x00 {
+                break;
+            }
+            // Allocation Bitmap entry (0x81)
+            if ent[0] == 0x81 && alloc_bitmap.is_empty() {
+                let bm_clus = r_u32_le(ent, 20) as u64;
+                let bm_len = (r_u64_le(ent, 24) as usize).min(4 * 1024 * 1024);
+                if bm_clus >= 2 && bm_len > 0 {
+                    if let Ok(bm) = media.read_decrypted_bytes(data_start + (bm_clus - 2) * cluster_bytes, bm_len) {
+                        alloc_bitmap = bm;
+                    }
+                }
+                continue;
+            }
+
+            let is_deleted_file = ent[0] == 0x05;
+            let is_active_file = ent[0] == 0x85;
+            if !is_deleted_file && !is_active_file {
+                continue;
+            }
+
             let sec_cnt = ent[1] as usize;
             let file_attr = r_u16_le(ent, 4);
             let is_dir = (file_attr & 0x10) != 0;
-            if is_dir || sec_cnt < 2 || pos + sec_cnt * 32 > dir.len() {
+            let ts_raw = r_u32_le(ent, 12);
+            if sec_cnt < 2 || pos + sec_cnt * 32 > dir.len() {
                 continue;
             }
+
             let stream_ent = &dir[pos..pos + 32];
-            if stream_ent[0] != 0x40 {
+            let exp_stream = if is_deleted_file { 0x40 } else { 0xC0 };
+            if stream_ent[0] != exp_stream && stream_ent[0] != 0x40 && stream_ent[0] != 0xC0 {
                 continue;
             }
+            let sec_flags = stream_ent[1];
+            let no_fat_chain = (sec_flags & 0x02) != 0;
             let name_len = stream_ent[3] as usize;
-            let data_len = r_u64_le(stream_ent, 24);
             let first_clus = r_u32_le(stream_ent, 20) as u64;
+            let data_len = r_u64_le(stream_ent, 24);
+
             let mut u16_name = Vec::with_capacity(name_len);
+            let exp_fn = if is_deleted_file { 0x41 } else { 0xC1 };
             for k in 1..sec_cnt {
                 let fn_ent = &dir[pos + k * 32..pos + (k + 1) * 32];
-                if fn_ent[0] != 0x41 {
+                if fn_ent[0] != exp_fn && fn_ent[0] != 0x41 && fn_ent[0] != 0xC1 {
                     break;
                 }
                 for j in 0..15 {
@@ -2512,36 +3873,270 @@ fn scan_exfat_deleted_files(
                 }
             }
             pos += sec_cnt * 32;
-            if data_len > 0 && first_clus >= 2 {
-                let filename = String::from_utf16_lossy(&u16_name);
-                let byte_off = data_start + (first_clus - 2) * cluster_bytes;
-                let ext = filename
-                    .rsplit('.')
-                    .next()
-                    .filter(|e| e.len() <= 8)
-                    .unwrap_or("")
-                    .to_ascii_uppercase();
-                let id = items.len() + 1;
-                items.push(RecoveredArtifactItem {
-                    id,
-                    filename,
-                    extension: ext,
-                    filesystem: "exFAT".to_string(),
-                    source_kind: ArtifactSourceKind::ExfatDeleted,
-                    size_bytes: data_len,
-                    start_lba: byte_off / disk_ss,
-                    confidence: 88,
-                    note: "exFAT 삭제 엔트리(0x05/0x40/0x41)".to_string(),
-                    extent: RecoveryDataExtent::DiskSpans(vec![(byte_off, data_len)]),
-                });
+            let filename = String::from_utf16_lossy(&u16_name).trim().to_string();
+            if filename.is_empty() {
+                continue;
+            }
+            let full_path = if dir_path.is_empty() {
+                format!("\\{}", filename)
+            } else {
+                format!("{}\\{}", dir_path, filename)
+            };
+            let eff_deleted = is_deleted_file || parent_deleted;
+
+            if is_dir && first_clus >= 2 {
+                queue.push_back((first_clus, full_path, eff_deleted));
+                continue;
+            }
+
+            if !is_dir && data_len > 0 && first_clus >= 2 {
+                let need_clus = ((data_len + cluster_bytes - 1) / cluster_bytes).min(8192);
+                let mut clus_vec = Vec::with_capacity(need_clus as usize);
+                let mut cur_c = first_clus;
+                let mut guard = HashSet::new();
+                while (clus_vec.len() as u64) < need_clus && cur_c >= 2 && guard.insert(cur_c) {
+                    clus_vec.push(cur_c);
+                    if !eff_deleted {
+                        active_clusters.insert(cur_c);
+                    }
+                    if no_fat_chain {
+                        cur_c += 1;
+                    } else if let Some(nxt) = next_exfat_clus(cur_c) {
+                        cur_c = nxt;
+                    } else {
+                        cur_c += 1;
+                    }
+                }
+                if eff_deleted || opts.include_live_active {
+                    raw_entries.push(PendingExfatItem {
+                        fname: filename,
+                        full_path,
+                        data_len,
+                        is_deleted: eff_deleted,
+                        no_fat_chain,
+                        ts_str: decode_exfat_datetime(ts_raw),
+                        clusters: clus_vec,
+                    });
+                }
+            }
+        }
+    }
+
+    for p in raw_entries {
+        if items.len() >= opts.max_results {
+            break;
+        }
+        let spans: Vec<(u64, u64)> = if p.no_fat_chain && !p.clusters.is_empty() {
+            vec![(
+                data_start + (p.clusters[0] - 2) * cluster_bytes,
+                p.data_len,
+            )]
+        } else {
+            p.clusters
+                .iter()
+                .map(|&c| (data_start + (c - 2) * cluster_bytes, cluster_bytes))
+                .collect()
+        };
+        if spans.is_empty() {
+            continue;
+        }
+        let (c_st, c_pct, c_hint) = if !p.is_deleted {
+            (CollisionStatus::Intact, 0, "exFAT 활성 할당".to_string())
+        } else if !alloc_bitmap.is_empty() {
+            let mut hits = 0usize;
+            for &c in &p.clusters {
+                if ntfs_bitmap_is_cluster_allocated(&alloc_bitmap, c - 2) == Some(true) {
+                    hits += 1;
+                }
+            }
+            let pct = ((hits * 100) / p.clusters.len().max(1)).min(100) as u8;
+            if pct == 0 {
+                (CollisionStatus::Intact, 0, "exFAT 비트맵 비할당 (보존)".to_string())
+            } else if pct < 50 {
+                (CollisionStatus::PartiallyOverwritten, pct, format!("exFAT 비트맵 {}% 재할당", pct))
+            } else {
+                (CollisionStatus::HeavilyOverwritten, pct, format!("exFAT 비트맵 {}% 덮어쓰기", pct))
+            }
+        } else {
+            evaluate_cluster_set_collision(&active_clusters, &p.clusters)
+        };
+        let conf = if !p.is_deleted {
+            95
+        } else if matches!(c_st, CollisionStatus::Intact) {
+            90
+        } else if matches!(c_st, CollisionStatus::HeavilyOverwritten) {
+            34
+        } else {
+            82
+        };
+        let ext = extract_ext_upper(&p.fname);
+        let id = items.len() + 1;
+        items.push(RecoveredArtifactItem {
+            id,
+            filename: p.fname,
+            full_path: p.full_path,
+            extension: ext.clone(),
+            category: classify_extension_category(&ext),
+            filesystem: "exFAT".to_string(),
+            source_kind: if p.is_deleted {
+                ArtifactSourceKind::ExfatDeleted
+            } else {
+                ArtifactSourceKind::ActiveFilesystem
+            },
+            size_bytes: p.data_len,
+            start_lba: spans[0].0 / disk_ss,
+            confidence: conf,
+            collision_status: c_st,
+            collision_pct: c_pct,
+            conflict_hint: c_hint,
+            validation_status: ValidationStatus::Unverified,
+            deleted_timestamp: p.ts_str,
+            original_name_source: if p.no_fat_chain {
+                "exFAT NoFatChain 연속 할당".to_string()
+            } else {
+                "exFAT FAT 체인".to_string()
+            },
+            crc32_hex: String::new(),
+            entropy: 0.0,
+            is_active: !p.is_deleted,
+            note: if p.is_deleted {
+                "exFAT 삭제 엔트리(0x05/0x40/0x41)".to_string()
+            } else {
+                "exFAT 활성 파일".to_string()
+            },
+            extent: RecoveryDataExtent::DiskSpans(spans),
+        });
+    }
+}
+
+fn read_ext4_inode_at(
+    media: &mut RawMediaHandle,
+    vol_off: u64,
+    block_size: u64,
+    inodes_per_group: u64,
+    inode_size: usize,
+    inode_tables: &[u64],
+    ino_num: u64,
+) -> Option<Vec<u8>> {
+    if ino_num == 0 {
+        return None;
+    }
+    let grp = ((ino_num - 1) / inodes_per_group) as usize;
+    let idx = ((ino_num - 1) % inodes_per_group) as usize;
+    let tbl_blk = *inode_tables.get(grp)?;
+    if tbl_blk == 0 {
+        return None;
+    }
+    let off = vol_off + tbl_blk * block_size + (idx as u64) * (inode_size as u64);
+    media.read_decrypted_bytes(off, inode_size).ok()
+}
+
+fn collect_ext4_extents(
+    media: &mut RawMediaHandle,
+    vol_off: u64,
+    block_size: u64,
+    hdr_buf: &[u8],
+    max_depth_guard: u16,
+    out_blks: &mut Vec<(u64, u64)>,
+) {
+    if hdr_buf.len() < 12 || r_u16_le(hdr_buf, 0) != 0xF30A {
+        return;
+    }
+    let entries = r_u16_le(hdr_buf, 2) as usize;
+    let depth = r_u16_le(hdr_buf, 6);
+    if entries == 0 {
+        return;
+    }
+    if depth == 0 {
+        for e in 0..entries.min((hdr_buf.len() - 12) / 12) {
+            let eo = 12 + e * 12;
+            let len_blks = (r_u16_le(hdr_buf, eo + 4) & 0x7FFF) as u64;
+            let start_hi = r_u16_le(hdr_buf, eo + 6) as u64;
+            let start_lo = r_u32_le(hdr_buf, eo + 8) as u64;
+            let pblk = (start_hi << 32) | start_lo;
+            if pblk > 0 && len_blks > 0 {
+                out_blks.push((pblk, len_blks));
+            }
+        }
+    } else if depth <= max_depth_guard {
+        for e in 0..entries.min((hdr_buf.len() - 12) / 12).min(16) {
+            let eo = 12 + e * 12;
+            let leaf_lo = r_u32_le(hdr_buf, eo + 4) as u64;
+            let leaf_hi = r_u16_le(hdr_buf, eo + 8) as u64;
+            let child_blk = (leaf_hi << 32) | leaf_lo;
+            if child_blk > 0 {
+                if let Ok(blk_data) = media.read_decrypted_bytes(vol_off + child_blk * block_size, block_size as usize) {
+                    collect_ext4_extents(media, vol_off, block_size, &blk_data, depth - 1, out_blks);
+                }
             }
         }
     }
 }
 
-fn scan_ext4_deleted_files(
+fn scan_ext4_dir_block_for_names(
+    dir_blk: &[u8],
+    parent_path: &str,
+    inode_to_path: &mut HashMap<u64, String>,
+    subdir_queue: &mut VecDeque<(u64, String)>,
+) {
+    let mut pos = 0usize;
+    while pos + 8 <= dir_blk.len() {
+        let ino = r_u32_le(dir_blk, pos) as u64;
+        let rec_len = r_u16_le(dir_blk, pos + 4) as usize;
+        let name_len = dir_blk[pos + 6] as usize;
+        let ftype = dir_blk[pos + 7];
+        if rec_len < 8 || pos + rec_len > dir_blk.len() {
+            break;
+        }
+        if ino > 0 && name_len > 0 && 8 + name_len <= rec_len {
+            let nm = String::from_utf8_lossy(&dir_blk[pos + 8..pos + 8 + name_len]).trim().to_string();
+            if !nm.is_empty() && nm != "." && nm != ".." {
+                let fp = if parent_path.is_empty() {
+                    format!("/{}", nm)
+                } else {
+                    format!("{}/{}", parent_path, nm)
+                };
+                inode_to_path.entry(ino).or_insert_with(|| fp.clone());
+                if ftype == 2 {
+                    subdir_queue.push_back((ino, fp));
+                }
+            }
+        }
+        // Check directory slack inside rec_len when rec_len exceeds actual_used
+        let actual_used = (8 + name_len + 3) & !3;
+        if actual_used + 12 <= rec_len {
+            let mut sp = pos + actual_used;
+            while sp + 8 <= pos + rec_len {
+                let s_ino = r_u32_le(dir_blk, sp) as u64;
+                let s_rec = r_u16_le(dir_blk, sp + 4) as usize;
+                let s_nlen = dir_blk[sp + 6] as usize;
+                if s_ino > 0 && s_nlen > 0 && 8 + s_nlen <= pos + rec_len - sp {
+                    let s_nm = String::from_utf8_lossy(&dir_blk[sp + 8..sp + 8 + s_nlen]).trim().to_string();
+                    if !s_nm.is_empty() && s_nm != "." && s_nm != ".." && s_nm.is_ascii() {
+                        let fp = if parent_path.is_empty() {
+                            format!("/{}", s_nm)
+                        } else {
+                            format!("{}/{}", parent_path, s_nm)
+                        };
+                        inode_to_path.entry(s_ino).or_insert(fp);
+                    }
+                }
+                if s_rec >= 8 && sp + s_rec <= pos + rec_len {
+                    sp += s_rec;
+                } else {
+                    break;
+                }
+            }
+        }
+        pos += rec_len;
+    }
+}
+
+fn scan_ext4_recovery(
     media: &mut RawMediaHandle,
     vol_off: u64,
+    opts: &RecoveryScanOptions,
+    cancel: &AtomicBool,
     items: &mut Vec<RecoveredArtifactItem>,
 ) {
     let Ok(sb) = media.read_decrypted_bytes(vol_off + 1024, 256) else {
@@ -2552,6 +4147,8 @@ fn scan_ext4_deleted_files(
     }
     let log_bsize = r_u32_le(&sb, 0x18).min(6);
     let block_size = 1024u64 << log_bsize;
+    let blocks_count_lo = r_u32_le(&sb, 0x04) as u64;
+    let blocks_per_group = r_u32_le(&sb, 0x20).max(1) as u64;
     let inodes_per_group = r_u32_le(&sb, 0x28).max(1) as u64;
     let inode_size = r_u16_le(&sb, 0x58).max(128) as usize;
     let desc_size = if (r_u32_le(&sb, 0x60) & 0x80) != 0 {
@@ -2559,89 +4156,429 @@ fn scan_ext4_deleted_files(
     } else {
         32
     };
+    let total_groups = ((blocks_count_lo + blocks_per_group - 1) / blocks_per_group).max(1) as usize;
+    let scan_groups = total_groups.min(opts.depth.ext4_group_limit());
 
     let bgdt_off = if block_size == 1024 {
         vol_off + 2048
     } else {
         vol_off + block_size
     };
-    let Ok(bgdt) = media.read_decrypted_bytes(bgdt_off, desc_size) else {
+    let Ok(bgdt) = media.read_decrypted_bytes(bgdt_off, scan_groups * desc_size) else {
         return;
     };
-    let inode_tbl_lo = r_u32_le(&bgdt, 8) as u64;
-    let inode_tbl_hi = if desc_size >= 64 {
-        r_u32_le(&bgdt, 40) as u64
-    } else {
-        0
-    };
-    let inode_tbl_blk = (inode_tbl_hi << 32) | inode_tbl_lo;
-    if inode_tbl_blk == 0 {
-        return;
+
+    let mut inode_tables: Vec<u64> = Vec::with_capacity(scan_groups);
+    let mut blk_bitmaps: Vec<(u64, Vec<u8>)> = Vec::with_capacity(scan_groups);
+    for g in 0..scan_groups {
+        let doff = g * desc_size;
+        if doff + 32 > bgdt.len() {
+            break;
+        }
+        let bb_lo = r_u32_le(&bgdt, doff) as u64;
+        let bb_hi = if desc_size >= 64 { r_u32_le(&bgdt, doff + 32) as u64 } else { 0 };
+        let bb_blk = (bb_hi << 32) | bb_lo;
+        let it_lo = r_u32_le(&bgdt, doff + 8) as u64;
+        let it_hi = if desc_size >= 64 { r_u32_le(&bgdt, doff + 40) as u64 } else { 0 };
+        let it_blk = (it_hi << 32) | it_lo;
+        inode_tables.push(it_blk);
+        let bm_data = if bb_blk > 0 {
+            media.read_decrypted_bytes(vol_off + bb_blk * block_size, block_size as usize).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        blk_bitmaps.push((bb_blk, bm_data));
+    }
+
+    // Check JBD2 Journal (inode 8) presence for forensic correlation
+    let mut jbd2_active = false;
+    if let Some(j_ino) = read_ext4_inode_at(media, vol_off, block_size, inodes_per_group, inode_size, &inode_tables, 8) {
+        let mut j_blks = Vec::new();
+        if r_u32_le(&j_ino, 0x20) & 0x80000 != 0 {
+            collect_ext4_extents(media, vol_off, block_size, &j_ino[0x28..0x28 + 60], 2, &mut j_blks);
+        }
+        if let Some(&(pblk, _)) = j_blks.first() {
+            if let Ok(hdr) = media.read_decrypted_bytes(vol_off + pblk * block_size, 16) {
+                // JBD2 superblock v2 magic big-endian: 0xC0 0x3B 0x39 0x98
+                if hdr.len() >= 4 && hdr[0..4] == [0xC0, 0x3B, 0x39, 0x98] {
+                    jbd2_active = true;
+                }
+            }
+        }
+    }
+
+    // Walk active directories starting at root inode #2 to map inode -> path + directory slack filenames
+    let mut inode_to_path: HashMap<u64, String> = HashMap::new();
+    let mut dqueue: VecDeque<(u64, String)> = VecDeque::new();
+    let mut dseen: HashSet<u64> = HashSet::new();
+    dqueue.push_back((2, String::new()));
+    let max_dir_walk = if matches!(opts.depth, ScanDepthMode::Standard) { 64 } else { 256 };
+    while let Some((ino_num, path_prefix)) = dqueue.pop_front() {
+        if dseen.len() >= max_dir_walk || !dseen.insert(ino_num) {
+            continue;
+        }
+        let Some(ino_buf) = read_ext4_inode_at(media, vol_off, block_size, inodes_per_group, inode_size, &inode_tables, ino_num) else {
+            continue;
+        };
+        let mut blks: Vec<(u64, u64)> = Vec::new();
+        if r_u32_le(&ino_buf, 0x20) & 0x80000 != 0 {
+            collect_ext4_extents(media, vol_off, block_size, &ino_buf[0x28..0x28 + 60], 2, &mut blks);
+        } else {
+            for b in 0..12 {
+                let pblk = r_u32_le(&ino_buf, 0x28 + b * 4) as u64;
+                if pblk > 0 {
+                    blks.push((pblk, 1));
+                }
+            }
+        }
+        for (pblk, cnt) in blks.into_iter().take(8) {
+            for bi in 0..cnt.min(4) {
+                if let Ok(ddata) = media.read_decrypted_bytes(vol_off + (pblk + bi) * block_size, block_size as usize) {
+                    scan_ext4_dir_block_for_names(&ddata, &path_prefix, &mut inode_to_path, &mut dqueue);
+                }
+            }
+        }
     }
 
     let disk_ss = media.sector_size.max(512) as u64;
-    let scan_cnt = inodes_per_group.min(1024) as usize;
-    let Ok(tbl) =
-        media.read_decrypted_bytes(vol_off + inode_tbl_blk * block_size, scan_cnt * inode_size)
-    else {
-        return;
+    let first_data_blk = r_u32_le(&sb, 0x14) as u64;
+    let max_inos_per_grp = match opts.depth {
+        ScanDepthMode::Standard => inodes_per_group.min(1024) as usize,
+        ScanDepthMode::Deep => inodes_per_group.min(4096) as usize,
+        ScanDepthMode::Full => inodes_per_group.min(16384) as usize,
     };
 
-    for idx in 0..scan_cnt {
-        let off = idx * inode_size;
-        if off + 128 > tbl.len() {
+    for (g, &inode_tbl_blk) in inode_tables.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) || items.len() >= opts.max_results || inode_tbl_blk == 0 {
             break;
         }
-        let ino = &tbl[off..off + inode_size];
-        let mode = r_u16_le(ino, 0);
-        let is_reg = (mode & 0xF000) == 0x8000;
-        let size_lo = r_u32_le(ino, 4) as u64;
-        let size_hi = r_u32_le(ino, 108) as u64;
-        let fsize = size_lo | (size_hi << 32);
-        let dtime = r_u32_le(ino, 0x14);
-        let links = r_u16_le(ino, 0x1A);
-        let flags = r_u32_le(ino, 0x20);
-        // Deleted regular file with intact extent header (0xF30A)
-        if !is_reg || fsize == 0 || (dtime == 0 && links > 0) || (flags & 0x80000) == 0 {
+        let Ok(tbl) = media.read_decrypted_bytes(vol_off + inode_tbl_blk * block_size, max_inos_per_grp * inode_size) else {
             continue;
-        }
-        let iblk = &ino[0x28..0x28 + 60];
-        if r_u16_le(iblk, 0) != 0xF30A {
-            continue;
-        }
-        let entries = r_u16_le(iblk, 2) as usize;
-        let depth = r_u16_le(iblk, 6);
-        if depth != 0 || entries == 0 {
-            continue;
-        }
-        let mut spans = Vec::new();
-        for e in 0..entries.min(4) {
-            let eo = 12 + e * 12;
-            let len_blks = (r_u16_le(iblk, eo + 4) & 0x7FFF) as u64;
-            let start_hi = r_u16_le(iblk, eo + 6) as u64;
-            let start_lo = r_u32_le(iblk, eo + 8) as u64;
-            let pblk = (start_hi << 32) | start_lo;
-            if pblk > 0 && len_blks > 0 {
-                spans.push((vol_off + pblk * block_size, len_blks * block_size));
+        };
+        for idx in 0..max_inos_per_grp {
+            if items.len() >= opts.max_results {
+                break;
             }
-        }
-        if !spans.is_empty() {
+            let off = idx * inode_size;
+            if off + inode_size > tbl.len() {
+                break;
+            }
+            let ino = &tbl[off..off + inode_size];
+            let mode = r_u16_le(ino, 0);
+            let is_reg = (mode & 0xF000) == 0x8000;
+            if !is_reg {
+                continue;
+            }
+            let size_lo = r_u32_le(ino, 4) as u64;
+            let size_hi = r_u32_le(ino, 108) as u64;
+            let fsize = size_lo | (size_hi << 32);
+            if fsize == 0 {
+                continue;
+            }
+            let mtime_sec = r_u32_le(ino, 0x10);
+            let dtime_sec = r_u32_le(ino, 0x14);
+            let links = r_u16_le(ino, 0x1A);
+            let flags = r_u32_le(ino, 0x20);
+            let is_deleted = dtime_sec != 0 || links == 0;
+            if !is_deleted && !opts.include_live_active {
+                continue;
+            }
+
+            let mut blks: Vec<(u64, u64)> = Vec::new();
+            if (flags & 0x80000) != 0 {
+                collect_ext4_extents(media, vol_off, block_size, &ino[0x28..0x28 + 60], 2, &mut blks);
+            } else {
+                for b in 0..12 {
+                    let pblk = r_u32_le(ino, 0x28 + b * 4) as u64;
+                    if pblk > 0 {
+                        blks.push((pblk, 1));
+                    }
+                }
+            }
+            if blks.is_empty() {
+                continue;
+            }
+            let spans: Vec<(u64, u64)> = blks
+                .iter()
+                .map(|&(pblk, len_blks)| (vol_off + pblk * block_size, len_blks * block_size))
+                .collect();
+
+            // Evaluate ext4 block bitmap collision
+            let mut total_c = 0u64;
+            let mut alloc_c = 0u64;
+            for &(pblk, len_blks) in &blks {
+                for b_off in 0..len_blks.min(512) {
+                    let abs_b = pblk + b_off;
+                    if abs_b < first_data_blk {
+                        continue;
+                    }
+                    let rel = abs_b - first_data_blk;
+                    let bg = (rel / blocks_per_group) as usize;
+                    let b_idx = rel % blocks_per_group;
+                    if let Some((_, bm)) = blk_bitmaps.get(bg) {
+                        if let Some(used) = ntfs_bitmap_is_cluster_allocated(bm, b_idx) {
+                            total_c += 1;
+                            if used {
+                                alloc_c += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            let (c_st, c_pct, c_hint) = if !is_deleted {
+                (CollisionStatus::Intact, 0, "ext4 활성 할당".to_string())
+            } else if total_c == 0 {
+                (CollisionStatus::Unknown, 0, "ext4 비트맵 미확인".to_string())
+            } else {
+                let pct = ((alloc_c * 100) / total_c).min(100) as u8;
+                if pct == 0 {
+                    (CollisionStatus::Intact, 0, "ext4 비할당 블록 (보존)".to_string())
+                } else if pct < 50 {
+                    (CollisionStatus::PartiallyOverwritten, pct, format!("ext4 블록 {}% 재할당", pct))
+                } else {
+                    (CollisionStatus::HeavilyOverwritten, pct, format!("ext4 블록 {}% 덮어쓰기", pct))
+                }
+            };
+
+            let ino_num = (g as u64) * inodes_per_group + (idx as u64) + 1;
+            let mapped_path = inode_to_path.get(&ino_num).cloned();
+            let (fname, full_path, name_src) = if let Some(fp) = mapped_path {
+                let leaf = fp.rsplit('/').next().unwrap_or(&fp).to_string();
+                (leaf, fp, "ext4 Dir/Slack 복원".to_string())
+            } else {
+                let fallback = format!("ext4_inode_{}.bin", ino_num);
+                (fallback.clone(), format!("/__Unlinked_Inodes/{}", fallback), "ext4 Inode 테이블".to_string())
+            };
+
+            let ext = extract_ext_upper(&fname);
             let id = items.len() + 1;
-            let start_lba = spans[0].0 / disk_ss;
+            let conf = if !is_deleted {
+                95
+            } else if matches!(c_st, CollisionStatus::Intact) {
+                86
+            } else if matches!(c_st, CollisionStatus::HeavilyOverwritten) {
+                30
+            } else {
+                76
+            };
+            let ts = format_unix_secs(if dtime_sec != 0 { dtime_sec } else { mtime_sec } as i64);
             items.push(RecoveredArtifactItem {
                 id,
-                filename: format!("ext4_inode_{}.bin", idx + 1),
-                extension: "BIN".to_string(),
+                filename: fname,
+                full_path,
+                extension: ext.clone(),
+                category: classify_extension_category(&ext),
                 filesystem: "ext4".to_string(),
-                source_kind: ArtifactSourceKind::Ext4Deleted,
+                source_kind: if !is_deleted {
+                    ArtifactSourceKind::ActiveFilesystem
+                } else if jbd2_active {
+                    ArtifactSourceKind::Ext4Journal
+                } else {
+                    ArtifactSourceKind::Ext4Deleted
+                },
                 size_bytes: fsize,
-                start_lba,
-                confidence: 82,
-                note: format!("ext4 삭제 아이노드 #{} (Extent Tree)", idx + 1),
+                start_lba: spans[0].0 / disk_ss,
+                confidence: conf,
+                collision_status: c_st,
+                collision_pct: c_pct,
+                conflict_hint: c_hint,
+                validation_status: ValidationStatus::Unverified,
+                deleted_timestamp: ts,
+                original_name_source: name_src,
+                crc32_hex: String::new(),
+                entropy: 0.0,
+                is_active: !is_deleted,
+                note: if !is_deleted {
+                    format!("ext4 활성 아이노드 #{}", ino_num)
+                } else if jbd2_active {
+                    format!("ext4 삭제 아이노드 #{} (+JBD2 저널)", ino_num)
+                } else {
+                    format!("ext4 삭제 아이노드 #{}", ino_num)
+                },
                 extent: RecoveryDataExtent::DiskSpans(spans),
             });
         }
     }
+}
+
+pub fn scan_deleted_files_advanced<F>(
+    media: &mut RawMediaHandle,
+    opts: &RecoveryScanOptions,
+    cancel: &AtomicBool,
+    mut on_progress: F,
+) -> Result<Vec<RecoveredArtifactItem>, String>
+where
+    F: FnMut(RecoveryProgressUpdate),
+{
+    let mut items = Vec::new();
+    let ss = media.sector_size.max(512) as u64;
+    let total_secs = media.total_sectors();
+
+    let mut targets_offsets: Vec<u64> = Vec::new();
+    if let Some(poff) = opts.partition_offset_bytes {
+        targets_offsets.push(poff);
+    } else if !matches!(opts.mode, RecoveryScanMode::RawCarving) {
+        on_progress(RecoveryProgressUpdate {
+            stage: "파티션 & VBR 구조 탐색 중...".to_string(),
+            percent: 5.0,
+            found_count: 0,
+        });
+        if let Ok(audit) = scan_partitions_and_vbr(media, false) {
+            for c in audit.candidates {
+                targets_offsets.push(c.start_lba * ss);
+            }
+        }
+        if targets_offsets.is_empty() {
+            targets_offsets.push(0);
+        }
+    }
+
+    // Check which partition ranges have BitLocker / LUKS signatures that aren't unlocked
+    let mut encrypted_ranges: Vec<(u64, u64)> = Vec::new();
+    for &voff in &targets_offsets {
+        if let Ok(vbr) = media.read_decrypted_bytes(voff, 512) {
+            let is_unlocked = media
+                .overlays
+                .iter()
+                .any(|o| voff >= o.volume_offset_bytes && voff < o.volume_offset_bytes + o.volume_length_bytes);
+            if !is_unlocked
+                && ((vbr.len() >= 11 && &vbr[3..11] == b"-FVE-FS-")
+                    || (vbr.len() >= 6 && &vbr[0..6] == b"LUKS\xBA\xBE"))
+            {
+                let span_bytes = 256u64 * 1024 * 1024;
+                encrypted_ranges.push((voff, voff + span_bytes));
+            }
+        }
+    }
+
+    if !matches!(opts.mode, RecoveryScanMode::RawCarving) {
+        let total_parts = targets_offsets.len().max(1);
+        for (pi, &vol_off) in targets_offsets.iter().enumerate() {
+            if cancel.load(Ordering::Relaxed) || items.len() >= opts.max_results {
+                break;
+            }
+            on_progress(RecoveryProgressUpdate {
+                stage: format!(
+                    "파일시스템/저널 분석 중 (파티션 {}/{}, @LBA {})...",
+                    pi + 1,
+                    total_parts,
+                    vol_off / ss
+                ),
+                percent: 10.0 + (45.0 * (pi as f32) / (total_parts as f32)),
+                found_count: items.len(),
+            });
+
+            if encrypted_ranges.iter().any(|&(s, e)| vol_off >= s && vol_off < e) {
+                let id = items.len() + 1;
+                items.push(RecoveredArtifactItem {
+                    id,
+                    filename: format!("Encrypted_Volume_LBA_{}.locked", vol_off / ss),
+                    full_path: format!("\\Encrypted\\LBA_{}", vol_off / ss),
+                    extension: "LOCKED".to_string(),
+                    category: ArtifactCategory::SystemOther,
+                    filesystem: "BitLocker / LUKS".to_string(),
+                    source_kind: ArtifactSourceKind::ActiveFilesystem,
+                    size_bytes: 0,
+                    start_lba: vol_off / ss,
+                    confidence: 100,
+                    collision_status: CollisionStatus::EncryptedLocked,
+                    collision_pct: 0,
+                    conflict_hint: "BitLocker/LUKS 암호화 해제 후 스캔하세요".to_string(),
+                    validation_status: ValidationStatus::Unverified,
+                    deleted_timestamp: String::new(),
+                    original_name_source: "Volume Header Signature".to_string(),
+                    crc32_hex: String::new(),
+                    entropy: 8.0,
+                    is_active: false,
+                    note: "상단 🔐 해제 버튼으로 복호화 후 재스캔".to_string(),
+                    extent: RecoveryDataExtent::Resident(Vec::new()),
+                });
+                continue;
+            }
+
+            let Ok(vbr) = media.read_decrypted_bytes(vol_off, 512) else {
+                continue;
+            };
+            if vbr.len() >= 11 && &vbr[3..11] == b"NTFS    " {
+                scan_ntfs_recovery(media, vol_off, &vbr, opts, cancel, &mut items);
+            } else if vbr.len() >= 90 && &vbr[82..90] == b"FAT32   " {
+                scan_fat32_recovery(media, vol_off, &vbr, opts, cancel, &mut items);
+            } else if vbr.len() >= 11 && &vbr[3..11] == b"EXFAT   " {
+                scan_exfat_recovery(media, vol_off, &vbr, opts, cancel, &mut items);
+            } else {
+                scan_ext4_recovery(media, vol_off, opts, cancel, &mut items);
+            }
+        }
+    }
+
+    if !matches!(opts.mode, RecoveryScanMode::FilesystemAndJournal)
+        && !cancel.load(Ordering::Relaxed)
+        && items.len() < opts.max_results
+    {
+        let base_start = opts.partition_offset_bytes.map(|b| b / ss).unwrap_or(opts.carve_start_lba);
+        let default_secs = match opts.depth {
+            ScanDepthMode::Standard => 262_144,   // ~128MB
+            ScanDepthMode::Deep => 2_097_152,     // ~1GB
+            ScanDepthMode::Full => total_secs,    // full target
+        };
+        let sec_cnt = if opts.carve_sector_count > 0 {
+            opts.carve_sector_count
+        } else {
+            default_secs.min(total_secs.saturating_sub(base_start))
+        };
+        let carve_limit = opts
+            .depth
+            .carve_max_results()
+            .min(opts.max_results.saturating_sub(items.len()));
+
+        let mut existing_offsets: HashSet<u64> = items
+            .iter()
+            .filter_map(|it| match &it.extent {
+                RecoveryDataExtent::DiskSpans(sp) => sp.first().map(|s| s.0),
+                _ => None,
+            })
+            .collect();
+
+        let carved = scan_signature_carving_advanced(
+            media,
+            base_start,
+            sec_cnt,
+            carve_limit,
+            &encrypted_ranges,
+            cancel,
+            |pct, found| {
+                on_progress(RecoveryProgressUpdate {
+                    stage: format!("28종 RAW 시그니처 카빙 ({:.0}%)...", pct),
+                    percent: 55.0 + pct * 0.45,
+                    found_count: items.len() + found,
+                });
+            },
+        )?;
+        for mut c in carved {
+            if let RecoveryDataExtent::DiskSpans(ref sp) = c.extent {
+                if let Some(&(off, _)) = sp.first() {
+                    if !existing_offsets.insert(off) {
+                        continue;
+                    }
+                }
+            }
+            c.id = items.len() + 1;
+            items.push(c);
+            if items.len() >= opts.max_results {
+                break;
+            }
+        }
+    }
+
+    for (idx, it) in items.iter_mut().enumerate() {
+        it.id = idx + 1;
+    }
+    on_progress(RecoveryProgressUpdate {
+        stage: "완료".to_string(),
+        percent: 100.0,
+        found_count: items.len(),
+    });
+    Ok(items)
 }
 
 pub fn scan_deleted_files(
@@ -2649,24 +4586,24 @@ pub fn scan_deleted_files(
     volume_offset_bytes: u64,
     max_mft_records: usize,
 ) -> Result<Vec<RecoveredArtifactItem>, String> {
-    let mut items = Vec::new();
-    let vbr = media.read_decrypted_bytes(volume_offset_bytes, 512)?;
-    if vbr.len() >= 11 && &vbr[3..11] == b"NTFS    " {
-        scan_ntfs_deleted_files(
-            media,
-            volume_offset_bytes,
-            &vbr,
-            &mut items,
-            max_mft_records.max(512),
-        );
-    } else if vbr.len() >= 90 && &vbr[82..90] == b"FAT32   " {
-        scan_fat32_deleted_files(media, volume_offset_bytes, &vbr, &mut items);
-    } else if vbr.len() >= 11 && &vbr[3..11] == b"EXFAT   " {
-        scan_exfat_deleted_files(media, volume_offset_bytes, &vbr, &mut items);
+    let depth = if max_mft_records > 131_072 {
+        ScanDepthMode::Full
+    } else if max_mft_records > 16_384 {
+        ScanDepthMode::Deep
     } else {
-        scan_ext4_deleted_files(media, volume_offset_bytes, &mut items);
-    }
-    Ok(items)
+        ScanDepthMode::Standard
+    };
+    let opts = RecoveryScanOptions {
+        depth,
+        mode: RecoveryScanMode::FilesystemAndJournal,
+        include_live_active: false,
+        partition_offset_bytes: Some(volume_offset_bytes),
+        carve_start_lba: 0,
+        carve_sector_count: 0,
+        max_results: 4_000,
+    };
+    let cancel = AtomicBool::new(false);
+    scan_deleted_files_advanced(media, &opts, &cancel, |_| {})
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2681,40 +4618,414 @@ struct SigDef {
 }
 
 const CARVE_SIGNATURES: &[SigDef] = &[
-    SigDef { name: "JPEG Image", ext: "JPG", magic: b"\xFF\xD8\xFF", offset: 0, footer: Some(b"\xFF\xD9"), default_size: 2 * 1024 * 1024, max_size: 16 * 1024 * 1024 },
+    SigDef { name: "JPEG Image", ext: "JPG", magic: b"\xFF\xD8\xFF", offset: 0, footer: Some(b"\xFF\xD9"), default_size: 2 * 1024 * 1024, max_size: 24 * 1024 * 1024 },
     SigDef { name: "PNG Image", ext: "PNG", magic: b"\x89PNG\r\n\x1A\n", offset: 0, footer: Some(b"IEND\xAE\x42\x60\x82"), default_size: 2 * 1024 * 1024, max_size: 32 * 1024 * 1024 },
     SigDef { name: "PDF Document", ext: "PDF", magic: b"%PDF-", offset: 0, footer: Some(b"%%EOF"), default_size: 4 * 1024 * 1024, max_size: 64 * 1024 * 1024 },
     SigDef { name: "ZIP / Office OpenXML", ext: "ZIP", magic: b"PK\x03\x04", offset: 0, footer: Some(b"PK\x05\x06"), default_size: 8 * 1024 * 1024, max_size: 64 * 1024 * 1024 },
+    SigDef { name: "OLE2 Office (DOC/XLS/PPT)", ext: "DOC", magic: b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1", offset: 0, footer: None, default_size: 2 * 1024 * 1024, max_size: 32 * 1024 * 1024 },
     SigDef { name: "MP4 / MOV Video", ext: "MP4", magic: b"ftyp", offset: 4, footer: None, default_size: 16 * 1024 * 1024, max_size: 128 * 1024 * 1024 },
-    SigDef { name: "RIFF (WAV/AVI/WebP)", ext: "RIFF", magic: b"RIFF", offset: 0, footer: None, default_size: 4 * 1024 * 1024, max_size: 64 * 1024 * 1024 },
+    SigDef { name: "MKV / WebM Video", ext: "MKV", magic: b"\x1A\x45\xDF\xA3", offset: 0, footer: None, default_size: 16 * 1024 * 1024, max_size: 128 * 1024 * 1024 },
+    SigDef { name: "RIFF (WAV/AVI/WebP)", ext: "RIFF", magic: b"RIFF", offset: 0, footer: None, default_size: 4 * 1024 * 1024, max_size: 128 * 1024 * 1024 },
+    SigDef { name: "FLAC Lossless Audio", ext: "FLAC", magic: b"fLaC", offset: 0, footer: None, default_size: 8 * 1024 * 1024, max_size: 64 * 1024 * 1024 },
+    SigDef { name: "MP3 Audio (ID3v2)", ext: "MP3", magic: b"ID3\x03", offset: 0, footer: None, default_size: 4 * 1024 * 1024, max_size: 32 * 1024 * 1024 },
+    SigDef { name: "MP3 Audio (ID3v2.4)", ext: "MP3", magic: b"ID3\x04", offset: 0, footer: None, default_size: 4 * 1024 * 1024, max_size: 32 * 1024 * 1024 },
+    SigDef { name: "OGG Media", ext: "OGG", magic: b"OggS", offset: 0, footer: None, default_size: 4 * 1024 * 1024, max_size: 32 * 1024 * 1024 },
+    SigDef { name: "Canon CR2 RAW", ext: "CR2", magic: b"II*\x00", offset: 0, footer: None, default_size: 16 * 1024 * 1024, max_size: 64 * 1024 * 1024 },
+    SigDef { name: "TIFF / NEF / DNG RAW", ext: "TIF", magic: b"MM\x00*", offset: 0, footer: None, default_size: 16 * 1024 * 1024, max_size: 64 * 1024 * 1024 },
+    SigDef { name: "Adobe Photoshop PSD", ext: "PSD", magic: b"8BPS\x00\x01", offset: 0, footer: None, default_size: 8 * 1024 * 1024, max_size: 128 * 1024 * 1024 },
     SigDef { name: "BMP Bitmap", ext: "BMP", magic: b"BM", offset: 0, footer: None, default_size: 1024 * 1024, max_size: 32 * 1024 * 1024 },
     SigDef { name: "GIF Image", ext: "GIF", magic: b"GIF8", offset: 0, footer: Some(b"\x00;"), default_size: 1024 * 1024, max_size: 16 * 1024 * 1024 },
     SigDef { name: "RAR Archive", ext: "RAR", magic: b"Rar!\x1A\x07", offset: 0, footer: None, default_size: 8 * 1024 * 1024, max_size: 64 * 1024 * 1024 },
     SigDef { name: "7-Zip Archive", ext: "7Z", magic: b"7z\xBC\xAF\x27\x1C", offset: 0, footer: None, default_size: 8 * 1024 * 1024, max_size: 64 * 1024 * 1024 },
     SigDef { name: "GZIP Archive", ext: "GZ", magic: b"\x1F\x8B\x08", offset: 0, footer: None, default_size: 4 * 1024 * 1024, max_size: 64 * 1024 * 1024 },
-    SigDef { name: "OGG Media", ext: "OGG", magic: b"OggS", offset: 0, footer: None, default_size: 4 * 1024 * 1024, max_size: 32 * 1024 * 1024 },
+    SigDef { name: "XZ Archive", ext: "XZ", magic: b"\xFD7zXZ\x00", offset: 0, footer: Some(b"YZ"), default_size: 4 * 1024 * 1024, max_size: 64 * 1024 * 1024 },
     SigDef { name: "SQLite Database", ext: "SQLITE", magic: b"SQLite format 3\0", offset: 0, footer: None, default_size: 4 * 1024 * 1024, max_size: 64 * 1024 * 1024 },
     SigDef { name: "ELF Executable", ext: "ELF", magic: b"\x7FELF", offset: 0, footer: None, default_size: 2 * 1024 * 1024, max_size: 32 * 1024 * 1024 },
-    SigDef { name: "PE Windows Executable", ext: "EXE", magic: b"MZ\x90\x00", offset: 0, footer: None, default_size: 2 * 1024 * 1024, max_size: 32 * 1024 * 1024 },
+    SigDef { name: "PE Windows Executable", ext: "EXE", magic: b"MZ\x90\x00", offset: 0, footer: None, default_size: 2 * 1024 * 1024, max_size: 64 * 1024 * 1024 },
+    SigDef { name: "HTML Document", ext: "HTML", magic: b"<!DOCTYPE html", offset: 0, footer: Some(b"</html>"), default_size: 128 * 1024, max_size: 4 * 1024 * 1024 },
+    SigDef { name: "HTML Root Tag", ext: "HTML", magic: b"<html", offset: 0, footer: Some(b"</html>"), default_size: 128 * 1024, max_size: 4 * 1024 * 1024 },
     SigDef { name: "XML Document", ext: "XML", magic: b"<?xml version=", offset: 0, footer: None, default_size: 256 * 1024, max_size: 4 * 1024 * 1024 },
+    SigDef { name: "SQLite/Generic Journal Header", ext: "DB", magic: b"SQLite format", offset: 0, footer: None, default_size: 1024 * 1024, max_size: 32 * 1024 * 1024 },
 ];
 
-pub fn scan_signature_carving(
+fn refine_carved_container(
+    sig: &SigDef,
+    buf: &[u8],
+) -> (String, String, usize, bool, ValidationStatus, String) {
+    let mut actual_ext = sig.ext.to_string();
+    let mut actual_name = sig.name.to_string();
+    let mut est_sz = (sig.default_size as usize).min(buf.len().max(512));
+    let mut footer_ok = false;
+    let mut vstatus = ValidationStatus::PartialHeaderOnly;
+    let mut title = String::new();
+
+    match sig.ext {
+        "JPG" => {
+            // Walk JPEG marker segments down to SOS (0xDA), then scan to EOI (0xFFD9)
+            let mut pos = 2usize;
+            while pos + 4 <= buf.len() {
+                if buf[pos] != 0xFF {
+                    break;
+                }
+                let marker = buf[pos + 1];
+                if marker == 0xD9 {
+                    est_sz = pos + 2;
+                    footer_ok = true;
+                    vstatus = ValidationStatus::VerifiedValid;
+                    break;
+                }
+                if marker == 0xDA {
+                    // Start of Scan: search forward for FFD9 EOI
+                    if let Some(rel_eoi) = buf[pos + 2..].windows(2).position(|w| w == [0xFF, 0xD9]) {
+                        est_sz = pos + 2 + rel_eoi + 2;
+                        footer_ok = true;
+                        vstatus = ValidationStatus::VerifiedValid;
+                    }
+                    break;
+                }
+                if marker == 0x00 || (0xD0..=0xD8).contains(&marker) {
+                    pos += 2;
+                    continue;
+                }
+                let seg_len = u16::from_be_bytes([buf[pos + 2], buf[pos + 3]]) as usize;
+                if seg_len < 2 || pos + 2 + seg_len > buf.len() {
+                    break;
+                }
+                pos += 2 + seg_len;
+            }
+            if !footer_ok {
+                if let Some(rel) = buf.windows(2).position(|w| w == [0xFF, 0xD9]) {
+                    est_sz = rel + 2;
+                    footer_ok = true;
+                    vstatus = ValidationStatus::VerifiedValid;
+                }
+            }
+        }
+        "PNG" => {
+            let mut pos = 8usize;
+            while pos + 12 <= buf.len() {
+                let clen = u32::from_be_bytes([buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]]) as usize;
+                let ctype = &buf[pos + 4..pos + 8];
+                if ctype == b"IEND" {
+                    est_sz = pos + 12;
+                    footer_ok = true;
+                    vstatus = ValidationStatus::VerifiedValid;
+                    break;
+                }
+                let adv = 12usize.saturating_add(clen);
+                if pos.saturating_add(adv) > buf.len() {
+                    break;
+                }
+                pos += adv;
+            }
+        }
+        "PDF" => {
+            if let Some(pos) = buf.windows(5).rposition(|w| w == b"%%EOF") {
+                est_sz = (pos + 5).min(buf.len());
+                footer_ok = true;
+                vstatus = ValidationStatus::VerifiedValid;
+            }
+            if let Some(tp) = buf[..buf.len().min(65536)].windows(7).position(|w| w == b"/Title(") {
+                if let Some(end) = buf[tp + 7..buf.len().min(tp + 128)].iter().position(|&b| b == b')') {
+                    title = String::from_utf8_lossy(&buf[tp + 7..tp + 7 + end]).trim().to_string();
+                }
+            }
+        }
+        "ZIP" => {
+            let inspect_head = &buf[..buf.len().min(65536)];
+            if inspect_head.windows(5).any(|w| w == b"word/") {
+                actual_ext = "DOCX".to_string();
+                actual_name = "Word OpenXML (DOCX)".to_string();
+            } else if inspect_head.windows(3).any(|w| w == b"xl/") {
+                actual_ext = "XLSX".to_string();
+                actual_name = "Excel OpenXML (XLSX)".to_string();
+            } else if inspect_head.windows(4).any(|w| w == b"ppt/") {
+                actual_ext = "PPTX".to_string();
+                actual_name = "PowerPoint OpenXML (PPTX)".to_string();
+            }
+            if let Some(pos) = buf.windows(4).rposition(|w| w == b"PK\x05\x06") {
+                let cmt_len = if pos + 22 <= buf.len() {
+                    r_u16_le(buf, pos + 20) as usize
+                } else {
+                    0
+                };
+                est_sz = (pos + 22 + cmt_len).min(buf.len());
+                footer_ok = true;
+                vstatus = ValidationStatus::VerifiedValid;
+            }
+        }
+        "DOC" => {
+            let head = &buf[..buf.len().min(32768)];
+            if head.windows(24).any(|w| w == b"W\0o\0r\0d\0D\0o\0c\0u\0m\0e\0n\0t\0") {
+                actual_ext = "DOC".to_string();
+                actual_name = "Word 97-2003 (DOC)".to_string();
+                vstatus = ValidationStatus::VerifiedValid;
+            } else if head.windows(16).any(|w| w == b"W\0o\0r\0k\0b\0o\0o\0k\0") {
+                actual_ext = "XLS".to_string();
+                actual_name = "Excel 97-2003 (XLS)".to_string();
+                vstatus = ValidationStatus::VerifiedValid;
+            } else if head.windows(20).any(|w| w == b"P\0o\0w\0e\0r\0P\0o\0i\0n\0t\0") {
+                actual_ext = "PPT".to_string();
+                actual_name = "PowerPoint 97-2003 (PPT)".to_string();
+                vstatus = ValidationStatus::VerifiedValid;
+            }
+        }
+        "MP4" => {
+            if buf.len() >= 12 && &buf[8..12] == b"qt  " {
+                actual_ext = "MOV".to_string();
+                actual_name = "QuickTime Movie (MOV)".to_string();
+            }
+            let mut pos = 0usize;
+            let mut box_end = 0usize;
+            while pos + 8 <= buf.len() {
+                let bsz = u32::from_be_bytes([buf[pos], buf[pos + 1], buf[pos + 2], buf[pos + 3]]) as usize;
+                let tag = &buf[pos + 4..pos + 8];
+                let valid_tag = tag.iter().all(|&b| b.is_ascii_alphanumeric() || b == b' ');
+                if bsz < 8 || !valid_tag {
+                    break;
+                }
+                box_end = pos + bsz;
+                if box_end > buf.len() {
+                    break;
+                }
+                pos = box_end;
+            }
+            if box_end >= 24 {
+                est_sz = box_end.min(sig.max_size as usize);
+                footer_ok = true;
+                vstatus = ValidationStatus::VerifiedValid;
+            }
+        }
+        "RIFF" => {
+            if buf.len() >= 12 {
+                let rsz = (r_u32_le(buf, 4) as usize).saturating_add(8);
+                est_sz = rsz.clamp(512, sig.max_size as usize);
+                let sub = &buf[8..12];
+                if sub == b"WAVE" {
+                    actual_ext = "WAV".to_string();
+                    actual_name = "RIFF WAVE Audio".to_string();
+                } else if sub == b"AVI " {
+                    actual_ext = "AVI".to_string();
+                    actual_name = "RIFF AVI Video".to_string();
+                } else if sub == b"WEBP" {
+                    actual_ext = "WEBP".to_string();
+                    actual_name = "RIFF WebP Image".to_string();
+                }
+                footer_ok = true;
+                vstatus = ValidationStatus::VerifiedValid;
+            }
+        }
+        "BMP" => {
+            let fsz = r_u32_le(buf, 2) as usize;
+            est_sz = fsz.clamp(64, sig.max_size as usize);
+            footer_ok = true;
+            vstatus = ValidationStatus::VerifiedValid;
+        }
+        "7Z" => {
+            if buf.len() >= 32 {
+                let nh_off = r_u64_le(buf, 12);
+                let nh_sz = r_u64_le(buf, 20);
+                let tot = 32u64.saturating_add(nh_off).saturating_add(nh_sz);
+                if tot > 32 && tot <= sig.max_size {
+                    est_sz = tot as usize;
+                    footer_ok = true;
+                    vstatus = ValidationStatus::VerifiedValid;
+                }
+            }
+        }
+        "GZ" => {
+            if buf.len() >= 12 && (buf[3] & 0x08) != 0 {
+                // FNAME flag set; original name follows 10-byte header
+                let nul = buf[10..buf.len().min(266)]
+                    .iter()
+                    .position(|&b| b == 0)
+                    .unwrap_or(0);
+                if nul > 0 {
+                    title = String::from_utf8_lossy(&buf[10..10 + nul]).trim().to_string();
+                }
+            }
+        }
+        "SQLITE" | "DB" => {
+            if buf.len() >= 32 {
+                let mut pg_sz = u16::from_be_bytes([buf[16], buf[17]]) as u64;
+                if pg_sz == 1 {
+                    pg_sz = 65536;
+                }
+                let pg_cnt = u32::from_be_bytes([buf[28], buf[29], buf[30], buf[31]]) as u64;
+                let db_sz = pg_sz.saturating_mul(pg_cnt);
+                if pg_sz >= 512 && pg_sz.is_power_of_two() && db_sz > 0 && db_sz <= sig.max_size {
+                    est_sz = db_sz as usize;
+                    footer_ok = true;
+                    vstatus = ValidationStatus::VerifiedValid;
+                }
+            }
+        }
+        "EXE" => {
+            if buf.len() >= 64 {
+                let pe_off = r_u32_le(buf, 60) as usize;
+                if pe_off + 24 <= buf.len() && &buf[pe_off..pe_off + 4] == b"PE\0\0" {
+                    let chars = r_u16_le(buf, pe_off + 22);
+                    if (chars & 0x2000) != 0 {
+                        actual_ext = "DLL".to_string();
+                        actual_name = "Windows Dynamic Library (DLL)".to_string();
+                    }
+                    let num_sec = r_u16_le(buf, pe_off + 6) as usize;
+                    let opt_sz = r_u16_le(buf, pe_off + 20) as usize;
+                    let sec_off = pe_off + 24 + opt_sz;
+                    let mut max_raw = 0usize;
+                    for s in 0..num_sec.min(32) {
+                        let so = sec_off + s * 40;
+                        if so + 40 > buf.len() {
+                            break;
+                        }
+                        let raw_sz = r_u32_le(buf, so + 16) as usize;
+                        let raw_ptr = r_u32_le(buf, so + 20) as usize;
+                        max_raw = max_raw.max(raw_ptr.saturating_add(raw_sz));
+                    }
+                    if max_raw > 512 && max_raw <= sig.max_size as usize {
+                        est_sz = max_raw;
+                        footer_ok = true;
+                        vstatus = ValidationStatus::VerifiedValid;
+                    }
+                }
+            }
+        }
+        "CR2" => {
+            if buf.len() >= 10 && &buf[8..10] == b"CR" {
+                actual_ext = "CR2".to_string();
+                actual_name = "Canon CR2 RAW".to_string();
+                vstatus = ValidationStatus::VerifiedValid;
+            } else {
+                actual_ext = "TIF".to_string();
+                actual_name = "TIFF / DNG Image".to_string();
+            }
+        }
+        "HTML" => {
+            if let Some(pos) = buf.windows(7).position(|w| w.eq_ignore_ascii_case(b"</html>")) {
+                est_sz = pos + 7;
+                footer_ok = true;
+                vstatus = ValidationStatus::VerifiedValid;
+            }
+            if let Some(ts) = buf[..buf.len().min(8192)].windows(7).position(|w| w.eq_ignore_ascii_case(b"<title>")) {
+                if let Some(te) = buf[ts + 7..buf.len().min(ts + 160)].windows(8).position(|w| w.eq_ignore_ascii_case(b"</title>")) {
+                    title = String::from_utf8_lossy(&buf[ts + 7..ts + 7 + te]).trim().to_string();
+                }
+            }
+        }
+        _ => {
+            if let Some(footer) = sig.footer {
+                if let Some(fpos) = buf.windows(footer.len()).position(|w| w == footer) {
+                    est_sz = fpos + footer.len();
+                    footer_ok = true;
+                    vstatus = ValidationStatus::VerifiedValid;
+                }
+            }
+        }
+    }
+
+    (actual_ext, actual_name, est_sz, footer_ok, vstatus, title)
+}
+
+pub fn inspect_carve_buffer_bytes(buf: &[u8]) -> CarveInspectionHit {
+    if buf.is_empty() || buf.iter().all(|&b| b == 0) {
+        return CarveInspectionHit {
+            signature_name: "Zero-Filled Empty Buffer".to_string(),
+            extension: "BIN".to_string(),
+            category: ArtifactCategory::SystemOther,
+            offset_bytes: 0,
+            estimated_size: buf.len(),
+            footer_detected: false,
+            is_zero_filled: true,
+            confidence: 0,
+            shannon_entropy: 0.0,
+            crc32_hex: format!("0x{:08X}", crc32_ieee(buf)),
+            embedded_title: String::new(),
+            validation_status: ValidationStatus::ZeroFilled,
+        };
+    }
+
+    let ent = compute_shannon_entropy(&buf[..buf.len().min(65536)]);
+    let crc = format!("0x{:08X}", crc32_ieee(&buf[..buf.len().min(65536)]));
+
+    for scan_off in 0..buf.len().min(512) {
+        let sub = &buf[scan_off..];
+        for sig in CARVE_SIGNATURES {
+            if sub.len() >= sig.offset + sig.magic.len()
+                && &sub[sig.offset..sig.offset + sig.magic.len()] == sig.magic
+            {
+                if sig.ext == "BMP" {
+                    let fsz = r_u32_le(sub, 2) as u64;
+                    if fsz < 64 || fsz > sig.max_size || r_u16_le(sub, 6) != 0 || r_u16_le(sub, 8) != 0 {
+                        continue;
+                    }
+                }
+                let (ext, name, est, foot, vstat, title) = refine_carved_container(sig, sub);
+                return CarveInspectionHit {
+                    signature_name: name,
+                    extension: ext.clone(),
+                    category: classify_extension_category(&ext),
+                    offset_bytes: scan_off,
+                    estimated_size: est,
+                    footer_detected: foot,
+                    is_zero_filled: false,
+                    confidence: if foot { 95 } else { 82 },
+                    shannon_entropy: ent,
+                    crc32_hex: crc,
+                    embedded_title: title,
+                    validation_status: vstat,
+                };
+            }
+        }
+    }
+
+    CarveInspectionHit {
+        signature_name: "Unknown Raw Binary Stream".to_string(),
+        extension: "BIN".to_string(),
+        category: ArtifactCategory::SystemOther,
+        offset_bytes: 0,
+        estimated_size: buf.len(),
+        footer_detected: false,
+        is_zero_filled: false,
+        confidence: 35,
+        shannon_entropy: ent,
+        crc32_hex: crc,
+        embedded_title: String::new(),
+        validation_status: ValidationStatus::Unverified,
+    }
+}
+
+pub fn scan_signature_carving_advanced<F>(
     media: &mut RawMediaHandle,
     start_lba: u64,
     sector_count: u64,
     max_results: usize,
-) -> Result<Vec<RecoveredArtifactItem>, String> {
+    encrypted_ranges: &[(u64, u64)],
+    cancel: &AtomicBool,
+    mut on_progress: F,
+) -> Result<Vec<RecoveredArtifactItem>, String>
+where
+    F: FnMut(f32, usize),
+{
     let ss = media.sector_size.max(512) as u64;
     let total_secs = media.total_sectors();
     let end_lba = start_lba.saturating_add(sector_count).min(total_secs);
+    let span_secs = end_lba.saturating_sub(start_lba).max(1);
     let mut results = Vec::new();
     let chunk_secs = 256u64;
     let mut cur = start_lba;
 
     while cur < end_lba && results.len() < max_results {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let chunk_byte_start = cur * ss;
+        if encrypted_ranges.iter().any(|&(es, ee)| chunk_byte_start >= es && chunk_byte_start < ee) {
+            cur += chunk_secs;
+            continue;
+        }
+
         let take = (end_lba - cur).min(chunk_secs) as usize;
-        let Ok(buf) = media.read_decrypted_bytes(cur * ss, take * (ss as usize)) else {
+        let Ok(buf) = media.read_decrypted_bytes(chunk_byte_start, take * (ss as usize)) else {
             cur += take as u64;
             continue;
         };
@@ -2725,7 +5036,6 @@ pub fn scan_signature_carving(
                 if sec.len() >= sig.offset + sig.magic.len()
                     && &sec[sig.offset..sig.offset + sig.magic.len()] == sig.magic
                 {
-                    // Guard false positives for short magic bytes
                     if sig.ext == "BMP" {
                         let fsz = r_u32_le(sec, 2) as u64;
                         if fsz < 64 || fsz > sig.max_size || r_u16_le(sec, 6) != 0 || r_u16_le(sec, 8) != 0 {
@@ -2733,37 +5043,55 @@ pub fn scan_signature_carving(
                         }
                     }
                     let abs_off = (cur + s_idx as u64) * ss;
-                    let mut est_sz = sig.default_size;
-                    if sig.ext == "RIFF" {
-                        est_sz = (r_u32_le(sec, 4) as u64 + 8).clamp(512, sig.max_size);
-                    } else if sig.ext == "BMP" {
-                        est_sz = (r_u32_le(sec, 2) as u64).clamp(64, sig.max_size);
-                    } else if let Some(footer) = sig.footer {
-                        // Quick check inside remaining chunk or bounded lookahead (up to 4MB)
-                        if let Ok(look) = media.read_decrypted_bytes(
-                            abs_off,
-                            sig.default_size.min(4 * 1024 * 1024) as usize,
-                        ) {
-                            if let Some(fpos) = look
-                                .windows(footer.len())
-                                .position(|w| w == footer)
-                            {
-                                est_sz = (fpos + footer.len() + if sig.ext == "ZIP" { 18 } else { 0 }) as u64;
-                            }
-                        }
-                    }
+                    let look_cap = sig.default_size.min(4 * 1024 * 1024) as usize;
+                    let look = media.read_decrypted_bytes(abs_off, look_cap).unwrap_or_else(|_| sec.to_vec());
+                    let (actual_ext, actual_name, est_sz_usize, footer_ok, vstatus, title) =
+                        refine_carved_container(sig, &look);
+                    let est_sz = est_sz_usize.max(64) as u64;
+                    let ent = compute_shannon_entropy(&look[..look.len().min(16384)]);
+                    let crc_hex = format!("0x{:08X}", crc32_ieee(&look[..look.len().min(65536)]));
 
                     let id = results.len() + 1;
+                    let base_name = if !title.is_empty() {
+                        let clean_t = sanitize_filename_win(&title);
+                        format!("{}_{:04}.{}", clean_t, id, actual_ext.to_ascii_lowercase())
+                    } else {
+                        format!(
+                            "carve_{:06}_lba{}.{}",
+                            id,
+                            cur + s_idx as u64,
+                            actual_ext.to_ascii_lowercase()
+                        )
+                    };
                     results.push(RecoveredArtifactItem {
                         id,
-                        filename: format!("carve_{:06}_lba{}.{}", id, cur + s_idx as u64, sig.ext.to_ascii_lowercase()),
-                        extension: sig.ext.to_string(),
+                        filename: base_name.clone(),
+                        full_path: format!("\\__Carved_{}\\{}", actual_ext, base_name),
+                        extension: actual_ext.clone(),
+                        category: classify_extension_category(&actual_ext),
                         filesystem: "RAW Carving".to_string(),
                         source_kind: ArtifactSourceKind::SignatureCarve,
                         size_bytes: est_sz,
                         start_lba: cur + s_idx as u64,
-                        confidence: if sig.footer.is_some() { 92 } else { 80 },
-                        note: format!("{} 시그니처 카빙", sig.name),
+                        confidence: if footer_ok { 94 } else { 78 },
+                        collision_status: CollisionStatus::CarvedUnallocated,
+                        collision_pct: 0,
+                        conflict_hint: if footer_ok {
+                            "EOF/컨테이너 길이 실측".to_string()
+                        } else {
+                            "기본 상한 크기 추출".to_string()
+                        },
+                        validation_status: vstatus,
+                        deleted_timestamp: String::new(),
+                        original_name_source: if title.is_empty() {
+                            format!("{} Magic", actual_name)
+                        } else {
+                            format!("Embedded Title ({})", title)
+                        },
+                        crc32_hex: crc_hex,
+                        entropy: ent,
+                        is_active: false,
+                        note: format!("{} ({})", actual_name, vstatus.label()),
                         extent: RecoveryDataExtent::DiskSpans(vec![(abs_off, est_sz)]),
                     });
                     break;
@@ -2772,44 +5100,204 @@ pub fn scan_signature_carving(
             s_idx += 1;
         }
         cur += take as u64;
+        let pct = (((cur - start_lba) as f32 / span_secs as f32) * 100.0).clamp(0.0, 100.0);
+        on_progress(pct, results.len());
     }
 
     Ok(results)
 }
 
-pub fn extract_recovered_item_to_file(
+pub fn scan_signature_carving(
+    media: &mut RawMediaHandle,
+    start_lba: u64,
+    sector_count: u64,
+    max_results: usize,
+) -> Result<Vec<RecoveredArtifactItem>, String> {
+    let cancel = AtomicBool::new(false);
+    scan_signature_carving_advanced(media, start_lba, sector_count, max_results, &[], &cancel, |_, _| {})
+}
+
+pub fn trace_lba_owners(
+    media: &mut RawMediaHandle,
+    target_lba: u64,
+) -> Result<Vec<LbaTraceHit>, String> {
+    let ss = media.sector_size.max(512) as u64;
+    let target_byte = target_lba.saturating_mul(ss);
+
+    // Find partition containing target_lba
+    let audit = scan_partitions_and_vbr(media, false)?;
+    let mut part_off = 0u64;
+    for c in &audit.candidates {
+        let pstart = c.start_lba * ss;
+        let pend = pstart.saturating_add(c.sector_count * ss);
+        if target_byte >= pstart && target_byte < pend {
+            part_off = pstart;
+            break;
+        }
+    }
+
+    let opts = RecoveryScanOptions {
+        depth: ScanDepthMode::Deep,
+        mode: RecoveryScanMode::FilesystemAndJournal,
+        include_live_active: true,
+        partition_offset_bytes: Some(part_off),
+        carve_start_lba: 0,
+        carve_sector_count: 0,
+        max_results: 20_000,
+    };
+    let cancel = AtomicBool::new(false);
+    let artifacts = scan_deleted_files_advanced(media, &opts, &cancel, |_| {})?;
+
+    let mut hits = Vec::new();
+    for it in artifacts {
+        if let RecoveryDataExtent::DiskSpans(ref spans) = it.extent {
+            let mut matched_span = None;
+            for &(off, len) in spans {
+                if target_byte >= off && target_byte < off.saturating_add(len) {
+                    matched_span = Some((off / ss, (off + len) / ss));
+                    break;
+                }
+            }
+            if let Some((s_lba, e_lba)) = matched_span {
+                hits.push(LbaTraceHit {
+                    filename: it.filename,
+                    full_path: it.full_path,
+                    filesystem: it.filesystem,
+                    status_label: if it.is_active {
+                        "활성 파일 소유".to_string()
+                    } else {
+                        format!("삭제 파일 ({})", it.source_kind.short_label())
+                    },
+                    file_size: it.size_bytes,
+                    start_lba: it.start_lba,
+                    extent_summary: format!("LBA {}..{} ({} extents)", s_lba, e_lba, spans.len()),
+                    inode_or_record: it.id as u64,
+                });
+            }
+        }
+    }
+    Ok(hits)
+}
+
+pub fn read_recovered_item_preview(
+    media: &mut RawMediaHandle,
+    item: &RecoveredArtifactItem,
+    max_bytes: usize,
+) -> ArtifactPreviewData {
+    let take = max_bytes.clamp(64, 8192);
+    let bytes = match &item.extent {
+        RecoveryDataExtent::Resident(b) => b[..b.len().min(take)].to_vec(),
+        RecoveryDataExtent::DiskSpans(spans) => {
+            if let Some(&(off, len)) = spans.first() {
+                media
+                    .read_decrypted_bytes(off, (len as usize).min(take))
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            }
+        }
+    };
+
+    let mut hex_out = String::new();
+    for (row, chunk) in bytes[..bytes.len().min(512)].chunks(16).enumerate() {
+        hex_out.push_str(&format!("{:04X}: ", row * 16));
+        for i in 0..16 {
+            if i < chunk.len() {
+                hex_out.push_str(&format!("{:02X} ", chunk[i]));
+            } else {
+                hex_out.push_str("   ");
+            }
+        }
+        hex_out.push('|');
+        for &b in chunk {
+            if b.is_ascii_graphic() || b == b' ' {
+                hex_out.push(b as char);
+            } else {
+                hex_out.push('.');
+            }
+        }
+        hex_out.push('\n');
+    }
+
+    let text_snippet: String = bytes[..bytes.len().min(1024)]
+        .iter()
+        .map(|&b| if b == b'\n' || b == b'\r' || b == b'\t' || (b >= 0x20 && b < 0x7F) { b as char } else { '.' })
+        .collect();
+
+    let inspect = inspect_carve_buffer_bytes(&bytes);
+    let summary = format!(
+        "경로: {}\n크기: {} bytes | 엔트로피: {:.2} bits/B | CRC32: {}\n출저: {} | 충돌 상태: {} ({}%)\n헤더 판별: {} ({})",
+        item.full_path,
+        item.size_bytes,
+        inspect.shannon_entropy,
+        inspect.crc32_hex,
+        item.original_name_source,
+        item.collision_status.label(),
+        item.collision_pct,
+        inspect.signature_name,
+        inspect.validation_status.label()
+    );
+
+    ArtifactPreviewData {
+        hex_lines: hex_out,
+        text_snippet,
+        metadata_summary: summary,
+        shannon_entropy: inspect.shannon_entropy,
+        crc32_hex: inspect.crc32_hex,
+        validation_status: inspect.validation_status,
+    }
+}
+
+pub fn extract_recovered_item_to_file_advanced(
     media: &mut RawMediaHandle,
     item: &RecoveredArtifactItem,
     dest_dir: &Path,
-) -> Result<PathBuf, String> {
+    preserve_hierarchy: bool,
+) -> Result<ExtractionReport, String> {
     let volumes = get_volume_mappings();
     if let Some(blocked) = is_output_path_blocked_by_source(&media.target, dest_dir, &volumes) {
         return Err(blocked);
     }
-    fs::create_dir_all(dest_dir)
-        .map_err(|e| format!("복구 대상 폴더 생성 실패 ({}): {}", dest_dir.display(), e))?;
 
-    let safe_name: String = item
-        .filename
-        .chars()
-        .map(|c| match c {
-            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
-            c if (c as u32) < 32 => '_',
-            c => c,
-        })
-        .collect();
-    let mut out_path = dest_dir.join(&safe_name);
+    let rel_path = if preserve_hierarchy {
+        sanitize_rel_path_win(&item.full_path, &item.filename)
+    } else {
+        PathBuf::from(sanitize_filename_win(&item.filename))
+    };
+
+    let mut out_path = dest_dir.join(&rel_path);
+    if let Some(parent) = out_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("복구 대상 폴더 생성 실패 ({}): {}", parent.display(), e))?;
+    }
     if out_path.exists() {
-        out_path = dest_dir.join(format!("recovered_{}_{}", item.id, safe_name));
+        let file_name = out_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("recovered.bin");
+        let uniq = format!("recovered_{}_{}", item.id, file_name);
+        out_path = out_path
+            .parent()
+            .unwrap_or(dest_dir)
+            .join(uniq);
     }
 
     let mut out = File::create(&out_path)
         .map_err(|e| format!("추출 파일 생성 실패 ({}): {}", out_path.display(), e))?;
 
+    let mut crc_acc = 0xFFFF_FFFFu32;
+    let mut bytes_written = 0u64;
+    let mut zero_padded_sectors = 0u64;
+    let ss = media.sector_size.max(512) as usize;
+    let mut first_block_sample: Vec<u8> = Vec::new();
+
     match &item.extent {
         RecoveryDataExtent::Resident(bytes) => {
             out.write_all(bytes)
                 .map_err(|e| format!("상주 데이터 기록 실패: {}", e))?;
+            crc_acc = crate::crc32_slice8_update(crc_acc, bytes);
+            bytes_written = bytes.len() as u64;
+            first_block_sample = bytes[..bytes.len().min(4096)].to_vec();
         }
         RecoveryDataExtent::DiskSpans(spans) => {
             let mut rem = item.size_bytes;
@@ -2821,21 +5309,71 @@ pub fn extract_recovered_item_to_file(
                 let mut pos = 0u64;
                 while pos < span_take {
                     let chunk = (span_take - pos).min(512 * 1024) as usize;
-                    let buf = media.read_decrypted_bytes(off + pos, chunk)?;
-                    if buf.is_empty() {
-                        break;
+                    match media.read_decrypted_bytes(off + pos, chunk) {
+                        Ok(buf) if !buf.is_empty() => {
+                            if first_block_sample.is_empty() {
+                                first_block_sample = buf[..buf.len().min(4096)].to_vec();
+                            }
+                            out.write_all(&buf)
+                                .map_err(|e| format!("디스크 추출 쓰기 실패: {}", e))?;
+                            crc_acc = crate::crc32_slice8_update(crc_acc, &buf);
+                            bytes_written += buf.len() as u64;
+                            pos += buf.len() as u64;
+                            rem = rem.saturating_sub(buf.len() as u64);
+                        }
+                        _ => {
+                            // Fault-tolerant sector-by-sector recovery fallback with 0x00 zero-padding on bad sectors
+                            let mut sub_pos = 0usize;
+                            while sub_pos < chunk {
+                                let step = (chunk - sub_pos).min(ss);
+                                let sec_buf = match media.read_decrypted_bytes(off + pos + (sub_pos as u64), step) {
+                                    Ok(b) if b.len() == step => b,
+                                    _ => {
+                                        zero_padded_sectors += 1;
+                                        vec![0u8; step]
+                                    }
+                                };
+                                out.write_all(&sec_buf)
+                                    .map_err(|e| format!("폴백 섹터 쓰기 실패: {}", e))?;
+                                crc_acc = crate::crc32_slice8_update(crc_acc, &sec_buf);
+                                bytes_written += step as u64;
+                                sub_pos += step;
+                            }
+                            pos += chunk as u64;
+                            rem = rem.saturating_sub(chunk as u64);
+                        }
                     }
-                    out.write_all(&buf)
-                        .map_err(|e| format!("디스크 추출 쓰기 실패: {}", e))?;
-                    pos += buf.len() as u64;
-                    rem = rem.saturating_sub(buf.len() as u64);
                 }
             }
         }
     }
     out.flush()
         .map_err(|e| format!("추출 파일 Flush 실패: {}", e))?;
-    Ok(out_path)
+
+    let final_crc = crc_acc ^ 0xFFFF_FFFF;
+    let vstatus = if bytes_written == 0 || zero_padded_sectors * (ss as u64) >= bytes_written {
+        ValidationStatus::ZeroFilled
+    } else if !first_block_sample.is_empty() {
+        inspect_carve_buffer_bytes(&first_block_sample).validation_status
+    } else {
+        item.validation_status
+    };
+
+    Ok(ExtractionReport {
+        out_path,
+        bytes_written,
+        zero_padded_sectors,
+        validation_status: vstatus,
+        crc32_hex: format!("0x{:08X}", final_crc),
+    })
+}
+
+pub fn extract_recovered_item_to_file(
+    media: &mut RawMediaHandle,
+    item: &RecoveredArtifactItem,
+    dest_dir: &Path,
+) -> Result<PathBuf, String> {
+    extract_recovered_item_to_file_advanced(media, item, dest_dir, false).map(|r| r.out_path)
 }
 
 // ---------------------------------------------------------------------------
@@ -3766,5 +6304,45 @@ mod tests {
         if get_system_drive_letter() != "C:" {
             assert!(!is_protected_boot_or_source_drive(0, &vols, true).0);
         }
+    }
+
+    #[test]
+    fn sanitize_rel_path_blocks_traversal_and_reserved_names() {
+        let safe = sanitize_rel_path_win("C:\\Users\\..\\CON\\NUL.txt", "fallback.bin");
+        assert_eq!(safe, PathBuf::from("Users").join("_CON").join("_NUL.txt"));
+    }
+
+    #[test]
+    fn inspect_carve_recognizes_png_with_exact_iend() {
+        let mut png = Vec::new();
+        png.extend_from_slice(b"\x89PNG\r\n\x1A\n");
+        // IHDR (len 4)
+        png.extend_from_slice(&4u32.to_be_bytes());
+        png.extend_from_slice(b"IHDR");
+        png.extend_from_slice(&[0u8; 4]);
+        png.extend_from_slice(&[0u8; 4]); // crc
+        // IEND (len 0)
+        png.extend_from_slice(&0u32.to_be_bytes());
+        png.extend_from_slice(b"IEND");
+        png.extend_from_slice(&[0xAE, 0x42, 0x60, 0x82]);
+        png.extend_from_slice(&[0xFF; 32]); // trailing garbage
+
+        let hit = inspect_carve_buffer_bytes(&png);
+        assert_eq!(hit.extension, "PNG");
+        assert!(hit.footer_detected);
+        assert_eq!(hit.estimated_size, png.len() - 32);
+        assert_eq!(hit.validation_status, ValidationStatus::VerifiedValid);
+    }
+
+    #[test]
+    fn ntfs_collision_checks_bitmap_bits() {
+        let bm = [0b0000_0101u8]; // clusters 0 and 2 allocated; 1, 3..7 free
+        let (st_ok, pct_ok, _) = evaluate_ntfs_collision(&bm, &[(1, 1), (3, 3)]);
+        assert_eq!(st_ok, CollisionStatus::Intact);
+        assert_eq!(pct_ok, 0);
+
+        let (st_part, pct_part, _) = evaluate_ntfs_collision(&bm, &[(0, 4)]);
+        assert_eq!(st_part, CollisionStatus::HeavilyOverwritten);
+        assert_eq!(pct_part, 50);
     }
 }

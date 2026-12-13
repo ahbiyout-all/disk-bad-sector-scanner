@@ -398,10 +398,12 @@ impl Drop for AlignedSectorBuffer {
 }
 
 // ---------------------------------------------------------------------------
-// 0. DS_GetDriveDetails (Fetch real hardware descriptors)
+// 0. DS_GetDriveDetails & Fast Basic Descriptor Helper
 // ---------------------------------------------------------------------------
-#[no_mangle]
-pub unsafe extern "system" fn DS_GetDriveDetails(
+/// Queries fast kernel/bus storage properties (Geometry, Alignment, WriteCache,
+/// StorageDeviceProperty, SeekPenalty, Trim, TemperatureProperty) WITHOUT issuing
+/// slow SMART/NVMe pass-through IOCTLs so Stage-1 physical drive discovery is instant.
+pub unsafe fn ds_get_drive_basic_details(
     drive_handle: *mut c_void,
     out_detail: *mut DSPhysicalDriveDetail,
 ) -> bool {
@@ -412,7 +414,7 @@ pub unsafe extern "system" fn DS_GetDriveDetails(
     let detail = &mut *out_detail;
     *detail = std::mem::zeroed();
     let ctx = &*(drive_handle as *const DriveContext);
-    
+
     detail.drive_index = ctx.drive_index;
     detail.sector_size = ctx.sector_size.max(512);
     detail.physical_sector_size = detail.sector_size;
@@ -669,6 +671,27 @@ pub unsafe extern "system" fn DS_GetDriveDetails(
             }
         }
 
+        return true;
+    }
+
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "system" fn DS_GetDriveDetails(
+    drive_handle: *mut c_void,
+    out_detail: *mut DSPhysicalDriveDetail,
+) -> bool {
+    if !ds_get_drive_basic_details(drive_handle, out_detail) {
+        return false;
+    }
+
+    #[cfg(windows)]
+    {
+        let detail = &mut *out_detail;
         // 6. Populate health_score & SMART temperature fallback (parity with C++ core)
         let mut smart_entries: [DSSmartEntry; 32] = std::mem::zeroed();
         let smart_cnt = DS_GetSmartTelemetry(drive_handle, smart_entries.as_mut_ptr(), 32);
@@ -696,7 +719,6 @@ pub unsafe extern "system" fn DS_GetDriveDetails(
                 detail.health_score = nvme_score as u32;
             }
         }
-
         return true;
     }
 

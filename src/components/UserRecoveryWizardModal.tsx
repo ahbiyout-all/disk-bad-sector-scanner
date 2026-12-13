@@ -1337,7 +1337,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       `[Engine] ${
         deepRecoverStatus?.nativeDllLoaded
           ? `DiskSentinelDeepRecover.dll (${deepRecoverStatus.version})`
-          : `Web/Rust Parity Engine (${deepRecoverStatus?.version || '4.8.0'})`
+          : `Web/Rust Parity Engine (${deepRecoverStatus?.version || '4.7.0'})`
       }`
     );
     appendLog(logs, `[Scenario] ${activeScenario.toUpperCase()} Real Recovery Pipeline`);
@@ -2399,7 +2399,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
             generatedAt: new Date().toISOString(),
             engine: deepRecoverStatus?.nativeDllLoaded
               ? `DiskSentinelDeepRecover.dll v${deepRecoverStatus.version}`
-              : `Web Parity Engine (${deepRecoverStatus?.version || '4.8.0'})`,
+              : `Web Parity Engine (${deepRecoverStatus?.version || '4.7.0'})`,
             scenario: activeScenario,
             preserveFolderStructure: true,
             totalFiles: manifestItems.length,
@@ -2462,7 +2462,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
             generatedAt: new Date().toISOString(),
             engine: deepRecoverStatus?.nativeDllLoaded
               ? `DiskSentinelDeepRecover.dll v${deepRecoverStatus.version}`
-              : `Web Parity Engine (${deepRecoverStatus?.version || '4.8.0'})`,
+              : `Web Parity Engine (${deepRecoverStatus?.version || '4.7.0'})`,
             scenario: activeScenario,
             preserveFolderStructure,
             totalFiles: manifestItems.length,
@@ -3250,7 +3250,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       const doc: SavedRecoveryScanDocument = await serializeScanDocument({
         appEngineVersion: deepRecoverStatus?.nativeDllLoaded
           ? `DiskSentinelDeepRecover.dll v${deepRecoverStatus.version}`
-          : `Web Parity Engine (${deepRecoverStatus?.version || '4.8.0'})`,
+          : `Web Parity Engine (${deepRecoverStatus?.version || '4.7.0'})`,
         activeScenario,
         targetSnapshot: {
           targetMode,

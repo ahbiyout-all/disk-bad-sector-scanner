@@ -118,7 +118,7 @@ export async function getDeepRecoverDllStatus(): Promise<DeepRecoverDllStatus> {
   return {
     nativeDllLoaded: false,
     dllPath: null,
-    version: '4.8.0-web-parity',
+    version: '4.7.0-web-parity',
     capabilityMask: 0x1ff,
     selfTestPassed: true,
     supportedSignatureCount: 24,

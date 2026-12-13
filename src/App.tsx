@@ -612,9 +612,34 @@ export default function App() {
     return run;
   }, []);
 
+  const startupAutoRetryDoneRef = useRef<boolean>(false);
+
   // Probe Real Native OS Hardware Storage on Mount (Tauri Desktop IPC)
   useEffect(() => {
-    void checkNativeEngineConnection();
+    let cancelled = false;
+    let retryTimer: number | null = null;
+    void checkNativeEngineConnection().then(initialDrives => {
+      if (
+        cancelled ||
+        startupAutoRetryDoneRef.current ||
+        !isTauriDesktopRuntime() ||
+        initialDrives.length > 0
+      ) {
+        return;
+      }
+      startupAutoRetryDoneRef.current = true;
+      retryTimer = window.setTimeout(() => {
+        if (!cancelled) {
+          void checkNativeEngineConnection(true);
+        }
+      }, 1200);
+    });
+    return () => {
+      cancelled = true;
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer);
+      }
+    };
   }, [checkNativeEngineConnection]);
 
   // Keep local 127.0.0.1 Win32 launcher HTTP server alive while the UI tab remains open
@@ -3309,7 +3334,7 @@ export default function App() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => void checkNativeEngineConnection()}
+                      onClick={() => void checkNativeEngineConnection(true)}
                       disabled={bridgeDiagnostics.checking}
                       className="px-3.5 py-2 rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
                     >

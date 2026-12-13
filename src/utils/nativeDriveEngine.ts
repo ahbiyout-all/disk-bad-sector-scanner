@@ -87,8 +87,15 @@ export const KNOWN_USB_STORAGE_VENDORS: Record<number, { name: string; controlle
   0x1005: { name: 'Apacer Technology', controller: 'Apacer Industrial/Consumer Bridge', typicalBus: 'USB 3.2 Gen1' }
 };
 
+function getTauriInvokeFn(): ((cmd: string, args?: Record<string, unknown>) => Promise<unknown>) | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as any;
+  const invoke = win.__TAURI__?.core?.invoke ?? win.__TAURI_INTERNALS__?.invoke;
+  return typeof invoke === 'function' ? invoke : null;
+}
+
 export function isTauriDesktopRuntime(): boolean {
-  return typeof window !== 'undefined' && typeof (window as any).__TAURI__?.core?.invoke === 'function';
+  return getTauriInvokeFn() !== null;
 }
 
 interface NativeBridgeStatus {
@@ -542,11 +549,12 @@ let cachedPhysicalDrivesResult: { timestamp: number; drives: DiskDrive[] } | nul
 
 /**
  * Physical Storage Discovery via Tauri Desktop Native IPC exclusively.
- * Invokes Rust Win32 IOCTL enumeration across \\.\PhysicalDrive0..31.
- * Coalesces concurrent callers and bounds waits with a timeout to prevent UI freezing.
+ * Invokes Rust Win32 IOCTL enumeration across \\.\PhysicalDrive0..63 + SetupAPI + Volume map.
+ * Coalesces concurrent non-forced callers and bounds waits with a generous timeout.
  */
 export async function queryTauriPhysicalDrives(forceRefresh = false): Promise<DiskDrive[]> {
-  if (!isTauriDesktopRuntime()) {
+  const invoke = getTauriInvokeFn();
+  if (!invoke) {
     return [];
   }
 
@@ -559,16 +567,15 @@ export async function queryTauriPhysicalDrives(forceRefresh = false): Promise<Di
     return cachedPhysicalDrivesResult.drives;
   }
 
-  if (inFlightPhysicalDrivesPromise) {
+  if (!forceRefresh && inFlightPhysicalDrivesPromise) {
     return inFlightPhysicalDrivesPromise;
   }
 
-  const tauri = (window as any).__TAURI__;
-  inFlightPhysicalDrivesPromise = (async () => {
+  const runPromise = (async () => {
     try {
-      const invokePromise = tauri.core.invoke('get_physical_drives');
+      const invokePromise = invoke('get_physical_drives', { forceRefresh });
       const timeoutPromise = new Promise((_, reject) =>
-        setTimeout(() => reject(new Error('Tauri physical drives query timeout (external storage spin-up delay)')), 4500)
+        setTimeout(() => reject(new Error('Tauri physical drives query timeout (external storage spin-up delay)')), 8000)
       );
       const rawDrives = (await Promise.race([invokePromise, timeoutPromise])) as any[];
       if (Array.isArray(rawDrives) && rawDrives.length > 0) {
@@ -576,16 +583,22 @@ export async function queryTauriPhysicalDrives(forceRefresh = false): Promise<Di
         cachedPhysicalDrivesResult = { timestamp: Date.now(), drives: mapped };
         return mapped;
       }
+      if (Array.isArray(rawDrives)) {
+        console.warn('Tauri get_physical_drives returned empty drive list.');
+      }
     } catch (err) {
       console.warn('Tauri physical drives query timed out or failed gracefully:', err);
     } finally {
-      inFlightPhysicalDrivesPromise = null;
+      if (inFlightPhysicalDrivesPromise === runPromise) {
+        inFlightPhysicalDrivesPromise = null;
+      }
     }
 
     return cachedPhysicalDrivesResult?.drives ?? [];
   })();
 
-  return inFlightPhysicalDrivesPromise;
+  inFlightPhysicalDrivesPromise = runPromise;
+  return runPromise;
 }
 
 /**
@@ -4964,12 +4977,13 @@ export function getCachedRuntimeEnvironment(): NativeRuntimeEnvironment | null {
 export async function probeTauriRuntimeEnvironment(
   forceRefresh = false
 ): Promise<NativeRuntimeEnvironment | null> {
-  if (!isTauriDesktopRuntime()) return null;
+  const invoke = getTauriInvokeFn();
+  if (!invoke) return null;
   if (!forceRefresh && cachedRuntimeEnvironment !== null) {
     return cachedRuntimeEnvironment;
   }
   try {
-    const res = await (window as any).__TAURI__.core.invoke('get_runtime_environment');
+    const res = await invoke('get_runtime_environment');
     if (res && typeof res === 'object') {
       const parsed: NativeRuntimeEnvironment = {
         isWinPE: Boolean((res as any).isWinPE),

@@ -593,16 +593,32 @@
 
 ---
 
-### [TASK-WINPE-27] WinPE Standalone & Ultra-Light Pure-Rust Lite Edition + Deep Audit (v4.7.0)
-- **Description**: WinPE(`MiniNT`/`X:\`) 자동 감지, 정적 CRT(`/MT`) 6-DLL + Fixed WebView2(`--no-sandbox`) Full 에디션, WebView2/GPU 비의존 초경량 Pure-Rust 네이티브 GUI(`winpe-lite`, `DiskBadSectorScanner_WinPE_Lite.exe`, 목표 4~8 MB), 공유 순수 Rust 진단·복구·BitLocker/LUKS 암호 복호화 코어(`recovery_core`, `volume_crypto`), Mode 1/2/3 패키징 및 DISM `-Edition` `boot.wim` 주입, 오프라인 `PhysicalDrive0`/`C:` 해제·COM/WinPE 호환성 자아성찰 감사 및 `v4.7.0` 버전 동기화.
+### [TASK-WINPE-27] WinPE Standalone & Ultra-Light Pure-Rust Lite Full-Parity Edition (v4.7.0)
+- **Description**: WinPE(`MiniNT`/`X:\`) 자동 감지, 정적 CRT(`/MT`) 6-DLL + Fixed WebView2(`--no-sandbox`) Full 에디션, WebView2/GPU 비의존 초경량 Pure-Rust 네이티브 GUI(`winpe-lite`, `DiskBadSectorScanner_WinPE_Lite.exe`, 목표 4~8 MB), 공유 순수 Rust 진단·전면 복구(`NTFS $MFTMirr/$I30/$UsnJrnl/$LogFile/$Recycle.Bin/$Bitmap`, 깊이 연동 FAT32/exFAT/ext4 JBD2, 28-시그니처 카빙, LBA 역추적, 전문가 비트 카빙, 다중 포맷 미리보기, 폴더 계층/0x00 패딩 추출)·BitLocker/LUKS 암호 복호화 코어(`recovery_core`, `volume_crypto`), 3-서브탭 복구 UI(`winpe-lite/src/ui.rs`), Mode 1/2/3 패키징 및 DISM `-Edition` `boot.wim` 주입 구축.
 - **Priority**: P0
 - **Dependencies**: `[TASK-PERF-26]`
 - **Target Files**:
-  - `src-tauri/src/main.rs`, `src-tauri/tauri.winpe.conf.json`, `src/native/rust/src/{recovery_core,volume_crypto,smart_db,speed_eta}.rs`, `src/native/winpe-lite/`
+  - `src-tauri/src/main.rs`, `src-tauri/tauri.winpe.conf.json`, `src/native/rust/src/{recovery_core,volume_crypto,smart_db,speed_eta}.rs`, `src/native/winpe-lite/src/{main,ui,win32_host,sw_rasterizer}.rs`
   - `build-dll.bat`, `build-winpe.bat`, `build-winpe-lite.bat`, `scripts/package-winpe.mjs`, `src/utils/nativeDriveEngine.ts`, `src/utils/usbScanMatrix.ts`, `src/App.tsx`, `tests/winpeEdition.test.ts`
-  - `package.json`, `package-lock.json`, `src/config/projectInfo.ts`, `src-tauri/*`, `src/native/*`, `setup.iss`, `build.bat`, `.github/workflows/*`, `README.md`, `docs/*`
 - **Validation**:
   - `npm test` (all binary/unit/WinPE suites): PASS
-  - `npm run lint` & `npm run build` & 9-file manifest sync audit: PASS (0 errors)
+  - `npm run lint` & `npm run build`: PASS (0 errors)
 - **Current Status**: `VERIFIED`
 - **Remaining Blockers**: None
+
+---
+
+### [TASK-AUDIT-28] Tauri Disk Discovery, Tray Restore, Inno/Portable CI & v4.7.0 Deep Audit
+- **Description**: Tauri v2 2단계 디스크 탐색(`ds_get_drive_basic_details` + `__TAURI_INTERNALS__` 폴백 + 콜드스타트 자동 재시도) 및 트레이 복원 선택 유지(`topDrivesRef`/`visibilitychange`), `.github/workflows/tauri-desktop.yml` 내 Inno Setup 인스톨러(`DiskBadSectorScanner_Setup_v4.7.0.exe`) 및 Tauri Desktop 포터블 ZIP(`DiskBadSectorScanner-Desktop-Portable-v4.7.0-x64.zip`) 릴리스 추가, `ext4` 아이노드 슬라이스 경계(`off + inode_size`)·`sanitize_rel_path_win` ASCII 검증·`collect_physical_drives_sync(true)` 수정 및 5대 C++ DLL/Rust 패리티/TS 브리지/모달/DLL 명세서 `4.7.0` 전 계층 동기화.
+- **Priority**: P0
+- **Dependencies**: `[TASK-WINPE-27]`
+- **Target Files**:
+  - `src-tauri/src/main.rs`, `src/utils/nativeDriveEngine.ts`, `src/App.tsx`, `.github/workflows/tauri-desktop.yml`, `src/native/rust/src/recovery_core.rs`
+  - `src/native/DiskSentinel{Predictive,Forensics,Recovery,Integrity,DeepRecover}.cpp`, `src/utils/{deepRecoverDllBridge,forensicsDllBridge,recoveryDllBridge}.ts`, `src/components/UserRecoveryWizardModal.tsx`
+  - `package.json`, `package-lock.json`, `src/config/projectInfo.ts`, `setup.iss`, `build.bat`, `README.md`, `docs/*`
+- **Validation**:
+  - `npm test` & `npm run lint` & `npm run build`: PASS (0 errors)
+  - 9-file CI manifest parity + zero-email hygiene check: PASS
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None
+
