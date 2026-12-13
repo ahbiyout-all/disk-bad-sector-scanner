@@ -1480,7 +1480,7 @@ impl WinpeLiteApp {
                     Some(idx) => rep
                         .candidates
                         .get(idx)
-                        .map(|c| format!("P{}: {} @LBA {}", idx + 1, c.fs_type, c.start_lba))
+                        .map(|c| format!("P{}: {} @LBA {}", idx + 1, c.filesystem, c.start_lba))
                         .unwrap_or_else(|| "전체 파티션".to_string()),
                 };
                 egui::ComboBox::from_id_salt("rec_part_combo")
@@ -1495,7 +1495,7 @@ impl WinpeLiteApp {
                                 format!(
                                     "P{}: {} ({} @LBA {})",
                                     idx + 1,
-                                    c.fs_type,
+                                    c.filesystem,
                                     format_human_bytes(c.sector_count * 512),
                                     c.start_lba
                                 ),
@@ -2079,7 +2079,10 @@ impl WinpeLiteApp {
             }
 
             if let Some((ref bytes, ref hit)) = self.bit_carve_result {
-                if ui.button("💾 판별 데이터 파일로 저장").fill(COL_GOOD).clicked() {
+                if ui
+                    .add(egui::Button::new("💾 판별 데이터 파일로 저장").fill(COL_GOOD))
+                    .clicked()
+                {
                     let def_name = format!("carved_expert.{}", hit.extension.to_ascii_lowercase());
                     if let Some(save_p) = host.pick_save_file(
                         "비트 카빙 추출 파일 저장",
