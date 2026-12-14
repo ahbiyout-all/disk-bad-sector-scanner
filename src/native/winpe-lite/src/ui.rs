@@ -1496,7 +1496,7 @@ impl WinpeLiteApp {
                                     "P{}: {} ({} @LBA {})",
                                     idx + 1,
                                     c.filesystem,
-                                    format_human_bytes(c.sector_count * 512),
+                                    format_human_bytes(c.size_bytes),
                                     c.start_lba
                                 ),
                             );
@@ -1541,6 +1541,8 @@ impl WinpeLiteApp {
                         },
                     };
                     self.file_worker_busy = true;
+                    self.preview_item_id = None;
+                    self.preview_data = None;
                     self.recovery_cancel.store(false, Ordering::Relaxed);
                     self.recovery_progress = Some(RecoveryProgressUpdate {
                         stage: "스캔 초기화 중...".to_string(),
@@ -1797,7 +1799,7 @@ impl WinpeLiteApp {
                             "선택",
                             "검사",
                             "파일명 / 원래 경로",
-                            "출저",
+                            "출처",
                             "충돌 상태",
                             "크기",
                             "시작 LBA",

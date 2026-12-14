@@ -35,11 +35,14 @@ All notable changes to this project will be documented in this file. This projec
   - `snapshotMediaIoStats`가 정지/일시정지 구간을 포함한 단발성 EWMA를 덮어쓰지 않고 순수 슬라이딩 윈도우 `rawWindowMbSec`를 반환하도록 보정.
   - `build-winpe.bat`에서 `webview2-com-sys` 정적/동적 CRT 불일치(`LNK2038`)를 유발할 수 있던 `RUSTFLAGS=+crt-static` 폴백을 제거하고(`vcruntime140*.dll`/`msvcp140.dll` 동봉 + 6-DLL `/MT` 유지), `Start_DiskSentinel_WinPE.cmd` 추가 인자 전달(`shift` + `--batch %*`) 및 `Inject_WinPE_BootWim.ps1` `robocopy` 종료 코드(`>= 8`) 검증 추가.
   - **WinPE Lite `windows-sys 0.52` · `egui 0.29` 및 WinPE COM 다이얼로그 정합성 수정 (`recovery_core.rs`, `win32_host.rs`, `ui.rs`)**: `windows-sys` `HMODULE(isize)` 비교 및 `kernel32` `FreeLibrary` 직결 선언 통일, 코어 WinPE Explorer 셸 부재 시 `SHBrowseForFolderW` `BIF_NEWDIALOGSTYLE(0x0040)` 제외 안전 폴백, `VolatileDecryptedOverlay` `Drop` 제로 소거 + `Arc` 기반 다중 볼륨 해독 섹터 읽기 및 `egui 0.29` API 시그니처(`id_salt`, `Frame::none`, `rect_stroke`, `ImageData::Color`) 정렬.
-- **`ext4` 아이노드 경계 · Windows 드라이브 접두어 무해화 · Tauri 배치 시그니처 수정 (`recovery_core.rs`, `src-tauri/src/main.rs`)**:
+- **`ext4` 아이노드 경계 · Windows 드라이브 접두어 무해화 · 암호 구간 카빙 경계 · CI `/MD` DLL 복원 & WinPE Lite UI 수정 (`recovery_core.rs`, `src-tauri/src/main.rs`, `winpe-lite/src/ui.rs`, `tauri-desktop.yml`, `ci.yml`)**:
   - `scan_ext4_recovery`에서 `inode_size`가 256B 이상일 때 `off + 128 > tbl.len()` 검사만 수행해 슬라이스 패닉이 발생할 수 있던 경계를 `off + inode_size > tbl.len()`으로 교정.
   - `sanitize_rel_path_win`이 앞세그먼트 길이가 2이고 콜론이 있는 경우를 비ASCII 드라이브 문자까지 건너뛰지 않도록 `is_ascii_alphabetic()` 명시 검증 추가, `main.rs` 헤드리스 `collect_physical_drives_sync(true)` 호출 시그니처 불일치 수정.
+  - `scan_signature_carving_advanced`가 청크 경계에 걸친 BitLocker/LUKS 암호 범위를 부분 스킵할 때 인접 미할당 섹터를 과도하게 건너뛰거나 암호문 경계 청크를 읽을 수 있던 문제를 청크 완전 포함 검사 + 섹터 단위 `abs_off` 이중 가드로 교정하고, `trace_lba_owners`의 종료 LBA를 포함 범위(`(off + len - 1) / ss`)로 정렬.
+  - `winpe-lite/src/ui.rs`의 `PartitionCandidate.filesystem`·`egui::Button::new().fill(...)` 컴파일 호환, `4Kn` 파티션 콤보 용량(`c.size_bytes`), 신규 스캔 시 잔존 미리보기 초기화 및 테이블 `"출처"` 오탈자 교정.
+  - `tauri-desktop.yml`에서 WinPE 빌드(`build-winpe.bat`) 후 `DiskBadSectorScanner.exe`뿐만 아니라 스테이징된 데스크톱 `/MD` 6-DLL까지 함께 `src-tauri/target/release/`로 복원하도록 보강.
 - **전 계층 버전(`v4.7.0`) 동기화 & 보안 검증**:
-  - `package.json`, `package-lock.json`, `projectInfo.ts`, `tauri.conf.json`, `tauri.winpe.conf.json`, `src-tauri/Cargo.toml`, `src/native/rust/Cargo.toml`, `src/native/winpe-lite/Cargo.toml`, `src-tauri/app.manifest`, 런처(`C++/C#/Rust`), 5종 C++ DLL(`Predictive`/`Forensics`/`Recovery`/`Integrity`/`DeepRecover`), Rust 패리티 엔진 5종(`main.rs`), TS 브리지 3종(`deepRecoverDllBridge`/`forensicsDllBridge`/`recoveryDllBridge`), `UserRecoveryWizardModal.tsx`, `setup.iss`, `build*.bat`, 패키징 스크립트, CI/CD 워크플로(`ci.yml` 9개 파일 교차 검증 포함) 및 `docs/*`를 모두 **`v4.7.0`**으로 일관 정렬.
+  - `package.json`, `package-lock.json`, `projectInfo.ts`, `tauri.conf.json`, `tauri.winpe.conf.json`, `src-tauri/Cargo.toml`, `src/native/rust/Cargo.toml`, `src/native/winpe-lite/Cargo.toml`, `src-tauri/app.manifest`, 런처(`C++/C#/Rust`), 5종 C++ DLL(`Predictive`/`Forensics`/`Recovery`/`Integrity`/`DeepRecover`), Rust 패리티 엔진 5종(`main.rs`), TS 브리지 3종(`deepRecoverDllBridge`/`forensicsDllBridge`/`recoveryDllBridge`), `UserRecoveryWizardModal.tsx`, `setup.iss`, `build*.bat`, 패키징 스크립트, CI/CD 워크플로(`ci.yml` 매니페스트 9종 + 네이티브 진입점 5종 교차 검증 포함) 및 `docs/*`를 모두 **`v4.7.0`**으로 일관 정렬.
 
 ---
 

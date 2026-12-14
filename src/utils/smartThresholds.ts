@@ -240,6 +240,62 @@ export function saveCustomSmartThresholds(rules: CustomSmartThresholdRule[]): vo
   safeStorage.setItem(CUSTOM_SMART_THRESHOLDS_STORAGE_KEY, JSON.stringify(normalized));
 }
 
+export type SmartThresholdSensitivityPresetId = 'strict' | 'standard' | 'relaxed';
+
+const SENSITIVITY_OVERRIDES: Record<
+  SmartThresholdSensitivityPresetId,
+  Record<number, { warning: number | null; critical: number | null }>
+> = {
+  strict: {
+    1: { warning: 1, critical: 10 },
+    5: { warning: 1, critical: 5 },
+    10: { warning: 1, critical: 3 },
+    187: { warning: 1, critical: 5 },
+    194: { warning: 45, critical: 55 },
+    197: { warning: 1, critical: 5 },
+    198: { warning: 1, critical: 3 },
+    199: { warning: 1, critical: 10 },
+    231: { warning: 25, critical: 15 }
+  },
+  standard: {},
+  relaxed: {
+    1: { warning: 10, critical: 100 },
+    5: { warning: 10, critical: 50 },
+    10: { warning: 3, critical: 15 },
+    187: { warning: 5, critical: 25 },
+    194: { warning: 55, critical: 65 },
+    197: { warning: 5, critical: 25 },
+    198: { warning: 3, critical: 15 },
+    199: { warning: 20, critical: 100 },
+    231: { warning: 10, critical: 5 }
+  }
+};
+
+export function applyThresholdSensitivityPreset(
+  rules: CustomSmartThresholdRule[],
+  preset: SmartThresholdSensitivityPresetId
+): CustomSmartThresholdRule[] {
+  if (preset === 'standard') {
+    const customExtras = rules.filter(r => r.isCustomAttribute);
+    return [...createDefaultSmartThresholdRules(), ...customExtras];
+  }
+
+  const defaults = createDefaultSmartThresholdRules();
+  const overrides = SENSITIVITY_OVERRIDES[preset];
+  const updatedDefaults = defaults.map(def => {
+    const ov = overrides[def.attributeId];
+    if (!ov) return def;
+    return {
+      ...def,
+      warningThreshold: ov.warning,
+      criticalThreshold: ov.critical,
+      enabled: true
+    };
+  });
+  const customExtras = rules.filter(r => r.isCustomAttribute);
+  return [...updatedDefaults, ...customExtras];
+}
+
 export function isRuleModifiedFromDefault(rule: CustomSmartThresholdRule): boolean {
   if (rule.isCustomAttribute) return true;
   const catalogEntry = SMART_ATTRIBUTE_CATALOG.find(c => c.id === rule.attributeId);
@@ -278,7 +334,7 @@ export function evaluateSmartAttributeThreshold(
       isFirmwareBreach: true,
       isCustomThresholdTrigger: false,
       isModifiedRule: matchedRule ? isRuleModifiedFromDefault(matchedRule) : false,
-      reason: `현재 정규화 값(${attr.current})이 제조사 안전 임계치(${attr.threshold}) 이하로 떨어져 하드웨어 고장 한계를 초과했습니다.`,
+      reason: `현재 점수(${attr.current})가 제조사 안전 한계(${attr.threshold}) 이하로 내려갔습니다. 읽기·백업은 가능하지만 중요 자료를 옮긴 뒤 교체를 권장합니다.`,
       matchedRule,
       evaluatedNumericValue: attr.current
     };
@@ -307,7 +363,7 @@ export function evaluateSmartAttributeThreshold(
           isFirmwareBreach: false,
           isCustomThresholdTrigger: true,
           isModifiedRule: modified,
-          reason: `${metricLabel}이 ${modified ? '사용자 지정 ' : ''}위험 임계치(${opLabel} ${rule.criticalThreshold!.toLocaleString()})에 도달했습니다.`,
+          reason: `${metricLabel}이 ${modified ? '사용자 지정 ' : ''}위험 임계치(${opLabel} ${rule.criticalThreshold!.toLocaleString()})에 도달했습니다. 장치 사용이 즉시 불가능해지는 것은 아니며, 중요 파일 백업을 권장합니다.`,
           matchedRule: rule,
           evaluatedNumericValue: val
         };
@@ -329,7 +385,7 @@ export function evaluateSmartAttributeThreshold(
           isFirmwareBreach: false,
           isCustomThresholdTrigger: true,
           isModifiedRule: modified,
-          reason: `${metricLabel}이 ${modified ? '사용자 지정 ' : ''}주의 임계치(${opLabel} ${rule.warningThreshold!.toLocaleString()})에 도달했습니다.`,
+          reason: `${metricLabel}이 ${modified ? '사용자 지정 ' : ''}주의 임계치(${opLabel} ${rule.warningThreshold!.toLocaleString()})에 도달했습니다. 정상 사용은 가능하며 수치 증가 여부를 관찰하세요.`,
           matchedRule: rule,
           evaluatedNumericValue: val
         };

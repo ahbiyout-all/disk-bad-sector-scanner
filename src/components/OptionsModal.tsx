@@ -22,7 +22,10 @@ import {
   Activity,
   RotateCcw,
   Plus,
-  Trash2
+  Trash2,
+  HelpCircle,
+  Info,
+  ChevronDown
 } from 'lucide-react';
 import { soundManager } from '../utils/audio';
 import {
@@ -40,7 +43,10 @@ import {
 } from '../utils/dataMigration';
 import {
   SMART_ATTRIBUTE_CATALOG,
+  SmartThresholdSensitivityPresetId,
+  applyThresholdSensitivityPreset,
   createDefaultSmartThresholdRules,
+  evaluateSmartAttributeThreshold,
   formatHexAttributeId,
   isRuleModifiedFromDefault,
   parseAttributeIdInput,
@@ -142,6 +148,7 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
   const [newAttrWarning, setNewAttrWarning] = useState<string>('1');
   const [newAttrCritical, setNewAttrCritical] = useState<string>('10');
   const [newRuleError, setNewRuleError] = useState<string | null>(null);
+  const [showSmartThresholdGuide, setShowSmartThresholdGuide] = useState<boolean>(true);
 
   // Migration state
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -451,6 +458,38 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
     setRowErrors({});
     onUpdateCustomSmartThresholds(createDefaultSmartThresholdRules());
   };
+
+  const handleApplySensitivityPreset = (preset: SmartThresholdSensitivityPresetId) => {
+    if (!onUpdateCustomSmartThresholds) return;
+    setRowDrafts({});
+    setRowErrors({});
+    onUpdateCustomSmartThresholds(
+      applyThresholdSensitivityPreset(customSmartThresholds, preset)
+    );
+  };
+
+  const activeSensitivityPreset: SmartThresholdSensitivityPresetId | null = (() => {
+    const presets: SmartThresholdSensitivityPresetId[] = ['strict', 'standard', 'relaxed'];
+    for (const p of presets) {
+      const candidate = applyThresholdSensitivityPreset(customSmartThresholds, p);
+      if (
+        candidate.length === customSmartThresholds.length &&
+        candidate.every((c, idx) => {
+          const cur = customSmartThresholds[idx];
+          return (
+            c.attributeId === cur.attributeId &&
+            c.comparisonMode === cur.comparisonMode &&
+            c.warningThreshold === cur.warningThreshold &&
+            c.criticalThreshold === cur.criticalThreshold &&
+            c.enabled === cur.enabled
+          );
+        })
+      ) {
+        return p;
+      }
+    }
+    return null;
+  })();
 
   const configuredAttrIdSet = new Set(customSmartThresholds.map(r => r.attributeId));
   const availablePresetsToAdd = (() => {
@@ -1060,18 +1099,122 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                     <span aria-hidden="true">·</span>
                     <span>사용자 변경 {modifiedThresholdRuleCount}건</span>
                     <span aria-hidden="true">·</span>
-                    <span>펌웨어 안전 하한(Current ≤ Threshold) 초과 시 항상 위험 경보가 우선 적용됩니다</span>
+                    <span>위험 임계치는 장치 차단이 아닌 조기 백업 알림 기준입니다</span>
                   </p>
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleResetAllRules}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  <span>기본값 전체 복원</span>
-                </button>
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                  <button
+                    type="button"
+                    aria-expanded={showSmartThresholdGuide}
+                    onClick={() => setShowSmartThresholdGuide(prev => !prev)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <HelpCircle className="w-3.5 h-3.5 text-blue-500" />
+                    <span>기준 쉽게 보기</span>
+                    <ChevronDown
+                      className={`w-3.5 h-3.5 transition-transform ${
+                        showSmartThresholdGuide ? 'rotate-180' : ''
+                      }`}
+                    />
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleResetAllRules}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold text-xs transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>기본값 전체 복원</span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Plain-Language Threshold Guide & Usability Reassurance */}
+              {showSmartThresholdGuide && (
+                <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-950/70 p-3.5 space-y-2.5">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900 dark:text-slate-100">
+                    <Info className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                    <span>임계치 구분 기준 및 &apos;위험&apos; 표시 의미 안내</span>
+                  </div>
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-[11px] leading-relaxed">
+                    <div className="p-2.5 rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-1">
+                      <div className="font-bold text-slate-900 dark:text-slate-100">
+                        1. 원시값 ≥ (Raw 기준)
+                      </div>
+                      <p className="text-slate-600 dark:text-slate-400">
+                        불량 섹터, 온도, 읽기 오류처럼 <strong>숫자가 커질수록 안 좋은 항목</strong>에 사용합니다. 보통 <span className="font-mono font-semibold">0</span>이 가장 좋으며, 정한 숫자 이상이 되면 알림을 띄웁니다.
+                      </p>
+                    </div>
+                    <div className="p-2.5 rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-1">
+                      <div className="font-bold text-slate-900 dark:text-slate-100">
+                        2. 점수 ≤ (Current 기준)
+                      </div>
+                      <p className="text-slate-600 dark:text-slate-400">
+                        SSD 남은 수명처럼 <strong>100점에서 시작해 깎여 내려가는 항목</strong>에 사용합니다. 제조사가 정한 하한(Threshold) 이하로 떨어지면 공식 수명 한계에 닿은 상태입니다.
+                      </p>
+                    </div>
+                    <div className="p-2.5 rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-1">
+                      <div className="font-bold text-red-700 dark:text-red-300">
+                        3. &apos;위험&apos;이 떠도 디스크를 못 쓰나요?
+                      </div>
+                      <p className="text-slate-600 dark:text-slate-400">
+                        <strong>아닙니다.</strong> 주의는 &quot;변화 관찰&quot;, 위험은 &quot;<strong>중요 파일을 미리 백업할 시점</strong>&quot;을 뜻하는 조기 경보일 뿐이며 저장장치 사용을 막지 않습니다.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* Quick Sensitivity Presets */}
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60">
+                <div className="space-y-0.5">
+                  <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                    감도 프리셋 빠르게 적용
+                  </div>
+                  <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                    숫자를 직접 정하기 어렵다면 원하는 알림 민감도를 선택하세요.
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  {(
+                    [
+                      {
+                        id: 'strict',
+                        label: '엄격 · 조기 알림',
+                        title: '작은 이상 징후나 45°C+ 온도도 빠르게 알려줍니다'
+                      },
+                      {
+                        id: 'standard',
+                        label: '표준 · 권장',
+                        title: '일반적인 데스크톱·노트북 환경에 알맞은 기본 기준입니다'
+                      },
+                      {
+                        id: 'relaxed',
+                        label: '느슨함 · 심각할 때만',
+                        title: '단발성 경미한 수치는 넘기고 확실한 누적 이상만 알립니다'
+                      }
+                    ] as const
+                  ).map(preset => {
+                    const isSelected = activeSensitivityPreset === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        aria-pressed={isSelected}
+                        title={preset.title}
+                        onClick={() => handleApplySensitivityPreset(preset.id)}
+                        className={`px-2.5 py-1.5 rounded-md border text-[11px] font-semibold transition-colors cursor-pointer whitespace-nowrap shrink-0 ${
+                          isSelected
+                            ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/50 text-blue-700 dark:text-blue-300'
+                            : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-300 hover:border-blue-400'
+                        }`}
+                      >
+                        {preset.label}
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
               {/* Configured Threshold Rules Table */}
@@ -1081,10 +1224,10 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                     <thead className="bg-slate-100/90 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-400 font-semibold">
                       <tr>
                         <th className="px-3 py-2 text-center w-12">활성</th>
-                        <th className="px-3 py-2">속성 (ID · Name)</th>
-                        <th className="px-3 py-2 w-36">판정 기준</th>
-                        <th className="px-3 py-2 w-28">주의 (Warning)</th>
-                        <th className="px-3 py-2 w-28">위험 (Critical)</th>
+                        <th className="px-3 py-2">속성 설명 · 현재 장치 판정</th>
+                        <th className="px-3 py-2 w-36">판정 기준 (방식)</th>
+                        <th className="px-3 py-2 w-28">주의 (관찰)</th>
+                        <th className="px-3 py-2 w-28">위험 (백업 권고)</th>
                         <th className="px-3 py-2 text-right w-20">작업</th>
                       </tr>
                     </thead>
@@ -1097,6 +1240,9 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                           a => a.id === rule.attributeId
                         );
                         const liveRaw = liveAttr ? parseSmartAttributeNumericRaw(liveAttr) : null;
+                        const liveEval = liveAttr
+                          ? evaluateSmartAttributeThreshold(liveAttr, [rule])
+                          : null;
                         const modified = isRuleModifiedFromDefault(rule);
                         const draft = rowDrafts[rule.id];
                         const warnValStr =
@@ -1132,7 +1278,7 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                                 />
                               </td>
 
-                              <td className="px-3 py-2.5 align-middle min-w-[180px]">
+                              <td className="px-3 py-2.5 align-middle min-w-[220px]">
                                 <div className="flex items-center gap-1.5 flex-wrap">
                                   <span className="font-mono font-bold text-blue-600 dark:text-blue-400 tabular-nums">
                                     {formatHexAttributeId(rule.attributeId)}
@@ -1146,6 +1292,11 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                                     </span>
                                   )}
                                 </div>
+                                {catalogInfo?.note && (
+                                  <p className="text-[10px] text-slate-600 dark:text-slate-400 mt-0.5 leading-snug">
+                                    {catalogInfo.note}
+                                  </p>
+                                )}
                                 <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 flex flex-wrap items-center gap-x-1.5">
                                   {catalogInfo && <span>{catalogInfo.nameKo}</span>}
                                   {(rule.defaultWarning !== null || rule.defaultCritical !== null) && (
@@ -1163,6 +1314,28 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                                       <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
                                         현재 Raw {liveRaw !== null ? liveRaw.toLocaleString() : liveAttr.raw} / 점수{' '}
                                         {liveAttr.current}
+                                      </span>
+                                    </>
+                                  )}
+                                  {liveEval && rule.enabled && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span
+                                        className={`font-semibold ${
+                                          liveEval.severity === 'critical'
+                                            ? 'text-red-600 dark:text-red-400'
+                                            : liveEval.severity === 'warning'
+                                            ? 'text-amber-600 dark:text-amber-400'
+                                            : 'text-emerald-600 dark:text-emerald-400'
+                                        }`}
+                                      >
+                                        {liveEval.isFirmwareBreach
+                                          ? '현재: 제조사 한계 초과 (백업 권장)'
+                                          : liveEval.severity === 'critical'
+                                          ? '현재: 백업 권고 (사용 가능)'
+                                          : liveEval.severity === 'warning'
+                                          ? '현재: 주의 관찰 (사용 가능)'
+                                          : '현재: 정상'}
                                       </span>
                                     </>
                                   )}

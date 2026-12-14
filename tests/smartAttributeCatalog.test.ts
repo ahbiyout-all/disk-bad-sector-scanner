@@ -9,6 +9,8 @@ import {
   UserSmartAliasRecord
 } from '../src/utils/smartAttributeCatalog';
 import {
+  applyThresholdSensitivityPreset,
+  createDefaultSmartThresholdRules,
   evaluateSmartAttributeThreshold,
   parseSmartAttributeNumericRaw,
   SMART_ATTRIBUTE_CATALOG
@@ -239,5 +241,48 @@ describe('S.M.A.R.T. Vendor Specific Attribute Catalog & 48-bit Decoder', () => 
       /Head Health/i
     );
   });
-});
 
+  it('applies strict/standard/relaxed threshold sensitivity presets while preserving custom rules and clear usability guidance', () => {
+    const base = createDefaultSmartThresholdRules();
+    const withCustom = [
+      ...base,
+      {
+        id: 'smart-rule-custom-7',
+        attributeId: 7,
+        attributeName: 'Seek Error Rate',
+        comparisonMode: 'raw_above' as const,
+        defaultWarning: 1,
+        defaultCritical: 10,
+        warningThreshold: 5,
+        criticalThreshold: 25,
+        enabled: true,
+        isCustomAttribute: true
+      }
+    ];
+
+    const strictRules = applyThresholdSensitivityPreset(withCustom, 'strict');
+    const strictTemp = strictRules.find(r => r.attributeId === 194);
+    assert.equal(strictTemp?.warningThreshold, 45);
+    assert.equal(strictTemp?.criticalThreshold, 55);
+    assert.ok(strictRules.some(r => r.id === 'smart-rule-custom-7'));
+
+    const relaxedRules = applyThresholdSensitivityPreset(withCustom, 'relaxed');
+    const relaxedRealloc = relaxedRules.find(r => r.attributeId === 5);
+    assert.equal(relaxedRealloc?.warningThreshold, 10);
+    assert.equal(relaxedRealloc?.criticalThreshold, 50);
+
+    const standardRules = applyThresholdSensitivityPreset(relaxedRules, 'standard');
+    const stdRealloc = standardRules.find(r => r.attributeId === 5);
+    assert.equal(stdRealloc?.warningThreshold, stdRealloc?.defaultWarning);
+    assert.equal(stdRealloc?.criticalThreshold, stdRealloc?.defaultCritical);
+
+    // Custom critical hit clarifies drive usability & backup guidance
+    const hotTempAttr = makeAttr(194, '56');
+    const critEval = evaluateSmartAttributeThreshold(hotTempAttr, strictRules);
+    assert.equal(critEval.severity, 'critical');
+    assert.equal(critEval.isCustomThresholdTrigger, true);
+    assert.equal(critEval.isFirmwareBreach, false);
+    assert.match(critEval.reason, /백업/);
+    assert.match(critEval.reason, /사용이 즉시 불가능해지는 것은 아니/);
+  });
+});

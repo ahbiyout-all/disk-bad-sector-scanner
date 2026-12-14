@@ -5019,18 +5019,28 @@ where
             break;
         }
         let chunk_byte_start = cur * ss;
-        if encrypted_ranges.iter().any(|&(es, ee)| chunk_byte_start >= es && chunk_byte_start < ee) {
-            cur += chunk_secs;
+        let chunk_secs_avail = (end_lba - cur).min(chunk_secs);
+        let chunk_byte_end = chunk_byte_start.saturating_add(chunk_secs_avail.saturating_mul(ss));
+        if encrypted_ranges
+            .iter()
+            .any(|&(es, ee)| chunk_byte_start >= es && chunk_byte_end <= ee)
+        {
+            cur += chunk_secs_avail;
             continue;
         }
 
-        let take = (end_lba - cur).min(chunk_secs) as usize;
+        let take = chunk_secs_avail as usize;
         let Ok(buf) = media.read_decrypted_bytes(chunk_byte_start, take * (ss as usize)) else {
             cur += take as u64;
             continue;
         };
         let mut s_idx = 0usize;
         while s_idx * (ss as usize) + 64 <= buf.len() && results.len() < max_results {
+            let abs_off = (cur + s_idx as u64) * ss;
+            if encrypted_ranges.iter().any(|&(es, ee)| abs_off >= es && abs_off < ee) {
+                s_idx += 1;
+                continue;
+            }
             let sec = &buf[s_idx * (ss as usize)..(s_idx + 1) * (ss as usize)];
             for sig in CARVE_SIGNATURES {
                 if sec.len() >= sig.offset + sig.magic.len()
@@ -5042,7 +5052,6 @@ where
                             continue;
                         }
                     }
-                    let abs_off = (cur + s_idx as u64) * ss;
                     let look_cap = sig.default_size.min(4 * 1024 * 1024) as usize;
                     let look = media.read_decrypted_bytes(abs_off, look_cap).unwrap_or_else(|_| sec.to_vec());
                     let (actual_ext, actual_name, est_sz_usize, footer_ok, vstatus, title) =
@@ -5154,7 +5163,8 @@ pub fn trace_lba_owners(
             let mut matched_span = None;
             for &(off, len) in spans {
                 if target_byte >= off && target_byte < off.saturating_add(len) {
-                    matched_span = Some((off / ss, (off + len) / ss));
+                    let end_lba = off.saturating_add(len.max(1)).saturating_sub(1) / ss;
+                    matched_span = Some((off / ss, end_lba));
                     break;
                 }
             }
@@ -5226,7 +5236,7 @@ pub fn read_recovered_item_preview(
 
     let inspect = inspect_carve_buffer_bytes(&bytes);
     let summary = format!(
-        "경로: {}\n크기: {} bytes | 엔트로피: {:.2} bits/B | CRC32: {}\n출저: {} | 충돌 상태: {} ({}%)\n헤더 판별: {} ({})",
+        "경로: {}\n크기: {} bytes | 엔트로피: {:.2} bits/B | CRC32: {}\n출처: {} | 충돌 상태: {} ({}%)\n헤더 판별: {} ({})",
         item.full_path,
         item.size_bytes,
         inspect.shannon_entropy,

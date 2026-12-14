@@ -126,6 +126,12 @@ import {
   resolveUniqueExportPath
 } from '../utils/wizardExportHelpers';
 import {
+  DELETED_FILE_PRESETS,
+  DeletedFilePreset,
+  DeletedFilePresetId,
+  matchDeletedFilePreset
+} from '../utils/wizardDeletedPresets';
+import {
   AlertTriangle,
   Archive,
   ArrowDownUp,
@@ -143,10 +149,12 @@ import {
   FileCheck,
   FileSearch,
   FileText,
+  Film,
   Folder,
   FolderOpen,
   FolderTree,
   HardDrive,
+  Image as ImageIcon,
   KeyRound,
   Layers,
   Lock,
@@ -604,6 +612,32 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     () => resolveScanDepthProfile(scanDepth, scanDepthOverrides),
     [scanDepth, scanDepthOverrides]
   );
+
+  const activeDeletedPresetId = useMemo(
+    () =>
+      matchDeletedFilePreset({
+        fileFilterType,
+        scanDepth,
+        includeJournalAndCarving,
+        preserveFolderStructure,
+        scanDepthOverrides
+      }),
+    [
+      fileFilterType,
+      scanDepth,
+      includeJournalAndCarving,
+      preserveFolderStructure,
+      scanDepthOverrides
+    ]
+  );
+
+  const applyDeletedFilePreset = (preset: DeletedFilePreset) => {
+    setFileFilterType(preset.fileFilterType);
+    setScanDepth(preset.scanDepth);
+    setIncludeJournalAndCarving(preset.includeJournalAndCarving);
+    setPreserveFolderStructure(preset.preserveFolderStructure);
+    setScanDepthOverrides({ ...preset.scanDepthOverrides });
+  };
 
   const depthRecommendation = useMemo(() => {
     const isFileTarget = targetMode === 'file' && Boolean(localFile);
@@ -4444,6 +4478,107 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
 
                 {activeScenario === 'deleted_files' && (
                   <div className="space-y-3">
+                    {/* Plain-Language Situation Presets for Deleted File Recovery */}
+                    <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] space-y-2.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="space-y-0.5">
+                          <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                            {en ? 'Quick Situation Presets' : '상황별 간편 프리셋'}
+                          </div>
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {en
+                              ? 'Choose what happened in plain terms — recovery options below update automatically.'
+                              : '찾고 싶은 상황을 고르면 아래 파일 필터와 탐색 방식이 자동으로 맞춰집니다.'}
+                          </div>
+                        </div>
+                        <span
+                          className={`text-[11px] font-semibold whitespace-nowrap shrink-0 ${
+                            activeDeletedPresetId
+                              ? 'text-blue-600 dark:text-blue-400'
+                              : 'text-slate-500 dark:text-slate-400'
+                          }`}
+                        >
+                          {activeDeletedPresetId
+                            ? (() => {
+                                const found = DELETED_FILE_PRESETS.find(
+                                  p => p.id === activeDeletedPresetId
+                                );
+                                return found
+                                  ? `${en ? 'Active:' : '적용됨:'} ${
+                                      en ? found.titleEn : found.titleKo
+                                    }`
+                                  : '';
+                              })()
+                            : en
+                            ? 'Custom settings'
+                            : '직접 세부 조정 중'}
+                        </span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                        {DELETED_FILE_PRESETS.map(preset => {
+                          const isSelected = activeDeletedPresetId === preset.id;
+                          const presetIconMap: Record<
+                            DeletedFilePresetId,
+                            React.ComponentType<{ className?: string }>
+                          > = {
+                            recent_recycle: Trash2,
+                            balanced_all: Sparkles,
+                            photos_images: ImageIcon,
+                            work_docs: FileText,
+                            videos_audio: Film,
+                            deep_exhaustive: Search
+                          };
+                          const PresetIcon = presetIconMap[preset.id];
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              aria-pressed={isSelected}
+                              onClick={() => applyDeletedFilePreset(preset)}
+                              className={`text-left p-2.5 rounded-md border transition-colors cursor-pointer flex flex-col justify-between gap-2 ${
+                                isSelected
+                                  ? 'border-blue-600 bg-blue-50/80 dark:bg-blue-950/35 text-slate-900 dark:text-slate-100'
+                                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] hover:border-blue-400 dark:hover:border-blue-600 text-slate-800 dark:text-slate-200'
+                              }`}
+                            >
+                              <div className="space-y-1">
+                                <div className="flex items-start justify-between gap-1.5">
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <PresetIcon
+                                      className={`w-3.5 h-3.5 shrink-0 ${
+                                        isSelected
+                                          ? 'text-blue-600 dark:text-blue-400'
+                                          : 'text-slate-500 dark:text-slate-400'
+                                      }`}
+                                    />
+                                    <span className="text-xs font-bold leading-snug">
+                                      {en ? preset.titleEn : preset.titleKo}
+                                    </span>
+                                  </div>
+                                  {isSelected ? (
+                                    <CheckCircle2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
+                                  ) : (
+                                    preset.recommended && (
+                                      <span className="text-[10px] font-semibold text-blue-600 dark:text-blue-400 whitespace-nowrap shrink-0">
+                                        {en ? 'Recommended' : '권장'}
+                                      </span>
+                                    )
+                                  )}
+                                </div>
+                                <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-snug">
+                                  {en ? preset.descEn : preset.descKo}
+                                </p>
+                              </div>
+                              <div className="pt-1 border-t border-slate-100 dark:border-slate-800/80 text-[10px] font-medium text-slate-500 dark:text-slate-400">
+                                {en ? preset.summaryEn : preset.summaryKo}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                       <div>
                         <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
@@ -4464,7 +4599,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                       <div>
                         <div className="flex items-center justify-between gap-2 mb-1">
                           <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                            {en ? 'Filesystem Scan Depth' : '파일시스템 스캔 깊이'}
+                            {en ? 'Filesystem Scan Depth' : '탐색 정밀도 (스캔 깊이)'}
                           </label>
                           {activeDepthProfile.isCustom && (
                             <span className="text-[11px] font-mono text-blue-600 dark:text-blue-400 font-semibold">
@@ -4479,18 +4614,18 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                         >
                           <option value="standard">
                             {en
-                              ? 'Standard Quick (16K MFT · 128 Dirs · 4MB Carve)'
-                              : '표준 빠른 스캔 (MFT 16,384 · 폴더 128 · 4MB 카빙)'}
+                              ? 'Fast · Just Deleted (16K MFT · 128 Dirs · 4MB Carve)'
+                              : '빠른 찾기 · 방금 지운 파일용 (MFT 16,384 · 4MB)'}
                           </option>
                           <option value="deep">
                             {en
-                              ? 'Deep Scan (131K MFT · 1,024 Dirs · 32MB Carve · Recommended)'
-                              : '심층 정밀 스캔 (MFT 131,072 · 폴더 1,024 · 32MB 카빙 · 권장)'}
+                              ? 'Balanced · Recommended (131K MFT · 1,024 Dirs · 32MB Carve)'
+                              : '정밀 찾기 · 일반 권장 (MFT 131,072 · 32MB)'}
                           </option>
                           <option value="full">
                             {en
-                              ? 'Full Exhaustive (All MFT · 16K Dirs · 100% Media Carve)'
-                              : '전체 전수 스캔 (전체 MFT · 폴더 16,384 · 전체 비할당 카빙)'}
+                              ? 'Thorough · Full Span (All MFT · 16K Dirs · 100% Media Carve)'
+                              : '전체 끝까지 찾기 · 오래된 파일용 (전체 MFT · 100% 카빙)'}
                           </option>
                         </select>
                         <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 leading-snug">

@@ -81,7 +81,27 @@ jobs:
             if (!appManifest.includes('version=\"' + pkgVer + '.0\"')) {
               throw new Error('Version mismatch in src-tauri/app.manifest (expected ' + pkgVer + '.0)');
             }
-            console.log('All manifests & version definitions verified for v' + pkgVer);
+            const tauriMain = fs.readFileSync('src-tauri/src/main.rs', 'utf8');
+            if (!tauriMain.includes('\"' + pkgVer + '\".to_string()')) {
+              throw new Error('Version mismatch in src-tauri/src/main.rs (expected ' + pkgVer + ')');
+            }
+            const rustCoreMain = fs.readFileSync('src/native/rust/src/main.rs', 'utf8');
+            if (!rustCoreMain.includes('const APP_VERSION: &str = \"' + pkgVer + '\";')) {
+              throw new Error('Version mismatch in src/native/rust/src/main.rs (expected ' + pkgVer + ')');
+            }
+            const winpeLiteMain = fs.readFileSync('src/native/winpe-lite/src/main.rs', 'utf8');
+            if (!winpeLiteMain.includes('const APP_VERSION: &str = \"' + pkgVer + '\";')) {
+              throw new Error('Version mismatch in src/native/winpe-lite/src/main.rs (expected ' + pkgVer + ')');
+            }
+            const csLauncher = fs.readFileSync('src/native/DiskSentinelLauncher.cs', 'utf8');
+            if (!csLauncher.includes('AppVersion = \"' + pkgVer + '\";')) {
+              throw new Error('Version mismatch in src/native/DiskSentinelLauncher.cs (expected ' + pkgVer + ')');
+            }
+            const cppLauncher = fs.readFileSync('src/native/DiskSentinelLauncher.cpp', 'utf8');
+            if (!cppLauncher.includes('#define APP_VERSION \"' + pkgVer + '\"')) {
+              throw new Error('Version mismatch in src/native/DiskSentinelLauncher.cpp (expected ' + pkgVer + ')');
+            }
+            console.log('All manifests & native entrypoint versions verified for v' + pkgVer);
           "
 
       - name: Audit No Personal Emails or Secrets Committed

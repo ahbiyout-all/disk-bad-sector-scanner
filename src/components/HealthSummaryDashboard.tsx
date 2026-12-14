@@ -239,13 +239,13 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
     if (calculatedHealth < 50 || telemetry.badCount >= 5) {
       healthColor = 'text-red-500 stroke-red-500';
       healthBg = 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-800 text-red-700 dark:text-red-300';
-      healthTitle = '위험 (Critical / Replace)';
-      healthDesc = '물리적 손상 및 다수의 배드섹터가 발견되었습니다. 즉시 교체 및 데이터 백업을 권장합니다.';
+      healthTitle = '백업 · 교체 권장 (Critical)';
+      healthDesc = '다수의 불량 섹터 또는 손상이 감지되었습니다. 아직 읽기·복사는 가능하므로 먼저 중요 데이터를 백업한 뒤 교체를 권장합니다.';
     } else if (calculatedHealth < 80 || telemetry.badCount > 0 || telemetry.criticalCount > 0) {
       healthColor = 'text-amber-500 stroke-amber-500';
       healthBg = 'bg-amber-50 dark:bg-amber-950/30 border-amber-200 dark:border-amber-800 text-amber-700 dark:text-amber-300';
-      healthTitle = '주의 (Warning)';
-      healthDesc = '불안정 섹터 또는 지연 블록이 감지되었습니다. 진행성 손상 여부를 면밀히 관찰하십시오.';
+      healthTitle = '주의 관찰 (Warning)';
+      healthDesc = '불안정 섹터 또는 지연 블록이 감지되었습니다. 정상 사용은 가능하나 진행성 손상 여부를 면밀히 관찰하십시오.';
     }
   }
 
@@ -356,6 +356,7 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
 
   const criticalThresholdBreaches = thresholdBreaches.filter(b => b.severity === 'critical');
   const warningThresholdBreaches = thresholdBreaches.filter(b => b.severity === 'warning');
+  const hasFirmwareBreaches = criticalThresholdBreaches.some(b => b.isFirmwareBreach);
   const hasThresholdBreaches = thresholdBreaches.length > 0;
   const hasCriticalBreaches = criticalThresholdBreaches.length > 0;
   const hasSmartData = drive.smartAttributes.length > 0;
@@ -431,7 +432,12 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
                       <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
                     )}
                     <span>
-                      {hasCriticalBreaches ? '위험 임계치 초과' : '주의 임계치 도달'} {thresholdBreaches.length}건 감지
+                      {hasFirmwareBreaches
+                        ? '펌웨어 한계 초과'
+                        : hasCriticalBreaches
+                        ? '조기 백업 권고 (임계치)'
+                        : '주의 관찰 (임계치)'}{' '}
+                      {thresholdBreaches.length}건 감지
                     </span>
                   </div>
                   <div
@@ -953,15 +959,22 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
                         : 'text-amber-900 dark:text-amber-100'
                     }`}
                   >
-                    S.M.A.R.T. 임계치 초과 감지 ({thresholdBreaches.length}개 항목 · 위험{' '}
-                    {criticalThresholdBreaches.length} · 주의 {warningThresholdBreaches.length})
+                    {hasFirmwareBreaches
+                      ? `제조사 수명 한계 초과 감지 (${thresholdBreaches.length}개 항목 · 백업 후 교체 권장)`
+                      : hasCriticalBreaches
+                      ? `조기 백업 권고 — 사용자 지정 위험 임계치 도달 (${thresholdBreaches.length}개 항목)`
+                      : `주의 관찰 필요 — 주의 임계치 도달 (${thresholdBreaches.length}개 항목)`}
                   </h4>
                   <span
                     className={`px-1.5 py-0.2 rounded text-[10px] font-mono font-bold text-white uppercase tracking-wider ${
                       hasCriticalBreaches ? 'bg-red-600' : 'bg-amber-600'
                     }`}
                   >
-                    {hasCriticalBreaches ? 'CRITICAL THRESHOLD' : 'WARNING THRESHOLD'}
+                    {hasFirmwareBreaches
+                      ? 'FIRMWARE LIMIT'
+                      : hasCriticalBreaches
+                      ? 'BACKUP RECOMMENDED'
+                      : 'WARNING WATCH'}
                   </span>
                 </div>
                 <p
@@ -971,9 +984,14 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
                       : 'text-amber-800/90 dark:text-amber-200/90'
                   }`}
                 >
-                  {hasCriticalBreaches
-                    ? '제조사 안전 하한선 또는 사용자 지정 위험(Critical) 임계치에 도달한 속성이 있습니다. 즉시 중요 데이터를 백업하고 드라이브 점검을 진행하십시오.'
-                    : '사용자 지정 주의(Warning) 임계치에 도달한 속성이 감지되었습니다. 추가 열화 여부를 지속적으로 모니터링하십시오.'}
+                  {hasFirmwareBreaches
+                    ? '디스크 펌웨어가 제조사 공식 안전 한계(Threshold)를 초과했다고 보고했습니다. 지금 데이터를 읽고 백업하는 것은 가능하지만 갑작스러운 인식 불가가 올 수 있어 중요 파일을 옮긴 뒤 교체를 권장합니다.'
+                    : hasCriticalBreaches
+                    ? '설정한 위험 기준선에 도달한 항목이 있습니다. 저장장치를 즉시 못 쓰는 고장 차단 상태는 아니며, 데이터 손실을 막기 위해 미리 중요 파일을 백업하고 수치 변화를 살피라는 조기 경보입니다.'
+                    : '사용자 지정 주의(Warning) 임계치에 도달한 속성이 감지되었습니다. 정상 사용에는 지장이 없으며 추가 열화 여부만 주기적으로 모니터링하십시오.'}
+                </p>
+                <p className="text-[10px] mt-1 text-slate-600 dark:text-slate-300/80">
+                  안내: 임계치 경보는 드라이브 사용을 강제로 막지 않으며, 읽기 전용 파일 복구·백업 및 일반 작업은 계속 진행할 수 있습니다.
                 </p>
                 <div className="mt-2 flex flex-wrap gap-1.5">
                   {thresholdBreaches.map(b => (
@@ -991,8 +1009,12 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
                         <AlertTriangle className="w-3 h-3 text-amber-500 shrink-0" />
                       )}
                       {formatHexAttributeId(b.attr.id)} {b.resolved.resolvedName.split('(')[0].trim()} ·{' '}
-                      {b.severity === 'critical' ? '위험' : '주의'} (
-                      {b.isCustomThresholdTrigger ? '사용자 임계치' : '펌웨어 임계치'})
+                      {b.isFirmwareBreach
+                        ? '한계 초과'
+                        : b.severity === 'critical'
+                        ? '백업 권고'
+                        : '주의 관찰'}{' '}
+                      ({b.isCustomThresholdTrigger ? '사용자 기준' : '펌웨어 기준'})
                     </span>
                   ))}
                 </div>
@@ -1020,13 +1042,17 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
                   <span className="px-1.5 py-0.2 rounded text-[10px] font-medium bg-slate-200 dark:bg-slate-800 text-slate-600 dark:text-slate-400 border border-slate-300 dark:border-slate-700">
                     커널 SMART 미제공 (N/A)
                   </span>
+                ) : hasFirmwareBreaches ? (
+                  <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-red-500/10 text-red-500 border border-red-500/20">
+                    제조사 한계 초과 (백업 후 교체 권장)
+                  </span>
                 ) : hasCriticalBreaches ? (
                   <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-red-500/10 text-red-500 border border-red-500/20">
-                    위험 임계치 경보 활성
+                    조기 백업 권고 경보 (사용 가능)
                   </span>
                 ) : hasThresholdBreaches ? (
                   <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-amber-500/10 text-amber-500 border border-amber-500/20">
-                    주의 임계치 경보 활성
+                    주의 관찰 경보 (정상 사용 가능)
                   </span>
                 ) : (
                   <span className="px-1.5 py-0.2 rounded text-[10px] font-medium bg-emerald-500/10 text-emerald-500 border border-emerald-500/20">
@@ -1035,7 +1061,7 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
                 )}
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                드라이브 펌웨어 실시간 지표 및 사용자 정의 S.M.A.R.T. 주의·위험 임계치 대조
+                드라이브 펌웨어 실시간 지표 및 사용자 정의 임계치 대조 · &apos;백업 권고(위험)&apos; 표시는 사용 차단이 아닌 예방적 알림입니다
               </p>
             </div>
 
@@ -1540,15 +1566,15 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
                                   <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[10px] font-extrabold bg-red-600 text-white shadow-2xs whitespace-nowrap">
                                     <AlertOctagon className="w-2.5 h-2.5 shrink-0" />
                                     {evalResult.isFirmwareBreach
-                                      ? '위험 (한계초과)'
+                                      ? '한계 초과 (교체 권장)'
                                       : evalResult.isCustomThresholdTrigger
-                                      ? '위험 (임계치)'
-                                      : '위험'}
+                                      ? '백업 권고 (임계치)'
+                                      : '위험 (점검 권장)'}
                                   </span>
                                 ) : isWarn ? (
                                   <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[10px] font-bold bg-amber-600/15 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 border border-amber-500/40 whitespace-nowrap">
                                     <AlertTriangle className="w-2.5 h-2.5 shrink-0" />
-                                    {evalResult.isCustomThresholdTrigger ? '주의 (임계치)' : '주의'}
+                                    {evalResult.isCustomThresholdTrigger ? '관찰 필요 (임계치)' : '주의 (사용 가능)'}
                                   </span>
                                 ) : (
                                   <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[10px] font-medium bg-emerald-500/10 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30 dark:border-emerald-700/40 whitespace-nowrap">

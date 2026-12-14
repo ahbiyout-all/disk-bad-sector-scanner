@@ -247,10 +247,13 @@ jobs:
             Write-Host "Created WinPE Archive: $($a.Zip)"
           }
 
-          # Restore genuine Desktop EXE overwritten by tauri:build:winpe
-          $preservedDesktopExe = "dist-packages/DiskBadSectorScanner-Desktop-Portable-v$pkgVer/DiskBadSectorScanner.exe"
-          if (Test-Path $preservedDesktopExe) {
-            Copy-Item $preservedDesktopExe -Destination "src-tauri/target/release/DiskBadSectorScanner.exe" -Force
+          # Restore genuine Desktop EXE & 6 Desktop /MD Native DLLs overwritten by build-winpe.bat / tauri:build:winpe
+          $preservedDir = "dist-packages/DiskBadSectorScanner-Desktop-Portable-v$pkgVer"
+          foreach ($fName in @("DiskBadSectorScanner.exe", "DiskSentinelNativeCore.dll", "DiskSentinelForensics.dll", "DiskSentinelPredictive.dll", "DiskSentinelRecovery.dll", "DiskSentinelDeepRecover.dll", "DiskSentinelIntegrity.dll")) {
+            $preservedFile = Join-Path $preservedDir $fName
+            if (Test-Path $preservedFile) {
+              Copy-Item $preservedFile -Destination (Join-Path "src-tauri/target/release" $fName) -Force
+            }
           }
 
       - name: Resolve Release Tag & Notes

@@ -60,7 +60,7 @@ const SectorTile = React.memo<{
   isPanning: boolean;
   tileDensity: TileDensity;
   highlightFilter: 'all' | 'bad' | 'slow';
-  onHoverBlock: (block: SectorBlock | null) => void;
+  onHoverBlock: (block: SectorBlock | null, targetEl?: HTMLElement | null) => void;
   onTileClick: (block: SectorBlock, e: React.MouseEvent<HTMLDivElement>) => void;
 }>(({
   block,
@@ -124,15 +124,17 @@ const SectorTile = React.memo<{
     ? ' · (클릭하여 수복 큐 토글)'
     : ' · (Ctrl+클릭으로 다중 선택)';
 
+  const accessibleLabel = `블록 #${block.id} (LBA ${block.lba.toLocaleString()} ~ ${block.endLba.toLocaleString()}) - ${block.status.toUpperCase()}${block.responseTimeMs > 0 ? ` (${block.responseTimeMs}ms)` : ''}${queueHint}`;
+
   if (tileDensity !== 'compact') {
     return (
       <div
         data-block-index={blockIndex}
-        onMouseEnter={() => onHoverBlock(block)}
+        aria-label={accessibleLabel}
+        onMouseEnter={(e) => onHoverBlock(block, e.currentTarget)}
         onMouseLeave={() => onHoverBlock(null)}
         onClick={(e) => onTileClick(block, e)}
-        className={`relative rounded-md ${cursorClass} transition-all duration-75 border p-1 sm:p-1.5 flex flex-col justify-between ${colorClass} ${opacity} hover:ring-2 hover:ring-white`}
-        title={`블록 #${block.id} (LBA: ${block.lba.toLocaleString()} ~ ${block.endLba.toLocaleString()}) - ${block.status.toUpperCase()}${queueHint}`}
+        className={`relative rounded-md ${cursorClass} transform-gpu origin-center transition-[transform,opacity,filter,box-shadow] duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] will-change-transform border p-1 sm:p-1.5 flex flex-col justify-between ${colorClass} ${opacity} hover:scale-[1.06] hover:-translate-y-0.5 hover:z-30 hover:brightness-110 hover:ring-2 hover:ring-white hover:shadow-[0_8px_18px_rgba(2,6,23,0.55)] active:scale-[0.98] motion-reduce:transition-none motion-reduce:hover:scale-100 motion-reduce:hover:translate-y-0`}
       >
         <div className="flex items-center justify-between font-mono text-[9px] sm:text-[10px] leading-tight gap-0.5">
           <span className="font-bold truncate opacity-90">#{block.id}</span>
@@ -167,11 +169,11 @@ const SectorTile = React.memo<{
   return (
     <div
       data-block-index={blockIndex}
-      onMouseEnter={() => onHoverBlock(block)}
+      aria-label={accessibleLabel}
+      onMouseEnter={(e) => onHoverBlock(block, e.currentTarget)}
       onMouseLeave={() => onHoverBlock(null)}
       onClick={(e) => onTileClick(block, e)}
-      className={`relative aspect-square rounded-xs ${cursorClass} transition-all duration-75 border ${colorClass} ${opacity} hover:ring-1 hover:ring-white`}
-      title={`블록 #${block.id} (LBA: ${block.lba.toLocaleString()}) - ${block.status.toUpperCase()}${block.responseTimeMs > 0 ? ` (${block.responseTimeMs}ms)` : ''}${queueHint}`}
+      className={`relative aspect-square rounded-xs ${cursorClass} transform-gpu origin-center transition-[transform,opacity,filter,box-shadow] duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] will-change-transform border ${colorClass} ${opacity} hover:scale-[1.32] hover:z-30 hover:brightness-115 hover:ring-1 hover:ring-white hover:shadow-[0_4px_12px_rgba(2,6,23,0.65)] active:scale-95 motion-reduce:transition-none motion-reduce:hover:scale-100`}
     >
       {isQueuedForRepair && (
         <span className="absolute top-0 right-0 w-1.5 h-1.5 rounded-bl-xs bg-cyan-300 pointer-events-none" />
@@ -248,9 +250,62 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
     [queuedRepairBlockIds]
   );
 
-  const handleHoverBlock = React.useCallback((block: SectorBlock | null) => {
-    setHoveredBlock(block);
+  const [tooltipState, setTooltipState] = useState<{
+    block: SectorBlock;
+    anchorX: number;
+    anchorTop: number;
+    anchorBottom: number;
+    viewportWidth: number;
+    visible: boolean;
+  } | null>(null);
+  const tooltipHideTimerRef = useRef<number | null>(null);
+
+  const dismissHoverTooltip = React.useCallback(() => {
+    if (tooltipHideTimerRef.current !== null) {
+      window.clearTimeout(tooltipHideTimerRef.current);
+      tooltipHideTimerRef.current = null;
+    }
+    setTooltipState(prev => (prev ? { ...prev, visible: false } : null));
+    tooltipHideTimerRef.current = window.setTimeout(() => {
+      setTooltipState(prev => (prev && !prev.visible ? null : prev));
+      tooltipHideTimerRef.current = null;
+    }, 160);
   }, []);
+
+  useEffect(() => {
+    return () => {
+      if (tooltipHideTimerRef.current !== null) {
+        window.clearTimeout(tooltipHideTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleHoverBlock = React.useCallback(
+    (block: SectorBlock | null, targetEl?: HTMLElement | null) => {
+      setHoveredBlock(block);
+      if (!block) {
+        dismissHoverTooltip();
+        return;
+      }
+      if (tooltipHideTimerRef.current !== null) {
+        window.clearTimeout(tooltipHideTimerRef.current);
+        tooltipHideTimerRef.current = null;
+      }
+      if (targetEl && gridViewportRef.current) {
+        const vpRect = gridViewportRef.current.getBoundingClientRect();
+        const tileRect = targetEl.getBoundingClientRect();
+        setTooltipState({
+          block,
+          anchorX: tileRect.left - vpRect.left + tileRect.width / 2,
+          anchorTop: tileRect.top - vpRect.top,
+          anchorBottom: tileRect.bottom - vpRect.top,
+          viewportWidth: vpRect.width,
+          visible: true
+        });
+      }
+    },
+    [dismissHoverTooltip]
+  );
 
   // O(1) lookup table + single-pass badEntries / delayedEntries extraction
   const { blockIndexById, badEntries, delayedOrBadEntries } = useMemo(() => {
@@ -468,7 +523,6 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
   const canvasWrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [canvasContainerWidth, setCanvasContainerWidth] = useState<number>(920);
-  const [canvasHoverPointer, setCanvasHoverPointer] = useState<{ x: number; y: number } | null>(null);
 
   useEffect(() => {
     if (!useDirectCanvas) return;
@@ -806,10 +860,10 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
   }, [computeWindowSize]);
 
   useEffect(() => {
-    if (!useDirectCanvas) {
-      setCanvasHoverPointer(null);
+    if (isPanning) {
+      dismissHoverTooltip();
     }
-  }, [useDirectCanvas]);
+  }, [isPanning, useDirectCanvas, dismissHoverTooltip]);
 
   // 2D Drag-to-Pan across zoomed canvas or DOM grid
   const panListenersRef = useRef<{
@@ -1434,6 +1488,10 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
       <div
         ref={gridViewportRef}
         onMouseDown={handleViewportMouseDown}
+        onMouseLeave={() => {
+          setHoveredBlock(null);
+          dismissHoverTooltip();
+        }}
         className={`relative bg-slate-950 rounded-lg border border-slate-800/90 p-2 sm:p-2.5 select-none overflow-hidden min-h-[220px] ${
           isPanning ? 'cursor-grabbing' : zoomLevel > 1 ? 'cursor-grab' : ''
         }`}
@@ -1451,28 +1509,40 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
               }`}
               onMouseMove={e => {
                 if (isPanning) {
-                  setCanvasHoverPointer(null);
+                  dismissHoverTooltip();
                   return;
                 }
                 const idx = getBlockIndexFromCanvasEvent(e.clientX, e.clientY);
                 if (idx === null) {
                   if (hoveredBlock) setHoveredBlock(null);
-                  setCanvasHoverPointer(null);
+                  dismissHoverTooltip();
                   return;
                 }
                 const blk = blocks[idx];
                 if (!hoveredBlock || hoveredBlock.id !== blk.id) {
                   setHoveredBlock(blk);
                 }
-                const rect = e.currentTarget.getBoundingClientRect();
-                setCanvasHoverPointer({
-                  x: e.clientX - rect.left,
-                  y: e.clientY - rect.top
-                });
+                if (tooltipHideTimerRef.current !== null) {
+                  window.clearTimeout(tooltipHideTimerRef.current);
+                  tooltipHideTimerRef.current = null;
+                }
+                if (gridViewportRef.current) {
+                  const vpRect = gridViewportRef.current.getBoundingClientRect();
+                  const relX = e.clientX - vpRect.left;
+                  const relY = e.clientY - vpRect.top;
+                  setTooltipState({
+                    block: blk,
+                    anchorX: relX,
+                    anchorTop: relY - 6,
+                    anchorBottom: relY + 14,
+                    viewportWidth: vpRect.width,
+                    visible: true
+                  });
+                }
               }}
               onMouseLeave={() => {
                 setHoveredBlock(null);
-                setCanvasHoverPointer(null);
+                dismissHoverTooltip();
               }}
               onClick={e => {
                 if (suppressNextClickRef.current) {
@@ -1497,27 +1567,42 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
               }}
             />
 
-            {hoveredBlock && canvasHoverPointer && !isPanning && (
-              <div
-                className="pointer-events-none absolute z-30 px-2 py-1 rounded bg-slate-900/95 border border-slate-700 text-[10px] font-mono tabular-nums text-slate-100 shadow-lg whitespace-nowrap"
-                style={{
-                  left: `${Math.min(Math.max(8, canvasHoverPointer.x + 12), Math.max(8, canvasLayout.width - 230))}px`,
-                  top: `${Math.max(8, canvasHoverPointer.y - 36)}px`
-                }}
-              >
-                <span className="font-bold text-blue-300">#{hoveredBlock.id}</span>
-                <span className="text-slate-400 mx-1">·</span>
-                <span>LBA #{hoveredBlock.lba.toLocaleString()}</span>
-                <span className="text-slate-400 mx-1">·</span>
-                <span className={hoveredBlock.status === 'bad' ? 'text-red-400 font-bold' : 'text-emerald-300'}>
-                  {hoveredBlock.status === 'bad'
-                    ? '불량'
-                    : hoveredBlock.responseTimeMs > 0
-                    ? `${hoveredBlock.responseTimeMs}ms`
-                    : '대기'}
-                </span>
-              </div>
-            )}
+            {/* Smoothly scaled hover block highlight over HiDPI Canvas */}
+            {hoveredBlock && !isPanning && (() => {
+              const hIdx = blockIndexById.get(hoveredBlock.id);
+              if (hIdx === undefined || hIdx < windowStartIdx || hIdx > windowEndIdx) return null;
+              const localHover = hIdx - windowStartIdx;
+              const hCol = localHover % canvasLayout.cols;
+              const hRow = Math.floor(localHover / canvasLayout.cols);
+              const baseSize = Math.max(5, Math.min(26, Math.round(canvasLayout.cellSize)));
+              const cx = hCol * canvasLayout.pitch + canvasLayout.cellSize / 2;
+              const cy = hRow * canvasLayout.pitch + canvasLayout.cellSize / 2;
+              const fillColor =
+                hIdx === activeBlockIndex
+                  ? 'bg-blue-400'
+                  : hoveredBlock.status === 'good'
+                  ? 'bg-emerald-400'
+                  : hoveredBlock.status === 'normal'
+                  ? 'bg-lime-400'
+                  : hoveredBlock.status === 'slow'
+                  ? 'bg-amber-400'
+                  : hoveredBlock.status === 'critical'
+                  ? 'bg-orange-400'
+                  : hoveredBlock.status === 'bad'
+                  ? 'bg-red-500'
+                  : 'bg-slate-600';
+              return (
+                <div
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute top-0 left-0 z-25 rounded-[2px] ring-2 ring-white shadow-[0_0_12px_rgba(255,255,255,0.6)] will-change-transform transition-transform duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none ${fillColor}`}
+                  style={{
+                    width: `${baseSize}px`,
+                    height: `${baseSize}px`,
+                    transform: `translate3d(${(cx - baseSize / 2).toFixed(1)}px, ${(cy - baseSize / 2).toFixed(1)}px, 0) scale(1.42)`
+                  }}
+                />
+              );
+            })()}
           </div>
         ) : (
           <div
@@ -1565,6 +1650,74 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
             })}
           </div>
         )}
+
+        {/* Unified Smooth Animated Floating Hover Tooltip (DOM Grid & HiDPI Canvas) */}
+        {tooltipState && !isPanning && (() => {
+          const tb = tooltipState.block;
+          const estWidth = 276;
+          const flipBelow = tooltipState.anchorTop < 64;
+          const clampedX = Math.min(
+            Math.max(8, tooltipState.anchorX - estWidth / 2),
+            Math.max(8, tooltipState.viewportWidth - estWidth - 8)
+          );
+          const posY = flipBelow
+            ? tooltipState.anchorBottom + 10
+            : Math.max(8, tooltipState.anchorTop - 52);
+
+          const statusMeta =
+            tb.status === 'bad'
+              ? { label: '불량', text: 'text-red-400', dot: 'bg-red-500' }
+              : tb.status === 'critical'
+              ? { label: '위험', text: 'text-orange-400', dot: 'bg-orange-500' }
+              : tb.status === 'slow'
+              ? { label: '느림', text: 'text-amber-300', dot: 'bg-amber-400' }
+              : tb.status === 'normal'
+              ? { label: '정상', text: 'text-lime-300', dot: 'bg-lime-400' }
+              : tb.status === 'good'
+              ? { label: '매우 빠름', text: 'text-emerald-300', dot: 'bg-emerald-400' }
+              : { label: '대기', text: 'text-slate-400', dot: 'bg-slate-500' };
+
+          const isQueued = queuedRepairSet.has(tb.id);
+
+          return (
+            <div
+              role="tooltip"
+              className="pointer-events-none absolute top-0 left-0 z-40 rounded-md bg-slate-900/95 backdrop-blur-xs border border-slate-700/90 px-2.5 py-1.5 shadow-[0_10px_28px_rgba(2,6,23,0.72)] text-[10px] font-mono tabular-nums text-slate-100 whitespace-nowrap will-change-transform transition-[transform,opacity] duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none"
+              style={{
+                opacity: tooltipState.visible ? 1 : 0,
+                transform: `translate3d(${Math.round(clampedX)}px, ${Math.round(posY)}px, 0) scale(${tooltipState.visible ? 1 : 0.94})`
+              }}
+            >
+              <div className="flex items-center gap-1.5">
+                <span className={`w-1.5 h-1.5 rounded-xs shrink-0 ${statusMeta.dot}`} />
+                <span className="font-bold text-blue-300">#{tb.id}</span>
+                <span className="text-slate-500" aria-hidden="true">·</span>
+                <span className={`font-semibold ${statusMeta.text}`}>{statusMeta.label}</span>
+                <span className="text-slate-500" aria-hidden="true">·</span>
+                <span>
+                  {tb.status === 'bad'
+                    ? tb.errorCode || '읽기실패'
+                    : tb.responseTimeMs > 0
+                    ? `${tb.responseTimeMs.toFixed(1)}ms`
+                    : '--'}
+                </span>
+                {isQueued && (
+                  <>
+                    <span className="text-slate-500" aria-hidden="true">·</span>
+                    <span className="text-cyan-300 font-semibold">수복큐</span>
+                  </>
+                )}
+              </div>
+              <div className="text-[9.5px] text-slate-400 mt-0.5">
+                LBA #{tb.lba.toLocaleString()}
+                {tb.endLba > tb.lba ? ` ~ #${tb.endLba.toLocaleString()}` : ''}
+                {typeof tb.throughputMbSec === 'number' && tb.throughputMbSec > 0
+                  ? ` · ${tb.throughputMbSec} MB/s`
+                  : ''}
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* 6. Sector Legend & Live Inspector Bar */}
