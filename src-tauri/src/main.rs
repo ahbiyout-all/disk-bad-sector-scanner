@@ -247,7 +247,7 @@ async fn execute_winpe_power(action: String) -> Result<String, String> {
     }
     let ddrescue_running = ddrescue_runtime()
         .lock()
-        .map(|g| g.status == "running")
+        .map(|g| g.snapshot.is_running)
         .unwrap_or(false);
     if ddrescue_running {
         return Err("진행 중인 ddrescue 디스크 복제 작업이 있습니다. 먼저 일시정지하거나 완료한 뒤 전원을 제어하세요.".to_string());
