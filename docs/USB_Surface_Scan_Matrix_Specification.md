@@ -1,7 +1,7 @@
 # USB 버전 및 장치 클래스별 적응형 표면검사 매트릭스 명세서
 
 - **프로젝트명**: Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기)
-- **버전**: v4.6.0
+- **버전**: v4.7.1
 - **라이선스**: Apache-2.0
 - **연계 모듈**:
   - C++ 네이티브 엔진: `src/native/DiskSentinelEngine.h`, `src/native/DiskSentinelEngine.cpp` (`#26 DS_ProbeUsbTopology`, `#27 DS_ScanLbaBlockWithPolicy`)
@@ -105,6 +105,6 @@
    - 모든 체크포인트의 16섹터(`8KB`)를 `DS_ProbeRawDiskRead`로 직접 판독해 IEEE 802.3 CRC32와 All-Zero/All-0xFF 균일 패턴 여부를 계산합니다.
    - 서로 다른 2의 거듭제곱 경계 LBA에서 **동일한 비제로(non-zero) CRC32 해시**가 반복 검출되거나(주소 래핑 앨리어싱), 고용량 경계 이상 전 영역이 I/O 오류(`READ_ERROR`) 또는 순수 `0x00`/`0xFF` 공패턴으로 떨어지면 위조 의심 판정을 내립니다.
 2. **Tier 2 — `Xoshiro256**` PRNG 왕복 검증 (Write → Read-Back Verify → 원본 섹터 즉시 복원)**:
-   - **OS 시스템 디스크 영구 차단**: TypeScript(`isFakeCapacityTier2ProtectedOsDrive`)와 Rust(`probe_fake_capacity_checkpoints`) 양쪽에서 **`PhysicalDrive0`**, **`C:` 매핑 드라이브**, **`allowDestructiveWrite === false`**를 영구 차단해 OS/사용자 시스템 손상을 원천 불가능하게 설계했습니다.
+   - **OS 및 WinPE 부팅 디스크 영구 차단**: TypeScript(`isFakeCapacityTier2ProtectedOsDrive`)와 Rust(`probe_fake_capacity_checkpoints`) 양쪽에서 **`allowDestructiveWrite === false`** 및 현재 실행 중인 OS/WinPE 부팅 매체(`PhysicalDrive0`/`C:`, WinPE 부팅 시에는 램디스크/부팅 미디어 `X:` 전용 보호 및 오프라인 `PhysicalDrive0`/`C:` 검사 허용)를 영구 차단해 실행 환경 손상을 원천 불가능하게 설계했습니다.
    - 비시스템 외장 장치에서 사용자가 명시적 동의 체크박스를 활성화한 경우에만 각 체크포인트의 **원본 섹터를 메모리 백업 → `Xoshiro256**` 고유 LBA 시드 패턴 기록 → 즉시 재판독 비교(원본 CRC32 및 기대 패턴 대조) → 실패 지점 추적 → 원본 섹터 즉시 복원**을 수행합니다.
    - 만약 후반부 LBA에 기록한 고유 시드 패턴이 앞선 LBA와 충돌(Wrapping)하거나 재판독 시 다른 패턴으로 덮여 있으면 **실측 실제 용량(`estimatedRealCapacityGb`)**을 즉시 보고합니다.

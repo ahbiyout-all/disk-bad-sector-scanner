@@ -157,6 +157,61 @@ export function validateThresholdPair(
   return { valid: true };
 }
 
+export function reconcileThresholdPairForModeSwitch(
+  nextMode: SmartThresholdComparison,
+  warningThreshold: number | null,
+  criticalThreshold: number | null,
+  attributeId?: number
+): { warningThreshold: number | null; criticalThreshold: number | null; adjusted: boolean } {
+  if (validateThresholdPair(nextMode, warningThreshold, criticalThreshold).valid) {
+    return { warningThreshold, criticalThreshold, adjusted: false };
+  }
+
+  const catalogEntry =
+    typeof attributeId === 'number'
+      ? SMART_ATTRIBUTE_CATALOG.find(c => c.id === attributeId)
+      : undefined;
+  if (
+    catalogEntry &&
+    catalogEntry.defaultMode === nextMode &&
+    validateThresholdPair(nextMode, catalogEntry.defaultWarning, catalogEntry.defaultCritical).valid
+  ) {
+    return {
+      warningThreshold: catalogEntry.defaultWarning,
+      criticalThreshold: catalogEntry.defaultCritical,
+      adjusted: true
+    };
+  }
+
+  if (nextMode === 'normalized_below') {
+    const canSwapAsScores =
+      warningThreshold !== null &&
+      criticalThreshold !== null &&
+      warningThreshold <= 255 &&
+      criticalThreshold <= 255 &&
+      criticalThreshold > warningThreshold &&
+      criticalThreshold >= 15;
+    if (canSwapAsScores) {
+      return {
+        warningThreshold: criticalThreshold,
+        criticalThreshold: warningThreshold,
+        adjusted: true
+      };
+    }
+    return {
+      warningThreshold: 30,
+      criticalThreshold: 15,
+      adjusted: true
+    };
+  }
+
+  return {
+    warningThreshold: 1,
+    criticalThreshold: 10,
+    adjusted: true
+  };
+}
+
 export function normalizeCustomSmartThresholdRules(raw: unknown): CustomSmartThresholdRule[] {
   const defaults = createDefaultSmartThresholdRules();
   if (!Array.isArray(raw)) return defaults;

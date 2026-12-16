@@ -51,6 +51,7 @@ import {
   isRuleModifiedFromDefault,
   parseAttributeIdInput,
   parseSmartAttributeNumericRaw,
+  reconcileThresholdPairForModeSwitch,
   validateThresholdPair
 } from '../utils/smartThresholds';
 import { UserSmartAliasRecord } from '../utils/smartAttributeCatalog';
@@ -314,37 +315,38 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
     const parsedW = parseDraftNum(warnStr);
     const parsedC = parseDraftNum(critStr);
 
-    if (parsedW.valid && parsedC.valid) {
-      const check = validateThresholdPair(mode, parsedW.value, parsedC.value);
-      if (!check.valid) {
-        setRowErrors(prev => ({ ...prev, [ruleId]: check.error || '임계치 관계가 올바르지 않습니다.' }));
-      } else {
-        setRowErrors(prev => {
-          const next = { ...prev };
-          delete next[ruleId];
-          return next;
-        });
-      }
-      onUpdateCustomSmartThresholds(
-        customSmartThresholds.map(r =>
-          r.id === ruleId
-            ? {
-                ...r,
-                comparisonMode: mode,
-                ...(check.valid
-                  ? { warningThreshold: parsedW.value, criticalThreshold: parsedC.value }
-                  : {})
-              }
-            : r
-        )
-      );
-    } else {
-      onUpdateCustomSmartThresholds(
-        customSmartThresholds.map(r =>
-          r.id === ruleId ? { ...r, comparisonMode: mode } : r
-        )
-      );
-    }
+    const baseWarn = parsedW.valid ? parsedW.value : target.warningThreshold;
+    const baseCrit = parsedC.valid ? parsedC.value : target.criticalThreshold;
+    const reconciled = reconcileThresholdPairForModeSwitch(
+      mode,
+      baseWarn,
+      baseCrit,
+      target.attributeId
+    );
+
+    setRowErrors(prev => {
+      const next = { ...prev };
+      delete next[ruleId];
+      return next;
+    });
+    setRowDrafts(prev => {
+      const next = { ...prev };
+      delete next[ruleId];
+      return next;
+    });
+
+    onUpdateCustomSmartThresholds(
+      customSmartThresholds.map(r =>
+        r.id === ruleId
+          ? {
+              ...r,
+              comparisonMode: mode,
+              warningThreshold: reconciled.warningThreshold,
+              criticalThreshold: reconciled.criticalThreshold
+            }
+          : r
+      )
+    );
   };
 
   const handleChangeRuleThresholdInput = (
@@ -1515,11 +1517,32 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
 
                   <div className="sm:col-span-3 space-y-1">
                     <label className="block text-[10px] font-semibold text-slate-600 dark:text-slate-400">
-                      판정 기준
+                      판정 기준 ({newAttrMode === 'raw_above' ? '값이 클수록 경고' : '점수 하락 시 경고'})
                     </label>
                     <select
                       value={newAttrMode}
-                      onChange={e => setNewAttrMode(e.target.value as SmartThresholdComparison)}
+                      onChange={e => {
+                        const nextMode = e.target.value as SmartThresholdComparison;
+                        setNewAttrMode(nextMode);
+                        const wParsed = parseDraftNum(newAttrWarning);
+                        const cParsed = parseDraftNum(newAttrCritical);
+                        const parsedNewId = parseAttributeIdInput(newAttrIdInput) ?? undefined;
+                        const rec = reconcileThresholdPairForModeSwitch(
+                          nextMode,
+                          wParsed.valid ? wParsed.value : null,
+                          cParsed.valid ? cParsed.value : null,
+                          parsedNewId
+                        );
+                        if (rec.adjusted) {
+                          setNewAttrWarning(
+                            rec.warningThreshold !== null ? String(rec.warningThreshold) : ''
+                          );
+                          setNewAttrCritical(
+                            rec.criticalThreshold !== null ? String(rec.criticalThreshold) : ''
+                          );
+                        }
+                        setNewRuleError(null);
+                      }}
                       className="w-full px-2 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-medium text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-500"
                     >
                       <option value="raw_above">원시값 ≥ (Raw)</option>
@@ -1537,14 +1560,14 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                       max={newAttrMode === 'normalized_below' ? 255 : undefined}
                       value={newAttrWarning}
                       onChange={e => setNewAttrWarning(e.target.value)}
-                      placeholder="1"
+                      placeholder={newAttrMode === 'raw_above' ? '1' : '30'}
                       className="w-full px-2.5 py-1.5 rounded-md border border-amber-300/80 dark:border-amber-700/60 bg-white dark:bg-slate-900 font-mono tabular-nums text-xs text-amber-700 dark:text-amber-300 font-semibold focus:outline-none focus:ring-2 focus:ring-amber-500"
                     />
                   </div>
 
                   <div className="sm:col-span-2 space-y-1">
                     <label className="block text-[10px] font-semibold text-red-700 dark:text-red-400">
-                      위험 (Critical)
+                      조기 백업 (Critical)
                     </label>
                     <input
                       type="number"
@@ -1552,7 +1575,7 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                       max={newAttrMode === 'normalized_below' ? 255 : undefined}
                       value={newAttrCritical}
                       onChange={e => setNewAttrCritical(e.target.value)}
-                      placeholder="10"
+                      placeholder={newAttrMode === 'raw_above' ? '10' : '15'}
                       className="w-full px-2.5 py-1.5 rounded-md border border-red-300/80 dark:border-red-700/60 bg-white dark:bg-slate-900 font-mono tabular-nums text-xs text-red-700 dark:text-red-300 font-semibold focus:outline-none focus:ring-2 focus:ring-red-500"
                     />
                   </div>

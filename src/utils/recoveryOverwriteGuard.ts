@@ -330,22 +330,206 @@ export function evaluateRecoveryOverwriteRisk(params: {
   };
 }
 
+export interface WinpeVolumeHint {
+  letter: string;
+  driveType?: number;
+  driveIndex?: number | null;
+  freeBytes?: number;
+  isWinpeBoot?: boolean;
+  isOfflineWindows?: boolean;
+  isWritableCandidate?: boolean;
+}
+
+export interface WinpeRuntimeEnvHint {
+  isWinPE?: boolean;
+  systemDrive?: string;
+  xDriveFreeBytes?: number;
+  xDriveTotalBytes?: number;
+  recommendedOutputRoot?: string | null;
+  volumes?: WinpeVolumeHint[];
+}
+
+export interface WinpePathSafetyResult {
+  isWinPE: boolean;
+  isRamDisk: boolean;
+  blocked: boolean;
+  reason: string | null;
+  recommendedOutputRoot: string | null;
+  xDriveFreeBytes: number;
+}
+
+function getRuntimeEnvHint(): WinpeRuntimeEnvHint | null {
+  try {
+    const raw = (globalThis as { __DS_RUNTIME_ENV__?: unknown }).__DS_RUNTIME_ENV__;
+    if (raw && typeof raw === 'object') {
+      return raw as WinpeRuntimeEnvHint;
+    }
+  } catch {
+    // ignore non-standard global scope
+  }
+  return null;
+}
+
+function pickRecommendedWinpeRoot(
+  env: WinpeRuntimeEnvHint | null | undefined,
+  blockedLetters: Set<string>,
+  protectedPhysIndices: Set<number>
+): string | null {
+  if (!env?.isWinPE) return null;
+  const bootLetter = extractWindowsDriveLetter(env.systemDrive || 'X:') || 'X';
+
+  if (Array.isArray(env.volumes) && env.volumes.length > 0) {
+    const scored = env.volumes
+      .map(v => {
+        const letter = extractWindowsDriveLetter(v.letter || '');
+        if (!letter) return null;
+        if (v.isWinpeBoot || letter === bootLetter) return null;
+        if (blockedLetters.has(letter)) return null;
+        if (v.driveIndex != null && protectedPhysIndices.has(v.driveIndex)) return null;
+        if (v.isWritableCandidate === false) return null;
+        const free = typeof v.freeBytes === 'number' ? v.freeBytes : 0;
+        if (free <= 0) return null;
+        // Prefer removable rescue USB (driveType === 2) and non-OS volumes first
+        let tier = 0;
+        if (!v.isOfflineWindows && v.driveType === 2) tier = 3;
+        else if (!v.isOfflineWindows) tier = 2;
+        else tier = 1;
+        return { letter, tier, free };
+      })
+      .filter((item): item is { letter: string; tier: number; free: number } => item !== null)
+      .sort((a, b) => (b.tier !== a.tier ? b.tier - a.tier : b.free - a.free));
+
+    if (scored.length > 0) {
+      return `${scored[0].letter}:\\DiskSentinel_Recovery`;
+    }
+  }
+
+  if (typeof env.recommendedOutputRoot === 'string' && env.recommendedOutputRoot.trim()) {
+    const recLetter = extractWindowsDriveLetter(env.recommendedOutputRoot);
+    if (recLetter && recLetter !== bootLetter && !blockedLetters.has(recLetter)) {
+      return env.recommendedOutputRoot.trim();
+    }
+  }
+
+  return null;
+}
+
+export function evaluateWinpePathSafety(
+  destPath: string,
+  options?: {
+    estimatedBytes?: number;
+    isRawClone?: boolean;
+    locale?: AppLocale;
+    runtimeEnv?: WinpeRuntimeEnvHint | null;
+  }
+): WinpePathSafetyResult {
+  const env = options?.runtimeEnv !== undefined ? options.runtimeEnv : getRuntimeEnvHint();
+  if (!env?.isWinPE) {
+    return {
+      isWinPE: false,
+      isRamDisk: false,
+      blocked: false,
+      reason: null,
+      recommendedOutputRoot: null,
+      xDriveFreeBytes: 0
+    };
+  }
+
+  const en = options?.locale === 'en';
+  const bootLetter = extractWindowsDriveLetter(env.systemDrive || 'X:') || 'X';
+  const xFree = typeof env.xDriveFreeBytes === 'number' ? env.xDriveFreeBytes : 0;
+  const recommended = pickRecommendedWinpeRoot(env, new Set(), new Set());
+  const destLetter = extractWindowsDriveLetter(destPath || '');
+
+  if (!destLetter || destLetter !== bootLetter) {
+    return {
+      isWinPE: true,
+      isRamDisk: false,
+      blocked: false,
+      reason: null,
+      recommendedOutputRoot: recommended,
+      xDriveFreeBytes: xFree
+    };
+  }
+
+  const xFreeMb = Math.round((xFree / (1024 * 1024)) * 10) / 10;
+  const est = typeof options?.estimatedBytes === 'number' && options.estimatedBytes > 0 ? options.estimatedBytes : 0;
+  const isRawClone = Boolean(options?.isRawClone);
+  const lowSpaceBlocked = xFree > 0 && xFree < 64 * 1024 * 1024;
+  const sizeOverflowBlocked = est > 0 && xFree > 0 && est > xFree;
+  const blocked = isRawClone || lowSpaceBlocked || sizeOverflowBlocked;
+
+  const altHintKo = recommended
+    ? ` 권장 저장 경로: ${recommended}`
+    : ' 외장 복구 USB 또는 다른 로컬 파티션을 연결해 지정하세요.';
+  const altHintEn = recommended
+    ? ` Recommended path: ${recommended}`
+    : ' Connect a rescue USB drive or choose another local partition.';
+
+  let reason: string;
+  if (isRawClone) {
+    reason = en
+      ? `Blocked: WinPE RAM disk (${bootLetter}:\\, ${xFreeMb} MB free) is volatile and cannot store raw .img disk clones.${altHintEn}`
+      : `차단됨: WinPE RAM 디스크(${bootLetter}:\\, 여유 ${xFreeMb} MB)는 휘발성이며 대용량 원시 이미지(.img) 복제 대상으로 사용할 수 없습니다.${altHintKo}`;
+  } else if (sizeOverflowBlocked) {
+    const estMb = Math.round((est / (1024 * 1024)) * 10) / 10;
+    reason = en
+      ? `Blocked: Estimated output (${estMb} MB) exceeds WinPE RAM disk free space (${bootLetter}:\\, ${xFreeMb} MB).${altHintEn}`
+      : `차단됨: 예상 복구 용량(${estMb} MB)이 WinPE RAM 디스크 여유 공간(${bootLetter}:\\, ${xFreeMb} MB)을 초과합니다.${altHintKo}`;
+  } else if (lowSpaceBlocked) {
+    reason = en
+      ? `Blocked: WinPE RAM disk (${bootLetter}:\\) has critically low scratch space (${xFreeMb} MB < 64 MB).${altHintEn}`
+      : `차단됨: WinPE RAM 디스크(${bootLetter}:\\) 여유 공간(${xFreeMb} MB)이 64 MB 미만으로 부족하여 쓰기가 차단되었습니다.${altHintKo}`;
+  } else {
+    reason = en
+      ? `Warning: ${bootLetter}:\\ is the volatile WinPE RAM disk (${xFreeMb} MB free). Saved files will disappear on reboot.${altHintEn}`
+      : `주의: ${bootLetter}:\\ 경로는 재부팅 시 소멸되는 WinPE RAM 디스크입니다(여유 ${xFreeMb} MB). 복구 파일은 외장 USB 저장을 권장합니다.${altHintKo}`;
+  }
+
+  return {
+    isWinPE: true,
+    isRamDisk: true,
+    blocked,
+    reason,
+    recommendedOutputRoot: recommended,
+    xDriveFreeBytes: xFree
+  };
+}
+
 export function suggestSafeRecoveryOutputDir(
   protectedDrives: Array<DiskDrive | undefined | null>,
-  allDrives?: DiskDrive[]
+  allDrives?: DiskDrive[],
+  runtimeEnvOverride?: WinpeRuntimeEnvHint | null
 ): string {
   const blockedLetters = new Set<string>();
+  const blockedPhysIndices = new Set<number>();
   const hasAnyPosixOnlyMount = { value: false };
   const protectedList = deduplicateDrives(protectedDrives);
 
   for (const d of protectedList) {
     const summary = extractProtectedPartitionsForDrive(d);
+    if (summary.physicalDiskNumber !== null) {
+      blockedPhysIndices.add(summary.physicalDiskNumber);
+    }
     for (const l of summary.driveLetters) {
       blockedLetters.add(l);
     }
     if (summary.driveLetters.length === 0 && summary.posixMounts.length > 0) {
       hasAnyPosixOnlyMount.value = true;
     }
+  }
+
+  const runtimeEnv = runtimeEnvOverride !== undefined ? runtimeEnvOverride : getRuntimeEnvHint();
+  const winpeBootLetter = runtimeEnv?.isWinPE
+    ? extractWindowsDriveLetter(runtimeEnv.systemDrive || 'X:') || 'X'
+    : null;
+  if (winpeBootLetter) {
+    blockedLetters.add(winpeBootLetter);
+  }
+
+  const winpeRecommended = pickRecommendedWinpeRoot(runtimeEnv, blockedLetters, blockedPhysIndices);
+  if (winpeRecommended) {
+    return winpeRecommended;
   }
 
   if (allDrives && allDrives.length > 0) {

@@ -482,10 +482,15 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
   }, [isOpen, drive.id, session, chunkSectors]);
 
   const pathValidation = useMemo(() => {
-    const outCheck = validateCloneOutputPath(drive, outputPath, additionalProtectedDrives);
+    const startNum = Number(startLbaInput) || 0;
+    const endNum = Number(endLbaInput) || 0;
+    const estBytes = Math.max(1, endNum >= startNum ? endNum - startNum + 1 : 1) * sectorSize;
+    const outCheck = validateCloneOutputPath(drive, outputPath, additionalProtectedDrives, [], {
+      estimatedBytes: estBytes
+    });
     if (!outCheck.valid) return outCheck;
     if (mapPath.trim()) {
-      const mapCheck = validateCloneOutputPath(drive, mapPath, additionalProtectedDrives);
+      const mapCheck = validateCloneOutputPath(drive, mapPath, additionalProtectedDrives, []);
       if (!mapCheck.valid) return mapCheck;
     }
     if (overwriteGuardBlocked) {
@@ -497,7 +502,17 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
       };
     }
     return { valid: true };
-  }, [drive, outputPath, mapPath, additionalProtectedDrives, overwriteGuardBlocked, overwriteGuardReason]);
+  }, [
+    drive,
+    outputPath,
+    mapPath,
+    startLbaInput,
+    endLbaInput,
+    sectorSize,
+    additionalProtectedDrives,
+    overwriteGuardBlocked,
+    overwriteGuardReason
+  ]);
 
   const stats = useMemo(
     () => (session ? summarizeCloneStats(session) : null),
@@ -1501,9 +1516,26 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
           </div>
 
           {!pathValidation.valid && (
-            <div className="p-2.5 rounded-lg border border-red-500/40 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300 flex items-center gap-2">
-              <ShieldAlert className="w-4 h-4 shrink-0" />
-              <span>{pathValidation.reason}</span>
+            <div className="p-2.5 rounded-lg border border-red-500/40 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <ShieldAlert className="w-4 h-4 shrink-0" />
+                <span>{pathValidation.reason}</span>
+              </div>
+              {!isRunning && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const s = Math.max(0, Number(startLbaInput) || 0);
+                    const e = Math.max(s, Number(endLbaInput) || s);
+                    const defaults = getDefaultClonePaths(drive, s, e, additionalProtectedDrives);
+                    setOutputPath(defaults.outputPath);
+                    setMapPath(defaults.mapPath);
+                  }}
+                  className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  안전 경로 자동 지정
+                </button>
+              )}
             </div>
           )}
 

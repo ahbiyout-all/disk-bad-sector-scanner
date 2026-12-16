@@ -1,7 +1,7 @@
 # Disk Bad Sector Scanner - Project Implementation Roadmap (ROADMAP.md)
 
 - **Application**: Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기)
-- **Current Version**: v4.7.0 (S.M.A.R.T. Vendor DB, Unified SI Speed/ETA, WinPE Standalone Edition & Deep Audit)
+- **Current Version**: v4.7.1 (Interactive Sector Tooltip, Plain-Language Recovery Presets, S.M.A.R.T. Threshold UX & Deep Audit)
 - **Author**: AhBiYout (GitHub: [AhBiYout-all](https://github.com/AhBiYout-all))
 - **Affiliation**: CISNet (https://www.cisnet.co.kr)
 - **Official Blog**: https://ahbiyoutvibe.blogspot.com/
@@ -619,6 +619,37 @@
 - **Validation**:
   - `npm test` & `npm run lint` & `npm run build`: PASS (0 errors)
   - 9-file CI manifest parity + zero-email hygiene check: PASS
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None
+
+---
+
+### [TASK-UX-AUDIT-29] Sector Hover Scaling/Tooltip, Plain-Language Deleted Presets, S.M.A.R.T. Threshold Guidance & v4.7.1 Deep Audit
+- **Description**: `SectorGrid` DOM 타일/50k HiDPI 캔버스 호버 확대/통합 플로팅 툴팁·뷰포트/줌/스크러빙 클린업, `wizardDeletedPresets.ts` 6종 일상 언어 삭제 복구 프리셋·깊이 전환 오버라이드 초기화 및 포맷/비할당 카빙 쉬운 설명 보강, `smartThresholds.ts`/`OptionsModal.tsx`/`HealthSummaryDashboard.tsx`/`HelpGuideModal.tsx` 3열 임계치 해설·3단계 민감도 프리셋·실시간 드라이브 프리뷰·`reconcileThresholdPairForModeSwitch` 모드 전환 보정·비차단 경보 통일, 손상 GPT `entry_sz`/`entrySize` `[128, 4096]` OOM/오버플로 방어 및 **`v4.7.1`** 전 계층/전체 `docs/` 동기화 완료.
+- **Priority**: P0
+- **Dependencies**: `[TASK-AUDIT-28]`
+- **Target Files**:
+  - `src/components/SectorGrid.tsx`, `src/utils/wizardDeletedPresets.ts`, `src/components/UserRecoveryWizardModal.tsx`, `src/utils/partitionParser.ts`
+  - `src/utils/smartThresholds.ts`, `src/components/OptionsModal.tsx`, `src/components/HealthSummaryDashboard.tsx`, `src/components/HelpGuideModal.tsx`, `src/native/rust/src/recovery_core.rs`, `src/native/winpe-lite/src/ui.rs`
+  - `tests/wizardDeletedPresets.test.ts`, `tests/smartAttributeCatalog.test.ts`, `package.json`, `package-lock.json`, `src/config/projectInfo.ts`, `src-tauri/*`, `src/native/*`, `setup.iss`, `build*.bat`, `scripts/*`, `.github/workflows/*`, `README.md`, `docs/*`
+- **Validation**:
+  - `npm test` & `npm run lint` & `npm run build`: PASS (0 errors)
+  - 9-manifest + 5-native-entrypoint `4.7.1` parity + zero-email hygiene check: PASS
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None
+
+---
+
+### [TASK-WINPE-30] WinPE Operational Telemetry, RAM-Disk Guard & Lite/Full/Boot Packager Enhancements (v4.7.1)
+- **Description**: WinPE 3계층 전반의 현장 복구 UX·안전성 강화 — 공유 Rust 코어(`collect_winpe_system_telemetry`, `check_winpe_ramdisk_write_risk`, `4Kn` 이미지 GPT 자동 인식, `build_bad_lba_csv`, `launch_winpe_system_tool`, `execute_winpe_power_action`), WinPE Lite GUI/CLI(`512B`/`4096B` 전환, 오프라인 리포트/볼륨 원클릭 경로, `첫 불량 이동`·`CSV 내보내기`, `WinPE 도구` 메뉴 및 전원 모달, `--batch --out`), Tauri Full WinPE 백엔드/React UI(`get_runtime_environment` 확장, `launch_winpe_utility`, `execute_winpe_power`, `App.tsx` 제로필 WinPE 상태 바 및 전원 확인 모달) 및 `package-winpe.mjs`(`--check`, `start /wait` Lite 자동 폴백, DISM `-ScratchSpaceMB`) 통합 구현.
+- **Priority**: P0
+- **Dependencies**: `[TASK-UX-AUDIT-29]`
+- **Target Files**:
+  - `src/native/rust/src/recovery_core.rs`, `src/native/winpe-lite/src/{main,ui}.rs`
+  - `src-tauri/src/main.rs`, `src/utils/{nativeDriveEngine,deepRecoverDllBridge}.ts`, `src/App.tsx`
+  - `scripts/package-winpe.mjs`, `tests/winpeEdition.test.ts`, `docs/*`
+- **Validation**:
+  - `npm test` & `npm run lint` & `npm run build`: PASS (0 errors)
 - **Current Status**: `VERIFIED`
 - **Remaining Blockers**: None
 

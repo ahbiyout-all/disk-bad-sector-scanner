@@ -272,4 +272,29 @@ describe('GPT Backup CRC32, MBR Patch & Encrypted Volume Guards', () => {
       'Deleted scan should skip carving inside encrypted partitions'
     );
   });
+
+  it('safely clamps malformed GPT entrySize (< 128 or huge u32) without out-of-bounds reads or OOM', () => {
+    const buf = new Uint8Array(34 * 512);
+    buf[446 + 4] = 0xee;
+    writeU32Le(buf, 446 + 8, 1);
+    writeU32Le(buf, 446 + 12, 33);
+    buf[510] = 0x55;
+    buf[511] = 0xaa;
+
+    const gptOff = 512;
+    writeAscii(buf, gptOff, 'EFI PART');
+    writeU32Le(buf, gptOff + 12, 92);
+    writeU32Le(buf, gptOff + 72, 2); // entryStartLba
+    writeU32Le(buf, gptOff + 80, 128); // numEntries
+    writeU32Le(buf, gptOff + 84, 0xffffffff); // corrupt entrySize
+
+    const resHuge = parsePartitionTableFromRawBytes(Array.from(buf), 512);
+    assert.equal(resHuge.scheme, 'GPT');
+    assert.equal(resHuge.gptEntrySize, 4096);
+
+    writeU32Le(buf, gptOff + 84, 4); // corrupt tiny entrySize (< 128)
+    const resTiny = parsePartitionTableFromRawBytes(Array.from(buf), 512);
+    assert.equal(resTiny.scheme, 'GPT');
+    assert.equal(resTiny.gptEntrySize, 128);
+  });
 });

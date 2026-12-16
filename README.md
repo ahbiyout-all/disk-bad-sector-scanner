@@ -1,4 +1,4 @@
-# Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기 v4.7.0)
+# Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기 v4.7.1)
 
 > **고성능 물리 스토리지 정밀 진단 · HDDScan 방식 4종 표면 검사 · D3 레이턴시 히스토그램 · 자동 수복 엔진**  
 > **Official Repository**: [https://github.com/AhBiYout-all/disk-bad-sector-scanner](https://github.com/AhBiYout-all/disk-bad-sector-scanner)  
@@ -60,6 +60,10 @@
   - **S.M.A.R.T. 제조사·컨트롤러 DB & 48비트 Raw 디코더 (`smartDriveDatabase.ts`, `smartAttributeCatalog.ts`)**: `smartmontools/drivedb.h`·`check_smartdb.json` 패턴을 반영한 13종 제조사/컨트롤러 모델 정규식 매칭(Samsung DC/Consumer, SandForce, Phison, SMI, Crucial/Micron, Intel/Solidigm, Toshiba HK4R `32MiB`, SK hynix, Seagate HDD/SSD, WD/SanDisk), `VALUE`/`RAW_VALUE` 평가 기준, 48비트 Hex 바이트 분해·단위 환산, 미확인 속성 필터, 사용자 지정 별칭·메모 편집 및 시리얼 마스킹 진단 JSON 기여 복사를 제공 ([상세 명세서](docs/SMART_Vendor_Database_Specification.md)).
   - **전 워크플로우 SI 십진법 속도 & 적응형 다중요소 ETA (`scanSpeedAndEta.ts`)**: 표면검사 기준(`1 MB/s = 1,000,000 B/s`)의 실측 속도 측정과 일시정지/사용자 대기시간 자동 배제(2계층 단기 EWMA + 중기 슬라이딩 윈도우 · 단계별/바이트 보정 ETA)를 삭제파일·파티션·카빙·LBA 추적·ddrescue 클론·복구 마법사·표면검사 전반에 통합.
   - **WinPE 전용 스탠드얼론 · 초경량 Lite 완전 복구 에디션 & Tauri 2단계 디스크 탐색 (`build-winpe.bat`, `build-winpe-lite.bat`, `package-winpe.mjs`, `src-tauri/src/main.rs`)**: Windows PE(`MiniNT`/`X:\`) 환경용 **Full WinPE(`DiskBadSectorScanner_WinPE.exe`)**와 CPU 소프트웨어 래스터라이저 기반 **초경량 Pure-Rust 네이티브 GUI(`DiskBadSectorScanner_WinPE_Lite.exe`, 4~8 MB)**를 Mode 1/2/3으로 제공합니다. WinPE Lite는 S.M.A.R.T.·표면 검사(50k LBA)·파티션 복구·BitLocker/LUKS 해제·`ddrescue`·보안 소거뿐 아니라 NTFS(`$MFTMirr`/`$I30`/`$UsnJrnl`/`$LogFile`/`$Recycle.Bin`/`$Bitmap`)·FAT32/exFAT·`ext4`/JBD2 깊이별 삭제 복구, 28-시그니처 카빙, LBA 파일 역추적, Hex/섹터 전문가 비트 카빙, 다중 포맷 미리보기 및 배드섹터 `0x00` 패딩 일괄 추출까지 완전 패리티를 지원하며, Tauri 데스크톱은 2단계 디스크 탐색(`ds_get_drive_basic_details` + `__TAURI_INTERNALS__` 폴백 + 콜드스타트 자동 재시도)과 트레이 최소화/복원 시 선택 상태 유지를 보장합니다.
+- **LBA 지도 호버 확대/툴팁 · 삭제 복구 일상 프리셋 & S.M.A.R.T. 임계치 안내 고도화 (`v4.7.1`)**:
+  - **LBA 섹터 지도 애니메이션 (`SectorGrid.tsx`)**: DOM 그리드 타일 및 50k HiDPI 캔버스 모두에서 부드러운 호버 확대 효과와 상하·좌우 뷰포트 자동 클램핑 통합 플로팅 툴팁(`prefers-reduced-motion` 존중)을 제공합니다.
+  - **삭제 복구 6종 일상 프리셋 (`wizardDeletedPresets.ts`, `UserRecoveryWizardModal.tsx`)**: `'방금 지운 파일 빠르게 찾기'` 등 일상 언어 중심 프리셋과 탐색 깊이 옵션·'비할당 시그니처 카빙' 쉬운 설명을 연동하고, 포맷/초기화 복구와의 역할 차이를 명확히 안내합니다.
+  - **S.M.A.R.T. 임계치 기준 가이드 & 비차단 경고 (`smartThresholds.ts`, `OptionsModal.tsx`, `HealthSummaryDashboard.tsx`, `HelpGuideModal.tsx`)**: `원시값 ≥`/`점수 ≤` 기준 해설, 3단계 민감도 프리셋(`엄격`/`표준`/`완화`), 실시간 디스크 프리뷰, 모드 전환 시 임계치 자동 보정 및 '조기 백업 권고(정상 사용 가능)' vs '제조사 안전 한계 초과' 구분 안내를 적용했습니다.
 
 ---
 
@@ -102,7 +106,7 @@
 - **Node.js**: **v22 LTS / v24 권장** (Node.js 20 EOL 공식 지원 종료 대응)
 - **npm**: v10.0.0 이상
 - **Windows OS**: Windows 10 / 11 (네이티브 런처 컴파일 시 .NET Framework 4.0+ `csc.exe` 내장)
-- *(인스톨러 컴파일 시)* **Inno Setup 6**: `setup.iss`를 통해 `Output\DiskBadSectorScanner_Setup_v4.7.0.exe` 생성
+- *(인스톨러 컴파일 시)* **Inno Setup 6**: `setup.iss`를 통해 `Output\DiskBadSectorScanner_Setup_v4.7.1.exe` 생성
 
 ### 2. 의존성 설치 및 검증
 ```bash
@@ -114,11 +118,11 @@ npm run build
 
 ### 3. Windows 원클릭 인스톨러 빌드 파이프라인 (`build.bat`)
 프로젝트 루트에서 `build.bat`을 실행하면 다음 단계가 전자동으로 실행됩니다:
-1. `package.json`에서 최신 버전(`4.7.0`) 동적 파싱 및 Node.js 점검
+1. `package.json`에서 최신 버전(`4.7.1`) 동적 파싱 및 Node.js 점검
 2. `npm run lint` TypeScript 정적 타입 검증 & `npm run build`
 3. 네이티브 엔진 6종(`DiskSentinelNativeCore.dll`, `DiskSentinelForensics.dll`, `DiskSentinelPredictive.dll`, `DiskSentinelRecovery.dll`, `DiskSentinelDeepRecover.dll`, `DiskSentinelIntegrity.dll`) 및 데스크톱 실행 파일(`DiskBadSectorScanner.exe`) 컴파일
 4. `package-cross-platform.mjs`로 불필요한 문서·포터블 파일·임시 파일 제거 감사 및 Unpacked 스테이징 검증
-5. `ISCC.exe /DAppVersion=%APP_VERSION% setup.iss` 컴파일 → **`Output\DiskBadSectorScanner_Setup_v4.7.0.exe`** 단일 공식 인스톨러 생성
+5. `ISCC.exe /DAppVersion=%APP_VERSION% setup.iss` 컴파일 → **`Output\DiskBadSectorScanner_Setup_v4.7.1.exe`** 단일 공식 인스톨러 생성
 
 ### 4. WinPE 스탠드얼론 & 초경량 Lite 에디션 빌드 (`build-winpe-lite.bat`, `build-winpe.bat`)
 Windows PE 복구 USB / `boot.wim` 환경에서 MSVC 재배포 패키지나 시스템 Edge WebView2 없이 단독 실행 가능한 3가지 WinPE 패키지를 생성합니다:
@@ -130,11 +134,11 @@ build-winpe-lite.bat
 build-winpe.bat
 npm run package:winpe-lite -- --edition=all
 ```
-- **Mode 1 (`DiskBadSectorScanner-WinPE-Lite-Single-v4.7.0/`)**: WebView2·외부 DLL 의존성이 전혀 없는 단일 `DiskBadSectorScanner_WinPE_Lite.exe`(4~8 MB 목표) + `Inject_WinPE_BootWim.ps1` (`-Edition LiteSingle`).
-- **Mode 2 (`DiskBadSectorScanner-WinPE-Lite-v4.7.0/`)**: `DiskBadSectorScanner_WinPE_Lite.exe` + 정적 CRT(`/MT`, `-static`) 6종 네이티브 C++ DLL + `Start_DiskSentinel_WinPE.cmd` + `Inject_WinPE_BootWim.ps1` (`-Edition LiteDll`).
-- **Mode 3 (`DiskBadSectorScanner-WinPE-v4.7.0/`)**: `DiskBadSectorScanner_WinPE.exe` + `DiskBadSectorScanner_WinPE_Lite.exe` + 6종 정적 CRT DLL + `WebView2Runtime` Fixed Runtime + `Start_DiskSentinel_WinPE.cmd`(`--lite`/`--full`/`--cli` 자동 폴백) + `Inject_WinPE_BootWim.ps1` (`-Edition Both`).
+- **Mode 1 (`DiskBadSectorScanner-WinPE-Lite-Single-v4.7.1/`)**: WebView2·외부 DLL 의존성이 전혀 없는 단일 `DiskBadSectorScanner_WinPE_Lite.exe`(4~8 MB 목표) + `Inject_WinPE_BootWim.ps1` (`-Edition LiteSingle`).
+- **Mode 2 (`DiskBadSectorScanner-WinPE-Lite-v4.7.1/`)**: `DiskBadSectorScanner_WinPE_Lite.exe` + 정적 CRT(`/MT`, `-static`) 6종 네이티브 C++ DLL + `Start_DiskSentinel_WinPE.cmd` + `Inject_WinPE_BootWim.ps1` (`-Edition LiteDll`).
+- **Mode 3 (`DiskBadSectorScanner-WinPE-v4.7.1/`)**: `DiskBadSectorScanner_WinPE.exe` + `DiskBadSectorScanner_WinPE_Lite.exe` + 6종 정적 CRT DLL + `WebView2Runtime` Fixed Runtime + `Start_DiskSentinel_WinPE.cmd`(`--lite`/`--full`/`--cli` 자동 폴백) + `Inject_WinPE_BootWim.ps1` (`-Edition Both`).
 
-> **GitHub Actions 릴리스 정책**: GitHub Releases에는 **공식 Inno Setup 인스톨러(`DiskBadSectorScanner_Setup_v4.7.0.exe`)**, **Tauri v2 데스크톱 포터블 아카이브(`DiskBadSectorScanner-Desktop-Portable-v4.7.0-x64.zip`, Desktop EXE + 6-DLL)**, **Tauri NSIS/MSI 설치 파일** 및 **WinPE 스탠드얼론 · 초경량 Lite 3종 아카이브(`DiskBadSectorScanner-WinPE-Lite-Single-v4.7.0-x64.zip`, `DiskBadSectorScanner-WinPE-Lite-v4.7.0-x64.zip`, `DiskBadSectorScanner-WinPE-v4.7.0-x64.zip`)**를 생성·첨부하며, CI 워크플로우가 6종 순수 창작 DLL(`NativeCore`, `Forensics`, `Predictive`, `Recovery`, `DeepRecover`, `Integrity`)을 MSVC x64로 함께 컴파일해 스테이징합니다.
+> **GitHub Actions 릴리스 정책**: GitHub Releases에는 **공식 Inno Setup 인스톨러(`DiskBadSectorScanner_Setup_v4.7.1.exe`)**, **Tauri v2 데스크톱 포터블 아카이브(`DiskBadSectorScanner-Desktop-Portable-v4.7.1-x64.zip`, Desktop EXE + 6-DLL)**, **Tauri NSIS/MSI 설치 파일** 및 **WinPE 스탠드얼론 · 초경량 Lite 3종 아카이브(`DiskBadSectorScanner-WinPE-Lite-Single-v4.7.1-x64.zip`, `DiskBadSectorScanner-WinPE-Lite-v4.7.1-x64.zip`, `DiskBadSectorScanner-WinPE-v4.7.1-x64.zip`)**를 생성·첨부하며, CI 워크플로우가 6종 순수 창작 DLL(`NativeCore`, `Forensics`, `Predictive`, `Recovery`, `DeepRecover`, `Integrity`)을 MSVC x64로 함께 컴파일해 스테이징합니다.
 
 ---
 

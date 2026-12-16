@@ -13,7 +13,9 @@ import {
   createDefaultSmartThresholdRules,
   evaluateSmartAttributeThreshold,
   parseSmartAttributeNumericRaw,
-  SMART_ATTRIBUTE_CATALOG
+  reconcileThresholdPairForModeSwitch,
+  SMART_ATTRIBUTE_CATALOG,
+  validateThresholdPair
 } from '../src/utils/smartThresholds';
 import { DiskDrive, DriveSmartAttribute } from '../src/types';
 
@@ -284,5 +286,20 @@ describe('S.M.A.R.T. Vendor Specific Attribute Catalog & 48-bit Decoder', () => 
     assert.equal(critEval.isFirmwareBreach, false);
     assert.match(critEval.reason, /백업/);
     assert.match(critEval.reason, /사용이 즉시 불가능해지는 것은 아니/);
+
+    // Mode switch reconciliation never leaves an invalid warning/critical threshold pair
+    const rawToNorm = reconcileThresholdPairForModeSwitch('normalized_below', 1, 10, 5);
+    assert.equal(rawToNorm.adjusted, true);
+    assert.equal(
+      validateThresholdPair('normalized_below', rawToNorm.warningThreshold, rawToNorm.criticalThreshold).valid,
+      true
+    );
+
+    const normToRaw = reconcileThresholdPairForModeSwitch('raw_above', 30, 15, 5);
+    assert.equal(normToRaw.adjusted, true);
+    assert.equal(
+      validateThresholdPair('raw_above', normToRaw.warningThreshold, normToRaw.criticalThreshold).valid,
+      true
+    );
   });
 });

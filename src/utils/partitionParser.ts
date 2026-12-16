@@ -206,7 +206,7 @@ export function parsePartitionTableFromRawBytes(
       const gptDiskGuid = formatGuid(bytes, gptOff + 56);
       const entryStartLba = readU64LeNumber(bytes, gptOff + 72);
       const numEntries = readU32Le(bytes, gptOff + 80);
-      const entrySize = readU32Le(bytes, gptOff + 84) || 128;
+      const entrySize = Math.min(4096, Math.max(128, readU32Le(bytes, gptOff + 84) || 128));
       const storedEntriesCrc = readU32Le(bytes, gptOff + 88);
 
       const entriesByteOffset = entryStartLba * safeSecSize;
@@ -232,6 +232,7 @@ export function parsePartitionTableFromRawBytes(
 
       for (let i = 0; i < maxReadable; i++) {
         const eOff = entriesByteOffset + i * entrySize;
+        if (eOff + 128 > bytes.length) break;
         const typeGuid = formatGuid(bytes, eOff);
         if (typeGuid === '00000000-0000-0000-0000-000000000000') continue;
 
@@ -370,7 +371,7 @@ export function parseBackupGptFromTailBytes(
   const diskGuid = formatGuid(headerArr, 56);
   const entryStartLba = readU64LeNumber(headerArr, 72);
   const numEntries = readU32Le(headerArr, 80) || 128;
-  const entrySize = readU32Le(headerArr, 84) || 128;
+  const entrySize = Math.min(4096, Math.max(128, readU32Le(headerArr, 84) || 128));
   const storedEntriesCrc32 = readU32Le(headerArr, 88);
 
   const relEntryByteOffset = (entryStartLba - tailStartLba) * safeSecSize;
@@ -392,6 +393,7 @@ export function parseBackupGptFromTailBytes(
     const arrBytes = Array.from(arrSlice);
     for (let i = 0; i < numEntries; i++) {
       const eOff = i * entrySize;
+      if (eOff + 128 > arrBytes.length) break;
       const typeGuid = formatGuid(arrBytes, eOff);
       if (typeGuid === '00000000-0000-0000-0000-000000000000') continue;
       const partitionGuid = formatGuid(arrBytes, eOff + 16);

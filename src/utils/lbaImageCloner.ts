@@ -1,4 +1,5 @@
 import {
+  AppLocale,
   DiskDrive,
   LbaCloneDomainInterval,
   LbaCloneIntervalStatus,
@@ -7,7 +8,9 @@ import {
 } from '../types';
 import {
   evaluateRecoveryOverwriteRisk,
-  suggestSafeRecoveryOutputDir
+  evaluateWinpePathSafety,
+  suggestSafeRecoveryOutputDir,
+  WinpeRuntimeEnvHint
 } from './recoveryOverwriteGuard';
 
 export interface CloneWorkUnit {
@@ -21,7 +24,8 @@ export function getDefaultClonePaths(
   startLba: number,
   endLba: number,
   additionalProtectedDrives: DiskDrive[] = [],
-  allDrives?: DiskDrive[]
+  allDrives?: DiskDrive[],
+  runtimeEnv?: WinpeRuntimeEnvHint | null
 ): {
   outputPath: string;
   mapPath: string;
@@ -32,7 +36,8 @@ export function getDefaultClonePaths(
     : 0;
   const safeFolderHint = suggestSafeRecoveryOutputDir(
     [drive, ...additionalProtectedDrives],
-    allDrives
+    allDrives,
+    runtimeEnv
   );
   const sep = safeFolderHint.includes('/') && !safeFolderHint.includes('\\') ? '/' : '\\';
   const baseName = `PhysicalDrive${driveIdx}_LBA_${startLba}_${endLba}`;
@@ -49,7 +54,12 @@ export function validateCloneOutputPath(
   drive: DiskDrive,
   outputPath: string,
   additionalProtectedDrives: DiskDrive[] = [],
-  scanningDriveIds: string[] = []
+  scanningDriveIds: string[] = [],
+  options?: {
+    estimatedBytes?: number;
+    locale?: AppLocale;
+    runtimeEnv?: WinpeRuntimeEnvHint | null;
+  }
 ): { valid: boolean; reason?: string } {
   const trimmed = outputPath.trim();
   if (!trimmed) {
@@ -59,12 +69,26 @@ export function validateCloneOutputPath(
   const evalRes = evaluateRecoveryOverwriteRisk({
     protectedDrives: [drive, ...additionalProtectedDrives],
     destPath: trimmed,
-    scanningDriveIds
+    scanningDriveIds,
+    locale: options?.locale
   });
   if (evalRes.blocked) {
     return {
       valid: false,
       reason: evalRes.reason
+    };
+  }
+
+  const winpeSafety = evaluateWinpePathSafety(trimmed, {
+    isRawClone: true,
+    estimatedBytes: options?.estimatedBytes,
+    locale: options?.locale,
+    runtimeEnv: options?.runtimeEnv
+  });
+  if (winpeSafety.blocked) {
+    return {
+      valid: false,
+      reason: winpeSafety.reason || 'WinPE RAM 디스크(X:)에는 복제 이미지를 저장할 수 없습니다.'
     };
   }
 

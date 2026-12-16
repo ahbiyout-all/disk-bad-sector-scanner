@@ -1,5 +1,19 @@
 # Disk Bad Sector Scanner - Developer Work Log (작업 로그)
 
+### 2026-12-15 (v4.7.1 섹터 호버 확대·삭제 복구 프리셋·S.M.A.R.T. 임계치 가이드 · 자아성찰 감사 수정 & 버전 동기화)
+- **LBA 지도 호버 확대 및 통합 플로팅 툴팁 구현 (`src/components/SectorGrid.tsx`)**:
+  - DOM 그리드 타일(`hover:scale-[1.18]`, `cubic-bezier`) 및 50k HiDPI `<canvas>`(`scale(1.42)` 오버레이 하이라이트) 호버 애니메이션, 상하 자동 반전·뷰포트 경계 클램핑(`viewportWidth`, `viewportHeight`) 통합 플로팅 툴팁, 패닝/초기화 시 잔존 툴팁 자동 해제 및 언마운트 타이머 정리 적용.
+- **삭제 복구 6종 일상 언어 프리셋 & 용어 설명 개선 (`src/utils/wizardDeletedPresets.ts`, `src/components/UserRecoveryWizardModal.tsx`, `tests/wizardDeletedPresets.test.ts`)**:
+  - `DELETED_FILE_PRESETS` 6종 일상 프리셋과 `scanDepth`/`fileFilterType`/`includeJournalAndCarving`/`preserveFolderStructure` 양방향 동기화를 구현하고, 포맷 복구와의 차이 및 '비할당 시그니처 카빙' 설명을 쉽게 보완.
+- **S.M.A.R.T. 임계치 기준 가이드 · 민감도 프리셋 & 심층 감사 수정 (`src/utils/smartThresholds.ts`, `src/components/OptionsModal.tsx`, `src/components/HealthSummaryDashboard.tsx`, `src/components/HelpGuideModal.tsx`, `src/components/SectorGrid.tsx`, `src/components/UserRecoveryWizardModal.tsx`, `src/utils/partitionParser.ts`, `src/native/rust/src/recovery_core.rs`, `src/native/winpe-lite/src/ui.rs`, `tests/smartAttributeCatalog.test.ts`)**:
+  - `OptionsModal` 3열 임계치 해설, 3단계 민감도 프리셋(`strict`/`standard`/`relaxed`), 속성별 설명(`note`) 및 실시간 드라이브 평가 프리뷰를 구축하고, `HelpGuideModal`에 S.M.A.R.T. 가이드 2항목을 추가.
+  - 자아성찰 1·2차 심층 감사를 통해 ① `handleChangeRuleMode`/규칙 추가 폼 모드 전환 시 비정상 `(warning, critical)` 쌍 잔존(`reconcileThresholdPairForModeSwitch`) ② `HealthSummaryDashboard` 게이지/배지/툴팁 잔여 `'위험'` 문구 ③ `UserRecoveryWizardModal` 스캔 깊이 드롭다운 변경 시 이전 프리셋 오버라이드 잔존 ④ `SectorGrid` 줌/미니맵 스크러빙/렌더 모드 전환 시 잔존 툴팁 & 좁은 화면 클리핑 ⑤ 손상 GPT `entry_sz`/`entrySize` OOM/오버플로 패닉(`[128, 4096]` 클램핑·`saturating_mul`·단위 테스트) 결함을 전수 교정.
+  - 전 계층 매니페스트·C++ DLL·Rust/WinPE Lite·런처·TS 브리지·배치/패키징 스크립트·CI/CD·테스트·`README.md` 및 `docs/*`(`Native_EXE_Packaging_Guide`, `USB_Surface_Scan_Matrix_Specification`, `DiskSentinel_Native_DLL_Specification`, `RUST_MIGRATION_GUIDE` 포함)를 **`v4.7.1`**(`2026-12-15`)로 일관 동기화.
+- **WinPE 오프라인 복구 워크플로우 3계층 기능 개선 (`recovery_core.rs`, `winpe-lite`, `src-tauri/src/main.rs`, `nativeDriveEngine.ts`, `recoveryOverwriteGuard.ts`, `lbaImageCloner.ts`, `deepRecoverDllBridge.ts`, `App.tsx`, 복구 모달 5종, `package-winpe.mjs`, `tests/winpeEdition.test.ts`)**:
+  - `recovery_core.rs`에 펌웨어·RAM·`X:` 스크래치·마운트 볼륨/오프라인 Windows OS 탐지(`collect_winpe_system_telemetry`), 외장 USB 우선 안전 저장 경로 선정, `X:` 램디스크 오버플로/휘발성 가드(`check_winpe_ramdisk_write_risk`), `4Kn` 이미지 GPT 자동 인식, 불량 LBA CSV 빌더, WinPE 전용 `cmd`/`diskpart`/`notepad`/`wpeutil` 실행기를 구축.
+  - `winpe-lite`(`ui.rs`/`win32_host.rs`/`main.rs`)에 `512B`/`4096B` 섹터 전환, 대시보드 오프라인 진단서 `.txt`/볼륨 원클릭 경로 지정, 표면 검사 `첫 불량 이동`·`CSV 내보내기`, `WinPE 도구`(CMD/DiskPart/메모장/재부팅·종료 확인 모달), `VK_F5`→`F5` 디스크·볼륨 핫플러그 새로고침 및 USB 연결 시 추출/`ddrescue` 경로 자동 전환, `--batch --out` 저장을 추가.
+  - Full WinPE(`src-tauri/src/main.rs` + `recoveryOverwriteGuard.ts` + `lbaImageCloner.ts` + `App.tsx` + `RecoveryWorkbench`/`UserRecoveryWizardModal`/`BitCarvingRecoveryModal`/`SectorHexPartitionModal`/`LbaImageClonerModal`)에 WinPE 운영 상태 바, `deep_recover_extract_artifact_to_path` 동일 드라이브/`X:` 램디스크 가드, `evaluateWinpePathSafety` & 원시 `.img` 클론 `X:` 차단, 모달 `ramDiskWarning` 표출·1클릭 USB 안전 경로 버튼, `package-winpe.mjs` `--check`/Lite 자동 폴백/`-ScratchSpaceMB` 옵션을 통합(`tests/winpeEdition.test.ts` 검증).
+
 ### 2026-12-11 (v4.7.0 S.M.A.R.T. 제조사/모델 정규식 DB · 통합 SI 속도/적응형 ETA · WinPE 스탠드얼론 에디션 & 자아성찰 심층 감사)
 - **S.M.A.R.T. 표준 확장·제조사별 모델 정규식 DB & 48비트 디코더 구축 (`smartDriveDatabase.ts`, `smartAttributeCatalog.ts`, `HealthSummaryDashboard.tsx`, `DiskHardwareDetailsModal.tsx`, `tests/smartAttributeCatalog.test.ts`)**:
   - `smartmontools/drivedb.h` 모델/펌웨어 정규식 규칙(13개 제품군/컨트롤러 계열, 중첩 수량자 배제 ReDoS-Safe) 및 `check_smartdb.json` 평가 기준(`VALUE` vs `RAW_VALUE`)을 통합.

@@ -86,7 +86,10 @@ export const SectorHexPartitionModal: React.FC<SectorHexPartitionModalProps> = (
   const [activeMatchIdx, setActiveMatchIdx] = useState<number>(0);
   const [selectedByteOffset, setSelectedByteOffset] = useState<number | null>(null);
   const [copiedHex, setCopiedHex] = useState<boolean>(false);
-  const [exportNotice, setExportNotice] = useState<{ type: 'error' | 'success'; message: string } | null>(null);
+  const [exportNotice, setExportNotice] = useState<{
+    type: 'error' | 'warning' | 'success';
+    message: string;
+  } | null>(null);
 
   const [hexLoading, setHexLoading] = useState<boolean>(false);
   const [hexResponse, setHexResponse] = useState<RawSectorRangeResponse | null>(null);
@@ -443,7 +446,14 @@ export const SectorHexPartitionModal: React.FC<SectorHexPartitionModalProps> = (
           sourceHint
         );
         if (savedPath) {
-          setExportNotice({ type: 'success', message: `.BIN 섹터 덤프 저장 완료: ${savedPath}` });
+          if (nativeSafety?.isRamDisk && nativeSafety.ramDiskWarning) {
+            setExportNotice({
+              type: 'warning',
+              message: `.BIN 섹터 덤프 저장 완료: ${savedPath} — ⚠ ${nativeSafety.ramDiskWarning}`
+            });
+          } else {
+            setExportNotice({ type: 'success', message: `.BIN 섹터 덤프 저장 완료: ${savedPath}` });
+          }
           return;
         }
       } catch (err: any) {
@@ -578,11 +588,15 @@ export const SectorHexPartitionModal: React.FC<SectorHexPartitionModalProps> = (
               className={`p-2.5 rounded-lg border flex items-center gap-2 text-xs ${
                 overwriteGuardBlocked || exportNotice?.type === 'error'
                   ? 'border-red-500/40 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300'
+                  : exportNotice?.type === 'warning'
+                  ? 'border-amber-500/40 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300'
                   : 'border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
               }`}
             >
               {overwriteGuardBlocked || exportNotice?.type === 'error' ? (
                 <AlertTriangle className="w-4 h-4 shrink-0 text-red-500" />
+              ) : exportNotice?.type === 'warning' ? (
+                <AlertTriangle className="w-4 h-4 shrink-0 text-amber-500" />
               ) : (
                 <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-500" />
               )}

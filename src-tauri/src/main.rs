@@ -14,7 +14,7 @@ extern "system" {
 
 #[tauri::command]
 fn get_native_engine_version() -> String {
-    "4.7.0".to_string()
+    "4.7.1".to_string()
 }
 
 static WINPE_DETECTED_CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -165,34 +165,98 @@ fn bootstrap_winpe_webview_runtime() {
 }
 
 #[tauri::command]
-fn get_runtime_environment() -> serde_json::Value {
-    let in_winpe = is_winpe_environment();
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_string_lossy().to_string()))
-        .unwrap_or_default();
-    let fixed_rt = WINPE_WEBVIEW_RUNTIME_DIR.get().cloned().flatten();
-    let user_data = WINPE_WEBVIEW_DATA_DIR.get().cloned().flatten();
-    let sys_drive = std::env::var("SystemDrive").unwrap_or_else(|_| {
-        if in_winpe { "X:".to_string() } else { "C:".to_string() }
-    });
-    let edition = if in_winpe {
-        "winpe-standalone"
-    } else if fixed_rt.is_some() {
-        "portable-standalone"
-    } else {
-        "desktop"
-    };
+async fn get_runtime_environment() -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let in_winpe = is_winpe_environment();
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.to_string_lossy().to_string()))
+            .unwrap_or_default();
+        let fixed_rt = WINPE_WEBVIEW_RUNTIME_DIR.get().cloned().flatten();
+        let user_data = WINPE_WEBVIEW_DATA_DIR.get().cloned().flatten();
+        let sys_drive = std::env::var("SystemDrive").unwrap_or_else(|_| {
+            if in_winpe { "X:".to_string() } else { "C:".to_string() }
+        });
+        let edition = if in_winpe {
+            "winpe-standalone"
+        } else if fixed_rt.is_some() {
+            "portable-standalone"
+        } else {
+            "desktop"
+        };
 
-    serde_json::json!({
-        "isWinPE": in_winpe,
-        "edition": edition,
-        "systemDrive": sys_drive,
-        "exeDir": exe_dir,
-        "webviewFixedRuntimePath": fixed_rt,
-        "webviewUserDataFolder": user_data,
-        "hasExplorerShell": !in_winpe
+        let telemetry = disksentinel_core::recovery_core::collect_winpe_system_telemetry(None);
+        let volumes_json: Vec<serde_json::Value> = telemetry
+            .volumes
+            .iter()
+            .map(|v| {
+                serde_json::json!({
+                    "letter": v.letter,
+                    "label": v.label,
+                    "filesystem": v.filesystem,
+                    "driveType": v.drive_type,
+                    "driveIndex": v.drive_index,
+                    "freeBytes": v.free_bytes,
+                    "totalBytes": v.total_bytes,
+                    "isWinpeBoot": v.is_winpe_boot,
+                    "isOfflineWindows": v.is_offline_windows,
+                    "isWritableCandidate": v.is_writable_candidate,
+                })
+            })
+            .collect();
+
+        serde_json::json!({
+            "isWinPE": in_winpe,
+            "edition": edition,
+            "systemDrive": sys_drive,
+            "exeDir": exe_dir,
+            "webviewFixedRuntimePath": fixed_rt,
+            "webviewUserDataFolder": user_data,
+            "hasExplorerShell": !in_winpe,
+            "firmwareMode": telemetry.firmware_mode,
+            "totalRamBytes": telemetry.total_ram_bytes,
+            "availRamBytes": telemetry.avail_ram_bytes,
+            "memoryLoadPct": telemetry.memory_load_pct,
+            "xDriveTotalBytes": telemetry.x_drive_total_bytes,
+            "xDriveFreeBytes": telemetry.x_drive_free_bytes,
+            "recommendedOutputRoot": telemetry.recommended_output_root,
+            "offlineWindowsLetters": telemetry.offline_windows_letters,
+            "volumes": volumes_json,
+        })
     })
+    .await
+    .map_err(|e| format!("Runtime environment probe failed: {}", e))
+}
+
+#[tauri::command]
+async fn launch_winpe_utility(tool: String) -> Result<String, String> {
+    if !is_winpe_environment() {
+        return Err("WinPE 오프라인 복구 환경에서만 내장 유틸리티 실행이 허용됩니다.".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        disksentinel_core::recovery_core::launch_winpe_system_tool(&tool)
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))?
+}
+
+#[tauri::command]
+async fn execute_winpe_power(action: String) -> Result<String, String> {
+    if !is_winpe_environment() {
+        return Err("WinPE 오프라인 복구 환경에서만 WinPE 전원 제어(wpeutil)가 허용됩니다.".to_string());
+    }
+    let ddrescue_running = ddrescue_runtime()
+        .lock()
+        .map(|g| g.status == "running")
+        .unwrap_or(false);
+    if ddrescue_running {
+        return Err("진행 중인 ddrescue 디스크 복제 작업이 있습니다. 먼저 일시정지하거나 완료한 뒤 전원을 제어하세요.".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        disksentinel_core::recovery_core::execute_winpe_power_action(&action)
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))?
 }
 
 struct PooledDriveHandle {
@@ -2676,6 +2740,22 @@ async fn copy_lba_range_to_file(
             }
         }
 
+        if is_winpe_environment() {
+            let telemetry = disksentinel_core::recovery_core::collect_winpe_system_telemetry(None);
+            let est_end = dest_byte_offset.saturating_add((sector_count.clamp(1, 8192) as u64).saturating_mul(512));
+            if let Some(warn_msg) = disksentinel_core::recovery_core::check_winpe_ramdisk_write_risk(
+                std::path::Path::new(trimmed_path),
+                true,
+                &telemetry.system_drive,
+                telemetry.x_drive_free_bytes,
+                est_end,
+            ) {
+                if warn_msg.contains("차단") {
+                    return Err(warn_msg);
+                }
+            }
+        }
+
         if let Some(parent) = std::path::Path::new(trimmed_path).parent() {
             if !parent.as_os_str().is_empty() && !parent.exists() {
                 std::fs::create_dir_all(parent)
@@ -3122,6 +3202,22 @@ async fn start_ddrescue_backup(
     let total_sectors = safe_end.saturating_sub(safe_start).saturating_add(1);
     let safe_chunk = chunk_sectors.clamp(16, 2048);
     let safe_retries = max_retries.clamp(1, 5);
+
+    if is_winpe_environment() {
+        let telemetry = disksentinel_core::recovery_core::collect_winpe_system_telemetry(None);
+        let estimated_img_bytes = total_sectors.saturating_mul(512);
+        if let Some(warn_msg) = disksentinel_core::recovery_core::check_winpe_ramdisk_write_risk(
+            std::path::Path::new(&trimmed_out),
+            true,
+            &telemetry.system_drive,
+            telemetry.x_drive_free_bytes,
+            estimated_img_bytes,
+        ) {
+            if warn_msg.contains("차단") {
+                return Err(warn_msg);
+            }
+        }
+    }
 
     let has_resume_intervals = resume_intervals_json
         .as_ref()
@@ -4291,7 +4387,7 @@ async fn inspect_predictive_dll_status() -> Result<serde_json::Value, String> {
         "engineSource": "rust-parity-fallback",
         "loadedPath": null,
         "engineName": "DiskSentinelPredictive Rust Parity Engine",
-        "version": "4.7.0",
+        "version": "4.7.1",
         "abiVersion": 1,
         "capabilitiesMask": 0b1111,
         "selfTestPassed": weibull_err < 1e-9 && (slope - 2.0).abs() < 1e-6 && r2 > 0.999999,
@@ -5137,7 +5233,7 @@ async fn inspect_forensics_dll_status() -> Result<serde_json::Value, String> {
         "engineSource": "rust-parity-fallback",
         "loadedPath": null,
         "engineName": "DiskSentinelForensics Rust Parity Engine",
-        "version": "4.7.0",
+        "version": "4.7.1",
         "capabilitiesMask": 0b11111,
         "crc32SelfTestValue": check_crc,
         "crc32SelfTestPassed": check_crc == 0xCBF43926
@@ -6351,7 +6447,7 @@ async fn inspect_recovery_dll_status() -> Result<serde_json::Value, String> {
     serde_json::json!({
         "nativeDllLoaded": false,
         "dllPath": serde_json::Value::Null,
-        "version": "4.7.0-rust-parity",
+        "version": "4.7.1-rust-parity",
         "capabilityMask": 0x0F,
         "selfTestPassed": crc == 0xCBF4_3926,
         "signatureRuleCount": 16,
@@ -8372,7 +8468,7 @@ async fn inspect_integrity_dll_status() -> Result<serde_json::Value, String> {
     serde_json::json!({
         "nativeDllLoaded": false,
         "dllPath": serde_json::Value::Null,
-        "version": "4.7.0-rust-parity",
+        "version": "4.7.1-rust-parity",
         "capabilityMask": 0x0F,
         "selfTestPassed": sha_ok && crc_ok,
         "sha256KatPassed": sha_ok,
@@ -9972,7 +10068,7 @@ async fn inspect_deep_recover_dll_status() -> Result<serde_json::Value, String> 
     serde_json::json!({
         "nativeDllLoaded": false,
         "dllPath": serde_json::Value::Null,
-        "version": "4.7.0-rust-parity",
+        "version": "4.7.1-rust-parity",
         "capabilityMask": 0x1FF,
         "selfTestPassed": crc == 0xCBF4_3926,
         "supportedSignatureCount": 24,
@@ -10131,6 +10227,34 @@ async fn deep_recover_extract_artifact_to_path(
     runs: Vec<serde_json::Value>,
 ) -> Result<u64, String> {
     tauri::async_runtime::spawn_blocking(move || {
+        let (is_same_drive, _, _, _, reason) =
+            evaluate_same_drive_overwrite_safety(&target_path, &dest_file_path);
+        if is_same_drive {
+            return Err(format!("동일 드라이브 덮어쓰기 차단: {}", reason));
+        }
+
+        if is_winpe_environment() {
+            let telemetry = disksentinel_core::recovery_core::collect_winpe_system_telemetry(None);
+            if let Some(warn_msg) = disksentinel_core::recovery_core::check_winpe_ramdisk_write_risk(
+                std::path::Path::new(&dest_file_path),
+                true,
+                &telemetry.system_drive,
+                telemetry.x_drive_free_bytes,
+                size_bytes,
+            ) {
+                if warn_msg.contains("차단") {
+                    return Err(warn_msg);
+                }
+            }
+        }
+
+        if let Some(parent) = std::path::Path::new(&dest_file_path).parent() {
+            if !parent.as_os_str().is_empty() && !parent.exists() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("복구 출력 폴더 생성 실패: {}", e))?;
+            }
+        }
+
         #[cfg(windows)]
         {
         if let Some(dll) = get_deep_recover_dll() {
@@ -10596,13 +10720,44 @@ async fn check_recovery_dest_safety(
     tauri::async_runtime::spawn_blocking(move || -> serde_json::Value {
         let (is_same_drive, src_disk, dst_disk, dst_vol, reason) =
             evaluate_same_drive_overwrite_safety(&source_target_path, &dest_dir_path);
+
+        let mut is_ram_disk = false;
+        let mut ram_blocked = false;
+        let mut ram_warning: Option<String> = None;
+        let mut recommended_output_root: Option<String> = None;
+
+        if is_winpe_environment() {
+            let telemetry = disksentinel_core::recovery_core::collect_winpe_system_telemetry(None);
+            recommended_output_root = telemetry.recommended_output_root.clone();
+            if let Some(warn_msg) = disksentinel_core::recovery_core::check_winpe_ramdisk_write_risk(
+                std::path::Path::new(&dest_dir_path),
+                true,
+                &telemetry.system_drive,
+                telemetry.x_drive_free_bytes,
+                0,
+            ) {
+                is_ram_disk = true;
+                ram_blocked = warn_msg.contains("차단");
+                ram_warning = Some(warn_msg);
+            }
+        }
+
+        let effective_reason = if !is_same_drive && ram_blocked {
+            ram_warning.clone().unwrap_or(reason)
+        } else {
+            reason
+        };
+
         serde_json::json!({
-            "safe": !is_same_drive,
+            "safe": !is_same_drive && !ram_blocked,
             "isSameDrive": is_same_drive,
+            "isRamDisk": is_ram_disk,
+            "ramDiskWarning": ram_warning,
+            "recommendedOutputRoot": recommended_output_root,
             "sourceDiskNumber": src_disk,
             "destDiskNumber": dst_disk,
             "destVolume": dst_vol,
-            "reason": reason,
+            "reason": effective_reason,
         })
     })
     .await
@@ -10725,6 +10880,20 @@ async fn write_recovered_file_to_dir(
                 return Err(format!("동일 드라이브 덮어쓰기 차단: {}", reason));
             }
         }
+        if is_winpe_environment() {
+            let telemetry = disksentinel_core::recovery_core::collect_winpe_system_telemetry(None);
+            if let Some(warn_msg) = disksentinel_core::recovery_core::check_winpe_ramdisk_write_risk(
+                std::path::Path::new(&dir_path),
+                true,
+                &telemetry.system_drive,
+                telemetry.x_drive_free_bytes,
+                bytes.len() as u64,
+            ) {
+                if warn_msg.contains("차단") {
+                    return Err(warn_msg);
+                }
+            }
+        }
 
         let dest = resolve_confined_recovery_dest(&dir_path, &file_name, relative_subpath)?;
         std::fs::write(&dest, &bytes).map_err(|e| format!("파일 기록 실패: {}", e))?;
@@ -10749,6 +10918,20 @@ async fn write_recovered_file_chunk_to_dir(
             let (is_same_drive, _, _, _, reason) = evaluate_same_drive_overwrite_safety(src_hint, &dir_path);
             if is_same_drive {
                 return Err(format!("동일 드라이브 덮어쓰기 차단: {}", reason));
+            }
+        }
+        if is_winpe_environment() {
+            let telemetry = disksentinel_core::recovery_core::collect_winpe_system_telemetry(None);
+            if let Some(warn_msg) = disksentinel_core::recovery_core::check_winpe_ramdisk_write_risk(
+                std::path::Path::new(&dir_path),
+                true,
+                &telemetry.system_drive,
+                telemetry.x_drive_free_bytes,
+                bytes.len() as u64,
+            ) {
+                if warn_msg.contains("차단") {
+                    return Err(warn_msg);
+                }
             }
         }
 
@@ -10932,6 +11115,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             get_native_engine_version,
             get_runtime_environment,
+            launch_winpe_utility,
+            execute_winpe_power,
             scan_lba_block,
             scan_lba_batch,
             verify_lba_block,

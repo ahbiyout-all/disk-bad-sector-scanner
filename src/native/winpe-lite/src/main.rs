@@ -11,7 +11,7 @@ use std::env;
 
 use disksentinel_core::recovery_core::run_headless_batch_verify_json;
 
-const APP_VERSION: &str = "4.7.0";
+const APP_VERSION: &str = "4.7.1";
 
 fn attach_parent_console_if_cli() {
     #[cfg(windows)]
@@ -41,7 +41,7 @@ fn print_help() {
     println!("Options:");
     println!("  --gui                             Launch Ultra-Lightweight WinPE GUI (Default)");
     println!("  --batch --action quick-verify     Run headless physical drive health verification");
-    println!("          [--drive N] [--format json]");
+    println!("          [--drive N] [--format json] [--out <report.json>]");
     println!("  --scan [N]                        Run quick verification on drive N and print JSON");
     println!("  -v, --version                     Print version and exit");
     println!("  -h, --help                        Show help and exit");
@@ -68,15 +68,24 @@ fn main() {
     if args.iter().any(|a| a == "--batch") {
         attach_parent_console_if_cli();
         let mut drive_filter: Option<u32> = None;
+        let mut out_path: Option<String> = None;
         let mut i = 0usize;
         while i < args.len() {
             if args[i] == "--drive" && i + 1 < args.len() {
                 drive_filter = args[i + 1].parse::<u32>().ok();
                 i += 1;
+            } else if args[i] == "--out" && i + 1 < args.len() {
+                out_path = Some(args[i + 1].clone());
+                i += 1;
             }
             i += 1;
         }
         let json = run_headless_batch_verify_json(drive_filter);
+        if let Some(ref p) = out_path {
+            if let Err(e) = std::fs::write(p, json.as_bytes()) {
+                eprintln!("[ERROR] Failed to write batch JSON to {}: {}", p, e);
+            }
+        }
         println!("{}", json);
         return;
     }

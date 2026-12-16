@@ -130,6 +130,9 @@ import {
   resolveMediaScanChunkSectors,
   computeBatchWeightedThroughputMbSec,
   probeTauriRuntimeEnvironment,
+  summarizeWinpeEnvironment,
+  invokeTauriLaunchWinpeUtility,
+  invokeTauriExecuteWinpePower,
   NativeRuntimeEnvironment
 } from './utils/nativeDriveEngine';
 import { AdaptiveScanTracker } from './utils/scanSpeedAndEta';
@@ -179,7 +182,13 @@ import {
   Activity,
   BarChart3,
   Cpu,
-  Crosshair
+  Crosshair,
+  Terminal,
+  Power,
+  HardDrive,
+  Copy,
+  AlertTriangle,
+  X
 } from 'lucide-react';
 
 export default function App() {
@@ -402,8 +411,74 @@ export default function App() {
     checking: true
   }));
   const [runtimeEnv, setRuntimeEnv] = useState<NativeRuntimeEnvironment | null>(null);
+  const [winpeActionStatus, setWinpeActionStatus] = useState<{ kind: 'info' | 'error'; message: string } | null>(null);
+  const [winpePowerModalAction, setWinpePowerModalAction] = useState<'reboot' | 'shutdown' | null>(null);
+  const [winpeBusy, setWinpeBusy] = useState<boolean>(false);
 
   const activeDrive: DiskDrive | undefined = drives.find(d => d.id === selectedDriveId) || drives[0];
+
+  const winpeSummary = useMemo(() => {
+    if (!runtimeEnv?.isWinPE) return null;
+    const excludedIdx = activeDrive ? getDriveIndexFromId(activeDrive) : null;
+    return summarizeWinpeEnvironment(runtimeEnv, excludedIdx);
+  }, [runtimeEnv, activeDrive]);
+
+  const handleRefreshWinpeEnv = useCallback(async () => {
+    setWinpeBusy(true);
+    try {
+      const refreshed = await probeTauriRuntimeEnvironment(true);
+      if (refreshed) {
+        setRuntimeEnv(refreshed);
+        setWinpeActionStatus({ kind: 'info', message: en ? 'WinPE environment telemetry refreshed.' : 'WinPE 시스템 및 볼륨 상태를 새로고침했습니다.' });
+      }
+    } catch (e) {
+      setWinpeActionStatus({ kind: 'error', message: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setWinpeBusy(false);
+    }
+  }, [en]);
+
+  const handleLaunchWinpeTool = useCallback(async (tool: 'cmd' | 'diskpart') => {
+    setWinpeBusy(true);
+    try {
+      const msg = await invokeTauriLaunchWinpeUtility(tool);
+      setWinpeActionStatus({ kind: 'info', message: msg });
+    } catch (e) {
+      setWinpeActionStatus({ kind: 'error', message: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setWinpeBusy(false);
+    }
+  }, []);
+
+  const handleCopyWinpeOutputPath = useCallback(async (targetPath: string) => {
+    try {
+      await navigator.clipboard.writeText(targetPath);
+      setWinpeActionStatus({
+        kind: 'info',
+        message: en ? `Copied safe output path: ${targetPath}` : `권장 복구 저장 경로를 복사했습니다: ${targetPath}`
+      });
+    } catch {
+      setWinpeActionStatus({
+        kind: 'info',
+        message: en ? `Safe output path: ${targetPath}` : `권장 복구 저장 경로: ${targetPath}`
+      });
+    }
+  }, [en]);
+
+  const handleConfirmWinpePower = useCallback(async () => {
+    if (!winpePowerModalAction) return;
+    setWinpeBusy(true);
+    try {
+      const msg = await invokeTauriExecuteWinpePower(winpePowerModalAction);
+      setWinpeActionStatus({ kind: 'info', message: msg });
+      setWinpePowerModalAction(null);
+    } catch (e) {
+      setWinpeActionStatus({ kind: 'error', message: e instanceof Error ? e.message : String(e) });
+      setWinpePowerModalAction(null);
+    } finally {
+      setWinpeBusy(false);
+    }
+  }, [winpePowerModalAction]);
 
   // Sidebar & Workbench Navigation State
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(
@@ -3281,6 +3356,120 @@ export default function App() {
             onRequestNotification={handleRequestNotification}
           />
 
+          {/* WinPE Offline Recovery Operational Strip (when running inside WinPE) */}
+          {runtimeEnv?.isWinPE && winpeSummary && (
+            <section
+              aria-label="WinPE Operational Strip"
+              className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-md px-3.5 py-2.5 space-y-2"
+            >
+              <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                  <span className="font-bold text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                    WinPE ({runtimeEnv.systemDrive}) · {winpeSummary.firmwareMode}
+                  </span>
+                  <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">/</span>
+                  <span className="whitespace-nowrap">
+                    RAM 여유 <strong className="font-mono text-slate-900 dark:text-slate-100">{winpeSummary.ramFreeMb.toLocaleString()}</strong> / {winpeSummary.ramTotalMb.toLocaleString()} MB ({winpeSummary.memoryLoadPct}%)
+                  </span>
+                  <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">/</span>
+                  <span className={`whitespace-nowrap ${winpeSummary.lowScratchSpace ? 'text-amber-700 dark:text-amber-400 font-semibold' : ''}`}>
+                    {runtimeEnv.systemDrive} 스크래치 <strong className="font-mono">{winpeSummary.xFreeMb.toLocaleString()}</strong> / {winpeSummary.xTotalMb.toLocaleString()} MB
+                    {winpeSummary.lowScratchSpace ? ' [여유 공간 부족 주의]' : ''}
+                  </span>
+                  {winpeSummary.offlineWindowsLetters.length > 0 && (
+                    <>
+                      <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">/</span>
+                      <span className="whitespace-nowrap">
+                        오프라인 Windows: <strong className="font-mono text-slate-900 dark:text-slate-100">{winpeSummary.offlineWindowsLetters.join(', ')}</strong>
+                      </span>
+                    </>
+                  )}
+                  {winpeSummary.recommendedOutputRoot && (
+                    <>
+                      <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">/</span>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyWinpeOutputPath(winpeSummary.recommendedOutputRoot!)}
+                        className="inline-flex items-center gap-1 text-left font-mono text-[11px] text-emerald-700 dark:text-emerald-400 hover:underline cursor-pointer whitespace-nowrap"
+                        title={en ? 'Click to copy recommended safe recovery output folder' : '클릭하여 권장 안전 복구 저장 경로 복사'}
+                      >
+                        <HardDrive className="w-3.5 h-3.5 shrink-0" />
+                        <span>권장 저장: {winpeSummary.recommendedOutputRoot}</span>
+                        <Copy className="w-3 h-3 shrink-0 opacity-75" />
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={winpeBusy}
+                    onClick={() => void handleLaunchWinpeTool('cmd')}
+                    className="px-2.5 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    <Terminal className="w-3.5 h-3.5" />
+                    <span>CMD</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={winpeBusy}
+                    onClick={() => void handleLaunchWinpeTool('diskpart')}
+                    className="px-2.5 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    <HardDrive className="w-3.5 h-3.5" />
+                    <span>DiskPart</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={winpeBusy}
+                    onClick={() => void handleRefreshWinpeEnv()}
+                    className="px-2.5 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${winpeBusy ? 'animate-spin' : ''}`} />
+                    <span>{en ? 'Refresh PE' : 'PE 새로고침'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={winpeBusy}
+                    onClick={() => setWinpePowerModalAction('reboot')}
+                    className="px-2.5 py-1.5 rounded-md border border-amber-300 dark:border-amber-800/80 text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/50 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>{en ? 'Reboot' : '재부팅'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={winpeBusy}
+                    onClick={() => setWinpePowerModalAction('shutdown')}
+                    className="px-2.5 py-1.5 rounded-md border border-rose-300 dark:border-rose-800/80 text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/50 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+                  >
+                    <Power className="w-3.5 h-3.5" />
+                    <span>{en ? 'Shutdown' : '종료'}</span>
+                  </button>
+                </div>
+              </div>
+
+              {winpeActionStatus && (
+                <div className={`flex items-center justify-between gap-2 pt-1.5 border-t border-slate-200 dark:border-slate-800 text-xs ${
+                  winpeActionStatus.kind === 'error'
+                    ? 'text-rose-700 dark:text-rose-400'
+                    : 'text-slate-700 dark:text-slate-300'
+                }`}>
+                  <span className="truncate">{winpeActionStatus.message}</span>
+                  <button
+                    type="button"
+                    onClick={() => setWinpeActionStatus(null)}
+                    className="p-0.5 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                    aria-label="Dismiss WinPE status"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+            </section>
+          )}
+
           {/* Browser Empty State & Immediate Image Mount / Native Tauri Guide */}
           {!['history', 'fleet', 'recovery', 'tools', 'settings'].includes(activeTab) && !activeDrive && (
             <section className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-md p-5 sm:p-7 space-y-5">
@@ -4726,6 +4915,80 @@ export default function App() {
           }}
         />
       </Suspense>
+
+      {/* WinPE Power Action Confirmation Modal (wpeutil reboot / shutdown) */}
+      {winpePowerModalAction && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="winpe-power-modal-title"
+          className="fixed inset-0 z-50 bg-slate-950/60 backdrop-blur-xs flex items-center justify-center p-4"
+        >
+          <div className="w-full max-w-md bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-md p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-2 text-slate-900 dark:text-slate-100">
+                <AlertTriangle className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0" />
+                <h2 id="winpe-power-modal-title" className="text-base font-bold">
+                  {winpePowerModalAction === 'reboot'
+                    ? en ? 'Confirm WinPE Reboot' : 'WinPE 시스템 재부팅 확인'
+                    : en ? 'Confirm WinPE Shutdown' : 'WinPE 시스템 종료 확인'}
+                </h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setWinpePowerModalAction(null)}
+                className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-500 cursor-pointer"
+                aria-label="Close modal"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="text-xs sm:text-sm text-slate-600 dark:text-slate-300 space-y-2 leading-relaxed">
+              <p>
+                {winpePowerModalAction === 'reboot'
+                  ? en
+                    ? 'Execute wpeutil reboot to restart this WinPE session? Any unsaved data stored on the volatile X: RAM disk will be lost.'
+                    : 'wpeutil reboot 명령으로 시스템을 재부팅하시겠습니까? 휘발성 X: RAM 디스크에 임시 저장된 미백업 데이터는 즉시 소실됩니다.'
+                  : en
+                  ? 'Execute wpeutil shutdown to power off this WinPE session? Any unsaved data stored on the volatile X: RAM disk will be lost.'
+                  : 'wpeutil shutdown 명령으로 시스템 전원을 끄시겠습니까? 휘발성 X: RAM 디스크에 임시 저장된 미백업 데이터는 즉시 소실됩니다.'}
+              </p>
+              {tasks.some(t => t.status === 'scanning') && (
+                <p className="font-semibold text-rose-700 dark:text-rose-400">
+                  {en
+                    ? 'Warning: A surface scan task is currently active.'
+                    : '주의: 현재 표면 검사 작업이 진행 중입니다.'}
+                </p>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+              <button
+                type="button"
+                onClick={() => setWinpePowerModalAction(null)}
+                className="px-3.5 py-2 rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold cursor-pointer whitespace-nowrap shrink-0"
+              >
+                {en ? 'Cancel' : '취소'}
+              </button>
+              <button
+                type="button"
+                disabled={winpeBusy}
+                onClick={() => void handleConfirmWinpePower()}
+                className={`px-3.5 py-2 rounded-md text-white text-xs font-bold cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50 ${
+                  winpePowerModalAction === 'shutdown'
+                    ? 'bg-rose-600 hover:bg-rose-500'
+                    : 'bg-amber-600 hover:bg-amber-500'
+                }`}
+              >
+                {winpePowerModalAction === 'reboot'
+                  ? en ? 'Reboot Now' : '재부팅 실행'
+                  : en ? 'Shutdown Now' : '종료 실행'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Compact Footer */}
       <footer className="border-t border-slate-200 dark:border-slate-800/80 py-2 bg-white/70 dark:bg-[#0F172A]/70 text-xs text-slate-500 dark:text-slate-400">

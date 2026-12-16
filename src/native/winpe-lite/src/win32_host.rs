@@ -281,6 +281,7 @@ pub fn run_native_window<A: Win32EguiApp>(
             x if x == VK_DELETE => egui::Key::Delete,
             x if x == VK_PRIOR => egui::Key::PageUp,
             x if x == VK_NEXT => egui::Key::PageDown,
+            0x74 => egui::Key::F5, // VK_F5
             0x30..=0x39 => match vk {
                 0x30 => egui::Key::Num0,
                 0x31 => egui::Key::Num1,

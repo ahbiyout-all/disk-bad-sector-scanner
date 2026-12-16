@@ -162,7 +162,46 @@ pub struct VolumeMapping {
     pub length_bytes: u64,
 }
 
+#[derive(Debug, Clone)]
+pub struct WinpeVolumeDetail {
+    pub letter: String,
+    pub label: String,
+    pub filesystem: String,
+    pub drive_type: u32,
+    pub drive_index: Option<u32>,
+    pub free_bytes: u64,
+    pub total_bytes: u64,
+    pub is_winpe_boot: bool,
+    pub is_offline_windows: bool,
+    pub is_writable_candidate: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct WinpeSystemTelemetry {
+    pub in_winpe: bool,
+    pub system_drive: String,
+    pub firmware_mode: String,
+    pub total_ram_bytes: u64,
+    pub avail_ram_bytes: u64,
+    pub memory_load_pct: u32,
+    pub x_drive_total_bytes: u64,
+    pub x_drive_free_bytes: u64,
+    pub recommended_output_root: Option<String>,
+    pub offline_windows_letters: Vec<String>,
+    pub volumes: Vec<WinpeVolumeDetail>,
+}
+
 pub fn is_winpe_environment() -> bool {
+    if std::env::var("DISK_SENTINEL_FORCE_WINPE")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+        || std::env::var("WINPE_SIMULATE")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+    {
+        return true;
+    }
+
     #[cfg(windows)]
     {
         // Primary check: HKLM\SYSTEM\CurrentControlSet\Control\MiniNT exists only in WinPE
@@ -214,9 +253,7 @@ pub fn is_winpe_environment() -> bool {
     }
     #[cfg(not(windows))]
     {
-        std::env::var("WINPE_SIMULATE")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false)
+        false
     }
 }
 
@@ -470,6 +507,430 @@ pub fn is_output_path_blocked_by_source(
             }
             None
         }
+    }
+}
+
+pub fn check_winpe_ramdisk_write_risk(
+    output_path: &Path,
+    in_winpe: bool,
+    sys_drive: &str,
+    x_free_bytes: u64,
+    estimated_bytes: u64,
+) -> Option<String> {
+    if !in_winpe {
+        return None;
+    }
+    let out_letter = extract_windows_drive_letter(output_path)?;
+    let is_boot_ram = out_letter.eq_ignore_ascii_case("X:")
+        || (out_letter.eq_ignore_ascii_case(sys_drive) && !out_letter.eq_ignore_ascii_case("C:"));
+    if !is_boot_ram {
+        return None;
+    }
+    if estimated_bytes > x_free_bytes || x_free_bytes < 32 * 1024 * 1024 {
+        return Some(format!(
+            "WinPE RAM 디스크({}) 여유 공간({})이 부족하여 대용량 복구/이미징 저장을 차단했습니다. 외장 USB 또는 다른 정상 볼륨에 저장하세요.",
+            out_letter,
+            crate::smart_db::format_human_bytes(x_free_bytes)
+        ));
+    }
+    Some(format!(
+        "경고: 현재 출력 경로({})는 휘발성 WinPE RAM 디스크입니다. 재부팅 시 소실되므로 중요 파일은 외장 USB에 저장하세요.",
+        out_letter
+    ))
+}
+
+pub fn suggest_safe_winpe_output_root(
+    volumes: &[WinpeVolumeDetail],
+    source_target: Option<&MediaTarget>,
+    min_free_bytes: u64,
+) -> Option<String> {
+    let src_idx = match source_target {
+        Some(MediaTarget::PhysicalDrive(i)) => Some(*i),
+        _ => None,
+    };
+
+    let mut ranked: Vec<&WinpeVolumeDetail> = volumes
+        .iter()
+        .filter(|v| {
+            !v.is_winpe_boot
+                && v.is_writable_candidate
+                && v.free_bytes >= min_free_bytes
+                && v.drive_index != src_idx
+        })
+        .collect();
+
+    ranked.sort_by(|a, b| {
+        // Prefer removable USB drives first, then non-OS data drives, then largest free space
+        let score = |v: &WinpeVolumeDetail| -> (u8, u8, u64) {
+            let rem_rank = if v.drive_type == 2 { 2 } else { 1 };
+            let non_os_rank = if v.is_offline_windows { 0 } else { 1 };
+            (rem_rank, non_os_rank, v.free_bytes)
+        };
+        score(b).cmp(&score(a))
+    });
+
+    ranked
+        .first()
+        .map(|v| format!("{}\\DiskSentinel_Recovery", v.letter))
+}
+
+fn query_volume_free_and_total(letter: &str) -> (u64, u64) {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetDiskFreeSpaceExW(
+                lp_directory_name: *const u16,
+                lp_free_bytes_available_to_caller: *mut u64,
+                lp_total_number_of_bytes: *mut u64,
+                lp_total_number_of_free_bytes: *mut u64,
+            ) -> i32;
+        }
+        let root_w: Vec<u16> = format!("{}\\\0", letter.trim_end_matches('\\'))
+            .encode_utf16()
+            .collect();
+        let mut avail = 0u64;
+        let mut total = 0u64;
+        let mut total_free = 0u64;
+        let ok = unsafe {
+            GetDiskFreeSpaceExW(root_w.as_ptr(), &mut avail, &mut total, &mut total_free)
+        };
+        if ok != 0 {
+            return (avail, total);
+        }
+        (0, 0)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = letter;
+        (0, 0)
+    }
+}
+
+fn query_physical_memory_status() -> (u64, u64, u32) {
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        struct MemoryStatusEx {
+            dw_length: u32,
+            dw_memory_load: u32,
+            ull_total_phys: u64,
+            ull_avail_phys: u64,
+            ull_total_page_file: u64,
+            ull_avail_page_file: u64,
+            ull_total_virtual: u64,
+            ull_avail_virtual: u64,
+            ull_avail_extended_virtual: u64,
+        }
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GlobalMemoryStatusEx(lp_buffer: *mut MemoryStatusEx) -> i32;
+        }
+        let mut ms = MemoryStatusEx {
+            dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
+            dw_memory_load: 0,
+            ull_total_phys: 0,
+            ull_avail_phys: 0,
+            ull_total_page_file: 0,
+            ull_avail_page_file: 0,
+            ull_total_virtual: 0,
+            ull_avail_virtual: 0,
+            ull_avail_extended_virtual: 0,
+        };
+        if unsafe { GlobalMemoryStatusEx(&mut ms) } != 0 {
+            return (ms.ull_total_phys, ms.ull_avail_phys, ms.dw_memory_load);
+        }
+        (0, 0, 0)
+    }
+    #[cfg(not(windows))]
+    {
+        (0, 0, 0)
+    }
+}
+
+fn detect_firmware_mode_label() -> String {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetModuleHandleA(lp_module_name: *const u8) -> *mut c_void;
+            fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const u8) -> *mut c_void;
+        }
+        unsafe {
+            let h_k32 = GetModuleHandleA(b"kernel32.dll\0".as_ptr());
+            if !h_k32.is_null() {
+                let p_fw = GetProcAddress(h_k32, b"GetFirmwareType\0".as_ptr());
+                if !p_fw.is_null() {
+                    type PfnGetFirmwareType = unsafe extern "system" fn(*mut u32) -> i32;
+                    let get_fw: PfnGetFirmwareType = std::mem::transmute(p_fw);
+                    let mut fw_type = 0u32;
+                    if get_fw(&mut fw_type) != 0 {
+                        return match fw_type {
+                            2 => "UEFI".to_string(),
+                            1 => "Legacy BIOS".to_string(),
+                            _ => "Unknown".to_string(),
+                        };
+                    }
+                }
+            }
+        }
+        if Path::new("X:\\Windows\\Boot\\EFI").exists() {
+            return "UEFI".to_string();
+        }
+        "Unknown".to_string()
+    }
+    #[cfg(not(windows))]
+    {
+        "Unknown".to_string()
+    }
+}
+
+pub fn collect_winpe_system_telemetry(source_target: Option<&MediaTarget>) -> WinpeSystemTelemetry {
+    let in_winpe = is_winpe_environment();
+    let sys_drive = get_system_drive_letter();
+    let (total_ram_bytes, avail_ram_bytes, memory_load_pct) = query_physical_memory_status();
+    let firmware_mode = detect_firmware_mode_label();
+    let base_vols = get_volume_mappings();
+
+    let mut volumes = Vec::with_capacity(base_vols.len());
+    let mut offline_windows_letters = Vec::new();
+    let mut x_drive_free_bytes = 0u64;
+    let mut x_drive_total_bytes = 0u64;
+
+    for v in &base_vols {
+        let (free_bytes, polled_total) = query_volume_free_and_total(&v.letter);
+        let total_bytes = if polled_total > 0 { polled_total } else { v.length_bytes };
+        let is_winpe_boot = in_winpe
+            && (v.letter.eq_ignore_ascii_case("X:")
+                || (v.letter.eq_ignore_ascii_case(&sys_drive)
+                    && !v.letter.eq_ignore_ascii_case("C:")));
+        if v.letter.eq_ignore_ascii_case("X:") || (in_winpe && v.letter.eq_ignore_ascii_case(&sys_drive)) {
+            x_drive_free_bytes = free_bytes;
+            x_drive_total_bytes = total_bytes;
+        }
+        let is_offline_windows = if !is_winpe_boot {
+            let ntos = format!("{}\\Windows\\System32\\ntoskrnl.exe", v.letter);
+            let winload = format!("{}\\Windows\\System32\\winload.exe", v.letter);
+            let winload_efi = format!("{}\\Windows\\System32\\winload.efi", v.letter);
+            Path::new(&ntos).exists() || Path::new(&winload).exists() || Path::new(&winload_efi).exists()
+        } else {
+            false
+        };
+        if is_offline_windows {
+            offline_windows_letters.push(v.letter.clone());
+        }
+        // DRIVE_REMOVABLE (2) or DRIVE_FIXED (3), excluding CDROM (5), RAMDISK (6) and boot drive
+        let is_writable_candidate = !is_winpe_boot
+            && (v.drive_type == 2 || v.drive_type == 3)
+            && !v.filesystem.is_empty();
+
+        volumes.push(WinpeVolumeDetail {
+            letter: v.letter.clone(),
+            label: v.label.clone(),
+            filesystem: v.filesystem.clone(),
+            drive_type: v.drive_type,
+            drive_index: v.drive_index,
+            free_bytes,
+            total_bytes,
+            is_winpe_boot,
+            is_offline_windows,
+            is_writable_candidate,
+        });
+    }
+
+    let recommended_output_root = suggest_safe_winpe_output_root(&volumes, source_target, 16 * 1024 * 1024);
+
+    WinpeSystemTelemetry {
+        in_winpe,
+        system_drive: sys_drive,
+        firmware_mode,
+        total_ram_bytes,
+        avail_ram_bytes,
+        memory_load_pct,
+        x_drive_total_bytes,
+        x_drive_free_bytes,
+        recommended_output_root,
+        offline_windows_letters,
+        volumes,
+    }
+}
+
+pub fn build_winpe_diagnostic_report_text(
+    drives: &[PhysicalDriveInfo],
+    telemetry: &WinpeSystemTelemetry,
+    active_drive_idx: Option<u32>,
+    bad_lbas: &[(u64, f64, u32)],
+) -> String {
+    let mut lines = Vec::new();
+    lines.push("======================================================================".to_string());
+    lines.push("  Disk Bad Sector Scanner v4.7.1 - WinPE Offline Diagnostic Report".to_string());
+    lines.push("======================================================================".to_string());
+    lines.push(format!(
+        "Timestamp(Unix): {} | Mode: {} | SystemDrive: {} | Firmware: {}",
+        unix_timestamp_sec(),
+        if telemetry.in_winpe { "WinPE Offline" } else { "Windows Desktop" },
+        telemetry.system_drive,
+        telemetry.firmware_mode
+    ));
+    lines.push(format!(
+        "Physical RAM: {} free / {} total ({}% load) | X: Scratch: {} free / {} total",
+        crate::smart_db::format_human_bytes(telemetry.avail_ram_bytes),
+        crate::smart_db::format_human_bytes(telemetry.total_ram_bytes),
+        telemetry.memory_load_pct,
+        crate::smart_db::format_human_bytes(telemetry.x_drive_free_bytes),
+        crate::smart_db::format_human_bytes(telemetry.x_drive_total_bytes)
+    ));
+    if !telemetry.offline_windows_letters.is_empty() {
+        lines.push(format!(
+            "Offline Windows OS Detected: {}",
+            telemetry.offline_windows_letters.join(", ")
+        ));
+    }
+    if let Some(ref rec) = telemetry.recommended_output_root {
+        lines.push(format!("Recommended Safe Recovery Output: {}", rec));
+    }
+    lines.push(String::new());
+    lines.push("[Mounted Volumes]".to_string());
+    for v in &telemetry.volumes {
+        let mut flags = Vec::new();
+        if v.is_winpe_boot {
+            flags.push("WinPE_RAM_BOOT");
+        }
+        if v.is_offline_windows {
+            flags.push("OFFLINE_WINDOWS_OS");
+        }
+        if v.drive_type == 2 {
+            flags.push("REMOVABLE_USB");
+        }
+        lines.push(format!(
+            "  {} [{}] FS={} Disk#={} Free={} / Total={} {}",
+            v.letter,
+            if v.label.is_empty() { "-" } else { &v.label },
+            if v.filesystem.is_empty() { "RAW" } else { &v.filesystem },
+            v.drive_index.map(|i| i.to_string()).unwrap_or_else(|| "?".to_string()),
+            crate::smart_db::format_human_bytes(v.free_bytes),
+            crate::smart_db::format_human_bytes(v.total_bytes),
+            flags.join(",")
+        ));
+    }
+    lines.push(String::new());
+    lines.push(format!("[Physical Drives ({})]", drives.len()));
+    for d in drives {
+        if let Some(target_idx) = active_drive_idx {
+            if d.drive_index != target_idx {
+                continue;
+            }
+        }
+        lines.push(format!(
+            "- PhysicalDrive{} | {} | {} | SN:{} | FW:{} | Cap:{} | Sector:{}/{}B",
+            d.drive_index,
+            d.model,
+            d.bus_type,
+            d.serial_number,
+            d.firmware_rev,
+            crate::smart_db::format_human_bytes(d.total_capacity_bytes),
+            d.sector_size,
+            d.physical_sector_size
+        ));
+        lines.push(format!(
+            "  Health: {} ({:.1}%) | Temp: {}C | POH: {}h | Realloc(05): {} | Pending(C5): {} | Uncorr(C6): {} | WriteLock: {} ({})",
+            d.health_grade,
+            d.health_score,
+            d.temperature_celsius,
+            d.power_on_hours,
+            d.reallocated_sectors,
+            d.pending_sectors,
+            d.uncorrectable_errors,
+            d.write_protected,
+            d.write_protect_reason
+        ));
+        if !d.smart_entries.is_empty() {
+            lines.push("  SMART Attributes:".to_string());
+            for s in &d.smart_entries {
+                lines.push(format!(
+                    "    {} {} | Cur:{} Worst:{} Thr:{} | {} [Status:{}]",
+                    s.id_hex, s.display_name, s.current, s.worst, s.threshold, s.decoded_text, s.health_status
+                ));
+            }
+        }
+    }
+    if !bad_lbas.is_empty() {
+        lines.push(String::new());
+        lines.push(format!("[Slow / Bad LBA Findings ({})]", bad_lbas.len()));
+        for (lba, lat, st) in bad_lbas.iter().take(500) {
+            lines.push(format!("  LBA {} | {:.2} ms | status_code={}", lba, lat, st));
+        }
+    }
+    lines.join("\r\n")
+}
+
+pub fn build_bad_lba_csv(bad_lbas: &[(u64, f64, u32)], sector_size: u32) -> String {
+    let mut out = String::from("lba,byte_offset,latency_ms,status_code,severity\r\n");
+    let ss = sector_size.max(512) as u64;
+    for (lba, lat, st) in bad_lbas {
+        let sev = match *st {
+            4 | 5 => "BAD_CRITICAL",
+            3 => "SLOW",
+            _ => "WARN",
+        };
+        out.push_str(&format!(
+            "{},{},{:.2},{},{}\r\n",
+            lba,
+            lba.saturating_mul(ss),
+            lat,
+            st,
+            sev
+        ));
+    }
+    out
+}
+
+pub fn launch_winpe_system_tool(tool: &str) -> Result<String, String> {
+    if !is_winpe_environment() {
+        return Err("WinPE 오프라인 복구 환경에서만 내장 유틸리티 실행이 허용됩니다.".to_string());
+    }
+    let normalized = tool.trim().to_ascii_lowercase();
+    let exe = match normalized.as_str() {
+        "cmd" => "cmd.exe",
+        "diskpart" => "diskpart.exe",
+        "notepad" => "notepad.exe",
+        _ => return Err(format!("지원하지 않는 WinPE 유틸리티 요청입니다: {}", tool)),
+    };
+    #[cfg(windows)]
+    {
+        std::process::Command::new(exe)
+            .spawn()
+            .map_err(|e| format!("{} 실행 실패: {}", exe, e))?;
+        Ok(format!("WinPE 도구 실행됨: {}", exe))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = exe;
+        Err("Windows 환경에서만 실행 가능합니다.".to_string())
+    }
+}
+
+pub fn execute_winpe_power_action(action: &str) -> Result<String, String> {
+    if !is_winpe_environment() {
+        return Err("WinPE 오프라인 복구 환경에서만 WinPE 전원 제어(wpeutil)가 허용됩니다.".to_string());
+    }
+    let arg = match action.trim().to_ascii_lowercase().as_str() {
+        "reboot" => "reboot",
+        "shutdown" => "shutdown",
+        _ => return Err(format!("허용되지 않은 전원 동작: {}", action)),
+    };
+    #[cfg(windows)]
+    {
+        std::process::Command::new("wpeutil")
+            .arg(arg)
+            .spawn()
+            .map_err(|e| format!("wpeutil {} 실행 실패: {}", arg, e))?;
+        Ok(format!("WinPE 전원 동작 요청됨: wpeutil {}", arg))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = arg;
+        Err("Windows PE 환경에서만 실행 가능합니다.".to_string())
     }
 }
 
@@ -747,21 +1208,44 @@ impl RawMediaHandle {
                 })
             },
             MediaTarget::ImageFile(ref p) => {
-                let f = File::open(p)
+                let mut f = File::open(p)
                     .map_err(|e| format!("이미지 파일 열기 실패 ({}): {}", p.display(), e))?;
                 let len = f
                     .metadata()
                     .map_err(|e| format!("이미지 메타데이터 조회 실패: {}", e))?
                     .len();
+                let mut detected_sec = 512u32;
+                if len >= 4608 {
+                    let mut sig512 = [0u8; 8];
+                    let has_gpt_512 = f.seek(SeekFrom::Start(512)).is_ok()
+                        && f.read_exact(&mut sig512).is_ok()
+                        && &sig512 == b"EFI PART";
+                    if !has_gpt_512 {
+                        let mut sig4096 = [0u8; 8];
+                        if f.seek(SeekFrom::Start(4096)).is_ok()
+                            && f.read_exact(&mut sig4096).is_ok()
+                            && &sig4096 == b"EFI PART"
+                        {
+                            detected_sec = 4096;
+                        }
+                    }
+                    let _ = f.seek(SeekFrom::Start(0));
+                }
                 Ok(Self {
                     target: MediaTarget::ImageFile(p.clone()),
-                    sector_size: 512,
+                    sector_size: detected_sec,
                     total_bytes: len,
                     drive_handle: std::ptr::null_mut(),
                     file: Some(f),
                     overlays: Vec::new(),
                 })
             }
+        }
+    }
+
+    pub fn set_sector_size(&mut self, ss: u32) {
+        if matches!(self.target, MediaTarget::ImageFile(_)) && (ss == 512 || ss == 4096) {
+            self.sector_size = ss;
         }
     }
 
@@ -1210,7 +1694,7 @@ pub fn probe_encrypted_volumes(media: &mut RawMediaHandle) -> Vec<(u64, VolumeCr
                 let ptype = mbr[off + 4];
                 let rel_lba = r_u32_le(&mbr, off + 8) as u64;
                 if ptype != 0 && rel_lba > 0 && ptype != 0xEE {
-                    offsets.push(rel_lba * ss);
+                    offsets.push(rel_lba.saturating_mul(ss));
                 }
             }
         }
@@ -1219,8 +1703,9 @@ pub fn probe_encrypted_volumes(media: &mut RawMediaHandle) -> Vec<(u64, VolumeCr
         if gpt_hdr.len() >= 92 && &gpt_hdr[0..8] == b"EFI PART" {
             let entry_lba = r_u64_le(&gpt_hdr, 72);
             let num_entries = r_u32_le(&gpt_hdr, 80).min(128);
-            let entry_sz = r_u32_le(&gpt_hdr, 84).max(128) as usize;
-            if let Ok(arr) = media.read_raw_bytes(entry_lba * ss, (num_entries as usize) * entry_sz)
+            let entry_sz = (r_u32_le(&gpt_hdr, 84) as usize).clamp(128, 4096);
+            let arr_len = (num_entries as usize).saturating_mul(entry_sz);
+            if let Ok(arr) = media.read_raw_bytes(entry_lba.saturating_mul(ss), arr_len)
             {
                 for i in 0..num_entries as usize {
                     let e = i * entry_sz;
@@ -1231,7 +1716,7 @@ pub fn probe_encrypted_volumes(media: &mut RawMediaHandle) -> Vec<(u64, VolumeCr
                     if !all_zero {
                         let start_lba = r_u64_le(&arr, e + 32);
                         if start_lba > 0 {
-                            offsets.push(start_lba * ss);
+                            offsets.push(start_lba.saturating_mul(ss));
                         }
                     }
                 }
@@ -1428,7 +1913,7 @@ fn identify_vbr_filesystem(sec: &[u8]) -> Option<(String, String, u64)> {
         let dblocks = u64::from_be_bytes([
             sec[8], sec[9], sec[10], sec[11], sec[12], sec[13], sec[14], sec[15],
         ]);
-        return Some(("XFS".to_string(), "XFS".to_string(), bsize * dblocks));
+        return Some(("XFS".to_string(), "XFS".to_string(), bsize.saturating_mul(dblocks)));
     }
     if &sec[32..36] == b"NXSB" {
         return Some(("APFS".to_string(), "APFS Container".to_string(), 0));
@@ -1476,7 +1961,7 @@ pub fn scan_partitions_and_vbr(
             }
             .to_string();
             let mut label = String::new();
-            if let Ok(vbr) = media.read_raw_bytes(start_lba * ss, 2048) {
+            if let Ok(vbr) = media.read_raw_bytes(start_lba.saturating_mul(ss), 2048) {
                 if let Some((f, l, _)) = identify_vbr_filesystem(&vbr) {
                     fs_name = f;
                     if !l.is_empty() {
@@ -1524,11 +2009,11 @@ pub fn scan_partitions_and_vbr(
 
             let entries_lba = r_u64_le(&hdr, 72);
             let num_entries = r_u32_le(&hdr, 80).min(256);
-            let entry_sz = r_u32_le(&hdr, 84).max(128) as usize;
+            let entry_sz = (r_u32_le(&hdr, 84) as usize).clamp(128, 4096);
             let stored_ecrc = r_u32_le(&hdr, 88);
 
-            let arr_bytes_len = (num_entries as usize) * entry_sz;
-            if let Ok(arr) = media.read_raw_bytes(entries_lba * ss, arr_bytes_len) {
+            let arr_bytes_len = (num_entries as usize).saturating_mul(entry_sz);
+            if let Ok(arr) = media.read_raw_bytes(entries_lba.saturating_mul(ss), arr_bytes_len) {
                 gpt_primary_entries_crc_ok =
                     arr.len() == arr_bytes_len && crc32_ieee(&arr) == stored_ecrc;
                 for i in 0..num_entries as usize {
@@ -1547,7 +2032,7 @@ pub fn scan_partitions_and_vbr(
                     let count = last_lba - first_lba + 1;
                     let name = decode_utf16_le(&arr[e + 56..e + 128]);
                     let mut fs_name = "GPT Partition".to_string();
-                    if let Ok(vbr) = media.read_raw_bytes(first_lba * ss, 2048) {
+                    if let Ok(vbr) = media.read_raw_bytes(first_lba.saturating_mul(ss), 2048) {
                         if let Some((f, _, _)) = identify_vbr_filesystem(&vbr) {
                             fs_name = f;
                         } else if vbr.len() >= 1084 && r_u16_le(&vbr, 1024 + 0x38) == 0xEF53 {
@@ -1598,9 +2083,10 @@ pub fn scan_partitions_and_vbr(
                     diagnostics.push("Primary GPT는 손상되었으나 Backup GPT 시그니처가 유효합니다 (복구 가능).".to_string());
                     let b_entries_lba = r_u64_le(&bhdr, 72);
                     let num_entries = r_u32_le(&bhdr, 80).min(256);
-                    let entry_sz = r_u32_le(&bhdr, 84).max(128) as usize;
+                    let entry_sz = (r_u32_le(&bhdr, 84) as usize).clamp(128, 4096);
+                    let b_arr_len = (num_entries as usize).saturating_mul(entry_sz);
                     if let Ok(arr) =
-                        media.read_raw_bytes(b_entries_lba * ss, (num_entries as usize) * entry_sz)
+                        media.read_raw_bytes(b_entries_lba.saturating_mul(ss), b_arr_len)
                     {
                         for i in 0..num_entries as usize {
                             let e = i * entry_sz;
@@ -1651,7 +2137,7 @@ pub fn scan_partitions_and_vbr(
         if plba + 4 >= total_sectors {
             continue;
         }
-        if let Ok(sec) = media.read_raw_bytes(plba * ss, 2048) {
+        if let Ok(sec) = media.read_raw_bytes(plba.saturating_mul(ss), 2048) {
             if let Some((fs_name, label, est_bytes)) = identify_vbr_filesystem(&sec) {
                 let already = candidates
                     .iter()
@@ -1968,8 +2454,9 @@ pub fn repair_primary_gpt_crc(
     let hdr_sz = (r_u32_le(&hdr, 12) as usize).clamp(92, ss);
     let entries_lba = r_u64_le(&hdr, 72);
     let num_entries = r_u32_le(&hdr, 80).min(256);
-    let entry_sz = r_u32_le(&hdr, 84).max(128) as usize;
-    let arr = media.read_raw_bytes(entries_lba * (ss as u64), (num_entries as usize) * entry_sz)?;
+    let entry_sz = (r_u32_le(&hdr, 84) as usize).clamp(128, 4096);
+    let arr_len = (num_entries as usize).saturating_mul(entry_sz);
+    let arr = media.read_raw_bytes(entries_lba.saturating_mul(ss as u64), arr_len)?;
     let new_entries_crc = crc32_ieee(&arr);
     hdr[88..92].copy_from_slice(&new_entries_crc.to_le_bytes());
     hdr[16..20].fill(0);
@@ -4425,7 +4912,7 @@ where
         });
         if let Ok(audit) = scan_partitions_and_vbr(media, false) {
             for c in audit.candidates {
-                targets_offsets.push(c.start_lba * ss);
+                targets_offsets.push(c.start_lba.saturating_mul(ss));
             }
         }
         if targets_offsets.is_empty() {
@@ -5018,7 +5505,7 @@ where
         if cancel.load(Ordering::Relaxed) {
             break;
         }
-        let chunk_byte_start = cur * ss;
+        let chunk_byte_start = cur.saturating_mul(ss);
         let chunk_secs_avail = (end_lba - cur).min(chunk_secs);
         let chunk_byte_end = chunk_byte_start.saturating_add(chunk_secs_avail.saturating_mul(ss));
         if encrypted_ranges
@@ -5036,7 +5523,7 @@ where
         };
         let mut s_idx = 0usize;
         while s_idx * (ss as usize) + 64 <= buf.len() && results.len() < max_results {
-            let abs_off = (cur + s_idx as u64) * ss;
+            let abs_off = cur.saturating_add(s_idx as u64).saturating_mul(ss);
             if encrypted_ranges.iter().any(|&(es, ee)| abs_off >= es && abs_off < ee) {
                 s_idx += 1;
                 continue;
@@ -5137,8 +5624,8 @@ pub fn trace_lba_owners(
     let audit = scan_partitions_and_vbr(media, false)?;
     let mut part_off = 0u64;
     for c in &audit.candidates {
-        let pstart = c.start_lba * ss;
-        let pend = pstart.saturating_add(c.sector_count * ss);
+        let pstart = c.start_lba.saturating_mul(ss);
+        let pend = pstart.saturating_add(c.sector_count.saturating_mul(ss));
         if target_byte >= pstart && target_byte < pend {
             part_off = pstart;
             break;
@@ -6150,7 +6637,7 @@ pub fn run_headless_batch_verify_json(drive_filter: Option<u32>) -> String {
     }
 
     format!(
-        "{{\n  \"version\": \"4.7.0\",\n  \"winpe\": {},\n  \"driveCount\": {},\n  \"drives\": [\n{}\n  ]\n}}",
+        "{{\n  \"version\": \"4.7.1\",\n  \"winpe\": {},\n  \"driveCount\": {},\n  \"drives\": [\n{}\n  ]\n}}",
         in_pe,
         entries.len(),
         entries.join(",\n")
@@ -6354,5 +6841,117 @@ mod tests {
         let (st_part, pct_part, _) = evaluate_ntfs_collision(&bm, &[(0, 4)]);
         assert_eq!(st_part, CollisionStatus::HeavilyOverwritten);
         assert_eq!(pct_part, 50);
+    }
+
+    #[test]
+    fn corrupted_gpt_entry_size_does_not_overflow_or_oom() {
+        let tmp = std::env::temp_dir().join("ds_corrupt_gpt_test.img");
+        let mut img = vec![0u8; 64 * 512];
+        // Valid protective MBR at LBA 0
+        img[510] = 0x55;
+        img[511] = 0xAA;
+        // Primary GPT header at LBA 1 with malicious u32::MAX entry size & huge entry LBA
+        let gpt = &mut img[512..1024];
+        gpt[0..8].copy_from_slice(b"EFI PART");
+        gpt[12..16].copy_from_slice(&92u32.to_le_bytes());
+        gpt[72..80].copy_from_slice(&2u64.to_le_bytes());
+        gpt[80..84].copy_from_slice(&128u32.to_le_bytes());
+        gpt[84..88].copy_from_slice(&u32::MAX.to_le_bytes());
+        fs::write(&tmp, &img).unwrap();
+
+        let mut mh = RawMediaHandle::open_readonly(MediaTarget::ImageFile(tmp.clone())).unwrap();
+        let report = scan_partitions_and_vbr(&mut mh, false).unwrap();
+        let _ = fs::remove_file(&tmp);
+        assert!(report.gpt_primary_valid);
+        assert!(!report.gpt_primary_header_crc_ok);
+    }
+
+    #[test]
+    fn winpe_safe_output_picker_skips_boot_and_source_prefers_removable() {
+        let vols = vec![
+            WinpeVolumeDetail {
+                letter: "X:".into(),
+                label: "Boot".into(),
+                filesystem: "NTFS".into(),
+                drive_type: 6,
+                drive_index: Some(9),
+                free_bytes: 512 * 1024 * 1024,
+                total_bytes: 512 * 1024 * 1024,
+                is_winpe_boot: true,
+                is_offline_windows: false,
+                is_writable_candidate: false,
+            },
+            WinpeVolumeDetail {
+                letter: "C:".into(),
+                label: "Windows".into(),
+                filesystem: "NTFS".into(),
+                drive_type: 3,
+                drive_index: Some(0),
+                free_bytes: 200 * 1024 * 1024 * 1024,
+                total_bytes: 500 * 1024 * 1024 * 1024,
+                is_winpe_boot: false,
+                is_offline_windows: true,
+                is_writable_candidate: true,
+            },
+            WinpeVolumeDetail {
+                letter: "D:".into(),
+                label: "Data".into(),
+                filesystem: "NTFS".into(),
+                drive_type: 3,
+                drive_index: Some(1),
+                free_bytes: 100 * 1024 * 1024 * 1024,
+                total_bytes: 500 * 1024 * 1024 * 1024,
+                is_winpe_boot: false,
+                is_offline_windows: false,
+                is_writable_candidate: true,
+            },
+            WinpeVolumeDetail {
+                letter: "E:".into(),
+                label: "RescueUSB".into(),
+                filesystem: "exFAT".into(),
+                drive_type: 2,
+                drive_index: Some(2),
+                free_bytes: 64 * 1024 * 1024 * 1024,
+                total_bytes: 64 * 1024 * 1024 * 1024,
+                is_winpe_boot: false,
+                is_offline_windows: false,
+                is_writable_candidate: true,
+            },
+        ];
+
+        // Scanning PhysicalDrive 0 (C:): recommends removable E:\DiskSentinel_Recovery
+        let rec = suggest_safe_winpe_output_root(
+            &vols,
+            Some(&MediaTarget::PhysicalDrive(0)),
+            16 * 1024 * 1024,
+        );
+        assert_eq!(rec.as_deref(), Some("E:\\DiskSentinel_Recovery"));
+
+        // Scanning PhysicalDrive 2 (USB E:): skips E: and X:, falls back to D: (non-OS)
+        let rec2 = suggest_safe_winpe_output_root(
+            &vols,
+            Some(&MediaTarget::PhysicalDrive(2)),
+            16 * 1024 * 1024,
+        );
+        assert_eq!(rec2.as_deref(), Some("D:\\DiskSentinel_Recovery"));
+
+        // RAM disk risk check catches X:\ large write in WinPE
+        let risk = check_winpe_ramdisk_write_risk(
+            Path::new("X:\\clone.img"),
+            true,
+            "X:",
+            32 * 1024 * 1024,
+            100 * 1024 * 1024,
+        );
+        assert!(risk.is_some());
+    }
+
+    #[test]
+    fn bad_lba_csv_and_winpe_tool_gate_work() {
+        let csv = build_bad_lba_csv(&[(100, 125.5, 3), (200, 999.0, 5)], 512);
+        assert!(csv.contains("100,51200,125.50,3,SLOW"));
+        assert!(csv.contains("200,102400,999.00,5,BAD_CRITICAL"));
+        // Outside WinPE simulation, power/tool actions are rejected safely
+        assert!(execute_winpe_power_action("reboot").is_err() || is_winpe_environment());
     }
 }

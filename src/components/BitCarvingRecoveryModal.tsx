@@ -107,7 +107,10 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
   const [carveReport, setCarveReport] = useState<RecoveryCarveInspectionReport | null>(null);
   const [carvedPayloadBytes, setCarvedPayloadBytes] = useState<Uint8Array | null>(null);
   const [previewMode, setPreviewMode] = useState<'auto' | 'hex'>('auto');
-  const [guardNotice, setGuardNotice] = useState<{ type: 'error' | 'success'; message: string } | null>(null);
+  const [guardNotice, setGuardNotice] = useState<{
+    type: 'error' | 'warning' | 'success';
+    message: string;
+  } | null>(null);
 
   const isMountedRef = useRef<boolean>(true);
   const isOpenRef = useRef<boolean>(isOpen);
@@ -501,10 +504,17 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
           sourceTargetHint
         );
         if (writtenPath) {
-          setGuardNotice({
-            type: 'success',
-            message: `복구 파일 저장 완료: ${writtenPath}`
-          });
+          if (nativeSafety?.isRamDisk && nativeSafety.ramDiskWarning) {
+            setGuardNotice({
+              type: 'warning',
+              message: `복구 파일 저장 완료: ${writtenPath} — ⚠ ${nativeSafety.ramDiskWarning}`
+            });
+          } else {
+            setGuardNotice({
+              type: 'success',
+              message: `복구 파일 저장 완료: ${writtenPath}`
+            });
+          }
           return;
         }
       } catch (err: any) {
@@ -587,11 +597,15 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
               className={`p-3 rounded-lg border flex items-start gap-2 text-xs ${
                 overwriteGuardBlocked || guardNotice?.type === 'error'
                   ? 'border-red-500/40 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300'
+                  : guardNotice?.type === 'warning'
+                  ? 'border-amber-500/40 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300'
                   : 'border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
               }`}
             >
               {overwriteGuardBlocked || guardNotice?.type === 'error' ? (
                 <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-500" />
+              ) : guardNotice?.type === 'warning' ? (
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
               ) : (
                 <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5 text-emerald-500" />
               )}

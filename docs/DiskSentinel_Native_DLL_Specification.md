@@ -5,6 +5,7 @@
 - **소속**: [CISNet](https://www.cisnet.co.kr)
 - **공식 기술 블로그**: [ahbiyoutvibe.blogspot.com](https://ahbiyoutvibe.blogspot.com/)
 - **라이선스**: Apache-2.0 (순수 독자 창작 알고리즘 및 소스 코드)
+- **엔진 버전**: v4.7.1 (ABI v1)
 - **대상 플랫폼**: Windows 10/11 x64 및 ARM64 (C ABI 호환: C#, Python, Rust, Node-API/Electron)
 
 ---
@@ -33,6 +34,7 @@
 | **비트 시프트 O(8N) CRC32 및 NVMe 포인터 산술 위험 (v4.6.0)** | 루프당 8회 비트 시프트로 성능 저하 및 `DS_GetNvmeDeepTelemetry`에서 `ProtocolDataOffset` 사전 검증 전 포인터 가산 위험 | 256-엔트리 IEEE 802.3 LUT + 8바이트 언롤 패리티/제로 체크로 고속화, 포인터 연산 전 `bytesReturned`·`totalBufSize` 경계 검사 및 `DS_VerifyLbaBlock` 64MB 청크 분할로 DWORD 오버플로 차단 |
 | **대용량 I/O 버퍼 복사·시스템 콜 병목 & Memory-Mapped Zero-Copy 도입 (v4.6.1)** | 매 읽기마다 힙 할당/`memset` 및 반복 `SetFilePointerEx` 발생, 결함 시 선형 1섹터 탐색($O(K)$), 이미지/복제 대상에 `WriteFile`/`flush` 이중 복사 발생 | **이중 경로(Dual-Path) Zero-Copy DMA**: ① 물리 드라이브는 `VirtualAlloc` 64KB 페이지 정렬 버퍼 + `StorageAdapterProperty`(`MaximumTransferLength`) 동적 버스트 + 순차 시크 생략 + $O(\log K)$ 이진 분할 적용 ② 이미지·복제 파일은 `CreateFileMappingW`/`MapViewOfFile`(`mmap`) 영속 섹션 매핑 및 Direct DMA `ReadFile`→매핑 페이지 직접 기록(Exports #20~#25) |
 | **전수 안전성·메모리·Slicing-by-8 가속 감사 수정 (v4.6.2)** | ① 10초 트레이 폴링마다 2~4MB `VirtualAlloc` 커밋·해제 반복 ② `lba*sectorSize` / `count*sectorSize` 오버플로 및 `ERROR_ACCESS_DENIED` 치명 오류 시 불필요한 이진 분할 ③ 재읽기 버퍼 미오염(`0xA5`)으로 스테일 캐시 판별 누락 ④ `IOCTL_STORAGE_QUERY_PROPERTY`/`SENDCMDOUTPARAMS` 반환 길이(`bytesReturned`) 미검증 & 비초기화 스레드 핸들 ⑤ 1바이트 LUT CRC32 병목 ⑥ Rust 미러 엔진(`lib.rs`)의 `physical_sector_size=4096` 고정 및 선할당 DMA·치명 오류 분할 누락 | ① C++/Rust 동시 `ds_ensure_aligned_buffer` / `Mutex<Option<AlignedSectorBuffer>>` 지연 DMA 할당으로 유휴 메모리 낭비 제거 ② `INT64_MAX`/`UINT64_MAX`/`checked_mul` 가드 및 치명적 핸들 오류(`5,6,21,55,433,1167`) 즉시 중단 ③ C++/Rust `DS_AttemptSoftSectorRepair` `0xA5` 센티넬 포이즈닝 + 청크 분할 검증 ④ `FIELD_OFFSET`/`bytesReturned`·`StorageAccessAlignmentProperty(6)`/`StorageDeviceWriteCacheProperty(4)`/`IOCTL_DISK_GET_LENGTH_INFO` 실측 통일 ⑤ C++/Rust 양경로 **Slicing-by-8 IEEE 802.3 CRC32(8x 병렬)** 적용 |
+| **USB 토폴로지/동적 정책(#26~#27), WinPE 정적 CRT & 전 계층 동기화 (v4.6.3~v4.7.1)** | USB 1.1/2.0 BOT·UASP·USB4 장치 판별 부재, `<math.h>` MSVC `C3861` 누락, WinPE 오프라인 환경 CRT 충돌(`/MD` vs `/MT`) 위험 | `#26 DS_ProbeUsbTopology` + `#27 DS_ScanLbaBlockWithPolicy` 추가, `<cmath>` 및 USB Hub `memcpy` 정렬 안전화, `--winpe` 정적 CRT(`/MT`·`-static`) 및 데스크톱 `/MD` 분리 스테이징 확립, 전 계층 `v4.7.1` 동기화 완료 |
 
 ---
 

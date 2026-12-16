@@ -6,7 +6,7 @@
 - **소속**: [CISNet](https://www.cisnet.co.kr)
 - **공식 기술 블로그**: [ahbiyoutvibe.blogspot.com](https://ahbiyoutvibe.blogspot.com/)
 - **라이선스**: Apache-2.0 (100% 독립 창작 알고리즘 및 소스 코드)
-- **엔진 버전**: v4.7.0
+- **엔진 버전**: v4.7.1
 - **대상 플랫폼**: Windows 10/11 x64·ARM64 (`DiskSentinelForensics.dll`) 및 POSIX/Linux 크로스 플랫폼 C ABI 호환
 
 ---

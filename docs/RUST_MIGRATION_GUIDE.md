@@ -1,6 +1,6 @@
 # Disk Bad Sector Scanner - Rust 마이그레이션 및 네이티브 코어 구축 가이드
 
-- **문서 버전**: v1.0.0
+- **문서 버전**: v4.7.1 (현재 Rust · Tauri v2 · WinPE Lite 통합 구현 기준)
 - **저작자**: AhBiYout (GitHub: [AhBiYout-all](https://github.com/AhBiYout-all))
 - **소속**: CISNet (http://www.cisnet.co.kr)
 - **라이선스**: Apache-2.0
@@ -18,47 +18,40 @@ Rust는 컴파일 타임에 **메모리 안전성(Memory Safety)**과 **데이�
 
 ## 2. 두 가지 Rust 전환 방식
 
-### 전략 A. C++ 네이티브 DLL을 Rust `cdylib`으로 1:1 드롭인 교체 (이미 구현 완료)
-- **대상**: `src/native/DiskSentinelEngine.cpp` -> `src/native/rust/`
-- **방식**: Rust에서 `extern "system"` (C ABI)으로 8개 API 함수를 노출하여 `DiskSentinelNativeCore.dll` 빌드
+### 전략 A. C++ 네이티브 DLL을 Rust `cdylib`으로 1:1 드롭인 교체 (27종 API 완전 구현 완료)
+- **대상**: `src/native/DiskSentinelEngine.cpp` -> `src/native/rust/` (`DiskSentinelNativeCore.dll`)
+- **방식**: Rust에서 `extern "system"` (C ABI)으로 `#1`~`#27` 전체 NativeCore API + Memory-Mapped Zero-Copy + USB 토폴로지/동적 정책 함수를 노출
 - **장점**:
-  - 프론트엔드(React 19 / TypeScript) 코드를 단 한 줄도 바꿀 필요 없음.
-  - 기존 `nativeDllBridge.ts` 및 대시보드 인터페이스 100% 호환.
-  - 버퍼 오버플로우 및 미정의 동작(Undefined Behavior) 원천 차단.
-  - 패리티 및 CRC32 연산의 안전한 슬라이스 청크 처리.
+  - 프론트엔드(React 19 / TypeScript) 및 C#/Python FFI와 100% 바이너리 호환.
+  - 버퍼 오버플로우·비정렬 역참조 및 미정의 동작(Undefined Behavior) 원천 차단.
+  - Slicing-by-8 CRC32 및 안전한 슬라이스/포화 산술(`saturating_mul`, `checked_mul`) 처리.
 
-### 전략 B. Tauri 2.0을 도입하여 데스크톱 앱 전체를 Rust + React로 통합
-- **방식**: 브라우저 기반 런처(`DiskSentinelPro.bat / .vbs`) 대신 Rust 기반 경량 데스크톱 프레임워크인 **Tauri** 채택.
-- **구조**:
-  - **백엔드 (Rust)**: OS 윈도우 생성, 물리 디스크 관리자 권한 취득, Direct I/O 직접 실행
-  - **프론트엔드 (React 19 + TypeScript)**: Tauri IPC (`invoke()`, `listen()`)를 통해 Rust 엔진과 실시간 통신
-- **장점**:
-  - 단일 실행 파일(`DiskSentinelPro.exe`, 약 12~15MB)로 배포 가능.
-  - Electron 대비 메모리 사용량 80% 이상 절감.
-  - 브라우저 보안 제약 없이 OS 물리 디스크 핸들 직접 제어.
+### 전략 B. Tauri v2 데스크톱 통합 + WinPE Pure-Rust 초경량 GUI (`winpe-lite`) 구축 완료
+- **백엔드 (`src-tauri/src/main.rs`)**: Tauri v2 WebView2 + `spawn_blocking` 기반 물리 디스크 Direct I/O, 2단계 빠른 탐색, 시스템 트레이 Watchdog, 6-DLL 동적 로드.
+- **공유 순수 Rust 복구/암호 코어 (`src/native/rust/src/`)**: `lib.rs` (27종 NativeCore) · `recovery_core.rs` (NTFS/FAT32/exFAT/ext4 복구, 28-시그니처 카빙, LBA 역추적, MBR/GPT DP 복원, ddrescue 클론, NIST 소거) · `volume_crypto.rs` (BitLocker/LUKS AES-XTS-256 복호화) · `smart_db.rs` · `speed_eta.rs`.
+- **초경량 WinPE Lite GUI (`src/native/winpe-lite/`)**: WebView2/GPU 없이 `egui 0.29` 순수 CPU 래스터라이저 + Win32 GDI 호스트로 단독 실행되는 복구 에디션(`DiskBadSectorScanner_WinPE_Lite.exe`).
 
 ---
 
 ## 3. Rust 네이티브 코어 구현 현황 (`src/native/rust/`)
 
-이미 프로젝트 내 `src/native/rust/` 디렉터리에 8개 핵심 함수가 모두 구현되어 있습니다.
-
 ```
 src/native/rust/
-├── Cargo.toml          # Rust 크레이트 설정 (crate-type = ["cdylib", "rlib"])
+├── Cargo.toml             # crate-type = ["cdylib", "rlib"] (v4.7.1)
 └── src/
-    └── lib.rs          # 8대 Win32 Direct I/O 및 알고리즘 구현
+    ├── lib.rs             # 27대 Win32 Direct I/O · Zero-Copy · USB 정책 C ABI 구현
+    ├── recovery_core.rs   # 순수 Rust 삭제/파티션/카빙/LBA추적/클론/소거 코어
+    ├── volume_crypto.rs   # BitLocker(-FVE-FS-) · LUKS v1/v2 휘발성 복호화
+    ├── smart_db.rs        # S.M.A.R.T. 75+ ID & 모델 정규식 매칭
+    ├── speed_eta.rs       # SI 십진법 속도 & 적응형 ETA 트래커
+    └── main.rs            # CLI / Native Messaging 호스트 (`APP_VERSION = "4.7.1"`)
 ```
 
-### 구현된 8대 익스포트 함수:
-1. `DS_OpenDriveDirect`: Win32 `CreateFileW` 직접 캐시 바이패스 드라이브 오픈
-2. `DS_ScanLbaBlock`: 마이크로초 단위 단일 섹터 정밀 지연시간 측정
-3. `DS_AdaptiveScanChunk`: 가변 버스트 LBA 블록 고속 적응형 스캔 알고리즘
-4. `DS_GetSmartTelemetry`: ATA/NVMe S.M.A.R.T. 텔레메트리 파싱
-5. `DS_EvaluateDriveReliability`: 수명 잔여 지수 및 가중 신뢰도 계산기
-6. `DS_CalculateParityChecksum`: 고속 64비트 비트와이즈 패리티 & IEEE 802.3 CRC32 생성기
-7. `DS_AttemptSoftSectorRepair`: 안전 제로 오버라이트를 통한 불안정 섹터 복구 루틴
-8. `DS_CloseDrive`: 드라이브 핸들 및 메모리 안전 해제
+### 주요 익스포트/코어 함수군 (`#1` ~ `#27`):
+1. `#1~#8` 기본 Direct I/O & 적응형 스캔 (`DS_OpenDriveDirect`, `DS_ScanLbaBlock`, `DS_AdaptiveScanChunk`, `DS_GetSmartTelemetry`, `DS_EvaluateDriveReliability`, `DS_CalculateParityChecksum`, `DS_AttemptSoftSectorRepair`, `DS_CloseDrive`)
+2. `#9~#19` NVMe 딥 텔레메트리(`Log Page 02h`), AVX2/CRC32, 다중 드라이브 병렬 스캔, 트레이 가디언, 비트 카빙, `DS_EnumeratePhysicalDrives`, `DS_VerifyLbaBlock`, SMART Self-Test, `DS_GetDriveDetails`
+3. `#20~#25` Memory-Mapped Zero-Copy & Direct DMA 파일 매핑 (`DS_OpenMappedTarget`, `DS_MapSectorWindow`, `DS_UnmapSectorWindow`, `DS_CloseMappedTarget`, `DS_ScanMappedLbaRange`, `DS_CopyLbaRangeToMappedFile`)
+4. `#26~#27` Win32 USB 토폴로지 실측(`DS_ProbeUsbTopology`) 및 적응형 USB 정책 스캔(`DS_ScanLbaBlockWithPolicy`)
 
 ---
 

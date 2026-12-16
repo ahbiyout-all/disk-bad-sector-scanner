@@ -68,6 +68,7 @@ import {
 import {
   deduplicateDrives,
   evaluateRecoveryOverwriteRisk,
+  evaluateWinpePathSafety,
   extractProtectedPartitionsForDrive,
   isOverwriteSafe,
   registerOverwriteGuardContext,
@@ -375,6 +376,9 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
   const [nativeSafetyOverride, setNativeSafetyOverride] = useState<{
     safe: boolean;
     reason: string;
+    isRamDisk?: boolean;
+    ramDiskWarning?: string | null;
+    recommendedOutputRoot?: string | null;
   } | null>(null);
   const [overwriteWarningModal, setOverwriteWarningModal] = useState<{
     isOpen: boolean;
@@ -406,6 +410,13 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
     const reqSeq = ++nativeCheckSeqRef.current;
     const timer = setTimeout(() => {
       void (async () => {
+        let ramNotice: {
+          isRamDisk?: boolean;
+          ramDiskWarning?: string | null;
+          recommendedOutputRoot?: string | null;
+          reason: string;
+        } | null = null;
+
         for (const drv of protectedDrives) {
           const sourceHint =
             drv.hardwareSpecs?.devicePhysicalPath || drv.mountPoint || drv.id || '';
@@ -413,12 +424,28 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
           const nativeRes = await checkRecoveryDestSafetyNative(sourceHint, trimmed);
           if (nativeCheckSeqRef.current !== reqSeq) return;
           if (nativeRes && !nativeRes.safe) {
-            setNativeSafetyOverride({ safe: false, reason: nativeRes.reason });
+            setNativeSafetyOverride({
+              safe: false,
+              reason: nativeRes.reason,
+              isRamDisk: nativeRes.isRamDisk,
+              ramDiskWarning: nativeRes.ramDiskWarning,
+              recommendedOutputRoot: nativeRes.recommendedOutputRoot
+            });
             return;
+          }
+          if (nativeRes?.isRamDisk && !ramNotice) {
+            ramNotice = {
+              isRamDisk: true,
+              ramDiskWarning: nativeRes.ramDiskWarning ?? null,
+              recommendedOutputRoot: nativeRes.recommendedOutputRoot ?? null,
+              reason: nativeRes.reason
+            };
           }
         }
         if (nativeCheckSeqRef.current === reqSeq) {
-          setNativeSafetyOverride(null);
+          setNativeSafetyOverride(
+            ramNotice ? { safe: true, ...ramNotice } : null
+          );
         }
       })();
     }, 120);
@@ -448,6 +475,31 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
     }
     return clientRes;
   }, [protectedDrives, recoveryDestPath, scanningDriveIds, locale, nativeSafetyOverride]);
+
+  const winpeRamCaution = useMemo(() => {
+    const clientWinpe = evaluateWinpePathSafety(recoveryDestPath, { locale });
+    if (nativeSafetyOverride?.isRamDisk) {
+      return {
+        isRamDisk: true,
+        warning:
+          nativeSafetyOverride.ramDiskWarning ||
+          clientWinpe.reason ||
+          (en
+            ? 'Destination is on the volatile WinPE RAM disk (X:). Files will be lost on reboot.'
+            : '대상 경로가 휘발성 WinPE RAM 디스크(X:)입니다. 재부팅 시 파일이 소멸되므로 외장 USB 저장을 권장합니다.'),
+        recommendedRoot:
+          nativeSafetyOverride.recommendedOutputRoot || clientWinpe.recommendedOutputRoot
+      };
+    }
+    if (clientWinpe.isRamDisk && clientWinpe.reason) {
+      return {
+        isRamDisk: true,
+        warning: clientWinpe.reason,
+        recommendedRoot: clientWinpe.recommendedOutputRoot
+      };
+    }
+    return { isRamDisk: false, warning: null as string | null, recommendedRoot: null as string | null };
+  }, [recoveryDestPath, locale, en, nativeSafetyOverride]);
 
   const handleBrowseRecoveryDest = async () => {
     if (isTauriDesktopRuntime()) {
@@ -1161,6 +1213,11 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
             >
               {overwriteGuard.reason}
             </p>
+            {!overwriteGuard.blocked && winpeRamCaution.isRamDisk && winpeRamCaution.warning && (
+              <p className="text-[11px] leading-relaxed text-amber-700 dark:text-amber-300 font-medium">
+                {winpeRamCaution.warning}
+              </p>
+            )}
           </div>
 
           <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0 lg:min-w-[440px]">
@@ -1180,6 +1237,8 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
                 className={`w-full h-8 px-2.5 rounded border font-mono text-xs bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none ${
                   overwriteGuard.blocked
                     ? 'border-red-500 focus:border-red-600'
+                    : winpeRamCaution.isRamDisk
+                    ? 'border-amber-500 focus:border-amber-600'
                     : 'border-slate-300 dark:border-slate-700 focus:border-blue-500'
                 }`}
               />
@@ -1194,17 +1253,28 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
               <span>{en ? 'Browse' : '폴더 선택'}</span>
             </button>
 
-            {overwriteGuard.blocked && (
+            {(overwriteGuard.blocked || (winpeRamCaution.isRamDisk && winpeRamCaution.recommendedRoot)) && (
               <button
                 type="button"
                 onClick={() => {
                   setDestHasManualEdit(false);
-                  setRecoveryDestPath(suggestSafeRecoveryOutputDir(protectedDrives, drives));
+                  const nextRoot =
+                    winpeRamCaution.recommendedRoot ||
+                    suggestSafeRecoveryOutputDir(protectedDrives, drives);
+                  setRecoveryDestPath(nextRoot);
                 }}
                 className="h-8 px-3 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
               >
                 <ShieldCheck className="w-3.5 h-3.5" />
-                <span>{en ? 'Use Safe Path' : '안전 경로 적용'}</span>
+                <span>
+                  {winpeRamCaution.isRamDisk && !overwriteGuard.blocked
+                    ? en
+                      ? 'Use Safe USB'
+                      : 'USB 안전 경로'
+                    : en
+                    ? 'Use Safe Path'
+                    : '안전 경로 적용'}
+                </span>
               </button>
             )}
           </div>

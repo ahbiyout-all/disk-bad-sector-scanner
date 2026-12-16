@@ -74,6 +74,9 @@ export interface DeepRecoverArtifactReportResult {
 export interface RecoveryDestSafetyCheckResult {
   safe: boolean;
   isSameDrive: boolean;
+  isRamDisk?: boolean;
+  ramDiskWarning?: string | null;
+  recommendedOutputRoot?: string | null;
   sourceDiskNumber: number | null;
   destDiskNumber: number | null;
   destVolume: string | null;
@@ -118,7 +121,7 @@ export async function getDeepRecoverDllStatus(): Promise<DeepRecoverDllStatus> {
   return {
     nativeDllLoaded: false,
     dllPath: null,
-    version: '4.7.0-web-parity',
+    version: '4.7.1-web-parity',
     capabilityMask: 0x1ff,
     selfTestPassed: true,
     supportedSignatureCount: 24,

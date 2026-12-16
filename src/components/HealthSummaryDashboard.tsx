@@ -459,7 +459,11 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
                           • <strong className="text-white">{formatHexAttributeId(b.attr.id)}</strong>{' '}
                           {b.resolved.resolvedName.split('(')[0]}:{' '}
                           <span className={b.severity === 'critical' ? 'text-red-300 font-semibold' : 'text-amber-300 font-semibold'}>
-                            {b.severity === 'critical' ? '위험' : '주의'}
+                            {b.isFirmwareBreach
+                              ? '제조사 한계 초과'
+                              : b.severity === 'critical'
+                              ? '조기 백업 권고'
+                              : '주의 관찰'}
                           </span>{' '}
                           — {b.reason}
                         </div>
@@ -1419,8 +1423,8 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
                                         )}
                                         {evalResult.isCustomThresholdTrigger
                                           ? isCrit
-                                            ? '사용자 위험 임계치'
-                                            : '사용자 주의 임계치'
+                                            ? '조기 백업 권고'
+                                            : '주의 관찰'
                                           : '펌웨어 한계 초과'}
                                       </span>
                                       <div
@@ -1436,8 +1440,10 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
                                           <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                                           <span>
                                             {evalResult.isCustomThresholdTrigger
-                                              ? '사용자 정의 S.M.A.R.T. 임계치 경보'
-                                              : '제조사 안전 임계치(Threshold) 위반 경고'}
+                                              ? isCrit
+                                                ? '사용자 임계치 조기 백업 권고 (사용 가능)'
+                                                : '사용자 임계치 주의 관찰 (정상 사용)'
+                                              : '제조사 안전 한계(Threshold) 초과 (백업·교체 권장)'}
                                           </span>
                                         </div>
                                         <div className="space-y-1 text-slate-300 text-[10px] leading-relaxed">
@@ -1452,7 +1458,7 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
                                           {matchedRule && (
                                             <div>
                                               <strong>설정 임계치:</strong> 주의{' '}
-                                              {matchedRule.warningThreshold ?? '-'} / 위험{' '}
+                                              {matchedRule.warningThreshold ?? '-'} / 백업권고{' '}
                                               {matchedRule.criticalThreshold ?? '-'} (
                                               {matchedRule.comparisonMode === 'raw_above'
                                                 ? 'Raw ≥'

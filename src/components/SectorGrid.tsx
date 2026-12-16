@@ -256,6 +256,7 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
     anchorTop: number;
     anchorBottom: number;
     viewportWidth: number;
+    viewportHeight: number;
     visible: boolean;
   } | null>(null);
   const tooltipHideTimerRef = useRef<number | null>(null);
@@ -280,6 +281,21 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
     };
   }, []);
 
+  const clearHoverTooltipImmediately = React.useCallback(() => {
+    if (tooltipHideTimerRef.current !== null) {
+      window.clearTimeout(tooltipHideTimerRef.current);
+      tooltipHideTimerRef.current = null;
+    }
+    setHoveredBlock(null);
+    setTooltipState(null);
+  }, []);
+
+  useEffect(() => {
+    if (isPanning || isScrubbingMiniMap || blocks.length === 0) {
+      clearHoverTooltipImmediately();
+    }
+  }, [isPanning, isScrubbingMiniMap, blocks.length, clearHoverTooltipImmediately]);
+
   const handleHoverBlock = React.useCallback(
     (block: SectorBlock | null, targetEl?: HTMLElement | null) => {
       setHoveredBlock(block);
@@ -300,6 +316,7 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
           anchorTop: tileRect.top - vpRect.top,
           anchorBottom: tileRect.bottom - vpRect.top,
           viewportWidth: vpRect.width,
+          viewportHeight: vpRect.height,
           visible: true
         });
       }
@@ -511,6 +528,10 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
   // Render via HiDPI Canvas whenever visible cell count > 400 (and > 1000 total blocks), preserving classic DOM view for <= 1000 blocks
   const useDirectCanvas =
     visibleBlocks.length > 1000 || (blocks.length > 1000 && visibleBlocks.length > 400);
+
+  useEffect(() => {
+    clearHoverTooltipImmediately();
+  }, [zoomLevel, windowStartIdx, useDirectCanvas, clearHoverTooltipImmediately]);
 
   const tileDensity: TileDensity = useMemo(() => {
     if (visibleBlocks.length <= 150) return 'detailed';
@@ -859,11 +880,6 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
     };
   }, [computeWindowSize]);
 
-  useEffect(() => {
-    if (isPanning) {
-      dismissHoverTooltip();
-    }
-  }, [isPanning, useDirectCanvas, dismissHoverTooltip]);
 
   // 2D Drag-to-Pan across zoomed canvas or DOM grid
   const panListenersRef = useRef<{
@@ -1536,6 +1552,7 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
                     anchorTop: relY - 6,
                     anchorBottom: relY + 14,
                     viewportWidth: vpRect.width,
+                    viewportHeight: vpRect.height,
                     visible: true
                   });
                 }
@@ -1660,9 +1677,13 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
             Math.max(8, tooltipState.anchorX - estWidth / 2),
             Math.max(8, tooltipState.viewportWidth - estWidth - 8)
           );
-          const posY = flipBelow
+          const rawY = flipBelow
             ? tooltipState.anchorBottom + 10
-            : Math.max(8, tooltipState.anchorTop - 52);
+            : tooltipState.anchorTop - 52;
+          const posY = Math.min(
+            Math.max(8, rawY),
+            Math.max(8, tooltipState.viewportHeight - 52)
+          );
 
           const statusMeta =
             tb.status === 'bad'
@@ -1682,7 +1703,7 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
           return (
             <div
               role="tooltip"
-              className="pointer-events-none absolute top-0 left-0 z-40 rounded-md bg-slate-900/95 backdrop-blur-xs border border-slate-700/90 px-2.5 py-1.5 shadow-[0_10px_28px_rgba(2,6,23,0.72)] text-[10px] font-mono tabular-nums text-slate-100 whitespace-nowrap will-change-transform transition-[transform,opacity] duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none"
+              className="pointer-events-none absolute top-0 left-0 z-40 max-w-[calc(100%-16px)] rounded-md bg-slate-900/95 backdrop-blur-xs border border-slate-700/90 px-2.5 py-1.5 shadow-[0_10px_28px_rgba(2,6,23,0.72)] text-[10px] font-mono tabular-nums text-slate-100 whitespace-nowrap will-change-transform transition-[transform,opacity] duration-150 ease-[cubic-bezier(0.16,1,0.3,1)] motion-reduce:transition-none"
               style={{
                 opacity: tooltipState.visible ? 1 : 0,
                 transform: `translate3d(${Math.round(clampedX)}px, ${Math.round(posY)}px, 0) scale(${tooltipState.visible ? 1 : 0.94})`
@@ -1708,7 +1729,7 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
                   </>
                 )}
               </div>
-              <div className="text-[9.5px] text-slate-400 mt-0.5">
+              <div className="text-[9.5px] text-slate-400 mt-0.5 truncate">
                 LBA #{tb.lba.toLocaleString()}
                 {tb.endLba > tb.lba ? ` ~ #${tb.endLba.toLocaleString()}` : ''}
                 {typeof tb.throughputMbSec === 'number' && tb.throughputMbSec > 0

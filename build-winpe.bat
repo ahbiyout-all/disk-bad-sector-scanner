@@ -22,7 +22,7 @@ if errorlevel 1 (
 )
 
 for /f "delims=" %%v in ('node -p "require('./package.json').version"') do set "APP_VERSION=%%v"
-if "%APP_VERSION%"=="" set "APP_VERSION=4.7.0"
+if "%APP_VERSION%"=="" set "APP_VERSION=4.7.1"
 
 echo [STEP 1/5] Verifying TypeScript ^& Building Vite UI (v%APP_VERSION%)...
 call npm run lint

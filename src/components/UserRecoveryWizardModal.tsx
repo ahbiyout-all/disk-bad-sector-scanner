@@ -1371,7 +1371,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       `[Engine] ${
         deepRecoverStatus?.nativeDllLoaded
           ? `DiskSentinelDeepRecover.dll (${deepRecoverStatus.version})`
-          : `Web/Rust Parity Engine (${deepRecoverStatus?.version || '4.7.0'})`
+          : `Web/Rust Parity Engine (${deepRecoverStatus?.version || '4.7.1'})`
       }`
     );
     appendLog(logs, `[Scenario] ${activeScenario.toUpperCase()} Real Recovery Pipeline`);
@@ -2433,7 +2433,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
             generatedAt: new Date().toISOString(),
             engine: deepRecoverStatus?.nativeDllLoaded
               ? `DiskSentinelDeepRecover.dll v${deepRecoverStatus.version}`
-              : `Web Parity Engine (${deepRecoverStatus?.version || '4.7.0'})`,
+              : `Web Parity Engine (${deepRecoverStatus?.version || '4.7.1'})`,
             scenario: activeScenario,
             preserveFolderStructure: true,
             totalFiles: manifestItems.length,
@@ -2496,7 +2496,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
             generatedAt: new Date().toISOString(),
             engine: deepRecoverStatus?.nativeDllLoaded
               ? `DiskSentinelDeepRecover.dll v${deepRecoverStatus.version}`
-              : `Web Parity Engine (${deepRecoverStatus?.version || '4.7.0'})`,
+              : `Web Parity Engine (${deepRecoverStatus?.version || '4.7.1'})`,
             scenario: activeScenario,
             preserveFolderStructure,
             totalFiles: manifestItems.length,
@@ -2525,6 +2525,20 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
           setExecutionError(blockedMsg);
           setExecutionLog(prev => [...prev, `[Safety Guard] ${blockedMsg}`]);
           return;
+        }
+
+        const ramWarningBanner =
+          safetyCheck?.isRamDisk && safetyCheck.ramDiskWarning
+            ? `${safetyCheck.ramDiskWarning}${
+                safetyCheck.recommendedOutputRoot
+                  ? en
+                    ? ` (Recommended safe USB: ${safetyCheck.recommendedOutputRoot})`
+                    : ` (권장 USB 안전 경로: ${safetyCheck.recommendedOutputRoot})`
+                  : ''
+              }`
+            : null;
+        if (ramWarningBanner) {
+          setExecutionLog(prev => [...prev, `[WinPE RAM 경고] ${ramWarningBanner}`]);
         }
 
         const usedRelPaths = new Set<string>();
@@ -2667,22 +2681,23 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
             sourceTargetHint
           );
         }
+        const baseNotice = expAbort.signal.aborted
+          ? en
+            ? `Streaming export stopped cleanly after saving ${savedCount} file(s) (${formatByteSize(cumulativeBytesWritten)}).`
+            : `스트리밍 저장이 중단되어 ${savedCount}개 파일(${formatByteSize(cumulativeBytesWritten)})까지 저장했습니다.`
+          : en
+          ? `Streamed ${savedCount} file(s) (${formatByteSize(cumulativeBytesWritten)}) to ${dirPath}${
+              totalZeroPaddedSectors > 0 || totalRetryCount > 0
+                ? ` · Retries: ${totalRetryCount}, 0x00 Pad: ${totalZeroPaddedSectors}s`
+                : ''
+            }`
+          : `선택한 ${savedCount}개 파일(${formatByteSize(cumulativeBytesWritten)})을 폴더(${dirPath})에 스트리밍 복구 저장했습니다.${
+              totalZeroPaddedSectors > 0 || totalRetryCount > 0
+                ? ` (재시도 ${totalRetryCount}회 · 0x00 패딩 ${totalZeroPaddedSectors}섹터)`
+                : ''
+            }`;
         setExportNotice(
-          expAbort.signal.aborted
-            ? en
-              ? `Streaming export stopped cleanly after saving ${savedCount} file(s) (${formatByteSize(cumulativeBytesWritten)}).`
-              : `스트리밍 저장이 중단되어 ${savedCount}개 파일(${formatByteSize(cumulativeBytesWritten)})까지 저장했습니다.`
-            : en
-            ? `Streamed ${savedCount} file(s) (${formatByteSize(cumulativeBytesWritten)}) to ${dirPath}${
-                totalZeroPaddedSectors > 0 || totalRetryCount > 0
-                  ? ` · Retries: ${totalRetryCount}, 0x00 Pad: ${totalZeroPaddedSectors}s`
-                  : ''
-              }`
-            : `선택한 ${savedCount}개 파일(${formatByteSize(cumulativeBytesWritten)})을 폴더(${dirPath})에 스트리밍 복구 저장했습니다.${
-                totalZeroPaddedSectors > 0 || totalRetryCount > 0
-                  ? ` (재시도 ${totalRetryCount}회 · 0x00 패딩 ${totalZeroPaddedSectors}섹터)`
-                  : ''
-              }`
+          ramWarningBanner ? `${baseNotice} — ⚠ ${ramWarningBanner}` : baseNotice
         );
         return;
       }
@@ -3284,7 +3299,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       const doc: SavedRecoveryScanDocument = await serializeScanDocument({
         appEngineVersion: deepRecoverStatus?.nativeDllLoaded
           ? `DiskSentinelDeepRecover.dll v${deepRecoverStatus.version}`
-          : `Web Parity Engine (${deepRecoverStatus?.version || '4.7.0'})`,
+          : `Web Parity Engine (${deepRecoverStatus?.version || '4.7.1'})`,
         activeScenario,
         targetSnapshot: {
           targetMode,
@@ -4609,7 +4624,10 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                         </div>
                         <select
                           value={scanDepth}
-                          onChange={e => setScanDepth(e.target.value as ScanDepthMode)}
+                          onChange={e => {
+                            setScanDepth(e.target.value as ScanDepthMode);
+                            setScanDepthOverrides({});
+                          }}
                           className="w-full p-2.5 rounded-md text-xs bg-slate-50 dark:bg-[#090D16] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
                         >
                           <option value="standard">
@@ -5901,11 +5919,15 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                         className={`p-2.5 rounded-md border text-xs flex flex-wrap items-center justify-between gap-2 ${
                           exportNotice.includes('Overwrite Protection') || exportNotice.includes('동일 드라이브')
                             ? 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300 font-semibold'
+                            : exportNotice.includes('WinPE RAM')
+                            ? 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300 font-medium'
                             : 'border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-300'
                         }`}
                       >
                         <span className="inline-flex items-center gap-1.5">
-                          {(exportNotice.includes('Overwrite Protection') || exportNotice.includes('동일 드라이브')) && (
+                          {(exportNotice.includes('Overwrite Protection') ||
+                            exportNotice.includes('동일 드라이브') ||
+                            exportNotice.includes('WinPE RAM')) && (
                             <ShieldAlert className="w-4 h-4 shrink-0" />
                           )}
                           <span>{exportNotice}</span>
