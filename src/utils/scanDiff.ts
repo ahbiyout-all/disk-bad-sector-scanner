@@ -1,5 +1,6 @@
 import { DiskDrive, SavedScanRecord, ScanSmartDiffRow } from '../types';
 import { parseSmartAttributeNumericRaw } from './smartThresholds';
+import { summarizeDriveLifespanPrediction } from './predictiveAnalyticsBridge';
 
 const STATUS_SEVERITY: Record<'good' | 'warning' | 'critical', number> = {
   good: 0,
@@ -78,6 +79,11 @@ export function buildFleetCsvContent(drives: DiskDrive[]): string {
     'HealthPct',
     'TempC',
     'PowerOnHours',
+    'EstimatedRulDays',
+    'FailureProb90dPct',
+    'WearPctUsed',
+    'EstimatedTbwYears',
+    'PrimaryRiskFactor',
     'Smart05Raw',
     'SmartC5Raw',
     'MountPoint'
@@ -88,8 +94,9 @@ export function buildFleetCsvContent(drives: DiskDrive[]): string {
     return hit ? hit.raw : 'N/A';
   };
 
-  const rows = drives.map(d =>
-    [
+  const rows = drives.map(d => {
+    const pred = summarizeDriveLifespanPrediction(d);
+    return [
       escapeCsvCell(d.model),
       escapeCsvCell(d.serialNumber),
       escapeCsvCell(d.hardwareSpecs?.busType || d.type),
@@ -107,13 +114,41 @@ export function buildFleetCsvContent(drives: DiskDrive[]): string {
       d.healthScore !== null ? d.healthScore : 'N/A',
       d.temperatureC !== null ? d.temperatureC : 'N/A',
       d.powerOnHours !== null ? d.powerOnHours : 'N/A',
+      pred.estimatedRulDays !== null ? pred.estimatedRulDays : 'N/A',
+      pred.failureProb90dPct !== null ? pred.failureProb90dPct.toFixed(2) : 'N/A',
+      pred.percentageUsed !== null ? pred.percentageUsed : 'N/A',
+      pred.tbwRemainingYears !== null ? pred.tbwRemainingYears.toFixed(1) : 'N/A',
+      escapeCsvCell(pred.primaryRiskFactor ?? 'N/A'),
       escapeCsvCell(getAttrRaw(d, 0x05)),
       escapeCsvCell(getAttrRaw(d, 0xc5)),
       escapeCsvCell(d.mountPoint || '')
-    ].join(',')
-  );
+    ].join(',');
+  });
 
   return '\uFEFF' + [headers.join(','), ...rows].join('\n');
+}
+
+export function buildFleetJsonPayload(drives: DiskDrive[]) {
+  return {
+    exportedAt: new Date().toISOString(),
+    totalDrives: drives.length,
+    drives: drives.map(d => ({
+      id: d.id,
+      model: d.model,
+      serialNumber: d.serialNumber,
+      busType: d.hardwareSpecs?.busType || d.type,
+      isExternal: Boolean(d.isExternal),
+      capacityGb: d.capacityGb,
+      healthScore: d.healthScore,
+      temperatureC: d.temperatureC,
+      powerOnHours: d.powerOnHours,
+      usedPercentage: d.usedPercentage ?? null,
+      busInterfaceSpeed: d.hardwareSpecs?.busInterfaceSpeed || d.interface,
+      linkProbe: d.hardwareSpecs?.linkProbe ?? null,
+      lifespanPrediction: summarizeDriveLifespanPrediction(d),
+      smartAttributes: d.smartAttributes
+    }))
+  };
 }
 
 export function downloadFleetCsv(drives: DiskDrive[]): string {
@@ -133,25 +168,7 @@ export function downloadFleetCsv(drives: DiskDrive[]): string {
 
 export function downloadFleetJson(drives: DiskDrive[]): string {
   const filename = `disksentinel_fleet_report_${new Date().toISOString().slice(0, 10)}.json`;
-  const payload = {
-    exportedAt: new Date().toISOString(),
-    totalDrives: drives.length,
-    drives: drives.map(d => ({
-      id: d.id,
-      model: d.model,
-      serialNumber: d.serialNumber,
-      busType: d.hardwareSpecs?.busType || d.type,
-      isExternal: Boolean(d.isExternal),
-      capacityGb: d.capacityGb,
-      healthScore: d.healthScore,
-      temperatureC: d.temperatureC,
-      powerOnHours: d.powerOnHours,
-      usedPercentage: d.usedPercentage ?? null,
-      busInterfaceSpeed: d.hardwareSpecs?.busInterfaceSpeed || d.interface,
-      linkProbe: d.hardwareSpecs?.linkProbe ?? null,
-      smartAttributes: d.smartAttributes
-    }))
-  };
+  const payload = buildFleetJsonPayload(drives);
   const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');

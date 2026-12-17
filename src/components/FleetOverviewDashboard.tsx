@@ -2,6 +2,11 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AppLocale, DiskDrive } from '../types';
 import { t } from '../utils/i18n';
 import { downloadFleetCsv, downloadFleetJson } from '../utils/scanDiff';
+import {
+  DriveLifespanPrediction,
+  formatPredictedLifespanSummary,
+  summarizeDriveLifespanPrediction
+} from '../utils/predictiveAnalyticsBridge';
 import { detectUsbPortBottleneck, resolveDriveUsbTopology } from '../utils/usbScanMatrix';
 import {
   Activity,
@@ -33,7 +38,7 @@ interface FleetOverviewDashboardProps {
 }
 
 type FleetFilter = 'all' | 'internal' | 'external' | 'alerts';
-type FleetSortKey = 'model' | 'health' | 'temp' | 'poh' | 'capacity' | 'errors';
+type FleetSortKey = 'model' | 'health' | 'rul' | 'temp' | 'poh' | 'capacity' | 'errors';
 
 function parseAttrRawCount(drive: DiskDrive, id: number): number {
   const attr = drive.smartAttributes.find(a => a.id === id);
@@ -62,7 +67,7 @@ function isDriveDowngraded(drive: DiskDrive): { downgraded: boolean; reason?: st
   return { downgraded: false };
 }
 
-function isDriveAlert(drive: DiskDrive): boolean {
+function isDriveAlert(drive: DiskDrive, pred?: DriveLifespanPrediction): boolean {
   const reallocated = parseAttrRawCount(drive, 0x05);
   const pending = parseAttrRawCount(drive, 0xc5);
   const uncorr = parseAttrRawCount(drive, 0xc6);
@@ -70,7 +75,8 @@ function isDriveAlert(drive: DiskDrive): boolean {
   const lowHealth = drive.healthScore !== null && drive.healthScore < 80;
   const hot = drive.temperatureC !== null && drive.temperatureC >= 55;
   const linkWarn = isDriveDowngraded(drive).downgraded;
-  return reallocated > 0 || pending > 0 || uncorr > 0 || hasCriticalSmart || lowHealth || hot || linkWarn;
+  const highRulRisk = (pred?.riskGradeCode ?? 0) >= 3;
+  return reallocated > 0 || pending > 0 || uncorr > 0 || hasCriticalSmart || lowHealth || hot || linkWarn || highRulRisk;
 }
 
 export const FleetOverviewDashboard: React.FC<FleetOverviewDashboardProps> = ({
@@ -102,10 +108,18 @@ export const FleetOverviewDashboard: React.FC<FleetOverviewDashboardProps> = ({
     };
   }, []);
 
+  const predictionsById = useMemo(() => {
+    const map = new Map<string, DriveLifespanPrediction>();
+    for (const d of drives) {
+      map.set(d.id, summarizeDriveLifespanPrediction(d));
+    }
+    return map;
+  }, [drives]);
+
   const summary = useMemo(() => {
     const internalCount = drives.filter(d => !d.isExternal).length;
     const externalCount = drives.filter(d => Boolean(d.isExternal)).length;
-    const alertCount = drives.filter(isDriveAlert).length;
+    const alertCount = drives.filter(d => isDriveAlert(d, predictionsById.get(d.id))).length;
     const downgradedCount = drives.filter(d => isDriveDowngraded(d).downgraded).length;
     return {
       total: drives.length,
@@ -114,14 +128,14 @@ export const FleetOverviewDashboard: React.FC<FleetOverviewDashboardProps> = ({
       alertCount,
       downgradedCount
     };
-  }, [drives]);
+  }, [drives, predictionsById]);
 
   const filteredDrives = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = drives.filter(d => {
       if (filter === 'internal' && d.isExternal) return false;
       if (filter === 'external' && !d.isExternal) return false;
-      if (filter === 'alerts' && !isDriveAlert(d)) return false;
+      if (filter === 'alerts' && !isDriveAlert(d, predictionsById.get(d.id))) return false;
       if (!q) return true;
       return (
         d.model.toLowerCase().includes(q) ||
@@ -137,6 +151,10 @@ export const FleetOverviewDashboard: React.FC<FleetOverviewDashboardProps> = ({
         cmp = a.model.localeCompare(b.model);
       } else if (sortKey === 'health') {
         cmp = (a.healthScore ?? 999) - (b.healthScore ?? 999);
+      } else if (sortKey === 'rul') {
+        const rulA = predictionsById.get(a.id)?.estimatedRulDays ?? Number.MAX_SAFE_INTEGER;
+        const rulB = predictionsById.get(b.id)?.estimatedRulDays ?? Number.MAX_SAFE_INTEGER;
+        cmp = rulA - rulB;
       } else if (sortKey === 'temp') {
         cmp = (b.temperatureC ?? -1) - (a.temperatureC ?? -1);
       } else if (sortKey === 'poh') {
@@ -151,14 +169,14 @@ export const FleetOverviewDashboard: React.FC<FleetOverviewDashboardProps> = ({
       return sortAsc ? cmp : -cmp;
     });
     return list;
-  }, [drives, filter, searchQuery, sortKey, sortAsc]);
+  }, [drives, predictionsById, filter, searchQuery, sortKey, sortAsc]);
 
   const toggleSort = (nextKey: FleetSortKey) => {
     if (sortKey === nextKey) {
       setSortAsc(prev => !prev);
     } else {
       setSortKey(nextKey);
-      setSortAsc(nextKey === 'model' || nextKey === 'health');
+      setSortAsc(nextKey === 'model' || nextKey === 'health' || nextKey === 'rul');
     }
   };
 
@@ -428,6 +446,21 @@ export const FleetOverviewDashboard: React.FC<FleetOverviewDashboardProps> = ({
                   <th className="px-3 py-2.5 text-right">
                     <button
                       type="button"
+                      onClick={() => toggleSort('rul')}
+                      className="inline-flex items-center gap-1 font-semibold hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+                      title={
+                        locale === 'en'
+                          ? 'Weibull Remaining Useful Life (RUL) & flash wear forecast'
+                          : 'Weibull 예상 잔여 수명(RUL) 및 SSD 마모/TBW 예측'
+                      }
+                    >
+                      <span>{locale === 'en' ? 'Est. Lifespan' : '예상 수명'}</span>
+                      <ArrowUpDown className="w-3 h-3" />
+                    </button>
+                  </th>
+                  <th className="px-3 py-2.5 text-right">
+                    <button
+                      type="button"
                       onClick={() => toggleSort('temp')}
                       className="inline-flex items-center gap-1 font-semibold hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
                     >
@@ -546,6 +579,72 @@ export const FleetOverviewDashboard: React.FC<FleetOverviewDashboardProps> = ({
                           {drive.healthScore !== null ? `${drive.healthScore}%` : 'N/A'}
                         </span>
                       </td>
+                      {(() => {
+                        const pred = predictionsById.get(drive.id);
+                        const rulDays = pred?.estimatedRulDays ?? null;
+                        const subParts: string[] = [];
+                        if (pred?.percentageUsed !== null && pred?.percentageUsed !== undefined) {
+                          subParts.push(
+                            locale === 'en' ? `Wear ${pred.percentageUsed}%` : `마모 ${pred.percentageUsed}%`
+                          );
+                        }
+                        if (pred?.tbwRemainingYears !== null && pred?.tbwRemainingYears !== undefined) {
+                          subParts.push(
+                            locale === 'en' ? `TBW ~${pred.tbwRemainingYears}y` : `TBW ${pred.tbwRemainingYears}년`
+                          );
+                        } else if (pred?.failureProb90dPct !== null && pred?.failureProb90dPct !== undefined) {
+                          subParts.push(
+                            locale === 'en'
+                              ? `90d ${pred.failureProb90dPct.toFixed(1)}%`
+                              : `90일 ${pred.failureProb90dPct.toFixed(1)}%`
+                          );
+                        }
+                        const tooltipText = pred?.hasTelemetry
+                          ? [
+                              pred.primaryRiskFactor
+                                ? `${locale === 'en' ? 'Primary factor' : '주요 인자'}: ${pred.primaryRiskFactor}`
+                                : null,
+                              pred.reliabilityIndexPct !== null
+                                ? `${locale === 'en' ? 'Reliability' : '신뢰성'}: ${pred.reliabilityIndexPct}%`
+                                : null,
+                              pred.arrheniusAccelFactor !== null
+                                ? `Arrhenius AF: ${pred.arrheniusAccelFactor}x`
+                                : null
+                            ]
+                              .filter(Boolean)
+                              .join(' · ')
+                          : locale === 'en'
+                          ? 'S.M.A.R.T. / NVMe telemetry unavailable'
+                          : 'S.M.A.R.T. / NVMe 텔레메트리 미지원';
+
+                        return (
+                          <td
+                            className="px-3 py-2.5 align-middle text-right font-mono tabular-nums whitespace-nowrap"
+                            title={tooltipText}
+                          >
+                            <div
+                              className={`font-bold ${
+                                rulDays === null
+                                  ? 'text-slate-400'
+                                  : (pred?.riskGradeCode ?? 0) >= 3
+                                  ? 'text-red-600 dark:text-red-400'
+                                  : pred?.riskGradeCode === 2
+                                  ? 'text-amber-600 dark:text-amber-400'
+                                  : 'text-emerald-600 dark:text-emerald-400'
+                              }`}
+                            >
+                              {formatPredictedLifespanSummary(rulDays, locale)}
+                            </div>
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                              {subParts.length > 0
+                                ? subParts.join(' · ')
+                                : locale === 'en'
+                                ? 'No S.M.A.R.T.'
+                                : '센서 미지원'}
+                            </div>
+                          </td>
+                        );
+                      })()}
                       <td className="px-3 py-2.5 align-middle text-right font-mono tabular-nums font-semibold whitespace-nowrap">
                         <span
                           className={

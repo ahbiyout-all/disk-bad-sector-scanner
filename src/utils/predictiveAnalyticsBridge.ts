@@ -804,3 +804,65 @@ export async function runSmartTrendProjection(
   }
   return projectSmartDegradationTrend(points, warningThreshold, criticalThreshold, lowerIsWorse);
 }
+
+export interface DriveLifespanPrediction {
+  hasTelemetry: boolean;
+  estimatedRulDays: number | null;
+  failureProb30dPct: number | null;
+  failureProb90dPct: number | null;
+  reliabilityIndexPct: number | null;
+  riskGradeCode: 0 | 1 | 2 | 3 | 4 | null;
+  primaryRiskFactor: string | null;
+  percentageUsed: number | null;
+  tbwRemainingYears: number | null;
+  arrheniusAccelFactor: number | null;
+}
+
+/**
+ * Computes deterministic per-device lifespan metrics (Weibull RUL, 90d failure prob,
+ * Arrhenius thermal stress factor, and TBW remaining years) synchronously from
+ * real device S.M.A.R.T. and NVMe health attributes without fabricating missing telemetry.
+ */
+export function summarizeDriveLifespanPrediction(drive: DiskDrive): DriveLifespanPrediction {
+  const weibullInput = extractWeibullInputFromDrive(drive);
+  const thermalInput = extractThermalWearInputFromDrive(drive);
+  const weibull = weibullInput ? computeWeibullRul(weibullInput) : null;
+  const thermal = thermalInput ? evaluateThermalWearStress(thermalInput) : null;
+  const rawPctUsed = drive.hardwareSpecs?.percentageUsed;
+  const percentageUsed =
+    typeof rawPctUsed === 'number' && Number.isFinite(rawPctUsed) ? Math.max(0, Math.round(rawPctUsed)) : null;
+
+  return {
+    hasTelemetry: Boolean(weibull || thermal || percentageUsed !== null),
+    estimatedRulDays: weibull ? weibull.estimatedRulDays : null,
+    failureProb30dPct: weibull ? Number(weibull.failureProb30dPct.toFixed(2)) : null,
+    failureProb90dPct: weibull ? Number(weibull.failureProb90dPct.toFixed(2)) : null,
+    reliabilityIndexPct: weibull ? Number(weibull.reliabilityIndexPct.toFixed(1)) : null,
+    riskGradeCode: weibull ? weibull.riskGradeCode : null,
+    primaryRiskFactor: weibull ? weibull.primaryRiskFactor : null,
+    percentageUsed,
+    tbwRemainingYears:
+      thermal && thermal.estimatedTbwRemainingYears >= 0
+        ? Number(thermal.estimatedTbwRemainingYears.toFixed(1))
+        : null,
+    arrheniusAccelFactor: thermal ? Number(thermal.arrheniusAccelerationFactor.toFixed(2)) : null
+  };
+}
+
+export function formatPredictedLifespanSummary(
+  estimatedRulDays: number | null,
+  locale: 'ko' | 'en' = 'ko'
+): string {
+  if (estimatedRulDays === null || !Number.isFinite(estimatedRulDays) || estimatedRulDays < 0) {
+    return 'N/A';
+  }
+  const days = Math.round(estimatedRulDays);
+  if (days >= 365) {
+    const years = (days / 365.25).toFixed(1);
+    return locale === 'en'
+      ? `~${years}y (${days.toLocaleString()}d)`
+      : `약 ${years}년 (${days.toLocaleString()}일)`;
+  }
+  return locale === 'en' ? `${days.toLocaleString()}d` : `${days.toLocaleString()}일`;
+}
+

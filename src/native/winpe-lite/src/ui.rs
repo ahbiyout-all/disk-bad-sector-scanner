@@ -1221,6 +1221,28 @@ impl WinpeLiteApp {
                                 COL_BAD
                             }),
                     );
+                    let rul_txt = if d.estimated_remaining_days >= 365 {
+                        format!(
+                            "예상 수명: 약 {:.1}년 ({}일)",
+                            (d.estimated_remaining_days as f64) / 365.25,
+                            d.estimated_remaining_days
+                        )
+                    } else if d.estimated_remaining_days > 0 {
+                        format!("예상 수명: {}일", d.estimated_remaining_days)
+                    } else {
+                        "예상 수명: N/A".to_string()
+                    };
+                    ui.label(
+                        RichText::new(rul_txt)
+                            .size(11.0)
+                            .color(if d.estimated_remaining_days > 0 && d.estimated_remaining_days <= 120 {
+                                COL_BAD
+                            } else if d.estimated_remaining_days > 0 && d.estimated_remaining_days <= 365 {
+                                COL_SLOW
+                            } else {
+                                COL_MUTED
+                            }),
+                    );
                     if !d.volume_letters.is_empty() {
                         ui.add_space(4.0);
                         ui.label(
