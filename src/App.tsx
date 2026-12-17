@@ -133,6 +133,9 @@ import {
   summarizeWinpeEnvironment,
   invokeTauriLaunchWinpeUtility,
   invokeTauriExecuteWinpePower,
+  invokeTauriLoadWinpeInfDriver,
+  invokeTauriLaunchWinpeLiteUi,
+  invokeTauriSaveWinpeSessionLogs,
   NativeRuntimeEnvironment
 } from './utils/nativeDriveEngine';
 import { AdaptiveScanTracker } from './utils/scanSpeedAndEta';
@@ -479,6 +482,89 @@ export default function App() {
       setWinpeBusy(false);
     }
   }, [winpePowerModalAction]);
+
+  const handleLoadWinpeDriver = useCallback(async () => {
+    setWinpeBusy(true);
+    try {
+      const msg = await invokeTauriLoadWinpeInfDriver();
+      const refreshed = await probeTauriRuntimeEnvironment(true);
+      if (refreshed) {
+        setRuntimeEnv(refreshed);
+      }
+      setWinpeActionStatus({ kind: 'info', message: msg });
+    } catch (e) {
+      setWinpeActionStatus({ kind: 'error', message: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setWinpeBusy(false);
+    }
+  }, []);
+
+  const handleLaunchWinpeLite = useCallback(async () => {
+    setWinpeBusy(true);
+    try {
+      const msg = await invokeTauriLaunchWinpeLiteUi();
+      setWinpeActionStatus({ kind: 'info', message: msg });
+    } catch (e) {
+      setWinpeActionStatus({ kind: 'error', message: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setWinpeBusy(false);
+    }
+  }, []);
+
+  const handleSaveWinpeLogs = useCallback(async () => {
+    setWinpeBusy(true);
+    try {
+      const d = activeDrive;
+      const lines = [
+        '======================================================================',
+        '  Disk Bad Sector Scanner - WinPE Offline Session Diagnostic Log',
+        '======================================================================',
+        `Timestamp: ${new Date().toISOString()}`,
+        `SystemDrive: ${runtimeEnv?.systemDrive || 'X:'} | Firmware: ${winpeSummary?.firmwareMode || 'Unknown'}`,
+        `RAM Free/Total: ${winpeSummary?.ramFreeMb ?? 0} / ${winpeSummary?.ramTotalMb ?? 0} MB (${winpeSummary?.memoryLoadPct ?? 0}%)`,
+        `X: Scratch Free/Total: ${winpeSummary?.xFreeMb ?? 0} / ${winpeSummary?.xTotalMb ?? 0} MB`,
+        d ? `Active Drive: ${d.model} (SN: ${d.serialNumber || '-'}, Bus: ${d.interface || d.type}, Health: ${d.healthScore ?? '-'}%, Temp: ${d.temperatureC ?? '-'}C)` : 'Active Drive: None',
+        `Mounted Volumes: ${(runtimeEnv?.volumes || []).map(v => `${v.letter}[${v.filesystem || 'RAW'}]`).join(', ') || 'None'}`
+      ];
+      const destDir = winpeSummary?.recommendedOutputRoot || null;
+      const savedPath = await invokeTauriSaveWinpeSessionLogs({
+        destDir,
+        summaryText: lines.join('\r\n')
+      });
+      setWinpeActionStatus({
+        kind: 'info',
+        message: en ? `WinPE session log saved to USB: ${savedPath}` : `WinPE 세션 진단 로그 USB 저장 완료: ${savedPath}`
+      });
+    } catch (e) {
+      setWinpeActionStatus({ kind: 'error', message: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setWinpeBusy(false);
+    }
+  }, [activeDrive, runtimeEnv, winpeSummary, en]);
+
+  // Idle-only WinPE volume hot-plug watcher (polls lightweight Win32 volume telemetry, zero SMART/disk I/O during scans)
+  const isAppScanningRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (!runtimeEnv?.isWinPE) return;
+    let prevVolSig = (runtimeEnv.volumes || []).map(v => v.letter).sort().join(',');
+    const timer = window.setInterval(async () => {
+      if (isAppScanningRef.current) return;
+      const nextEnv = await probeTauriRuntimeEnvironment(true);
+      if (!nextEnv) return;
+      const nextSig = (nextEnv.volumes || []).map(v => v.letter).sort().join(',');
+      if (nextSig !== prevVolSig) {
+        prevVolSig = nextSig;
+        setRuntimeEnv(nextEnv);
+        setWinpeActionStatus({
+          kind: 'info',
+          message: en
+            ? `Storage volume change detected (${nextSig || 'none'}). Refresh drives if needed.`
+            : `WinPE USB/볼륨 변경 감지됨 (${nextSig || '없음'}) — 안전 저장 경로가 자동 갱신되었습니다.`
+        });
+      }
+    }, 6000);
+    return () => window.clearInterval(timer);
+  }, [runtimeEnv?.isWinPE, en]);
 
   // Sidebar & Workbench Navigation State
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(
@@ -895,6 +981,7 @@ export default function App() {
       : activeTask.status
     : 'idle';
   const elapsedSeconds = activeTask ? activeTask.elapsedSeconds : 0;
+  isAppScanningRef.current = scanStatus === 'scanning';
   const prevScanStatusRef = useRef<ScanTelemetry['status']>(scanStatus);
   useEffect(() => {
     const prevStatus = prevScanStatusRef.current;
@@ -3402,6 +3489,36 @@ export default function App() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={winpeBusy}
+                    onClick={() => void handleLoadWinpeDriver()}
+                    className="px-2.5 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+                    title={en ? 'Load storage/RAID/VMD .inf driver via drvload.exe' : '스토리지/VMD/RAID 드라이버(.inf) 런타임 로드 (drvload)'}
+                  >
+                    <Cpu className="w-3.5 h-3.5" />
+                    <span>{en ? 'DRV (.inf)' : 'DRV (.inf)'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={winpeBusy}
+                    onClick={() => void handleSaveWinpeLogs()}
+                    className="px-2.5 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+                    title={en ? 'Save diagnostic session log bundle to safe USB folder' : '세션 진단 로그(_logs)를 안전 USB에 저장'}
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    <span>{en ? 'Save Log' : '로그 저장'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={winpeBusy}
+                    onClick={() => void handleLaunchWinpeLite()}
+                    className="px-2.5 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-50 whitespace-nowrap shrink-0"
+                    title={en ? 'Launch ultra-lightweight Pure-Rust WinPE Lite GUI' : '초경량 Pure-Rust WinPE Lite GUI 실행'}
+                  >
+                    <Zap className="w-3.5 h-3.5" />
+                    <span>{en ? 'Lite UI' : 'Lite UI'}</span>
+                  </button>
                   <button
                     type="button"
                     disabled={winpeBusy}

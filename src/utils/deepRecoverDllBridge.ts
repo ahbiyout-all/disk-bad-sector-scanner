@@ -76,6 +76,9 @@ export interface RecoveryDestSafetyCheckResult {
   isSameDrive: boolean;
   isRamDisk?: boolean;
   ramDiskWarning?: string | null;
+  destFilesystem?: string | null;
+  isFat324GbRisk?: boolean;
+  fat32Warning?: string | null;
   recommendedOutputRoot?: string | null;
   sourceDiskNumber: number | null;
   destDiskNumber: number | null;
@@ -136,11 +139,13 @@ export async function pickRecoveryOutputDirNative(): Promise<string | null> {
 
 export async function checkRecoveryDestSafetyNative(
   sourceTargetPath: string,
-  destDirPath: string
+  destDirPath: string,
+  estimatedBytes?: number
 ): Promise<RecoveryDestSafetyCheckResult | null> {
   return invokeTauriDeepRecover<RecoveryDestSafetyCheckResult>('check_recovery_dest_safety', {
     sourceTargetPath,
-    destDirPath
+    destDirPath,
+    estimatedBytes: typeof estimatedBytes === 'number' ? estimatedBytes : null
   });
 }
 

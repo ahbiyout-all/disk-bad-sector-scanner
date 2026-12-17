@@ -934,6 +934,387 @@ pub fn execute_winpe_power_action(action: &str) -> Result<String, String> {
     }
 }
 
+/// FAT32 single-file maximum size limit (4 GiB - 1 byte).
+pub const FAT32_MAX_SINGLE_FILE_BYTES: u64 = 4_294_967_295;
+
+pub fn find_volume_for_path<'a>(
+    output_path: &Path,
+    volumes: &'a [VolumeMapping],
+) -> Option<&'a VolumeMapping> {
+    let abs_out = fs::canonicalize(output_path).unwrap_or_else(|_| output_path.to_path_buf());
+    let out_letter = extract_windows_drive_letter(&abs_out)?;
+    volumes
+        .iter()
+        .find(|v| v.letter.eq_ignore_ascii_case(&out_letter))
+}
+
+/// Guards against FAT / FAT32 single-file 4 GiB - 1 limits before multi-hour cloning or large artifact extraction.
+pub fn check_fat32_4gb_file_limit(
+    output_path: &Path,
+    volumes: &[VolumeMapping],
+    estimated_bytes: u64,
+) -> Option<String> {
+    if estimated_bytes <= FAT32_MAX_SINGLE_FILE_BYTES {
+        return None;
+    }
+    let vol = find_volume_for_path(output_path, volumes)?;
+    let fs_upper = vol.filesystem.trim().to_ascii_uppercase();
+    let is_fat32_family = matches!(fs_upper.as_str(), "FAT32" | "FAT" | "FAT16" | "FAT12");
+    if !is_fat32_family {
+        return None;
+    }
+    let est_gb = (estimated_bytes as f64) / (1024.0 * 1024.0 * 1024.0);
+    Some(format!(
+        "FAT32 4 GiB 한계 차단: 출력 대상 볼륨({} · {})은 단일 파일 최대 4 GiB(4,294,967,295 bytes)까지만 저장할 수 있습니다. 현재 예상 파일 크기({:.2} GiB)는 4 GiB 지점에서 실패하므로 대상 USB/디스크를 exFAT 또는 NTFS로 사용하거나 LBA 복제 구간을 4 GiB 미만(8,388,607 섹터 이하)으로 분할하세요.",
+        vol.letter, fs_upper, est_gb
+    ))
+}
+
+/// Loads a storage/RAID/VMD/network `.inf` driver dynamically inside WinPE via `drvload.exe`.
+pub fn install_winpe_inf_driver(inf_path: &Path) -> Result<String, String> {
+    if !is_winpe_environment() {
+        return Err("WinPE 오프라인 복구 환경에서만 런타임 드라이버(drvload .inf) 로드가 허용됩니다.".to_string());
+    }
+    let ext_ok = inf_path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("inf"))
+        .unwrap_or(false);
+    if !ext_ok {
+        return Err(format!(
+            "유효한 .inf 드라이버 파일이 아닙니다: {}",
+            inf_path.display()
+        ));
+    }
+    if !inf_path.is_file() {
+        return Err(format!(
+            "지정한 .inf 드라이버 파일을 찾을 수 없습니다: {}",
+            inf_path.display()
+        ));
+    }
+    #[cfg(windows)]
+    {
+        let out = std::process::Command::new("drvload")
+            .arg(inf_path)
+            .output()
+            .map_err(|e| format!("drvload 실행 실패: {}", e))?;
+        let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+        if out.status.success() {
+            let detail = if !stdout.is_empty() { stdout } else { "성공".to_string() };
+            Ok(format!("드라이버 로드 완료 ({}): {}", inf_path.display(), detail))
+        } else {
+            let err_txt = if !stderr.is_empty() {
+                stderr
+            } else if !stdout.is_empty() {
+                stdout
+            } else {
+                format!("exit code {:?}", out.status.code())
+            };
+            Err(format!("drvload 드라이버 로드 실패: {}", err_txt))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Windows WinPE 환경에서만 drvload.exe를 실행할 수 있습니다.".to_string())
+    }
+}
+
+/// Launches the sibling Full WebView2 UI or Ultra-Light WinPE Lite executable sitting beside current_exe.
+pub fn launch_companion_winpe_executable(exe_filename: &str) -> Result<String, String> {
+    let allowed = matches!(
+        exe_filename,
+        "DiskBadSectorScanner_WinPE.exe" | "DiskBadSectorScanner_WinPE_Lite.exe"
+    );
+    if !allowed {
+        return Err(format!("허용되지 않은 동반 실행 파일입니다: {}", exe_filename));
+    }
+    let cur_exe = std::env::current_exe().map_err(|e| format!("현재 실행 경로 조회 실패: {}", e))?;
+    let exe_dir = cur_exe
+        .parent()
+        .ok_or_else(|| "실행 디렉터리를 확인할 수 없습니다.".to_string())?;
+    let target = exe_dir.join(exe_filename);
+    if !target.is_file() {
+        return Err(format!(
+            "동일 폴더에 '{}' 파일이 없습니다 ({}).",
+            exe_filename,
+            exe_dir.display()
+        ));
+    }
+    #[cfg(windows)]
+    {
+        let mut cmd = std::process::Command::new(&target);
+        cmd.env("DISK_SENTINEL_FORCE_WINPE", "1");
+        if exe_filename == "DiskBadSectorScanner_WinPE.exe" {
+            let rt_dir = exe_dir.join("WebView2Runtime");
+            let rt_alt = exe_dir.join("WebView2FixedRuntime");
+            if rt_dir.join("msedgewebview2.exe").is_file() {
+                cmd.env("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", rt_dir);
+            } else if rt_alt.join("msedgewebview2.exe").is_file() {
+                cmd.env("WEBVIEW2_BROWSER_EXECUTABLE_FOLDER", rt_alt);
+            } else {
+                return Err("동반 WebView2Runtime 폴더(msedgewebview2.exe)가 없어 Full UI를 시작할 수 없습니다.".to_string());
+            }
+            let data_dir = exe_dir.join("WebView2Data");
+            if fs::create_dir_all(&data_dir).is_ok() {
+                cmd.env("WEBVIEW2_USER_DATA_FOLDER", data_dir);
+            }
+            cmd.env(
+                "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+                "--no-sandbox --disable-gpu-sandbox --disable-dev-shm-usage --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
+            );
+        }
+        cmd.spawn()
+            .map_err(|e| format!("{} 실행 실패: {}", exe_filename, e))?;
+        Ok(format!("동반 WinPE 앱 실행됨: {}", exe_filename))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = target;
+        Err("Windows 환경에서만 실행 가능합니다.".to_string())
+    }
+}
+
+/// Queries Win32 `IOCTL_DISK_GET_DISK_ATTRIBUTES` returning `(is_offline, is_readonly)`.
+pub fn query_physical_disk_attributes(drive_index: u32) -> (bool, bool) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        };
+        use windows_sys::Win32::System::IO::DeviceIoControl;
+
+        const IOCTL_DISK_GET_DISK_ATTRIBUTES_RAW: u32 = 0x0007_00F0;
+        const DISK_ATTRIBUTE_OFFLINE: u64 = 0x1;
+        const DISK_ATTRIBUTE_READ_ONLY: u64 = 0x2;
+        #[repr(C)]
+        struct GetDiskAttributes {
+            version: u32,
+            reserved1: u32,
+            attributes: u64,
+        }
+
+        let dev_w: Vec<u16> = format!("\\\\.\\PhysicalDrive{}\0", drive_index)
+            .encode_utf16()
+            .collect();
+        unsafe {
+            let h = CreateFileW(
+                dev_w.as_ptr(),
+                0x8000_0000, // GENERIC_READ
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                0,
+            );
+            if h == INVALID_HANDLE_VALUE || h == 0 {
+                return (false, false);
+            }
+            let mut out = GetDiskAttributes {
+                version: std::mem::size_of::<GetDiskAttributes>() as u32,
+                reserved1: 0,
+                attributes: 0,
+            };
+            let mut ret: u32 = 0;
+            let ok = DeviceIoControl(
+                h,
+                IOCTL_DISK_GET_DISK_ATTRIBUTES_RAW,
+                std::ptr::null(),
+                0,
+                &mut out as *mut _ as _,
+                std::mem::size_of::<GetDiskAttributes>() as u32,
+                &mut ret,
+                std::ptr::null_mut(),
+            );
+            CloseHandle(h);
+            if ok != 0 {
+                return (
+                    (out.attributes & DISK_ATTRIBUTE_OFFLINE) != 0,
+                    (out.attributes & DISK_ATTRIBUTE_READ_ONLY) != 0,
+                );
+            }
+            (false, false)
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = drive_index;
+        (false, false)
+    }
+}
+
+/// Safely adjusts Win32 `Offline` / `Read-Only` disk attributes in WinPE (`IOCTL_DISK_SET_DISK_ATTRIBUTES`).
+pub fn set_physical_disk_attributes(
+    drive_index: u32,
+    set_online: Option<bool>,
+    set_readonly: Option<bool>,
+) -> Result<String, String> {
+    if !is_winpe_environment() {
+        return Err("물리 디스크 온라인/읽기전용 속성 제어는 WinPE 오프라인 환경에서만 허용됩니다.".to_string());
+    }
+    if set_online.is_none() && set_readonly.is_none() {
+        return Err("변경할 디스크 속성이 지정되지 않았습니다.".to_string());
+    }
+    let volumes = get_volume_mappings();
+    let (is_protected, protect_reason) =
+        is_protected_boot_or_source_drive(drive_index, &volumes, true);
+    if is_protected && set_online == Some(false) {
+        return Err(format!(
+            "안전 차단: PhysicalDrive{}는 현재 WinPE 부팅 볼륨을 포함하므로 오프라인 전환이 차단되었습니다. ({})",
+            drive_index, protect_reason
+        ));
+    }
+
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        };
+        use windows_sys::Win32::System::IO::DeviceIoControl;
+
+        const IOCTL_DISK_SET_DISK_ATTRIBUTES_RAW: u32 = 0x0007_C0F4;
+        const IOCTL_DISK_UPDATE_PROPERTIES_RAW: u32 = 0x0007_0140;
+        const DISK_ATTRIBUTE_OFFLINE: u64 = 0x1;
+        const DISK_ATTRIBUTE_READ_ONLY: u64 = 0x2;
+
+        #[repr(C)]
+        struct SetDiskAttributes {
+            version: u32,
+            persist: u8,
+            reserved1: [u8; 3],
+            attributes: u64,
+            attributes_mask: u64,
+            reserved2: [u32; 4],
+        }
+
+        let mut attrs = 0u64;
+        let mut mask = 0u64;
+        if let Some(online) = set_online {
+            mask |= DISK_ATTRIBUTE_OFFLINE;
+            if !online {
+                attrs |= DISK_ATTRIBUTE_OFFLINE;
+            }
+        }
+        if let Some(ro) = set_readonly {
+            mask |= DISK_ATTRIBUTE_READ_ONLY;
+            if ro {
+                attrs |= DISK_ATTRIBUTE_READ_ONLY;
+            }
+        }
+
+        let dev_w: Vec<u16> = format!("\\\\.\\PhysicalDrive{}\0", drive_index)
+            .encode_utf16()
+            .collect();
+        unsafe {
+            let h = CreateFileW(
+                dev_w.as_ptr(),
+                0xC000_0000, // GENERIC_READ | GENERIC_WRITE
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                0,
+            );
+            if h == INVALID_HANDLE_VALUE || h == 0 {
+                return Err(format!(
+                    "PhysicalDrive{} 제어 핸들 열기 실패 (Win32 Error {})",
+                    drive_index,
+                    GetLastError()
+                ));
+            }
+            let req = SetDiskAttributes {
+                version: std::mem::size_of::<SetDiskAttributes>() as u32,
+                persist: 0,
+                reserved1: [0; 3],
+                attributes: attrs,
+                attributes_mask: mask,
+                reserved2: [0; 4],
+            };
+            let mut ret: u32 = 0;
+            let ok = DeviceIoControl(
+                h,
+                IOCTL_DISK_SET_DISK_ATTRIBUTES_RAW,
+                &req as *const _ as _,
+                std::mem::size_of::<SetDiskAttributes>() as u32,
+                std::ptr::null_mut(),
+                0,
+                &mut ret,
+                std::ptr::null_mut(),
+            );
+            if ok != 0 {
+                let _ = DeviceIoControl(
+                    h,
+                    IOCTL_DISK_UPDATE_PROPERTIES_RAW,
+                    std::ptr::null(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                    &mut ret,
+                    std::ptr::null_mut(),
+                );
+                CloseHandle(h);
+                Ok(format!(
+                    "PhysicalDrive{} 커널 속성 적용 완료 (Online={:?}, ReadOnly={:?})",
+                    drive_index, set_online, set_readonly
+                ))
+            } else {
+                let err = GetLastError();
+                CloseHandle(h);
+                Err(format!(
+                    "PhysicalDrive{} 속성 변경 실패 (Win32 Error {})",
+                    drive_index, err
+                ))
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Windows 환경에서만 물리 디스크 속성을 제어할 수 있습니다.".to_string())
+    }
+}
+
+/// Persists diagnostic summary text + optional Bad LBA CSV into `<dest_dir>\_logs\` outside RAM-disk X:.
+pub fn save_winpe_diagnostic_bundle(
+    dest_dir: &Path,
+    report_text: &str,
+    bad_lba_csv: Option<&str>,
+) -> Result<PathBuf, String> {
+    if dest_dir.as_os_str().is_empty() {
+        return Err("로그를 저장할 대상 폴더가 비어 있습니다.".to_string());
+    }
+    if is_winpe_environment() {
+        let telemetry = collect_winpe_system_telemetry(None);
+        let est = report_text.len() as u64 + bad_lba_csv.map(|s| s.len() as u64).unwrap_or(0);
+        if let Some(warn_msg) = check_winpe_ramdisk_write_risk(
+            dest_dir,
+            true,
+            &telemetry.system_drive,
+            telemetry.x_drive_free_bytes,
+            est,
+        ) {
+            if warn_msg.contains("차단") {
+                return Err(warn_msg);
+            }
+        }
+    }
+    let log_dir = dest_dir.join("_logs");
+    fs::create_dir_all(&log_dir).map_err(|e| format!("로그 폴더 생성 실패: {}", e))?;
+    let ts = unix_timestamp_sec();
+    let txt_path = log_dir.join(format!("winpe_diag_{}.txt", ts));
+    fs::write(&txt_path, report_text.as_bytes())
+        .map_err(|e| format!("진단 리포트 저장 실패: {}", e))?;
+    if let Some(csv) = bad_lba_csv {
+        if !csv.trim().is_empty() {
+            let csv_path = log_dir.join(format!("bad_lbas_{}.csv", ts));
+            fs::write(&csv_path, csv.as_bytes())
+                .map_err(|e| format!("불량 LBA CSV 저장 실패: {}", e))?;
+        }
+    }
+    Ok(txt_path)
+}
+
 // ---------------------------------------------------------------------------
 // 2. Mode 2 Optional Native 6-DLL Accelerator (LoadLibraryW + Fallback)
 // ---------------------------------------------------------------------------
@@ -6134,6 +6515,10 @@ where
     if let Some(blk) = is_output_path_blocked_by_source(&media.target, dest_image, &volumes) {
         return Err(blk);
     }
+    let est_clone_bytes = total_sectors.saturating_mul(media.sector_size.max(512) as u64);
+    if let Some(fat_blk) = check_fat32_4gb_file_limit(dest_image, &volumes, est_clone_bytes) {
+        return Err(fat_blk);
+    }
 
     let mut map = if map_path.is_file() {
         DdrescueMap::load(map_path)?
@@ -6951,7 +7336,58 @@ mod tests {
         let csv = build_bad_lba_csv(&[(100, 125.5, 3), (200, 999.0, 5)], 512);
         assert!(csv.contains("100,51200,125.50,3,SLOW"));
         assert!(csv.contains("200,102400,999.00,5,BAD_CRITICAL"));
-        // Outside WinPE simulation, power/tool actions are rejected safely
+        // Outside WinPE simulation, power/tool/driver/attr actions are rejected safely
         assert!(execute_winpe_power_action("reboot").is_err() || is_winpe_environment());
+        assert!(install_winpe_inf_driver(Path::new("driver.inf")).is_err() || is_winpe_environment());
+        assert!(set_physical_disk_attributes(0, Some(true), Some(true)).is_err() || is_winpe_environment());
+    }
+
+    #[test]
+    fn fat32_4gb_limit_and_diagnostic_bundle_work() {
+        let vols = vec![
+            VolumeMapping {
+                letter: "F:".into(),
+                label: "FAT32USB".into(),
+                filesystem: "FAT32".into(),
+                drive_type: 2,
+                drive_index: Some(4),
+                start_offset_bytes: 0,
+                length_bytes: 32 * 1024 * 1024 * 1024,
+            },
+            VolumeMapping {
+                letter: "E:".into(),
+                label: "EXFATUSB".into(),
+                filesystem: "exFAT".into(),
+                drive_type: 2,
+                drive_index: Some(5),
+                start_offset_bytes: 0,
+                length_bytes: 64 * 1024 * 1024 * 1024,
+            },
+        ];
+
+        assert!(check_fat32_4gb_file_limit(
+            Path::new("F:\\DiskSentinel_Recovery\\disk0.img"),
+            &vols,
+            FAT32_MAX_SINGLE_FILE_BYTES + 1
+        )
+        .is_some());
+        assert!(check_fat32_4gb_file_limit(
+            Path::new("F:\\DiskSentinel_Recovery\\small.img"),
+            &vols,
+            1024 * 1024 * 1024
+        )
+        .is_none());
+        assert!(check_fat32_4gb_file_limit(
+            Path::new("E:\\DiskSentinel_Recovery\\disk0.img"),
+            &vols,
+            16 * 1024 * 1024 * 1024
+        )
+        .is_none());
+
+        let tmp_dir = std::env::temp_dir().join("ds_winpe_diag_bundle_test");
+        let _ = fs::remove_dir_all(&tmp_dir);
+        let saved = save_winpe_diagnostic_bundle(&tmp_dir, "Test WinPE Log", Some("lba,byte_offset\r\n1,512\r\n")).unwrap();
+        assert!(saved.is_file());
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

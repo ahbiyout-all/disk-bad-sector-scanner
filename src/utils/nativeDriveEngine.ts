@@ -5167,6 +5167,54 @@ export async function invokeTauriExecuteWinpePower(
   return typeof res === 'string' ? res : String(res ?? '');
 }
 
+export async function invokeTauriLoadWinpeInfDriver(infPath?: string): Promise<string> {
+  const invoke = getTauriInvokeFn();
+  if (!invoke) {
+    throw new Error('Tauri 네이티브 런타임에서만 WinPE 드라이버(.inf)를 로드할 수 있습니다.');
+  }
+  const res = await invoke('load_winpe_inf_driver', { infPath: infPath ?? null });
+  return typeof res === 'string' ? res : String(res ?? '');
+}
 
+export async function invokeTauriLaunchWinpeLiteUi(): Promise<string> {
+  const invoke = getTauriInvokeFn();
+  if (!invoke) {
+    throw new Error('Tauri 네이티브 런타임에서만 WinPE Lite UI를 실행할 수 있습니다.');
+  }
+  const res = await invoke('launch_winpe_lite_ui');
+  return typeof res === 'string' ? res : String(res ?? '');
+}
 
+export async function invokeTauriSaveWinpeSessionLogs(params: {
+  destDir?: string | null;
+  summaryText: string;
+  badLbasCsv?: string | null;
+}): Promise<string> {
+  const invoke = getTauriInvokeFn();
+  if (!invoke) {
+    throw new Error('Tauri 네이티브 런타임에서만 USB 진단 로그 저장을 실행할 수 있습니다.');
+  }
+  const res = await invoke('save_winpe_session_logs', {
+    destDir: params.destDir ?? null,
+    summaryText: params.summaryText,
+    badLbasCsv: params.badLbasCsv ?? null
+  });
+  return typeof res === 'string' ? res : String(res ?? '');
+}
 
+export async function invokeTauriSetWinpeDiskAttributes(params: {
+  driveIndex: number;
+  setOnline?: boolean;
+  setReadonly?: boolean;
+}): Promise<string> {
+  const invoke = getTauriInvokeFn();
+  if (!invoke) {
+    throw new Error('Tauri 네이티브 런타임에서만 물리 디스크 온라인/읽기전용 속성을 제어할 수 있습니다.');
+  }
+  const res = await invoke('set_winpe_disk_attributes', {
+    driveIndex: params.driveIndex,
+    setOnline: params.setOnline ?? null,
+    setReadonly: params.setReadonly ?? null
+  });
+  return typeof res === 'string' ? res : String(res ?? '');
+}

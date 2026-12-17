@@ -12,19 +12,21 @@ use egui::{Color32, RichText, Rounding, Stroke, Vec2};
 
 use disksentinel_core::recovery_core::{
     backup_lba_0_33, build_bad_lba_csv, build_winpe_diagnostic_report_text,
-    check_winpe_ramdisk_write_risk, collect_winpe_system_telemetry, diff_lba_0_33_against_backup,
-    enumerate_physical_drives, execute_hardware_sanitize, execute_nist_software_wipe,
-    execute_winpe_power_action, extract_recovered_item_to_file_advanced, get_volume_mappings,
-    inspect_bitlocker_at, inspect_carve_buffer_bytes, inspect_hardware_sanitize, inspect_luks_at,
-    is_output_path_blocked_by_source, is_winpe_environment, launch_winpe_system_tool,
-    read_recovered_item_preview, repair_primary_gpt_crc, repair_soft_bad_sector,
-    restore_lba_0_33_from_backup, run_ddrescue_clone, scan_deleted_files_advanced,
-    scan_partitions_and_vbr, suggest_safe_winpe_output_root, trace_lba_owners, unlock_bitlocker_at,
-    unlock_luks_at, write_mbr_from_selected_candidates, ArtifactCategory, ArtifactPreviewData,
-    CarveInspectionHit, CollisionStatus, DdrescueMap, LbaTraceHit, MediaTarget,
-    NativeDllAccelerator, PartitionAuditReport, PhysicalDriveInfo, RawMediaHandle,
-    RecoveredArtifactItem, RecoveryProgressUpdate, RecoveryScanMode, RecoveryScanOptions,
-    ScanDepthMode, ValidationStatus, WinpeSystemTelemetry, WipePattern,
+    check_fat32_4gb_file_limit, check_winpe_ramdisk_write_risk, collect_winpe_system_telemetry,
+    diff_lba_0_33_against_backup, enumerate_physical_drives, execute_hardware_sanitize,
+    execute_nist_software_wipe, execute_winpe_power_action, extract_recovered_item_to_file_advanced,
+    get_volume_mappings, inspect_bitlocker_at, inspect_carve_buffer_bytes,
+    inspect_hardware_sanitize, inspect_luks_at, install_winpe_inf_driver,
+    is_output_path_blocked_by_source, is_winpe_environment, launch_companion_winpe_executable,
+    launch_winpe_system_tool, query_physical_disk_attributes, read_recovered_item_preview,
+    repair_primary_gpt_crc, repair_soft_bad_sector, restore_lba_0_33_from_backup,
+    run_ddrescue_clone, save_winpe_diagnostic_bundle, scan_deleted_files_advanced,
+    scan_partitions_and_vbr, set_physical_disk_attributes, suggest_safe_winpe_output_root,
+    trace_lba_owners, unlock_bitlocker_at, unlock_luks_at, write_mbr_from_selected_candidates,
+    ArtifactCategory, ArtifactPreviewData, CarveInspectionHit, CollisionStatus, DdrescueMap,
+    LbaTraceHit, MediaTarget, NativeDllAccelerator, PartitionAuditReport, PhysicalDriveInfo,
+    RawMediaHandle, RecoveredArtifactItem, RecoveryProgressUpdate, RecoveryScanMode,
+    RecoveryScanOptions, ScanDepthMode, ValidationStatus, WinpeSystemTelemetry, WipePattern,
 };
 use disksentinel_core::smart_db::format_human_bytes;
 use disksentinel_core::speed_eta::{
@@ -227,6 +229,11 @@ pub struct WinpeLiteApp {
     danger_confirm_text: String,
     winpe_power_confirm: Option<String>,
 
+    // WinPE hot-plug auto-refresh & disk attribute cache
+    last_device_change_epoch: u64,
+    last_hotplug_refresh: Option<std::time::Instant>,
+    active_disk_attrs: Option<(bool, bool)>,
+
     // Worker event channels
     rx: Option<Receiver<WorkerEvent>>,
     tx: Option<mpsc::Sender<WorkerEvent>>,
@@ -340,6 +347,10 @@ impl WinpeLiteApp {
             danger_confirm_text: String::new(),
             winpe_power_confirm: None,
 
+            last_device_change_epoch: 0,
+            last_hotplug_refresh: None,
+            active_disk_attrs: None,
+
             rx: Some(rx),
             tx: Some(tx),
         };
@@ -399,10 +410,12 @@ impl WinpeLiteApp {
             self.lba_trace_hits.clear();
             self.bit_carve_result = None;
             self.hw_caps = None;
+            self.active_disk_attrs = None;
             if let Some(d) = self.current_drive() {
                 if let Ok(caps) = inspect_hardware_sanitize(d.drive_index) {
                     self.hw_caps = Some(caps);
                 }
+                self.active_disk_attrs = Some(query_physical_disk_attributes(d.drive_index));
             }
             if let Some(rec) = suggest_safe_winpe_output_root(
                 &self.winpe_telemetry.volumes,
@@ -975,6 +988,75 @@ impl WinpeLiteApp {
                     if self.in_winpe {
                         ui.separator();
                         ui.menu_button("🧰 WinPE 도구", |ui| {
+                            if ui.button("🔌 스토리지 드라이버 로드 (.inf / drvload)").clicked() {
+                                if let Some(inf_p) = host.pick_open_file(
+                                    "WinPE 런타임 로드할 드라이버 (.inf) 선택",
+                                    &[("Windows Driver INF", "*.inf"), ("All Files", "*.*")],
+                                ) {
+                                    let tx = self.tx.clone().unwrap();
+                                    let cur_t = self.current_target().map(|(t, _, _)| t);
+                                    thread::spawn(move || {
+                                        match install_winpe_inf_driver(&inf_p) {
+                                            Ok(msg) => {
+                                                let list = enumerate_physical_drives();
+                                                let tel = collect_winpe_system_telemetry(cur_t.as_ref());
+                                                let _ = tx.send(WorkerEvent::DrivesRefreshed(list, tel));
+                                                let _ = tx.send(WorkerEvent::ActionComplete(Ok(msg)));
+                                            }
+                                            Err(e) => {
+                                                let _ = tx.send(WorkerEvent::ActionComplete(Err(e)));
+                                            }
+                                        }
+                                    });
+                                }
+                                ui.close_menu();
+                            }
+                            if ui.button("💾 진단/배드섹터 로그 USB 저장").clicked() {
+                                let candidate_dir = {
+                                    let d = self.extract_dest_dir.trim();
+                                    if !d.is_empty() {
+                                        Some(PathBuf::from(d))
+                                    } else {
+                                        self.winpe_telemetry.recommended_output_root.as_ref().map(PathBuf::from)
+                                    }
+                                };
+                                let chosen_dir = candidate_dir.or_else(|| {
+                                    host.pick_folder("WinPE 진단 로그(_logs)를 저장할 USB 폴더 선택")
+                                });
+                                if let Some(dir) = chosen_dir {
+                                    let active_idx = self.current_drive().map(|d| d.drive_index);
+                                    let ss = self.current_drive().map(|d| d.sector_size).unwrap_or(512);
+                                    let txt = build_winpe_diagnostic_report_text(
+                                        &self.drives,
+                                        &self.winpe_telemetry,
+                                        active_idx,
+                                        &self.bad_lba_list,
+                                    );
+                                    let csv_opt = if self.bad_lba_list.is_empty() {
+                                        None
+                                    } else {
+                                        Some(build_bad_lba_csv(&self.bad_lba_list, ss))
+                                    };
+                                    match save_winpe_diagnostic_bundle(&dir, &txt, csv_opt.as_deref()) {
+                                        Ok(saved) => {
+                                            self.status_banner = (
+                                                false,
+                                                format!("세션 진단 로그 USB 저장 완료 -> {}", saved.display()),
+                                            );
+                                        }
+                                        Err(e) => self.status_banner = (true, e),
+                                    }
+                                }
+                                ui.close_menu();
+                            }
+                            if ui.button("🌐 Full WebView2 UI 열기").clicked() {
+                                match launch_companion_winpe_executable("DiskBadSectorScanner_WinPE.exe") {
+                                    Ok(m) => self.status_banner = (false, m),
+                                    Err(e) => self.status_banner = (true, e),
+                                }
+                                ui.close_menu();
+                            }
+                            ui.separator();
                             if ui.button("⌨ 명령 프롬프트 (cmd.exe)").clicked() {
                                 match launch_winpe_system_tool("cmd") {
                                     Ok(m) => self.status_banner = (false, m),
@@ -1006,6 +1088,15 @@ impl WinpeLiteApp {
                                 ui.close_menu();
                             }
                         });
+                    }
+
+                    if !host.has_cjk_font() {
+                        ui.separator();
+                        ui.label(
+                            RichText::new("[Notice: Copy malgun.ttf into EXE\\Fonts if glyphs show boxes]")
+                                .size(10.5)
+                                .color(COL_SLOW),
+                        );
                     }
 
                     ui.separator();
@@ -1053,8 +1144,13 @@ impl WinpeLiteApp {
     }
 
     fn render_nav_rail(&mut self, ctx: &egui::Context) {
+        let rail_w = if ctx.screen_rect().width() < 980.0 {
+            174.0
+        } else {
+            214.0
+        };
         egui::SidePanel::left("nav_rail")
-            .exact_width(214.0)
+            .exact_width(rail_w)
             .resizable(false)
             .frame(
                 egui::Frame::none()
@@ -1083,10 +1179,10 @@ impl WinpeLiteApp {
                     let active = self.active_tab == tab;
                     let btn = egui::Button::new(
                         RichText::new(label)
-                            .size(12.5)
+                            .size(if rail_w < 190.0 { 11.5 } else { 12.5 })
                             .color(if active { Color32::WHITE } else { COL_TEXT }),
                     )
-                    .min_size(Vec2::new(192.0, 34.0))
+                    .min_size(Vec2::new((rail_w - 22.0).max(140.0), 32.0))
                     .fill(if active { COL_ACCENT } else { COL_CARD })
                     .rounding(Rounding::same(5.0));
                     if ui.add(btn).clicked() {
@@ -1226,6 +1322,38 @@ impl WinpeLiteApp {
                         .size(11.5)
                         .color(COL_GOOD),
                 );
+            }
+            if self.in_winpe {
+                if let Some((is_offline, is_ro)) = self.active_disk_attrs {
+                    ui.separator();
+                    let attr_txt = format!(
+                        "커널 속성: {} / {}",
+                        if is_offline { "오프라인" } else { "온라인" },
+                        if is_ro { "HW 읽기전용" } else { "쓰기허용" }
+                    );
+                    ui.label(RichText::new(attr_txt).size(11.0).color(if is_offline || is_ro { COL_SLOW } else { COL_MUTED }));
+                    if is_offline {
+                        if ui.button("⬆ 디스크 온라인 전환").clicked() {
+                            match set_physical_disk_attributes(d.drive_index, Some(true), None) {
+                                Ok(m) => {
+                                    self.status_banner = (false, m);
+                                    self.trigger_drive_refresh();
+                                }
+                                Err(e) => self.status_banner = (true, e),
+                            }
+                        }
+                    }
+                    let ro_btn_lbl = if is_ro { "🔓 HW 읽기전용 해제" } else { "🔒 HW 읽기전용 잠금" };
+                    if ui.button(ro_btn_lbl).clicked() {
+                        match set_physical_disk_attributes(d.drive_index, None, Some(!is_ro)) {
+                            Ok(m) => {
+                                self.status_banner = (false, m);
+                                self.active_disk_attrs = Some(query_physical_disk_attributes(d.drive_index));
+                            }
+                            Err(e) => self.status_banner = (true, e),
+                        }
+                    }
+                }
             }
         });
         ui.add_space(6.0);
@@ -2061,20 +2189,27 @@ impl WinpeLiteApp {
                         .cloned()
                         .collect();
                     let est_bytes: u64 = chosen.iter().map(|i| i.size_bytes).sum();
-                    if let Some(blk) = is_output_path_blocked_by_source(&target, &dest, &vols) {
-                        self.status_banner = (true, blk);
-                    } else if let Some(ram_blk) = check_winpe_ramdisk_write_risk(
+                    let ram_risk = check_winpe_ramdisk_write_risk(
                         &dest,
                         self.in_winpe,
                         &self.winpe_telemetry.system_drive,
                         self.winpe_telemetry.x_drive_free_bytes,
                         est_bytes,
-                    ) {
-                        self.status_banner = (true, ram_blk);
+                    );
+                    let fat_blk = chosen
+                        .iter()
+                        .find_map(|item| check_fat32_4gb_file_limit(&dest, &vols, item.size_bytes));
+                    if let Some(blk) = is_output_path_blocked_by_source(&target, &dest, &vols) {
+                        self.status_banner = (true, blk);
+                    } else if let Some(fat_err) = fat_blk {
+                        self.status_banner = (true, fat_err);
+                    } else if let Some(ram_blk) = ram_risk.as_ref().filter(|m| m.contains("차단")) {
+                        self.status_banner = (true, ram_blk.clone());
                     } else {
                         let overlays = self.overlays.clone();
                         let preserve = self.recovery_preserve_hierarchy;
                         let tx = self.tx.clone().unwrap();
+                        let ram_caution = ram_risk;
                         self.file_worker_busy = true;
                         thread::spawn(move || {
                             let res = RawMediaHandle::open_readonly(target).and_then(|mut mh| {
@@ -2102,14 +2237,19 @@ impl WinpeLiteApp {
                                 if ok_cnt == 0 && !last_err.is_empty() {
                                     Err(last_err)
                                 } else {
-                                    Ok(format!(
+                                    let base = format!(
                                         "{}/{}개 복구 완료 ({}, Zero-Pad 불량 섹터: {}개) -> {}",
                                         ok_cnt,
                                         chosen.len(),
                                         format_human_bytes(total_bytes),
                                         padded_secs,
                                         dest.display()
-                                    ))
+                                    );
+                                    if let Some(warn) = ram_caution {
+                                        Ok(format!("{} — ⚠ {}", base, warn))
+                                    } else {
+                                        Ok(base)
+                                    }
                                 }
                             });
                             let _ = tx.send(WorkerEvent::ExtractFinished(res));
@@ -2723,6 +2863,8 @@ impl WinpeLiteApp {
                         if let Some(blk) = is_output_path_blocked_by_source(&target, &dest_p, &vols)
                         {
                             self.status_banner = (true, blk);
+                        } else if let Some(fat_blk) = check_fat32_4gb_file_limit(&dest_p, &vols, bytes) {
+                            self.status_banner = (true, fat_blk);
                         } else if let Some(ram_blk) = check_winpe_ramdisk_write_risk(
                             &dest_p,
                             self.in_winpe,
@@ -3297,6 +3439,19 @@ impl Win32EguiApp for WinpeLiteApp {
 
     fn update(&mut self, ctx: &egui::Context, host: &Win32HostServices) {
         self.poll_worker_events(ctx);
+
+        let cur_epoch = host.device_change_epoch();
+        if cur_epoch != self.last_device_change_epoch {
+            let cooldown_ok = self
+                .last_hotplug_refresh
+                .map(|t| t.elapsed().as_millis() >= 800)
+                .unwrap_or(true);
+            if cooldown_ok && !self.scan_running && !self.dd_running && !self.wipe_running {
+                self.last_device_change_epoch = cur_epoch;
+                self.last_hotplug_refresh = Some(std::time::Instant::now());
+                self.trigger_drive_refresh();
+            }
+        }
 
         if ctx.input(|i| i.key_pressed(egui::Key::F5)) {
             self.trigger_drive_refresh();

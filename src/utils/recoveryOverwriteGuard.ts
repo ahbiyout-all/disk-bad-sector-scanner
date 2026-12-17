@@ -330,8 +330,11 @@ export function evaluateRecoveryOverwriteRisk(params: {
   };
 }
 
+export const FAT32_MAX_SINGLE_FILE_BYTES = 4_294_967_295;
+
 export interface WinpeVolumeHint {
   letter: string;
+  filesystem?: string;
   driveType?: number;
   driveIndex?: number | null;
   freeBytes?: number;
@@ -353,6 +356,8 @@ export interface WinpePathSafetyResult {
   isWinPE: boolean;
   isRamDisk: boolean;
   blocked: boolean;
+  isFat32LimitBlocked?: boolean;
+  destFilesystem?: string | null;
   reason: string | null;
   recommendedOutputRoot: string | null;
   xDriveFreeBytes: number;
@@ -424,28 +429,58 @@ export function evaluateWinpePathSafety(
   }
 ): WinpePathSafetyResult {
   const env = options?.runtimeEnv !== undefined ? options.runtimeEnv : getRuntimeEnvHint();
+  const en = options?.locale === 'en';
+  const est = typeof options?.estimatedBytes === 'number' && options.estimatedBytes > 0 ? options.estimatedBytes : 0;
+  const destLetter = extractWindowsDriveLetter(destPath || '');
+
+  const matchedVol =
+    destLetter && Array.isArray(env?.volumes)
+      ? env.volumes.find(v => extractWindowsDriveLetter(v.letter || '') === destLetter)
+      : undefined;
+  const destFs = matchedVol?.filesystem?.trim() || null;
+  const isFat32Family = Boolean(destFs && /^(?:FAT32|FAT16|FAT12|FAT)$/i.test(destFs));
+
+  if (isFat32Family && est > FAT32_MAX_SINGLE_FILE_BYTES) {
+    const estGb = (est / (1024 * 1024 * 1024)).toFixed(2);
+    const recommended = pickRecommendedWinpeRoot(env, new Set(), new Set());
+    return {
+      isWinPE: Boolean(env?.isWinPE),
+      isRamDisk: false,
+      blocked: true,
+      isFat32LimitBlocked: true,
+      destFilesystem: destFs,
+      reason: en
+        ? `Blocked: Target volume (${destLetter}:\\, ${destFs}) cannot hold a single file >= 4 GiB (${estGb} GiB requested). Format rescue media as exFAT/NTFS or split the LBA clone range below 4 GiB.`
+        : `FAT32 4 GiB 한계 차단: 대상 볼륨(${destLetter}:\\ · ${destFs})은 단일 파일 최대 4 GiB까지만 저장할 수 있습니다(예상 ${estGb} GiB). exFAT/NTFS 포맷 드라이브를 사용하거나 LBA 구간을 4 GiB 미만(8,388,607 섹터 이하)으로 분할하세요.`,
+      recommendedOutputRoot: recommended,
+      xDriveFreeBytes: typeof env?.xDriveFreeBytes === 'number' ? env.xDriveFreeBytes : 0
+    };
+  }
+
   if (!env?.isWinPE) {
     return {
       isWinPE: false,
       isRamDisk: false,
       blocked: false,
+      isFat32LimitBlocked: false,
+      destFilesystem: destFs,
       reason: null,
       recommendedOutputRoot: null,
       xDriveFreeBytes: 0
     };
   }
 
-  const en = options?.locale === 'en';
   const bootLetter = extractWindowsDriveLetter(env.systemDrive || 'X:') || 'X';
   const xFree = typeof env.xDriveFreeBytes === 'number' ? env.xDriveFreeBytes : 0;
   const recommended = pickRecommendedWinpeRoot(env, new Set(), new Set());
-  const destLetter = extractWindowsDriveLetter(destPath || '');
 
   if (!destLetter || destLetter !== bootLetter) {
     return {
       isWinPE: true,
       isRamDisk: false,
       blocked: false,
+      isFat32LimitBlocked: false,
+      destFilesystem: destFs,
       reason: null,
       recommendedOutputRoot: recommended,
       xDriveFreeBytes: xFree
@@ -453,7 +488,6 @@ export function evaluateWinpePathSafety(
   }
 
   const xFreeMb = Math.round((xFree / (1024 * 1024)) * 10) / 10;
-  const est = typeof options?.estimatedBytes === 'number' && options.estimatedBytes > 0 ? options.estimatedBytes : 0;
   const isRawClone = Boolean(options?.isRawClone);
   const lowSpaceBlocked = xFree > 0 && xFree < 64 * 1024 * 1024;
   const sizeOverflowBlocked = est > 0 && xFree > 0 && est > xFree;
@@ -490,6 +524,8 @@ export function evaluateWinpePathSafety(
     isWinPE: true,
     isRamDisk: true,
     blocked,
+    isFat32LimitBlocked: false,
+    destFilesystem: destFs,
     reason,
     recommendedOutputRoot: recommended,
     xDriveFreeBytes: xFree

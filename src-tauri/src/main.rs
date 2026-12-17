@@ -259,6 +259,152 @@ async fn execute_winpe_power(action: String) -> Result<String, String> {
     .map_err(|e| format!("Worker thread failed: {}", e))?
 }
 
+fn pick_single_inf_file_sync() -> Result<Option<String>, String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn FreeLibrary(h_lib_module: isize) -> i32;
+        }
+        #[repr(C)]
+        struct OpenFileNameW {
+            l_struct_size: u32,
+            hwnd_owner: isize,
+            h_instance: isize,
+            lpstr_filter: *const u16,
+            lpstr_custom_filter: *mut u16,
+            n_max_cust_filter: u32,
+            n_filter_index: u32,
+            lpstr_file: *mut u16,
+            n_max_file: u32,
+            lpstr_file_title: *mut u16,
+            n_max_file_title: u32,
+            lpstr_initial_dir: *const u16,
+            lpstr_title: *const u16,
+            flags: u32,
+            n_file_offset: u16,
+            n_file_extension: u16,
+            lpstr_def_ext: *const u16,
+            l_cust_data: isize,
+            lpfn_hook: isize,
+            lp_template_name: *const u16,
+            pv_reserved: isize,
+            dw_reserved: u32,
+            flags_ex: u32,
+        }
+        let comdlg_w: Vec<u16> = "comdlg32.dll\0".encode_utf16().collect();
+        let h_com = unsafe { LoadLibraryW(comdlg_w.as_ptr()) };
+        let mut picked: Option<String> = None;
+        if h_com != 0 {
+            if let Some(f_open) = unsafe { GetProcAddress(h_com, b"GetOpenFileNameW\0".as_ptr()) } {
+                type FnGetOpen = unsafe extern "system" fn(*mut OpenFileNameW) -> i32;
+                let get_open: FnGetOpen = unsafe { std::mem::transmute(f_open) };
+                let filter_w: Vec<u16> =
+                    "Windows Driver INF (*.inf)\0*.inf\0All Files (*.*)\0*.*\0\0".encode_utf16().collect();
+                let title_w: Vec<u16> = "WinPE 런타임 로드할 스토리지/RAID 드라이버(.inf) 선택\0"
+                    .encode_utf16()
+                    .collect();
+                let mut file_buf = vec![0u16; 1024];
+                let mut ofn: OpenFileNameW = unsafe { std::mem::zeroed() };
+                ofn.l_struct_size = std::mem::size_of::<OpenFileNameW>() as u32;
+                ofn.lpstr_filter = filter_w.as_ptr();
+                ofn.lpstr_file = file_buf.as_mut_ptr();
+                ofn.n_max_file = file_buf.len() as u32;
+                ofn.lpstr_title = title_w.as_ptr();
+                ofn.flags = 0x0008_1808; // OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR
+                if unsafe { get_open(&mut ofn) } != 0 {
+                    let len = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+                    if len > 0 {
+                        picked = Some(String::from_utf16_lossy(&file_buf[..len]));
+                    }
+                }
+            }
+            unsafe { FreeLibrary(h_com) };
+        }
+        return Ok(picked);
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(None)
+    }
+}
+
+#[tauri::command]
+async fn load_winpe_inf_driver(inf_path: Option<String>) -> Result<String, String> {
+    if !is_winpe_environment() {
+        return Err("WinPE 오프라인 복구 환경에서만 드라이버 로드(drvload)가 허용됩니다.".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let resolved = match inf_path.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            Some(p) => p,
+            None => match pick_single_inf_file_sync()? {
+                Some(p) => p,
+                None => return Ok("드라이버(.inf) 선택이 취소되었습니다.".to_string()),
+            },
+        };
+        disksentinel_core::recovery_core::install_winpe_inf_driver(std::path::Path::new(&resolved))
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))?
+}
+
+#[tauri::command]
+async fn launch_winpe_lite_ui() -> Result<String, String> {
+    if !is_winpe_environment() {
+        return Err("WinPE 오프라인 복구 환경에서만 동반 WinPE Lite UI 실행이 허용됩니다.".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        disksentinel_core::recovery_core::launch_companion_winpe_executable("DiskBadSectorScanner_WinPE_Lite.exe")
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))?
+}
+
+#[tauri::command]
+async fn save_winpe_session_logs(
+    dest_dir: Option<String>,
+    summary_text: String,
+    bad_lbas_csv: Option<String>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let resolved_dir = match dest_dir.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            Some(d) => d,
+            None => {
+                let telemetry = disksentinel_core::recovery_core::collect_winpe_system_telemetry(None);
+                if let Some(rec) = telemetry.recommended_output_root {
+                    rec
+                } else if let Some(picked) = pick_integrity_paths_sync(true)?.into_iter().next() {
+                    picked
+                } else {
+                    return Err("로그를 저장할 대상 USB/로컬 폴더를 찾을 수 없습니다.".to_string());
+                }
+            }
+        };
+        let saved = disksentinel_core::recovery_core::save_winpe_diagnostic_bundle(
+            std::path::Path::new(&resolved_dir),
+            &summary_text,
+            bad_lbas_csv.as_deref(),
+        )?;
+        Ok(saved.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))?
+}
+
+#[tauri::command]
+async fn set_winpe_disk_attributes(
+    drive_index: u32,
+    set_online: Option<bool>,
+    set_readonly: Option<bool>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        disksentinel_core::recovery_core::set_physical_disk_attributes(drive_index, set_online, set_readonly)
+    })
+    .await
+    .map_err(|e| format!("Worker thread failed: {}", e))?
+}
+
 struct PooledDriveHandle {
     raw: *mut std::ffi::c_void,
     sector_size: u32,
@@ -2740,9 +2886,19 @@ async fn copy_lba_range_to_file(
             }
         }
 
+        let safe_sectors = sector_count.clamp(1, 8192);
+        let est_end = dest_byte_offset.saturating_add((safe_sectors as u64).saturating_mul(512));
+        let vols_for_fat = disksentinel_core::recovery_core::get_volume_mappings();
+        if let Some(fat_blk) = disksentinel_core::recovery_core::check_fat32_4gb_file_limit(
+            std::path::Path::new(trimmed_path),
+            &vols_for_fat,
+            est_end,
+        ) {
+            return Err(fat_blk);
+        }
+
         if is_winpe_environment() {
             let telemetry = disksentinel_core::recovery_core::collect_winpe_system_telemetry(None);
-            let est_end = dest_byte_offset.saturating_add((sector_count.clamp(1, 8192) as u64).saturating_mul(512));
             if let Some(warn_msg) = disksentinel_core::recovery_core::check_winpe_ramdisk_write_risk(
                 std::path::Path::new(trimmed_path),
                 true,
@@ -3203,9 +3359,18 @@ async fn start_ddrescue_backup(
     let safe_chunk = chunk_sectors.clamp(16, 2048);
     let safe_retries = max_retries.clamp(1, 5);
 
+    let estimated_img_bytes = total_sectors.saturating_mul(512);
+    let vols_for_fat = disksentinel_core::recovery_core::get_volume_mappings();
+    if let Some(fat_blk) = disksentinel_core::recovery_core::check_fat32_4gb_file_limit(
+        std::path::Path::new(&trimmed_out),
+        &vols_for_fat,
+        estimated_img_bytes,
+    ) {
+        return Err(fat_blk);
+    }
+
     if is_winpe_environment() {
         let telemetry = disksentinel_core::recovery_core::collect_winpe_system_telemetry(None);
-        let estimated_img_bytes = total_sectors.saturating_mul(512);
         if let Some(warn_msg) = disksentinel_core::recovery_core::check_winpe_ramdisk_write_risk(
             std::path::Path::new(&trimmed_out),
             true,
@@ -10233,6 +10398,15 @@ async fn deep_recover_extract_artifact_to_path(
             return Err(format!("동일 드라이브 덮어쓰기 차단: {}", reason));
         }
 
+        let vols_for_fat = disksentinel_core::recovery_core::get_volume_mappings();
+        if let Some(fat_blk) = disksentinel_core::recovery_core::check_fat32_4gb_file_limit(
+            std::path::Path::new(&dest_file_path),
+            &vols_for_fat,
+            size_bytes,
+        ) {
+            return Err(fat_blk);
+        }
+
         if is_winpe_environment() {
             let telemetry = disksentinel_core::recovery_core::collect_winpe_system_telemetry(None);
             if let Some(warn_msg) = disksentinel_core::recovery_core::check_winpe_ramdisk_write_risk(
@@ -10716,6 +10890,7 @@ fn evaluate_same_drive_overwrite_safety(
 async fn check_recovery_dest_safety(
     source_target_path: String,
     dest_dir_path: String,
+    estimated_bytes: Option<u64>,
 ) -> Result<serde_json::Value, String> {
     tauri::async_runtime::spawn_blocking(move || -> serde_json::Value {
         let (is_same_drive, src_disk, dst_disk, dst_vol, reason) =
@@ -10726,6 +10901,19 @@ async fn check_recovery_dest_safety(
         let mut ram_warning: Option<String> = None;
         let mut recommended_output_root: Option<String> = None;
 
+        let vols = disksentinel_core::recovery_core::get_volume_mappings();
+        let dest_fs = disksentinel_core::recovery_core::find_volume_for_path(
+            std::path::Path::new(&dest_dir_path),
+            &vols,
+        )
+        .map(|v| v.filesystem.clone());
+        let fat32_warning = disksentinel_core::recovery_core::check_fat32_4gb_file_limit(
+            std::path::Path::new(&dest_dir_path),
+            &vols,
+            estimated_bytes.unwrap_or(0),
+        );
+        let is_fat32_risk = fat32_warning.is_some();
+
         if is_winpe_environment() {
             let telemetry = disksentinel_core::recovery_core::collect_winpe_system_telemetry(None);
             recommended_output_root = telemetry.recommended_output_root.clone();
@@ -10734,7 +10922,7 @@ async fn check_recovery_dest_safety(
                 true,
                 &telemetry.system_drive,
                 telemetry.x_drive_free_bytes,
-                0,
+                estimated_bytes.unwrap_or(0),
             ) {
                 is_ram_disk = true;
                 ram_blocked = warn_msg.contains("차단");
@@ -10742,17 +10930,22 @@ async fn check_recovery_dest_safety(
             }
         }
 
-        let effective_reason = if !is_same_drive && ram_blocked {
+        let effective_reason = if !is_same_drive && is_fat32_risk {
+            fat32_warning.clone().unwrap_or(reason)
+        } else if !is_same_drive && ram_blocked {
             ram_warning.clone().unwrap_or(reason)
         } else {
             reason
         };
 
         serde_json::json!({
-            "safe": !is_same_drive && !ram_blocked,
+            "safe": !is_same_drive && !ram_blocked && !is_fat32_risk,
             "isSameDrive": is_same_drive,
             "isRamDisk": is_ram_disk,
             "ramDiskWarning": ram_warning,
+            "destFilesystem": dest_fs,
+            "isFat324GbRisk": is_fat32_risk,
+            "fat32Warning": fat32_warning,
             "recommendedOutputRoot": recommended_output_root,
             "sourceDiskNumber": src_disk,
             "destDiskNumber": dst_disk,
@@ -11024,6 +11217,15 @@ fn main() {
             if is_winpe_environment() {
                 if let Some(main_win) = tauri::Manager::get_webview_window(app, "main") {
                     let _ = main_win.set_title("Disk Bad Sector Scanner [WinPE Standalone Recovery Edition]");
+                    if let Ok(Some(mon)) = main_win.current_monitor() {
+                        let scale = mon.scale_factor().max(1.0);
+                        let sz = mon.size();
+                        let lw = (sz.width as f64) / scale;
+                        let lh = (sz.height as f64) / scale;
+                        if lw <= 1040.0 || lh <= 760.0 {
+                            let _ = main_win.maximize();
+                        }
+                    }
                 }
                 return Ok(());
             }
@@ -11117,6 +11319,10 @@ fn main() {
             get_runtime_environment,
             launch_winpe_utility,
             execute_winpe_power,
+            load_winpe_inf_driver,
+            launch_winpe_lite_ui,
+            save_winpe_session_logs,
+            set_winpe_disk_attributes,
             scan_lba_block,
             scan_lba_batch,
             verify_lba_block,

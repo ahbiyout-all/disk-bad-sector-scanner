@@ -2,8 +2,12 @@
 //! Zero winit/glow/wgpu/WebView2 dependencies — uses CreateWindowExW + StretchDIBits.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::sw_rasterizer::SoftwareRasterizer;
+
+static DEVICE_CHANGE_EPOCH: AtomicU64 = AtomicU64::new(0);
+static CJK_FONT_LOADED: AtomicBool = AtomicBool::new(false);
 
 pub trait Win32EguiApp {
     fn init(&mut self, ctx: &egui::Context);
@@ -19,6 +23,14 @@ pub struct Win32HostServices {
 }
 
 impl Win32HostServices {
+    pub fn device_change_epoch(&self) -> u64 {
+        DEVICE_CHANGE_EPOCH.load(Ordering::Relaxed)
+    }
+
+    pub fn has_cjk_font(&self) -> bool {
+        CJK_FONT_LOADED.load(Ordering::Relaxed)
+    }
+
     pub fn pick_open_file(&self, title: &str, filter_pairs: &[(&str, &str)]) -> Option<PathBuf> {
         #[cfg(windows)]
         {
@@ -81,26 +93,48 @@ impl Win32HostServices {
     }
 }
 
-pub fn load_system_fonts(ctx: &egui::Context) {
+pub fn load_system_fonts(ctx: &egui::Context) -> bool {
     let mut fonts = egui::FontDefinitions::default();
     let mut loaded_names: Vec<String> = Vec::new();
     let mut mono_names: Vec<String> = Vec::new();
 
     let mut dirs = Vec::new();
+    if let Ok(exe_p) = std::env::current_exe() {
+        if let Some(exe_dir) = exe_p.parent() {
+            dirs.push(exe_dir.join("Fonts"));
+            dirs.push(exe_dir.to_path_buf());
+        }
+    }
     if let Ok(sr) = std::env::var("SystemRoot") {
         dirs.push(PathBuf::from(sr).join("Fonts"));
     }
-    dirs.push(PathBuf::from(r"C:\Windows\Fonts"));
     dirs.push(PathBuf::from(r"X:\Windows\Fonts"));
+    dirs.push(PathBuf::from(r"C:\Windows\Fonts"));
+    // In WinPE, offline Windows OS partition is often shifted to D:\, E:\, F:\ ... Z:\
+    for letter in b'D'..=b'Z' {
+        if letter == b'X' {
+            continue;
+        }
+        let cand = PathBuf::from(format!("{}:\\Windows\\Fonts", letter as char));
+        if cand.is_dir() {
+            dirs.push(cand);
+        }
+    }
 
     let candidates = [
-        ("malgun", "malgun.ttf", false),
-        ("gulim", "gulim.ttc", false),
-        ("segoeui", "segoeui.ttf", false),
-        ("consola", "consola.ttf", true),
+        ("malgun", "malgun.ttf", false, true),
+        ("malgunbd", "malgunbd.ttf", false, true),
+        ("gulim", "gulim.ttc", false, true),
+        ("batang", "batang.ttc", false, true),
+        ("nanum", "NanumGothic.ttf", false, true),
+        ("notokr_ttf", "NotoSansKR-Regular.ttf", false, true),
+        ("notokr_otf", "NotoSansKR-Regular.otf", false, true),
+        ("segoeui", "segoeui.ttf", false, false),
+        ("consola", "consola.ttf", true, false),
     ];
 
-    for (id, file, is_mono) in candidates {
+    let mut has_cjk = false;
+    for (id, file, is_mono, is_cjk) in candidates {
         if fonts.font_data.contains_key(id) {
             continue;
         }
@@ -116,6 +150,9 @@ pub fn load_system_fonts(ctx: &egui::Context) {
                             mono_names.push(id.to_string());
                         } else {
                             loaded_names.push(id.to_string());
+                        }
+                        if is_cjk {
+                            has_cjk = true;
                         }
                         break;
                     }
@@ -145,13 +182,15 @@ pub fn load_system_fonts(ctx: &egui::Context) {
         }
     }
 
+    CJK_FONT_LOADED.store(has_cjk, Ordering::Relaxed);
     ctx.set_fonts(fonts);
+    has_cjk
 }
 
 #[cfg(not(windows))]
 pub fn run_native_window<A: Win32EguiApp>(title: &str, _w: i32, _h: i32, mut app: A) {
     let ctx = egui::Context::default();
-    load_system_fonts(&ctx);
+    let _ = load_system_fonts(&ctx);
     app.init(&ctx);
     let host = Win32HostServices { _dummy: () };
     let _ = ctx.run(egui::RawInput::default(), |c| app.update(c, &host));
@@ -534,6 +573,19 @@ pub fn run_native_window<A: Win32EguiApp>(
                 });
                 0
             }
+            // WM_DEVICECHANGE = 0x0219 (DBT_DEVICEARRIVAL=0x8000, DBT_DEVICEREMOVECOMPLETE=0x8004, DBT_DEVNODES_CHANGED=0x0007)
+            0x0219 => {
+                let ev = (wparam & 0xFFFF) as u32;
+                if matches!(ev, 0x8000 | 0x8004 | 0x0007) {
+                    DEVICE_CHANGE_EPOCH.fetch_add(1, Ordering::Relaxed);
+                    HOST_TLS.with(|cell| {
+                        if let Some(ref mut st) = *cell.borrow_mut() {
+                            st.dirty = true;
+                        }
+                    });
+                }
+                1
+            }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
         }
     }
@@ -558,16 +610,52 @@ pub fn run_native_window<A: Win32EguiApp>(
     };
     unsafe { RegisterClassExW(&wc) };
 
+    // Query monitor work area dynamically via SPI_GETWORKAREA (0x0030) so WinPE 800x600 / 1024x768 VGA displays never clip
+    let mut work_rc = RECT {
+        left: 0,
+        top: 0,
+        right: initial_w,
+        bottom: initial_h,
+    };
+    unsafe {
+        let h_u32 = LoadLibraryA(b"user32.dll\0".as_ptr());
+        if h_u32 != 0 {
+            if let Some(p) = GetProcAddress(h_u32, b"SystemParametersInfoW\0".as_ptr()) {
+                type PfnSpi = unsafe extern "system" fn(u32, u32, *mut RECT, u32) -> i32;
+                let spi: PfnSpi = std::mem::transmute(p);
+                let mut queried = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 0,
+                    bottom: 0,
+                };
+                if spi(0x0030, 0, &mut queried, 0) != 0
+                    && queried.right > queried.left
+                    && queried.bottom > queried.top
+                {
+                    work_rc = queried;
+                }
+            }
+            FreeLibrary(h_u32);
+        }
+    }
+    let work_w = (work_rc.right - work_rc.left).max(640);
+    let work_h = (work_rc.bottom - work_rc.top).max(480);
+    let clamped_w = initial_w.min((work_w - 8).max(640));
+    let clamped_h = initial_h.min((work_h - 8).max(480));
+    let win_x = work_rc.left + ((work_w - clamped_w) / 2).max(0);
+    let win_y = work_rc.top + ((work_h - clamped_h) / 2).max(0);
+
     let hwnd = unsafe {
         CreateWindowExW(
             0,
             class_w.as_ptr(),
             title_w.as_ptr(),
             WS_OVERLAPPEDWINDOW,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            initial_w,
-            initial_h,
+            win_x,
+            win_y,
+            clamped_w,
+            clamped_h,
             0,
             0,
             hinst,
@@ -579,7 +667,7 @@ pub fn run_native_window<A: Win32EguiApp>(
     }
 
     let ctx = egui::Context::default();
-    load_system_fonts(&ctx);
+    let _ = load_system_fonts(&ctx);
     app.init(&ctx);
 
     let mut rc: RECT = unsafe { std::mem::zeroed() };
@@ -605,7 +693,9 @@ pub fn run_native_window<A: Win32EguiApp>(
     });
 
     unsafe {
-        ShowWindow(hwnd, SW_SHOW);
+        // SW_MAXIMIZE = 3 for small WinPE basic VGA displays (<= 1040x760)
+        let show_cmd = if work_w <= 1040 || work_h <= 760 { 3 } else { SW_SHOW };
+        ShowWindow(hwnd, show_cmd);
         UpdateWindow(hwnd);
     }
 

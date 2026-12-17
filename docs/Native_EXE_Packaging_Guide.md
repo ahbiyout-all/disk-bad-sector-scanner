@@ -97,9 +97,9 @@ build-winpe.bat
 node scripts/package-winpe.mjs --edition=all
 ```
 
-- **Mode 1 (`DiskBadSectorScanner_WinPE_Lite.exe`, 목표 4~8 MB)**: WebView2·외부 DLL 없이 Pure-Rust `egui` CPU 소프트웨어 래스터라이저 + Win32 `StretchDIBits`로 기본 VGA 화면에서도 단독 구동됩니다.
+- **Mode 1 (`DiskBadSectorScanner_WinPE_Lite.exe`, 목표 4~8 MB)**: WebView2·외부 DLL 없이 Pure-Rust `egui` CPU 소프트웨어 래스터라이저 + Win32 `StretchDIBits`로 기본 VGA(`800×600` 등) 화면에서도 단독 구동됩니다. 다중 드라이브 CJK 폰트 탐색, `WM_DEVICECHANGE` 실시간 USB 핫플러그, `drvload <.inf>`·`_logs` USB 저장·커널 `Offline`/`Read-Only` 속성 제어를 내장합니다.
 - **Mode 2 (`Lite EXE + 6-DLL`)**: `DiskBadSectorScanner_WinPE_Lite.exe`와 `/MT`(MSVC)·`-static`(MinGW) 정적 CRT 6종 네이티브 DLL을 함께 배치해 가속하며, DLL 제거 시 순수 Rust 코어로 자동 폴백합니다.
-- **Mode 3 (`Full + Lite 듀얼 에디션`)**: `src-tauri/tauri.winpe.conf.json` (`--no-sandbox`) + 동봉 `WebView2Runtime` + 쓰기 전용 `WebView2Data` + `DiskBadSectorScanner_WinPE_Lite.exe` + `Start_DiskSentinel_WinPE.cmd`(`--lite`/`--full`/`--cli`/`--check` 진단, WebView2 부재 또는 Full 비정상 종료 시 자동 Lite 폴백)를 생성합니다.
-- **`boot.wim` 자동 통합**: 동봉된 `Inject_WinPE_BootWim.ps1 -Edition Full|LiteSingle|LiteDll|Both -ScratchSpaceMB 128 -AutoStart` (DISM 마운트·선택적 `X:` 스크래치 크기 확장·`startnet.cmd` 등록·언마운트 커밋)로 부팅 이미지에 원클릭 탑재할 수 있습니다. Full/Lite 모두 실행 중 오프라인 Windows 드라이브(`C:`/`D:`) 자동 식별, `X:` 램디스크 쓰기 가드, `CMD`/`DiskPart`/`wpeutil` 전원 확인 제어를 내장합니다.
+- **Mode 3 (`Full + Lite 듀얼 에디션`)**: `src-tauri/tauri.winpe.conf.json` (`--no-sandbox`, `minWidth: 760 / minHeight: 540`) + 동봉 `WebView2Runtime` + 쓰기 전용 `WebView2Data` + `DiskBadSectorScanner_WinPE_Lite.exe` + `Start_DiskSentinel_WinPE.cmd`(비-`X:` `TEMP`/`TMP` USB 리다이렉션, `X:` 부팅 시 **`Lite-First` 기본 실행** 후 `--full` 또는 앱 내 버튼으로 WebView2 전환, `--lite`/`--cli`/`--check` 진단 및 Full 비정상 종료 시 자동 Lite 폴백)를 생성합니다.
+- **`boot.wim` 자동 통합**: 동봉된 `Inject_WinPE_BootWim.ps1 -Edition Full|LiteSingle|LiteDll|Both -ScratchSpaceMB 128 -DriverPath C:\WinPE_Drivers -AutoStart` (DISM 마운트·선택적 `X:` 스크래치 크기 확장·스토리지/RAID/NVMe `.inf` 드라이버 일괄 주입·`startnet.cmd` 등록·언마운트 커밋)로 부팅 이미지에 원클릭 탑재할 수 있습니다. Full/Lite 모두 오프라인 Windows 드라이브(`C:`/`D:`) 자동 식별, `X:` 램디스크 및 FAT32 `4 GiB - 1` 단일 파일 한계 차단, `drvload`·USB `_logs` 저장·`CMD`/`DiskPart`/`wpeutil` 전원 확인 제어를 내장합니다.
 - **GitHub Actions 통합 배포 (`.github/workflows/tauri-desktop.yml`)**: CI 파이프라인에서 데스크톱 `DiskBadSectorScanner.exe` + `/MD` 6-DLL을 사전 스테이징해 **Desktop 포터블 ZIP(`DiskBadSectorScanner-Desktop-Portable-v4.7.1-x64.zip`)** 과 **Inno Setup 인스톨러(`DiskBadSectorScanner_Setup_v4.7.1.exe`)** 를 NSIS/MSI 및 WinPE 3종 ZIP과 함께 자동 릴리스합니다.
 

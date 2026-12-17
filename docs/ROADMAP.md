@@ -641,12 +641,13 @@
 ---
 
 ### [TASK-WINPE-30] WinPE Operational Telemetry, RAM-Disk Guard & Lite/Full/Boot Packager Enhancements (v4.7.1)
-- **Description**: WinPE 3계층 전반의 현장 복구 UX·안전성 강화 — 공유 Rust 코어(`collect_winpe_system_telemetry`, `check_winpe_ramdisk_write_risk`, `4Kn` 이미지 GPT 자동 인식, `build_bad_lba_csv`, `launch_winpe_system_tool`, `execute_winpe_power_action`), WinPE Lite GUI/CLI(`512B`/`4096B` 전환, 오프라인 리포트/볼륨 원클릭 경로, `첫 불량 이동`·`CSV 내보내기`, `WinPE 도구` 메뉴 및 전원 모달, `--batch --out`), Tauri Full WinPE 백엔드/React UI(`get_runtime_environment` 확장, `launch_winpe_utility`, `execute_winpe_power`, `App.tsx` 제로필 WinPE 상태 바 및 전원 확인 모달) 및 `package-winpe.mjs`(`--check`, `start /wait` Lite 자동 폴백, DISM `-ScratchSpaceMB`) 통합 구현.
+- **Description**: WinPE 3계층 전반의 현장 복구 UX·안전성 강화 — 공유 Rust 코어(`collect_winpe_system_telemetry`, `check_winpe_ramdisk_write_risk`, `4Kn` 이미지 GPT 자동 인식, `build_bad_lba_csv`, `launch_winpe_system_tool`, `execute_winpe_power_action`), WinPE Lite GUI/CLI(`512B`/`4096B` 전환, 오프라인 리포트/볼륨 원클릭 경로, `첫 불량 이동`·`CSV 내보내기`, `WinPE 도구` CMD/DiskPart/메모장/전원 모달, `VK_F5`→`F5` 디스크·볼륨 핫플러그 새로고침 및 USB 연결 시 자동 경로 전환, `--batch --out`), Tauri Full WinPE 백엔드/React UI(`get_runtime_environment` 확장, `launch_winpe_utility`, `execute_winpe_power`, `deep_recover_extract_artifact_to_path` 덮어쓰기/`X:` 가드, `App.tsx` 제로필 WinPE 상태 바 및 전원 확인 모달, `evaluateWinpePathSafety`/`validateCloneOutputPath`, 5대 복구·복제 모달 `ramDiskWarning` 및 1클릭 USB 안전 경로 적용) 및 `package-winpe.mjs`(`--check`, `start /wait` Lite 자동 폴백, DISM `-ScratchSpaceMB`) 통합 구현.
 - **Priority**: P0
 - **Dependencies**: `[TASK-UX-AUDIT-29]`
 - **Target Files**:
-  - `src/native/rust/src/recovery_core.rs`, `src/native/winpe-lite/src/{main,ui}.rs`
-  - `src-tauri/src/main.rs`, `src/utils/{nativeDriveEngine,deepRecoverDllBridge}.ts`, `src/App.tsx`
+  - `src/native/rust/src/recovery_core.rs`, `src/native/winpe-lite/src/{main,ui,win32_host}.rs`
+  - `src-tauri/src/main.rs`, `src/utils/{nativeDriveEngine,deepRecoverDllBridge,recoveryOverwriteGuard,lbaImageCloner}.ts`, `src/App.tsx`
+  - `src/components/{RecoveryWorkbench,UserRecoveryWizardModal,BitCarvingRecoveryModal,SectorHexPartitionModal,LbaImageClonerModal}.tsx`
   - `scripts/package-winpe.mjs`, `tests/winpeEdition.test.ts`, `docs/*`
 - **Validation**:
   - `npm test` & `npm run lint` & `npm run build`: PASS (0 errors)
