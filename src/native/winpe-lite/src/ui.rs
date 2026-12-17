@@ -411,11 +411,12 @@ impl WinpeLiteApp {
             self.bit_carve_result = None;
             self.hw_caps = None;
             self.active_disk_attrs = None;
-            if let Some(d) = self.current_drive() {
-                if let Ok(caps) = inspect_hardware_sanitize(d.drive_index) {
+            let active_idx = self.current_drive().map(|d| d.drive_index);
+            if let Some(drive_index) = active_idx {
+                if let Ok(caps) = inspect_hardware_sanitize(drive_index) {
                     self.hw_caps = Some(caps);
                 }
-                self.active_disk_attrs = Some(query_physical_disk_attributes(d.drive_index));
+                self.active_disk_attrs = Some(query_physical_disk_attributes(drive_index));
             }
             if let Some(rec) = suggest_safe_winpe_output_root(
                 &self.winpe_telemetry.volumes,
