@@ -1,5 +1,13 @@
 # Disk Bad Sector Scanner - Developer Work Log (작업 로그)
 
+### 2026-12-19 (v4.7.2 복구 마법사 모듈화 분할 · 원클릭 배드섹터 데모 스캔 · 단위 테스트 & 전 계층 버전 동기화)
+- **`UserRecoveryWizardModal.tsx` 단계별/훅 모듈화 (`src/hooks/useWizardWindowLayout.ts`, `src/components/recoveryWizard/*`)**:
+  - 단일 파일 **7,714줄 → 5,752줄(-1,962줄)** 로 축소. 창 크기 조절/최대화/영속화 상태를 `useWizardWindowLayout` 훅으로 추출하고, 리사이즈 핸들/단계 표시줄/보존 결과 배너(`WizardStepIndicator.tsx`), Step 1 시나리오·워크벤치 런처(`WizardStep1Scenario.tsx`), Step 2 대상 디스크/이미지 선택(`WizardStep2Target.tsx`), Step 3 프리셋/스캔 깊이/LBA 범위 설정(`WizardStep3Config.tsx`), Step 4 멀티포맷 미리보기 패널(`WizardStep4PreviewPane.tsx`), 하단 내비게이션(`WizardFooterNav.tsx`)으로 분리.
+- **웹 비주얼 시뮬레이터 원클릭 배드섹터 체험 스캔 (`src/utils/demoScanScenario.ts`, `src/utils/browserImageMount.ts`, `src/utils/nativeDriveEngine.ts`, `src/hooks/useHardwareDrives.ts`, `src/components/{BrowserSimulatorStrip,EmptyDriveOnboardingCard}.tsx`, `src/App.tsx`)**:
+  - 전용 데모 ID(`drive-browser-image-demo-bad-sectors-8mb`, `DiskSentinel_Demo_BadSectors_8MB.img`)에 한해 `slow`(LBA 3072–3583)·`critical`(LBA 7168–7679)·`bad`(LBA 10752–11263, 13824–14079) 구간을 결정론적으로 시뮬레이션하고, `verifyAndDrillSuspectBlock`에서 데모 결함이 재판독으로 덮어쓰이지 않도록 보호.
+  - `BrowserSimulatorStrip` 및 `EmptyDriveOnboardingCard`에 **`Demo Bad Sectors` / `배드섹터 체험 스캔`** 단일 행 버튼을 추가해 클릭 한 번으로 데모 볼륨 마운트 + 표면 검사 지도 즉시 실행을 지원.
+- **테스트·문서 & 전 계층 **`v4.7.2`** 버전 동기화**: `tests/wizardModularizationAndDemo.test.ts` 신설(전체 90/90 PASS), 13종 CI 매니페스트/네이티브 진입점 + 5종 C++ DLL + TS 브리지 + `README.md` + `docs/*` 전수 **`v4.7.2`**(`2026-12-19`) 동기화 및 Zero-Email 검증 완료.
+
 ### 2026-12-18 (v4.7.1 데스크톱 실기능 보강 · 자아성찰 심층 감사 수정 · Mode 4 Full All-in-One WinPE 깃허브 배포 & 문서/버전 동기화)
 - **데스크톱 앱 실기능 감사 보강 (`src/native/rust/src/lib.rs`, `src-tauri/src/main.rs`, `src/utils/recovery/deletedFilesScanner.ts`, `src/components/{BitCarvingRecoveryModal,SmartRemapModal,HealthSummaryDashboard}.tsx`)**:
   - **NVMe Self-Test & ATA Security Erase 구현(`lib.rs`)**: `DS_StartSmartSelfTest`/`DS_GetSmartSelfTestStatus`에 NVMe Admin `0x14` + Log Page `0x06` 파서를 추가하고, `DS_ExecuteSanitizeAction`에 ATA `IDENTIFY(Word 128)` 점검 → `0xF1` → `0xF3` → `0xF4` 및 실패 시 `0xF6(TEMP_ERASE_PW)` 자동 롤백을 구현.

@@ -10,6 +10,7 @@
 
 import { DiskDrive, DiskHardwareSpecs, DiskVolumePartition } from '../types';
 import { detectVbrBootInfo, parsePartitionTableFromRawBytes } from './partitionParser';
+import { BAD_SECTOR_DEMO_DRIVE_ID, BAD_SECTOR_DEMO_FILE_NAME } from './demoScanScenario';
 
 export interface MountedBrowserImageEntry {
   drive: DiskDrive;
@@ -311,6 +312,9 @@ export async function mountBrowserImageFile(
     persistToOpfs?: boolean;
     opfsFileName?: string;
     customId?: string;
+    displayModel?: string;
+    displayName?: string;
+    healthScore?: number;
   }
 ): Promise<DiskDrive> {
   const sectorSize = options?.sectorSize && options.sectorSize >= 512 ? options.sectorSize : 512;
@@ -455,8 +459,8 @@ export async function mountBrowserImageFile(
 
   const drive: DiskDrive = {
     id,
-    name: `[${isOpfsBacked ? 'OPFS' : 'IMG'}] ${activeFile.name} (${sizeLabel})`,
-    model: activeFile.name,
+    name: options?.displayName || `[${isOpfsBacked ? 'OPFS' : 'IMG'}] ${activeFile.name} (${sizeLabel})`,
+    model: options?.displayModel || activeFile.name,
     serialNumber,
     firmware: '1.0-BROWSER',
     type: 'USB',
@@ -464,7 +468,7 @@ export async function mountBrowserImageFile(
     capacityGb: totalCapacityGb,
     totalSectors,
     interface: isOpfsBacked ? 'OPFS Block Storage' : 'Browser File.slice() I/O',
-    healthScore: 100,
+    healthScore: options?.healthScore ?? 100,
     temperatureC: null,
     powerOnHours: null,
     mountPoint: isOpfsBacked ? 'OPFS://' : 'LOCAL://',
@@ -506,6 +510,25 @@ export async function createAndMountOpfsDiagnosticDrive(): Promise<DiskDrive> {
   });
 }
 
+export async function createAndMountBadSectorDemoDrive(): Promise<DiskDrive> {
+  const bytes = buildDiagnosticFat32DiskImageBytes();
+  const fileName = BAD_SECTOR_DEMO_FILE_NAME;
+  const copy = new Uint8Array(bytes.length);
+  copy.set(bytes);
+  const file = new File([copy.buffer], fileName, {
+    type: 'application/octet-stream',
+    lastModified: Date.now()
+  });
+
+  return mountBrowserImageFile(file, {
+    sectorSize: 512,
+    customId: BAD_SECTOR_DEMO_DRIVE_ID,
+    displayModel: 'DiskSentinel Bad-Sector Demo Volume (Simulated)',
+    displayName: `[DEMO] ${fileName} (8.0 MB · Simulated Faults)`,
+    healthScore: 76
+  });
+}
+
 export async function loadPersistedOpfsImages(): Promise<DiskDrive[]> {
   if (opfsHydratedOnce) {
     return getMountedBrowserDiskDrives();
@@ -531,6 +554,8 @@ export async function loadPersistedOpfsImages(): Promise<DiskDrive[]> {
               customId:
                 name === 'DiskSentinel_Diag_8MB.img'
                   ? 'drive-browser-image-opfs-diagnostic-8mb'
+                  : name === BAD_SECTOR_DEMO_FILE_NAME
+                  ? BAD_SECTOR_DEMO_DRIVE_ID
                   : undefined
             });
           }

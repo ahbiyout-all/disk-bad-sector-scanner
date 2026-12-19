@@ -5,7 +5,7 @@
 - **소속**: [CISNet](https://www.cisnet.co.kr)
 - **공식 기술 블로그**: [ahbiyoutvibe.blogspot.com](https://ahbiyoutvibe.blogspot.com/)
 - **라이선스**: Apache-2.0
-- **버전**: v4.7.1 (최신 감사 및 버전 동기화 완료)
+- **버전**: v4.7.2 (최신 모듈화 · 시뮬레이터 개선 및 전 계층 버전 동기화 완료)
 
 ---
 
@@ -14,6 +14,18 @@
 Disk Bad Sector Scanner는 고성능 하드웨어 표면 정밀 진단 시스템으로, 웹 프론트엔드 UI 계층과 저수준 하드웨어 다이렉트 I/O를 제어하는 **순수 독자 창작 C++ 네이티브 엔진(`DiskSentinelNativeCore.dll`)**, OS 핸들 의존 없이 고속 통계·엔트로피·파티션 무결성을 연산하는 **순수 창작 포렌식 엔진(`DiskSentinelForensics.dll`)**, Weibull RUL·음향 탐색 RMSSD 지터·Arrhenius 열가속·S.M.A.R.T. OLS 추세 회귀를 연산하는 **순수 창작 예지 진단 엔진(`DiskSentinelPredictive.dll`)**, 16-시그니처 파일 카빙·NTFS `$MFT` USA/Runlist 디코더·NIST SP 800-88 `Xoshiro256**` 소거 검증·ddrescue 도메인 구간 플래너를 제공하는 **순수 창작 데이터 복구 엔진(`DiskSentinelRecovery.dll`)**, 대용량 Raw/파티션 심층 스캔과 다중 FS(NTFS/FAT32/exFAT/ext4) 파일 추출·보고서를 수행하는 **순수 창작 심층 복구 엔진(`DiskSentinelDeepRecover.dll`)**, 그리고 스트리밍 FIPS 180-4 SHA-256·Slicing-by-8 CRC32·$O((E+B)\log B)$ 익스텐트 Bit-Rot/배드섹터 생존성 평가·시점 간 S.M.A.R.T. 열화 속도(Diff)·플릿 Watchdog SLA 매트릭스를 연산하는 **순수 창작 무결성·Watchdog 엔진(`DiskSentinelIntegrity.dll`)**의 **6-DLL(Hexa-DLL) 순수 창작 아키텍처**로 구성되어 있습니다.
 
 본 문서는 프로젝트 내 모든 핵심 모듈의 역할, 아키텍처, 기존 네이티브 코드 감사 결과(버그 및 개선 사항), 그리고 **순수 창작 DLL들의 동작 원리와 세부 인터페이스**를 상세히 기록합니다.
+
+### 1.1 프론트엔드 모듈화 및 시뮬레이터 구성 (v4.7.2)
+- **메인 셸 훅 분리 (`src/App.tsx`, 4,380줄 → 1,082줄)**: `useHardwareDrives`, `useWinpeSession`, `useSurfaceScanEngine`, `useWatchdogAndHistory`, `useAppPreferences`, `useRecoveryWizardController`, `useCommandPaletteAndShortcuts`, `useHardwareSafetyEffects`.
+- **복구 마법사 서브모듈 (`src/components/UserRecoveryWizardModal.tsx`, 7,714줄 → 5,752줄)**:
+  - `src/hooks/useWizardWindowLayout.ts`: 모달 창 리사이즈/최대화/로컬 크기 영속화 및 워크벤치 패널 높이 계산.
+  - `src/components/recoveryWizard/WizardStepIndicator.tsx`: 리사이즈 핸들, 클릭형 4단계 진행 바, 보존 결과 배너.
+  - `src/components/recoveryWizard/WizardStep1Scenario.tsx`: `.dsscan.json` 불러오기, 간편/전문가 전환, 일상 시나리오 및 전문가 워크벤치 런처.
+  - `src/components/recoveryWizard/WizardStep2Target.tsx`: 물리/마운트 드라이브 선택, 로컬 `.img/.dd/.bin` 드래그앤드롭, 8MB 샘플 로드, BitLocker/LUKS 잠금 해제 안내.
+  - `src/components/recoveryWizard/WizardStep3Config.tsx`: 삭제 복구 6종 프리셋, 용량·속도 깊이 권장기, 세부 수치 조정 서랍, LBA 범위 지정, 파티션 복구 옵션.
+  - `src/components/recoveryWizard/WizardStep4PreviewPane.tsx`: 이미지(EXIF)/미디어/ZIP/PDF/텍스트(`EUC-KR`/`UTF-8`)/`0x00` 강조 Hex 미리보기 및 4축 복구 가능성 점수 푸터.
+  - `src/components/recoveryWizard/WizardFooterNav.tsx`: 이전/다음/실행/일시정지/중단/초기화/완료 푸터 액션 바.
+- **웹 비주얼 시뮬레이터 (`src/utils/demoScanScenario.ts`, `BrowserSimulatorStrip.tsx`, `EmptyDriveOnboardingCard.tsx`)**: 전용 데모 볼륨(`drive-browser-image-demo-bad-sectors-8mb`)에 결정론적 `slow`/`critical`/`bad` 구간을 주입하는 원클릭 체험 스캔 엔진.
 
 ---
 
@@ -75,7 +87,7 @@ Disk Bad Sector Scanner는 고성능 하드웨어 표면 정밀 진단 시스템
 ### 2.4 신규 순수 창작 포렌식·수리연산 DLL (`DiskSentinelForensics.dll`)
 - **개발 목적**: Windows 디바이스 핸들에 의존하지 않고 원시 바이트 버퍼와 텔레메트리 배열만으로 고성능 통계·포렌식·파티션 무결성 검증을 수행하는 독립 C ABI 라이브러리 (`docs/DiskSentinel_Forensics_DLL_Specification.md` 참조).
 - **탑재 6대 익스포트 API**:
-  1. `DSF_GetForensicsEngineInfo`: 엔진 버전(`4.7.1`), 기능 비트마스크 및 `"123456789"` 표준 CRC32(`0xCBF43926`) 자체 테스트 검증.
+  1. `DSF_GetForensicsEngineInfo`: 엔진 버전(`4.7.2`), 기능 비트마스크 및 `"123456789"` 표준 CRC32(`0xCBF43926`) 자체 테스트 검증.
   2. `DSF_AnalyzeSectorTelemetryZScore`: **Welford 단일 패스 분산** 기반 Z-Score 밴딩 및 `maxBlockIdGap`을 반영한 물리적 연속 열화 클러스터 탐지.
   3. `DSF_ComputeExtentBadDensityHeatmap`: **$O(N \log M)$ 이진 탐색** 기반 단편화 파일 익스텐트 배드섹터 밀도 히트맵 매핑.
   4. `DSF_ComputeSectorEntropyAndPattern`: **256-bin 섀넌 엔트로피($H = -\sum p \log_2 p$)**, All-0x00/0xFF 소거 NAND, 32비트 반복 패턴 및 IEEE CRC32 분석.

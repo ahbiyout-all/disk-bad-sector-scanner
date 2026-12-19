@@ -4,6 +4,20 @@ All notable changes to this project will be documented in this file. This projec
 
 ---
 
+## [v4.7.2] - 2026-12-19
+### Added & Enhanced
+- **`App.tsx` 훅 기반 슬림화 & 가이드형 메인 화면/시뮬레이터 정비 (`src/App.tsx`, `src/hooks/*`, `src/components/{GuidedGoalCards,BrowserSimulatorStrip,EmptyDriveOnboardingCard,AppModals,AppFooter,ErrorLogsView,BackgroundTelemetryRefresher,WinpePowerConfirmModal}.tsx`, `tests/appCleanupAndSimulator.test.ts`)**:
+  - `src/App.tsx`를 **4,380줄 → 1,082줄**로 대폭 축소하고 하드웨어·WinPE·표면검사·Watchdog/기록·환경설정·마법사·커맨드 팔레트·안전 가드 상태를 8개 전용 훅(`useHardwareDrives`, `useWinpeSession`, `useSurfaceScanEngine`, `useWatchdogAndHistory`, `useAppPreferences`, `useRecoveryWizardController`, `useCommandPaletteAndShortcuts`, `useHardwareSafetyEffects`)으로 분리.
+  - 첫 화면에 일상 작업용 **`GuidedGoalCards`** 를 전면 배치하고 고급 기술자 탭/사이드바 메뉴는 토글 뒤로 정돈했으며, 웹 미리보기 모드에서는 **`BrowserSimulatorStrip`** 과 로컬 이미지(`.img/.dd/.bin`) 마운트 CTA로 깔끔하게 안내.
+- **`UserRecoveryWizardModal` 모듈화 분할 및 원클릭 배드섹터 체험 스캔 시나리오 (`src/hooks/useWizardWindowLayout.ts`, `src/components/recoveryWizard/*`, `src/utils/demoScanScenario.ts`, `src/utils/browserImageMount.ts`, `src/utils/nativeDriveEngine.ts`, `src/hooks/useHardwareDrives.ts`, `src/components/{BrowserSimulatorStrip,EmptyDriveOnboardingCard}.tsx`, `src/App.tsx`, `tests/wizardModularizationAndDemo.test.ts`)**:
+  - `src/components/UserRecoveryWizardModal.tsx`를 **7,714줄 → 5,752줄(-1,962줄, -25.4%)** 로 슬림화하고 창 크기 조절·복원 훅(`useWizardWindowLayout`) 및 6개 전용 컴포넌트(`WizardStepIndicator`, `WizardStep1Scenario`, `WizardStep2Target`, `WizardStep3Config`, `WizardStep4PreviewPane`, `WizardFooterNav`)로 분리.
+  - 웹 비주얼 시뮬레이터에 **원클릭 배드섹터 체험 스캔(`Demo Bad Sectors` / `배드섹터 체험 스캔`)** 을 신설하여 전용 가상 볼륨(`drive-browser-image-demo-bad-sectors-8mb`)에서만 4개 결함 구간(`slow`·`critical`·`bad`×2)을 결정론적으로 재현(`standard`/`multi_point`/`exhaustive_drill`/`full_surface` 전 모드 지원, 실제 물리 드라이브 및 일반 로컬 이미지 무간섭).
+  - 신규 단위 테스트(`tests/appCleanupAndSimulator.test.ts`, `tests/wizardModularizationAndDemo.test.ts`)를 포함한 전체 **90개 테스트** 검증 완료.
+- **전 계층 버전(`v4.7.2`) 동기화 & `docs/` 전수 갱신**:
+  - `package.json`, `package-lock.json`, `projectInfo.ts`(`2026-12-19`), `tauri.conf.json`, `tauri.winpe.conf.json`, Cargo/매니페스트(`src-tauri`, `rust`, `winpe-lite`, `app.manifest`), 런처(`C++/C#/Rust`), 6종 C++ DLL, Tauri Rust 패리티, TS 브리지, `UserRecoveryWizardModal.tsx`, `setup.iss`, `build*.bat`, `scripts/package-*.mjs`, 워크플로(`tauri-desktop.yml`), 테스트, `README.md` 및 전체 `docs/*`를 **`v4.7.2`** 로 완전 동기화.
+
+---
+
 ## [v4.7.1] - 2026-12-18
 ### Added & Enhanced
 - **WinPE Full All-in-One 에디션 신설 및 GitHub Releases 자동 배포 (`scripts/package-winpe.mjs`, `.github/workflows/tauri-desktop.yml`, `build-winpe.bat`, `src-tauri/tauri.winpe.conf.json`, `package.json`)**:

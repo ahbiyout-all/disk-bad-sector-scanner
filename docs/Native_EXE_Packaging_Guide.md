@@ -19,7 +19,7 @@
         │                             │                             │
    Cargo Build                 Tauri WebView2 Bundler        Inno Setup Compiler (ISCC)
         │                             │                             │
- DiskBadSectorScanner.exe   DiskBadSectorScanner.exe   DiskBadSectorScanner_Setup_v4.7.1.exe
+ DiskBadSectorScanner.exe   DiskBadSectorScanner.exe   DiskBadSectorScanner_Setup_v4.7.2.exe
         │                             │                             │
  6종 순수 창작 C ABI DLL 링크   Rust Direct FFI Bridge        Unpacked 설치 + 방화벽 자동구성
 ```
@@ -52,7 +52,7 @@ npm run tauri:build
 
 ## 📦 경로 3. Inno Setup 6 폴더 풀림(Unpacked Multi-File) 공식 인스톨러 (`build.bat`)
 
-엔드유저 배포를 위한 Windows 공식 설치 프로그램(`Output\DiskBadSectorScanner_Setup_v4.7.1.exe`)을 생성합니다. *(포터블 ZIP 및 불필요한 문서는 인스톨러에 포함하지 않습니다.)*
+엔드유저 배포를 위한 Windows 공식 설치 프로그램(`Output\DiskBadSectorScanner_Setup_v4.7.2.exe`)을 생성합니다. *(포터블 ZIP 및 불필요한 문서는 인스톨러에 포함하지 않습니다.)*
 
 ```cmd
 build.bat
@@ -100,8 +100,8 @@ node scripts/package-winpe.mjs --edition=all
 - **Mode 1 (`DiskBadSectorScanner_WinPE_Lite.exe`, 목표 4~8 MB)**: WebView2·외부 DLL 없이 Pure-Rust `egui` CPU 소프트웨어 래스터라이저 + Win32 `StretchDIBits`로 기본 VGA(`800×600` 등) 화면에서도 단독 구동됩니다. 다중 드라이브 CJK 폰트 탐색, `WM_DEVICECHANGE` 실시간 USB 핫플러그, `drvload <.inf>`·`_logs` USB 저장·커널 `Offline`/`Read-Only` 속성 제어를 내장합니다.
 - **Mode 2 (`Lite EXE + 6-DLL`)**: `DiskBadSectorScanner_WinPE_Lite.exe`와 `/MT`(MSVC)·`-static`(MinGW) 정적 CRT 6종 네이티브 DLL을 함께 배치해 가속하며, DLL 제거 시 순수 Rust 코어로 자동 폴백합니다.
 - **Mode 3 (`Dual Lite-First + Full 에디션`)**: `src-tauri/tauri.winpe.conf.json` (`--no-sandbox`, `minWidth: 760 / minHeight: 540`) + 동봉 `WebView2Runtime` + 쓰기 전용 `WebView2Data` + `DiskBadSectorScanner_WinPE_Lite.exe` + `Start_DiskSentinel_WinPE.cmd`(비-`X:` `TEMP`/`TMP` USB 리다이렉션, `X:` 부팅 시 **`Lite-First` 기본 실행** 후 `--full` 또는 앱 내 버튼으로 WebView2 전환, `--lite`/`--cli`/`--check` 진단 및 Full 비정상 종료 시 자동 Lite 폴백)를 생성합니다.
-- **Mode 4 (`Full All-in-One WinPE 에디션 — 용량 제약 없이 전체 데스크톱 기능 탑재`)**: **`DiskBadSectorScanner-WinPE-Full-AllInOne-v4.7.1/`** (`npm run package:winpe-full`) 패키지는 `DiskBadSectorScanner_WinPE.exe` **Full WebView2-First 기본 실행**(`Start_DiskSentinel_WinPE_Full.cmd` + `--use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader`), Microsoft Edge WebView2 Fixed Runtime 전체 번들, MSVC C++ 런타임(`vcruntime140*`/`msvcp140`/`concrt140`), 6종 정적 CRT 네이티브 DLL 및 비상용 `DiskBadSectorScanner_WinPE_Lite.exe` 자동 폴백을 모두 포함하여 WinPE에서도 데스크톱의 모든 진단·복구 기능을 그대로 구동합니다.
+- **Mode 4 (`Full All-in-One WinPE 에디션 — 용량 제약 없이 전체 데스크톱 기능 탑재`)**: **`DiskBadSectorScanner-WinPE-Full-AllInOne-v4.7.2/`** (`npm run package:winpe-full`) 패키지는 `DiskBadSectorScanner_WinPE.exe` **Full WebView2-First 기본 실행**(`Start_DiskSentinel_WinPE_Full.cmd` + `--use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader`), Microsoft Edge WebView2 Fixed Runtime 전체 번들, MSVC C++ 런타임(`vcruntime140*`/`msvcp140`/`concrt140`), 6종 정적 CRT 네이티브 DLL 및 비상용 `DiskBadSectorScanner_WinPE_Lite.exe` 자동 폴백을 모두 포함하여 WinPE에서도 데스크톱의 모든 진단·복구 기능을 그대로 구동합니다.
 - **`boot.wim` 자동 통합**: 동봉된 `Inject_WinPE_BootWim.ps1 -Edition FullAllInOne|Full|LiteSingle|LiteDll|Both -ScratchSpaceMB 512 -DriverPath C:\WinPE_Drivers -AutoStart` (DISM 마운트·`FullAllInOne` 512MB 스크래치 자동 확장·호스트 Windows `System32` WebView2 지원 DLL `mfplat.dll`/`d3d11.dll` 브릿지·스토리지/RAID/NVMe `.inf` 드라이버 일괄 주입·`startnet.cmd` 등록·언마운트 커밋)로 부팅 이미지에 원클릭 탑재할 수 있습니다.
-- **GitHub Actions 통합 배포 (`.github/workflows/tauri-desktop.yml`)**: CI 파이프라인에서 Microsoft Edge WebView2 Runtime을 자동 프로비저닝(`Provision Full WebView2 Runtime`)하고 데스크톱 `DiskBadSectorScanner.exe` + `/MD` 6-DLL을 사전 스테이징해 **Desktop 포터블 ZIP(`DiskBadSectorScanner-Desktop-Portable-v4.7.1-x64.zip`)** 과 **Inno Setup 인스톨러(`DiskBadSectorScanner_Setup_v4.7.1.exe`)** 를 NSIS/MSI 및 **WinPE 4종 ZIP(`Full-AllInOne`, `Dual`, `Lite`, `Lite-Single`)** 과 함께 자동 릴리스합니다.
+- **GitHub Actions 통합 배포 (`.github/workflows/tauri-desktop.yml`)**: CI 파이프라인에서 Microsoft Edge WebView2 Runtime을 자동 프로비저닝(`Provision Full WebView2 Runtime`)하고 데스크톱 `DiskBadSectorScanner.exe` + `/MD` 6-DLL을 사전 스테이징해 **Desktop 포터블 ZIP(`DiskBadSectorScanner-Desktop-Portable-v4.7.2-x64.zip`)** 과 **Inno Setup 인스톨러(`DiskBadSectorScanner_Setup_v4.7.2.exe`)** 를 NSIS/MSI 및 **WinPE 4종 ZIP(`Full-AllInOne`, `Dual`, `Lite`, `Lite-Single`)** 과 함께 자동 릴리스합니다.
 
 

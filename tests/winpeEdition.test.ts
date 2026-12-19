@@ -133,7 +133,7 @@ describe('WinPE Standalone & Ultra-Lightweight Lite Edition Configuration & Guar
     assert.match(fullCmd, /EDITION_MODE=FULL_ALL_IN_ONE/);
     assert.match(fullCmd, /goto RUN_FULL/);
 
-    const ps1 = buildWinpeDismlScript('DiskBadSectorScanner-WinPE-v4.7.1');
+    const ps1 = buildWinpeDismlScript('DiskBadSectorScanner-WinPE-v4.7.2');
     assert.match(ps1, /dism \/Mount-Image/);
     assert.match(ps1, /ValidateSet\("Full","LiteSingle","LiteDll","Both","FullAllInOne"\)/);
     assert.match(ps1, /\$ScratchSpaceMB/);
@@ -369,13 +369,15 @@ describe('WinPE Standalone & Ultra-Lightweight Lite Edition Configuration & Guar
     assert.match(tauriMain, /check_winpe_ramdisk_write_risk/);
 
     const appTsx = fs.readFileSync(path.join(rootDir, 'src', 'App.tsx'), 'utf8');
+    const winpeHookTsx = fs.readFileSync(path.join(rootDir, 'src', 'hooks', 'useWinpeSession.ts'), 'utf8');
     const winpeStripTsx = fs.readFileSync(
       path.join(rootDir, 'src', 'components', 'WinpeOperationalStrip.tsx'),
       'utf8'
     );
-    assert.match(`${appTsx}\n${winpeStripTsx}`, /WinPE Operational Strip/);
-    assert.match(appTsx, /invokeTauriLaunchWinpeUtility/);
-    assert.match(appTsx, /invokeTauriExecuteWinpePower/);
+    const combinedWinpeUi = `${appTsx}\n${winpeHookTsx}\n${winpeStripTsx}`;
+    assert.match(combinedWinpeUi, /WinPE Operational Strip/);
+    assert.match(combinedWinpeUi, /invokeTauriLaunchWinpeUtility/);
+    assert.match(combinedWinpeUi, /invokeTauriExecuteWinpePower/);
   });
 
   it('enforces WinPE X: RAM-disk guards across overwrite, cloner, DeepRecover IPC, recovery modals, and WinPE Lite hotplug/F5', () => {
@@ -511,7 +513,7 @@ describe('WinPE Standalone & Ultra-Lightweight Lite Edition Configuration & Guar
     assert.match(cmd, /WinPE Lite-First mode/);
     assert.match(cmd, /start "" "%APP_DIR%\\DiskBadSectorScanner_WinPE_Lite\.exe" %\*/);
 
-    const ps1 = buildWinpeDismlScript('DiskBadSectorScanner-WinPE-v4.7.1');
+    const ps1 = buildWinpeDismlScript('DiskBadSectorScanner-WinPE-v4.7.2');
     assert.match(ps1, /\[string\]\$DriverPath\s*=\s*""/);
     assert.match(ps1, /dism \/Image:"\$MountDir" \/Add-Driver \/Driver:"\$DriverPath" \/Recurse/);
     assert.match(ps1, /LASTEXITCODE -ge 8/);
@@ -817,9 +819,11 @@ describe('WinPE Standalone & Ultra-Lightweight Lite Edition Configuration & Guar
     assert.match(winpeUi, /HW 읽기전용 잠금/);
 
     const appTsx = fs.readFileSync(path.join(rootDir, 'src/App.tsx'), 'utf8');
-    assert.match(appTsx, /invokeTauriLoadWinpeInfDriver/);
-    assert.match(appTsx, /invokeTauriSaveWinpeSessionLogs/);
-    assert.match(appTsx, /invokeTauriLaunchWinpeLiteUi/);
-    assert.match(appTsx, /WinPE volume hot-plug watcher/);
+    const winpeHookTsx = fs.readFileSync(path.join(rootDir, 'src/hooks/useWinpeSession.ts'), 'utf8');
+    const combinedWinpe = `${appTsx}\n${winpeHookTsx}`;
+    assert.match(combinedWinpe, /invokeTauriLoadWinpeInfDriver/);
+    assert.match(combinedWinpe, /invokeTauriSaveWinpeSessionLogs/);
+    assert.match(combinedWinpe, /invokeTauriLaunchWinpeLiteUi/);
+    assert.match(combinedWinpe, /WinPE volume hot-plug watcher/);
   });
 });

@@ -25,8 +25,8 @@ namespace DiskSentinel
 {
     static class Program
     {
-        private const string AppVersion = "4.7.1";
-        private const string EngineVersion = "4.7.1";
+        private const string AppVersion = "4.7.2";
+        private const string EngineVersion = "4.7.2";
         private const int DedicatedLauncherPort = 29088;
 
         private static bool _dllLoaded = false;

@@ -1,7 +1,7 @@
 # Disk Bad Sector Scanner - Project Implementation Roadmap (ROADMAP.md)
 
 - **Application**: Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기)
-- **Current Version**: v4.7.1 (Interactive Sector Tooltip, Plain-Language Recovery Presets, S.M.A.R.T. Threshold UX & Deep Audit)
+- **Current Version**: v4.7.2 (Modular App/Wizard Architecture, Bad-Sector Demo Simulator, 90 Tests & Full Version Parity)
 - **Author**: AhBiYout (GitHub: [AhBiYout-all](https://github.com/AhBiYout-all))
 - **Affiliation**: CISNet (https://www.cisnet.co.kr)
 - **Official Blog**: https://ahbiyoutvibe.blogspot.com/
@@ -682,6 +682,23 @@
 - **Validation**:
   - `npm test` & `npm run lint` & `npm run build`: PASS (0 errors)
   - 13-target CI manifest/native version parity + zero-email hygiene audit: PASS
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None
+
+---
+
+### [TASK-MODULAR-33] App/Wizard Modularization, One-Click Bad-Sector Demo Scan & v4.7.2 Release Sync
+- **Description**: `App.tsx` 슬림화(4,380→1,082줄, 8개 전용 훅 + `GuidedGoalCards` + `BrowserSimulatorStrip`)에 이어 `UserRecoveryWizardModal.tsx`를 **7,714줄 → 5,752줄(-1,962줄)** 로 분할(`useWizardWindowLayout` + `src/components/recoveryWizard/*` 6개 컴포넌트). 웹 비주얼 시뮬레이터에 전용 볼륨(`drive-browser-image-demo-bad-sectors-8mb`) 기반 원클릭 **배드섹터 체험 스캔(`Demo Bad Sectors`)** 을 신설하고, 단위 테스트(`tests/appCleanupAndSimulator.test.ts`, `tests/wizardModularizationAndDemo.test.ts`) 추가 및 전 계층 **`v4.7.2`**(`2026-12-19`) 동기화 완료.
+- **Priority**: P0
+- **Dependencies**: `[TASK-WINPE-32]`
+- **Target Files**:
+  - `src/App.tsx`, `src/hooks/useWizardWindowLayout.ts`, `src/hooks/useHardwareDrives.ts`, `src/components/UserRecoveryWizardModal.tsx`
+  - `src/components/recoveryWizard/*`, `src/components/{BrowserSimulatorStrip,EmptyDriveOnboardingCard}.tsx`
+  - `src/utils/{demoScanScenario,browserImageMount,nativeDriveEngine}.ts`
+  - `tests/{appCleanupAndSimulator,wizardModularizationAndDemo}.test.ts`, `package*.json`, `src-tauri/*`, `src/native/*`, `setup.iss`, `build*.bat`, `scripts/*`, `.github/workflows/tauri-desktop.yml`, `README.md`, `docs/*`
+- **Validation**:
+  - `npm test` (90/90 PASS) & `npm run lint` & `npm run build`: PASS (0 errors)
+  - 13-target CI manifest/native `4.7.2` parity + zero-email hygiene audit: PASS
 - **Current Status**: `VERIFIED`
 - **Remaining Blockers**: None
 

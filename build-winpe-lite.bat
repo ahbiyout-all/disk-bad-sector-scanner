@@ -24,7 +24,7 @@ if errorlevel 1 (
 )
 
 for /f "delims=" %%v in ('node -p "require('./package.json').version"') do set "APP_VERSION=%%v"
-if "%APP_VERSION%"=="" set "APP_VERSION=4.7.1"
+if "%APP_VERSION%"=="" set "APP_VERSION=4.7.2"
 
 echo [STEP 1/3] Compiling Pure-Rust Native WinPE Lite GUI ^(v%APP_VERSION%^)...
 cargo build --release --manifest-path src/native/winpe-lite/Cargo.toml

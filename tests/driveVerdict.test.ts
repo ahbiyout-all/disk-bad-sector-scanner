@@ -242,6 +242,7 @@ test('Performance & Decluttering Architecture: memoization and progressive discl
   const workspaceSrc = fs.readFileSync(path.join(root, 'src/components/SurfaceScanWorkspace.tsx'), 'utf8');
   const verdictCardSrc = fs.readFileSync(path.join(root, 'src/components/DriveActionVerdictCard.tsx'), 'utf8');
   const appSrc = fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8');
+  const safetyEffectsSrc = fs.readFileSync(path.join(root, 'src/hooks/useHardwareSafetyEffects.ts'), 'utf8');
 
   assert.match(telemetryPanelSrc, /React\.memo/);
   assert.match(telemetryPanelSrc, /showTechMetrics/);
@@ -251,5 +252,6 @@ test('Performance & Decluttering Architecture: memoization and progressive discl
   assert.match(appSrc, /SurfaceScanWorkspace/);
   assert.match(appSrc, /WinpeOperationalStrip/);
   assert.match(appSrc, /EmptyDriveOnboardingCard/);
-  assert.match(appSrc, /lastTraySyncRef/);
+  assert.match(appSrc, /useHardwareSafetyEffects/);
+  assert.match(safetyEffectsSrc, /lastTraySyncRef/);
 });

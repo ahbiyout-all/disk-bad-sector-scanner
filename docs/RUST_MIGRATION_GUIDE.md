@@ -1,6 +1,6 @@
 # Disk Bad Sector Scanner - Rust 마이그레이션 및 네이티브 코어 구축 가이드
 
-- **문서 버전**: v4.7.1 (현재 Rust · Tauri v2 · WinPE Lite 통합 구현 기준)
+- **문서 버전**: v4.7.2 (현재 Rust · Tauri v2 · WinPE Lite 통합 구현 기준)
 - **저작자**: AhBiYout (GitHub: [AhBiYout-all](https://github.com/AhBiYout-all))
 - **소속**: CISNet (http://www.cisnet.co.kr)
 - **라이선스**: Apache-2.0
@@ -37,14 +37,14 @@ Rust는 컴파일 타임에 **메모리 안전성(Memory Safety)**과 **데이�
 
 ```
 src/native/rust/
-├── Cargo.toml             # crate-type = ["cdylib", "rlib"] (v4.7.1)
+├── Cargo.toml             # crate-type = ["cdylib", "rlib"] (v4.7.2)
 └── src/
     ├── lib.rs             # 27대 Win32 Direct I/O · Zero-Copy · USB 정책 C ABI 구현
     ├── recovery_core.rs   # 순수 Rust 삭제/파티션/카빙/LBA추적/클론/소거 코어
     ├── volume_crypto.rs   # BitLocker(-FVE-FS-) · LUKS v1/v2 휘발성 복호화
     ├── smart_db.rs        # S.M.A.R.T. 75+ ID & 모델 정규식 매칭
     ├── speed_eta.rs       # SI 십진법 속도 & 적응형 ETA 트래커
-    └── main.rs            # CLI / Native Messaging 호스트 (`APP_VERSION = "4.7.1"`)
+    └── main.rs            # CLI / Native Messaging 호스트 (`APP_VERSION = "4.7.2"`)
 ```
 
 ### 주요 익스포트/코어 함수군 (`#1` ~ `#27`):

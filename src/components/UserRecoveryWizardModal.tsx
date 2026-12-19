@@ -131,6 +131,13 @@ import {
   DeletedFilePresetId,
   matchDeletedFilePreset
 } from '../utils/wizardDeletedPresets';
+import { useWizardWindowLayout } from '../hooks/useWizardWindowLayout';
+import { WizardPreservedResultsBanner, WizardResizeHandles, WizardStepIndicator } from './recoveryWizard/WizardStepIndicator';
+import { WizardStep1Scenario } from './recoveryWizard/WizardStep1Scenario';
+import { WizardStep2Target } from './recoveryWizard/WizardStep2Target';
+import { WizardStep3Config } from './recoveryWizard/WizardStep3Config';
+import { WizardStep4PreviewPane } from './recoveryWizard/WizardStep4PreviewPane';
+import { WizardFooterNav } from './recoveryWizard/WizardFooterNav';
 import {
   AlertTriangle,
   Archive,
@@ -200,7 +207,7 @@ interface UserRecoveryWizardModalProps {
 // Export path & folder tree helpers extracted to ../utils/wizardExportHelpers
 
 // WizardScenario and WizardResultSummary imported from ../utils/scanResultDocument
-const WIZARD_MODAL_SIZE_KEY = 'disksentinel_wizard_modal_size_v1';
+// Modal size persistence moved to ../hooks/useWizardWindowLayout
 
 export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = ({
   isOpen,
@@ -426,37 +433,16 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     return `${m}분 ${s}초`;
   };
 
-  // Resizable wizard window & log expansion state
-  const [isMaximized, setIsMaximized] = useState<boolean>(false);
-  const [modalSize, setModalSize] = useState<{ width: number; height: number }>(() => {
-    const vw = typeof window !== 'undefined' ? window.innerWidth : 1440;
-    const vh = typeof window !== 'undefined' ? window.innerHeight : 900;
-    const defaultSize = {
-      width: Math.min(1340, Math.max(720, Math.round(vw * 0.9))),
-      height: Math.min(900, Math.max(520, Math.round(vh * 0.9)))
-    };
-    try {
-      const raw =
-        typeof window !== 'undefined' ? window.localStorage.getItem(WIZARD_MODAL_SIZE_KEY) : null;
-      if (raw) {
-        const parsed = JSON.parse(raw) as { width?: unknown; height?: unknown };
-        if (typeof parsed.width === 'number' && typeof parsed.height === 'number') {
-          return {
-            width: Math.min(vw - 16, Math.max(720, Math.round(parsed.width))),
-            height: Math.min(vh - 16, Math.max(500, Math.round(parsed.height)))
-          };
-        }
-      }
-    } catch {
-      // Ignore storage access errors
-    }
-    return defaultSize;
-  });
-  const [isResizingWindow, setIsResizingWindow] = useState<boolean>(false);
-  const [viewportDims, setViewportDims] = useState<{ width: number; height: number }>(() => ({
-    width: typeof window !== 'undefined' ? window.innerWidth : 1440,
-    height: typeof window !== 'undefined' ? window.innerHeight : 900
-  }));
+  // Resizable wizard window layout state (extracted to useWizardWindowLayout hook)
+  const {
+    isMaximized,
+    setIsMaximized,
+    isResizingWindow,
+    effectiveModalWidth,
+    effectiveModalHeight,
+    workbenchPaneHeightPx,
+    startWindowResize
+  } = useWizardWindowLayout(isStandaloneWindow);
   const [logExpanded, setLogExpanded] = useState<boolean>(false);
 
   // Portable Scan Document (.dsscan.json) Save/Load state
@@ -472,19 +458,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     targetLabel: string;
   } | null>(null);
 
-  useEffect(() => {
-    const handleViewportResize = () => {
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      setViewportDims({ width: vw, height: vh });
-      setModalSize(prev => ({
-        width: Math.min(Math.max(320, vw - 16), Math.max(720, prev.width)),
-        height: Math.min(Math.max(320, vh - 16), Math.max(500, prev.height))
-      }));
-    };
-    window.addEventListener('resize', handleViewportResize);
-    return () => window.removeEventListener('resize', handleViewportResize);
-  }, []);
+
 
   useEffect(() => {
     if (isOpen) {
@@ -1371,7 +1345,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       `[Engine] ${
         deepRecoverStatus?.nativeDllLoaded
           ? `DiskSentinelDeepRecover.dll (${deepRecoverStatus.version})`
-          : `Web/Rust Parity Engine (${deepRecoverStatus?.version || '4.7.1'})`
+          : `Web/Rust Parity Engine (${deepRecoverStatus?.version || '4.7.2'})`
       }`
     );
     appendLog(logs, `[Scenario] ${activeScenario.toUpperCase()} Real Recovery Pipeline`);
@@ -2433,7 +2407,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
             generatedAt: new Date().toISOString(),
             engine: deepRecoverStatus?.nativeDllLoaded
               ? `DiskSentinelDeepRecover.dll v${deepRecoverStatus.version}`
-              : `Web Parity Engine (${deepRecoverStatus?.version || '4.7.1'})`,
+              : `Web Parity Engine (${deepRecoverStatus?.version || '4.7.2'})`,
             scenario: activeScenario,
             preserveFolderStructure: true,
             totalFiles: manifestItems.length,
@@ -2496,7 +2470,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
             generatedAt: new Date().toISOString(),
             engine: deepRecoverStatus?.nativeDllLoaded
               ? `DiskSentinelDeepRecover.dll v${deepRecoverStatus.version}`
-              : `Web Parity Engine (${deepRecoverStatus?.version || '4.7.1'})`,
+              : `Web Parity Engine (${deepRecoverStatus?.version || '4.7.2'})`,
             scenario: activeScenario,
             preserveFolderStructure,
             totalFiles: manifestItems.length,
@@ -3299,7 +3273,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       const doc: SavedRecoveryScanDocument = await serializeScanDocument({
         appEngineVersion: deepRecoverStatus?.nativeDllLoaded
           ? `DiskSentinelDeepRecover.dll v${deepRecoverStatus.version}`
-          : `Web Parity Engine (${deepRecoverStatus?.version || '4.7.1'})`,
+          : `Web Parity Engine (${deepRecoverStatus?.version || '4.7.2'})`,
         activeScenario,
         targetSnapshot: {
           targetMode,
@@ -3517,71 +3491,8 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     }
   };
 
-  const startWindowResize = (
-    direction: 'e' | 'w' | 's' | 'n' | 'se' | 'sw' | 'ne' | 'nw',
-    e: React.MouseEvent<HTMLDivElement>
-  ) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const vw = window.innerWidth;
-    const vh = window.innerHeight;
-    const startX = e.clientX;
-    const startY = e.clientY;
-    const baseWidth = isMaximized ? Math.max(720, vw - 24) : modalSize.width;
-    const baseHeight = isMaximized ? Math.max(500, vh - 24) : modalSize.height;
-
-    if (isMaximized) {
-      setIsMaximized(false);
-    }
-    setIsResizingWindow(true);
-
-    let latestSize = { width: baseWidth, height: baseHeight };
-    const onMove = (moveEvt: MouseEvent) => {
-      const dx = moveEvt.clientX - startX;
-      const dy = moveEvt.clientY - startY;
-      let nextW = baseWidth;
-      let nextH = baseHeight;
-
-      if (direction.includes('e')) nextW = baseWidth + dx * 2;
-      if (direction.includes('w')) nextW = baseWidth - dx * 2;
-      if (direction.includes('s')) nextH = baseHeight + dy * 2;
-      if (direction.includes('n')) nextH = baseHeight - dy * 2;
-
-      const clampedW = Math.min(Math.max(720, vw - 16), Math.max(720, Math.round(nextW)));
-      const clampedH = Math.min(Math.max(500, vh - 16), Math.max(500, Math.round(nextH)));
-      latestSize = { width: clampedW, height: clampedH };
-      setModalSize(latestSize);
-    };
-
-    const onUp = () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-      setIsResizingWindow(false);
-      try {
-        window.localStorage.setItem(WIZARD_MODAL_SIZE_KEY, JSON.stringify(latestSize));
-      } catch {
-        // Ignore storage write errors
-      }
-    };
-
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-  };
-
   const hasPreservedResults =
     recoveredArtifacts.length > 0 || resultSummary !== null || executionLog.length > 0;
-
-  const effectiveModalWidth = isStandaloneWindow
-    ? viewportDims.width
-    : isMaximized
-    ? Math.max(720, viewportDims.width - 20)
-    : Math.min(modalSize.width, Math.max(320, viewportDims.width - 16));
-  const effectiveModalHeight = isStandaloneWindow
-    ? viewportDims.height
-    : isMaximized
-    ? Math.max(500, viewportDims.height - 20)
-    : Math.min(modalSize.height, Math.max(360, viewportDims.height - 16));
-  const workbenchPaneHeightPx = Math.max(280, effectiveModalHeight - (isStandaloneWindow ? 345 : 365));
 
   return (
     <>
@@ -3628,49 +3539,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
         >
           {/* Interactive Resize Handles (Edges + Corners) when docked as an overlay window */}
           {!isStandaloneWindow && (
-            <>
-              <div
-                onMouseDown={e => startWindowResize('n', e)}
-                className="absolute top-0 left-3 right-3 h-1.5 cursor-ns-resize z-30 hover:bg-blue-500/30"
-                title={en ? 'Drag to resize height' : '드래그하여 창 높이 조절'}
-              />
-              <div
-                onMouseDown={e => startWindowResize('s', e)}
-                className="absolute bottom-0 left-3 right-3 h-1.5 cursor-ns-resize z-30 hover:bg-blue-500/30"
-                title={en ? 'Drag to resize height' : '드래그하여 창 높이 조절'}
-              />
-              <div
-                onMouseDown={e => startWindowResize('w', e)}
-                className="absolute left-0 top-3 bottom-3 w-1.5 cursor-ew-resize z-30 hover:bg-blue-500/30"
-                title={en ? 'Drag to resize width' : '드래그하여 창 너비 조절'}
-              />
-              <div
-                onMouseDown={e => startWindowResize('e', e)}
-                className="absolute right-0 top-3 bottom-3 w-1.5 cursor-ew-resize z-30 hover:bg-blue-500/30"
-                title={en ? 'Drag to resize width' : '드래그하여 창 너비 조절'}
-              />
-              <div
-                onMouseDown={e => startWindowResize('nw', e)}
-                className="absolute top-0 left-0 w-3 h-3 cursor-nwse-resize z-40"
-              />
-              <div
-                onMouseDown={e => startWindowResize('ne', e)}
-                className="absolute top-0 right-0 w-3 h-3 cursor-nesw-resize z-40"
-              />
-              <div
-                onMouseDown={e => startWindowResize('sw', e)}
-                className="absolute bottom-0 left-0 w-3 h-3 cursor-nesw-resize z-40"
-              />
-              <div
-                onMouseDown={e => startWindowResize('se', e)}
-                className="absolute bottom-0 right-0 w-4 h-4 cursor-nwse-resize z-40 flex items-end justify-end p-0.5 text-slate-400 hover:text-blue-500"
-                title={en ? 'Drag corner to resize wizard window' : '모서리를 드래그하여 복구 마법사 창 크기 조절'}
-              >
-                <svg viewBox="0 0 12 12" className="w-2.5 h-2.5 fill-none stroke-current stroke-[1.5]">
-                  <path d="M11 5L5 11M11 9L9 11" />
-                </svg>
-              </div>
-            </>
+            <WizardResizeHandles en={en} onStartResize={startWindowResize} />
           )}
 
           {/* Header */}
@@ -3835,1524 +3704,111 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
           </div>
 
           {/* Clickable Step Indicator Bar (navigating between steps preserves all results) */}
-          <div className="grid grid-cols-4 border-b border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-[#0B101D] text-xs font-semibold shrink-0">
-            {[
-              { s: 1, label: en ? '1. Scenario' : '1. 복구 시나리오', enabled: !isExecuting },
-              { s: 2, label: en ? '2. Target Media' : '2. 대상 디스크/이미지', enabled: !isExecuting },
-              {
-                s: 3,
-                label: en ? '3. Options' : '3. 상세 옵션',
-                enabled: !isExecuting && (step >= 3 || canProceedFromStep2() || hasPreservedResults)
-              },
-              {
-                s: 4,
-                label: en ? '4. Results & Save' : '4. 결과 및 추출',
-                enabled: hasPreservedResults || isExecuting || step === 4
-              }
-            ].map(item => {
-              const isCurrent = step === item.s;
-              const isStep4WithResults = item.s === 4 && hasPreservedResults && !isCurrent;
-              return (
-                <button
-                  key={item.s}
-                  type="button"
-                  disabled={!item.enabled}
-                  onClick={() => {
-                    if (item.enabled) setStep(item.s);
-                  }}
-                  title={
-                    item.enabled
-                      ? en
-                        ? `Go to ${item.label} (preserves current scan results)`
-                        : `${item.label} 단계로 이동 (기존 결과 유지)`
-                      : undefined
-                  }
-                  className={`py-2.5 px-3 text-center truncate border-r last:border-r-0 border-slate-200 dark:border-slate-800 transition-colors flex items-center justify-center gap-1.5 ${
-                    isCurrent
-                      ? 'bg-blue-600 text-white font-bold cursor-default'
-                      : isStep4WithResults
-                      ? 'text-emerald-700 dark:text-emerald-300 bg-emerald-500/10 hover:bg-emerald-500/20 cursor-pointer font-bold'
-                      : item.enabled
-                      ? step > item.s
-                        ? 'text-blue-600 dark:text-blue-400 bg-blue-600/5 hover:bg-blue-600/10 cursor-pointer'
-                        : 'text-slate-600 dark:text-slate-300 hover:bg-slate-200/60 dark:hover:bg-slate-800/60 cursor-pointer'
-                      : 'text-slate-400 dark:text-slate-600 cursor-not-allowed opacity-60'
-                  }`}
-                >
-                  <span className="truncate">{item.label}</span>
-                  {item.s === 4 && recoveredArtifacts.length > 0 && (
-                    <span className={`font-mono tabular-nums text-[10px] ${isCurrent ? 'text-blue-100' : 'text-emerald-600 dark:text-emerald-400'}`}>
-                      ({recoveredArtifacts.length})
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
+          <WizardStepIndicator
+            en={en}
+            step={step}
+            isExecuting={isExecuting}
+            canProceedFromStep2={canProceedFromStep2()}
+            hasPreservedResults={hasPreservedResults}
+            recoveredCount={recoveredArtifacts.length}
+            onSelectStep={setStep}
+          />
 
           {/* Wizard Body */}
           <div className="flex-1 min-h-0 overflow-y-auto [scrollbar-gutter:stable] p-5 sm:p-6 space-y-5 text-slate-800 dark:text-slate-200 text-xs sm:text-sm select-text">
             {hasPreservedResults && !isExecuting && step < 4 && (
-              <div className="p-2.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 flex flex-wrap items-center justify-between gap-2 text-xs">
-                <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-300 font-semibold min-w-0">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" />
-                  <span className="truncate">
-                    {en
-                      ? `Current results preserved (${recoveredArtifacts.length} recovered item(s) · ${executionLog.length} log lines). Moving between steps keeps all scan data intact.`
-                      : `현재 스캔/문서 결과(${recoveredArtifacts.length}개 파일 · 로그 ${executionLog.length}줄)가 보존되어 있습니다. 단계 이동 시에도 결과가 유지됩니다.`}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setStep(4)}
-                  className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-                >
-                  <span>{en ? 'Return to Step 4 Results' : '4단계 결과 화면으로 이동'}</span>
-                  <ArrowRight className="w-3 h-3" />
-                </button>
-              </div>
+              <WizardPreservedResultsBanner
+                en={en}
+                recoveredCount={recoveredArtifacts.length}
+                logCount={executionLog.length}
+                onReturnToResults={() => setStep(4)}
+              />
             )}
-            {step === 1 && (() => {
-              const handleSwitchWizardUiMode = (nextMode: RecoveryUiMode) => {
-                setWizardUiMode(nextMode);
-                saveRecoveryUiMode(nextMode);
-                onChangeUiMode?.(nextMode);
-                if (!isEverydayWizardScenario(activeScenario)) {
-                  setActiveScenario('deleted_files');
-                }
-              };
-
-              const everydayScenarioCards: Array<{
-                id: WizardScenario;
-                title: string;
-                meta: string;
-                desc: string;
-                icon: React.ComponentType<{ className?: string }>;
-                color: string;
-              }> = [
-                {
-                  id: 'deleted_files',
-                  title: en ? 'Deleted File Recovery (MFT / FAT32)' : '삭제된 파일 되살리기 (휴지통 · MFT · FAT32)',
-                  meta: en ? 'Recycle Bin · NTFS · FAT32 · ext4' : '휴지통 · $MFT · FAT32 · ext4',
-                  desc: en
-                    ? 'Scan unlinked $MFT records & FAT32 0xE5 entries to extract recoverable files with original filenames.'
-                    : '실수로 지웠거나 휴지통을 비운 파일의 이름과 폴더 기록을 찾아 원본대로 복구합니다.',
-                  icon: Trash2,
-                  color: 'text-blue-500'
-                },
-                {
-                  id: 'formatted_drive',
-                  title: en ? 'Formatted Media Signature Carver' : '포맷 · 초기화된 드라이브 파일 찾기 (시그니처 복구)',
-                  meta: en ? 'JPEG · PNG · PDF · ZIP · MP4 · WAV' : '사진 · 문서 · 영상 · 압축 시그니처',
-                  desc: en
-                    ? 'Scan raw sectors/images for JPEG, PNG, PDF, ZIP, MP4, WAV, GIF headers & footers.'
-                    : '빠른 포맷 등으로 목록이 지워진 디스크·USB에서 사진·문서·영상 파일을 직접 찾아 꺼냅니다.',
-                  icon: HardDrive,
-                  color: 'text-sky-500'
-                },
-                {
-                  id: 'lost_partition',
-                  title: en ? 'Lost Partition & MBR/GPT Recovery' : '사라진 드라이브 · RAW 오류 복구 (파티션 · GPT)',
-                  meta: en ? 'MBR · GPT · Backup Header · RAW Fix' : '파티션 · MBR/GPT · RAW 복원',
-                  desc: en
-                    ? 'Full-disk VBR & Backup GPT CRC recovery, multi-FS superblocks, LBA overlap solver & Diff patch.'
-                    : '갑자기 드라이브가 안 보이거나 포맷하라고 뜰 때 숨겨진 구역(파티션·MBR/GPT)을 찾아 복원합니다.',
-                  icon: RotateCcw,
-                  color: 'text-blue-600'
-                }
-              ];
-
-              const expertWorkbenchLaunchers: Array<{
-                tool: RecoveryToolTab;
-                title: string;
-                meta: string;
-                desc: string;
-                icon: React.ComponentType<{ className?: string }>;
-                color: string;
-              }> = [
-                {
-                  tool: 'hex',
-                  title: 'Hex & GPT',
-                  meta: en ? 'MBR · GPT · VBR · BitLocker/LUKS' : '원시 섹터 · MBR/GPT · BitLocker/LUKS 감지',
-                  desc: en
-                    ? 'Inspect LBA 0..33 partition headers, VBR boot sectors, and encrypted container signatures in Read-Only mode.'
-                    : 'LBA 0~33 파티션 테이블, VBR 부트 섹터 및 BitLocker/LUKS 암호화 시그니처를 읽기 전용으로 정밀 검사합니다.',
-                  icon: Binary,
-                  color: 'text-blue-500'
-                },
-                {
-                  tool: 'cloner',
-                  title: en ? 'ddrescue Image Cloner' : 'ddrescue 클로닝',
-                  meta: en ? 'Copying · Trimming · .map.json' : '배드섹터 우회 · .img · .map.json 생성',
-                  desc: en
-                    ? 'Rescue failing drives first with multi-pass sector copying while skipping read errors into a safe .img backup.'
-                    : '불량 섹터가 있는 디스크의 건강한 영역부터 안전하게 이미지(.img)로 통백업하고 맵 파일을 생성합니다.',
-                  icon: Layers,
-                  color: 'text-amber-500'
-                },
-                {
-                  tool: 'carving',
-                  title: en ? 'Bit Carving & ECC' : '비트 카빙',
-                  meta: en ? 'Hamming ECC · Shannon Entropy · CRC32' : '16+ 시그니처 · 해밍 ECC · 엔트로피 분석',
-                  desc: en
-                    ? 'Analyze raw LBA sectors or hex streams with Hamming bit-flip recovery, entropy check, and CRC32 verification.'
-                    : '손상 구역 LBA 또는 헥스 바이트에서 파일 시그니처를 탐색하고 해밍 ECC 보정·CRC32 검증을 수행합니다.',
-                  icon: Sparkles,
-                  color: 'text-blue-500'
-                },
-                {
-                  tool: 'tracer',
-                  title: en ? 'Affected File Tracer' : '파일 추적',
-                  meta: en ? 'NTFS $MFT · FAT32 Data Runs' : '배드 LBA 영향 파일 · $MFT 역추적',
-                  desc: en
-                    ? 'Map damaged physical LBA sectors directly back to impacted NTFS $MFT or FAT32 files and folder paths.'
-                    : '스캔에서 발견된 배드섹터 LBA에 어떤 파일과 폴더가 걸쳐 있는지 $MFT/FAT32 메타데이터로 역추적합니다.',
-                  icon: FileSearch,
-                  color: 'text-sky-600'
-                }
-              ];
-
-              const renderScenarioCard = (
-                sc: {
-                  id: WizardScenario;
-                  title: string;
-                  meta: string;
-                  desc: string;
-                  icon: React.ComponentType<{ className?: string }>;
-                  color: string;
-                },
-                compact = false
-              ) => {
-                const Icon = sc.icon;
-                const active = activeScenario === sc.id;
-                return (
-                  <button
-                    key={sc.id}
-                    type="button"
-                    onClick={() => setActiveScenario(sc.id)}
-                    className={`p-3.5 rounded-md border text-left flex items-start gap-3 transition-colors cursor-pointer ${
-                      active
-                        ? 'border-blue-600 bg-blue-600/10 dark:bg-blue-500/15 shadow-xs'
-                        : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 bg-slate-50 dark:bg-[#090D16]'
-                    }`}
-                  >
-                    <div className={`p-2 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shrink-0 ${sc.color}`}>
-                      <Icon className={compact ? 'w-4 h-4' : 'w-5 h-5'} />
-                    </div>
-                    <div className="space-y-1 min-w-0">
-                      <div className="font-bold text-slate-900 dark:text-slate-100 text-xs sm:text-sm leading-snug">
-                        {sc.title}
-                      </div>
-                      <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                        {sc.meta}
-                      </div>
-                      <div className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                        {sc.desc}
-                      </div>
-                    </div>
-                  </button>
-                );
-              };
-
-              return (
-                <div className="space-y-4">
-                  <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] flex flex-wrap items-center justify-between gap-2.5">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <FileText className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-                      <div className="text-xs min-w-0">
-                        <span className="font-bold text-slate-800 dark:text-slate-100">
-                          {en
-                            ? 'Have a saved scan result document (.dsscan.json)?'
-                            : '이전에 저장한 스캔 결과 문서(.dsscan.json)가 있나요?'}
-                        </span>
-                        <span className="text-slate-500 dark:text-slate-400 ml-1.5">
-                          {en
-                            ? 'Open it directly to preview and recover files with zero disk re-scan.'
-                            : '디스크를 다시 스캔하지 않고 문서만 읽어 즉시 미리보기·복구할 수 있습니다.'}
-                        </span>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => scanDocInputRef.current?.click()}
-                      className="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                    >
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>{en ? 'Open Scan Document & Recover' : '스캔 문서 불러와 바로 복구'}</span>
-                    </button>
-                  </div>
-
-                  {/* Step 1 Mode Header + Easy / Expert Segmented Switch */}
-                  <div className="flex flex-wrap items-center justify-between gap-2.5 pt-0.5">
-                    <div className="space-y-0.5 min-w-0">
-                      <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                        {wizardUiMode === 'easy'
-                          ? en
-                            ? 'Everyday Recovery Tasks (Frequently Used)'
-                            : '자주 쓰는 일반 복구 기능 (삭제 파일 · 포맷 · 파티션)'
-                          : en
-                          ? 'Guided Recovery Workflows & Forensic Workbench Launchers'
-                          : '기본 복구 시나리오 및 순수 포렌식 워크벤치 (4종)'}
-                      </h3>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        {wizardUiMode === 'easy'
-                          ? en
-                            ? 'Showing the 3 most common file and partition recovery workflows. Switch to Expert Tools for low-level forensic inspection.'
-                            : '일반 사용자가 가장 자주 사용하는 3가지 복구 기능만 모았습니다. Hex·클로닝·카빙·추적은 전문가 모드에서 실행하세요.'
-                          : en
-                          ? 'Run guided recovery below or jump directly into the 4 pure forensic tools in the main Recovery Workbench. Maintenance tools (SMART Remap, Sanitize, Archive Check) live in Hardware & Watchdog.'
-                          : '아래 3가지 마법사 복구를 실행하거나, 중복 화면 없이 메인 워크벤치의 순수 포렌식 도구 4종(Hex & GPT·ddrescue·카빙·파일 추적)으로 바로 이동할 수 있습니다.'}
-                      </p>
-                    </div>
-
-                    <div
-                      role="group"
-                      aria-label={en ? 'Wizard scenario mode' : '마법사 작업 모드 전환'}
-                      className="inline-flex items-center p-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 shrink-0"
-                    >
-                      <button
-                        type="button"
-                        aria-pressed={wizardUiMode === 'easy'}
-                        onClick={() => handleSwitchWizardUiMode('easy')}
-                        className={`h-7 px-3 rounded text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                          wizardUiMode === 'easy'
-                            ? 'bg-white dark:bg-[#0F172A] text-blue-600 dark:text-blue-400 shadow-xs'
-                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                        }`}
-                      >
-                        {en ? 'Easy Mode' : '간편 모드'}
-                      </button>
-                      <button
-                        type="button"
-                        aria-pressed={wizardUiMode === 'expert'}
-                        onClick={() => handleSwitchWizardUiMode('expert')}
-                        className={`h-7 px-3 rounded text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                          wizardUiMode === 'expert'
-                            ? 'bg-white dark:bg-[#0F172A] text-blue-600 dark:text-blue-400 shadow-xs'
-                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                        }`}
-                      >
-                        {en ? 'Expert Tools' : '전문가 모드'}
-                      </button>
-                    </div>
-                  </div>
-
-                  {wizardUiMode === 'easy' ? (
-                    <div className="space-y-3">
-                      <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 items-stretch">
-                        {everydayScenarioCards.map(sc => renderScenarioCard(sc))}
-                      </div>
-                      <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#090D16] flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <span className="text-slate-600 dark:text-slate-400">
-                          {en
-                            ? 'Need Hex & GPT inspection, ddrescue cloning, bit carving, or LBA file tracing?'
-                            : 'Hex & GPT, ddrescue 안전 클로닝, 비트 카빙, 배드 LBA 파일 추적이 필요하신가요?'}
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleSwitchWizardUiMode('expert')}
-                          className="px-3 h-7 rounded border border-blue-600/40 bg-blue-600/10 hover:bg-blue-600/15 text-blue-700 dark:text-blue-300 text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
-                        >
-                          {en ? 'Show Expert Tools' : '전문가 모드 전환'}
-                        </button>
-                      </div>
-                    </div>
-                  ) : (
-                    <div className="space-y-4">
-                      <div className="space-y-2">
-                        <div className="text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                          {en ? 'Guided Wizard Scenarios (3 Core Workflows)' : '단계별 복구 마법사 (기본 시나리오 3종)'}
-                        </div>
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-stretch">
-                          {everydayScenarioCards.map(sc => renderScenarioCard(sc, true))}
-                        </div>
-                      </div>
-
-                      <div className="border-t border-slate-200 dark:border-slate-800 pt-3.5 space-y-2.5">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
-                            {en
-                              ? 'Pure Recovery & Forensic Workbench Tools (4 Direct Launchers)'
-                              : '순수 복구 · 포렌식 워크벤치 도구 바로 열기 (4종)'}
-                          </div>
-                          <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {en
-                              ? 'Protected by Read-Only Lock & BitLocker/LUKS Detection'
-                              : '읽기 전용 잠금 · BitLocker/LUKS 감지 적용'}
-                          </span>
-                        </div>
-
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-stretch">
-                          {expertWorkbenchLaunchers.map(item => {
-                            const Icon = item.icon;
-                            return (
-                              <button
-                                key={item.tool}
-                                type="button"
-                                disabled={!onOpenWorkbenchTool}
-                                onClick={() => onOpenWorkbenchTool?.(item.tool)}
-                                className="p-3.5 rounded-md border border-slate-200 dark:border-slate-800 hover:border-blue-500/60 bg-slate-50 dark:bg-[#090D16] text-left flex items-start justify-between gap-3 transition-colors cursor-pointer disabled:opacity-60"
-                              >
-                                <div className="flex items-start gap-3 min-w-0">
-                                  <div className={`p-2 rounded-md bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shrink-0 ${item.color}`}>
-                                    <Icon className="w-4 h-4" />
-                                  </div>
-                                  <div className="space-y-1 min-w-0">
-                                    <div className="font-bold text-slate-900 dark:text-slate-100 text-xs sm:text-sm leading-snug">
-                                      {item.title}
-                                    </div>
-                                    <div className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                                      {item.meta}
-                                    </div>
-                                    <div className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                                      {item.desc}
-                                    </div>
-                                  </div>
-                                </div>
-                                <ArrowRight className="w-4 h-4 text-slate-400 shrink-0 mt-1" />
-                              </button>
-                            );
-                          })}
-                        </div>
-
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {en
-                            ? 'Note: Destructive maintenance & monitoring tools (SMART Remap, Sanitize & TRIM, Archive Bit-Rot Check) are organized under Hardware & Watchdog Tools.'
-                            : '참고: 파괴적·유지보수 도구(SMART 리맵, Sanitize & TRIM) 및 상시 감시(보관 폴더 손상 점검)는 메인 창의 [하드웨어·감시 도구] 탭에 분리 배치되어 있습니다.'}
-                        </p>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              );
-            })()}
+            {step === 1 && (
+              <WizardStep1Scenario
+                en={en}
+                wizardUiMode={wizardUiMode}
+                activeScenario={activeScenario}
+                onSelectScenario={setActiveScenario}
+                onSwitchUiMode={nextMode => {
+                  setWizardUiMode(nextMode);
+                  saveRecoveryUiMode(nextMode);
+                  onChangeUiMode?.(nextMode);
+                  if (!isEverydayWizardScenario(activeScenario)) {
+                    setActiveScenario('deleted_files');
+                  }
+                }}
+                onOpenScanDocument={() => scanDocInputRef.current?.click()}
+                onOpenWorkbenchTool={onOpenWorkbenchTool}
+              />
+            )}
 
             {step === 2 && (
-              <div className="space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                    {en ? 'Select Physical Drive or Local Disk Image File' : '대상 물리 드라이브 또는 로컬 디스크 이미지 파일 선택'}
-                  </h3>
-                  {drives.some(d => isTauriDesktopRuntime() || isBrowserMountedDrive(d)) && (
-                    <div className="inline-flex border border-slate-200 dark:border-slate-700 rounded overflow-hidden text-xs">
-                      <button
-                        type="button"
-                        onClick={() => setTargetMode('drive')}
-                        className={`px-3 py-1 font-semibold cursor-pointer whitespace-nowrap ${
-                          targetMode === 'drive'
-                            ? 'bg-blue-600 text-white'
-                            : 'bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
-                        {en ? 'Mounted / Physical Drive' : '연결 / 마운트 드라이브'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setTargetMode('file')}
-                        className={`px-3 py-1 font-semibold cursor-pointer whitespace-nowrap ${
-                          targetMode === 'file'
-                            ? 'bg-blue-600 text-white'
-                            : 'bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
-                        {en ? 'Disk Image File' : '이미지 파일 (.img/.dd)'}
-                      </button>
-                    </div>
-                  )}
-                </div>
-
-                {/* Physical Drives List when available */}
-                {targetMode === 'drive' && drives.length > 0 && (
-                  <div className="space-y-2">
-                    {drives.map(d => {
-                      const physPath = d.hardwareSpecs?.devicePhysicalPath || d.mountPoint || d.id;
-                      return (
-                        <label
-                          key={d.id}
-                          className={`flex items-center justify-between p-3.5 rounded-md border cursor-pointer transition-colors ${
-                            targetDriveId === d.id
-                              ? 'border-blue-600 bg-blue-600/10 dark:bg-blue-500/15'
-                              : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16]'
-                          }`}
-                        >
-                          <div className="flex items-center gap-3 min-w-0">
-                            <input
-                              type="radio"
-                              name="targetDrive"
-                              checked={targetDriveId === d.id}
-                              onChange={() => setTargetDriveId(d.id)}
-                              className="text-blue-600 focus:ring-blue-500"
-                            />
-                            <div className="min-w-0">
-                              <div className="font-bold text-slate-900 dark:text-slate-100 truncate">
-                                {d.mountPoint ? `[${d.mountPoint}] ` : ''}{d.model} ({physPath})
-                              </div>
-                              <div className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                                {d.capacityGb !== null ? `${d.capacityGb} GB` : 'N/A'} · FileSystem: {d.fileSystem || 'Unknown'} · Sectors: {d.totalSectors.toLocaleString()}
-                              </div>
-                            </div>
-                          </div>
-                          <span className="px-2 py-0.5 rounded text-[10px] font-mono bg-blue-600/20 text-blue-600 dark:text-blue-300 shrink-0">
-                            {d.isExternal ? 'EXTERNAL / USB' : 'INTERNAL'}
-                          </span>
-                        </label>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {/* Local Disk Image / Binary File Picker (Always usable in Web Browser AND Tauri) */}
-                {(targetMode === 'file' || !drives.some(d => isTauriDesktopRuntime() || isBrowserMountedDrive(d))) && (
-                  <div className="space-y-3">
-                    <div className="p-3.5 rounded-md bg-blue-600/10 border border-blue-600/30 text-xs text-blue-800 dark:text-blue-200 flex flex-wrap items-center justify-between gap-2.5">
-                      <div className="flex items-start gap-2.5 min-w-0">
-                        <ShieldAlert className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
-                        <div>
-                          <div className="font-bold">
-                            {en
-                              ? 'Local Disk Image / File Target'
-                              : '로컬 디스크 이미지 / 바이너리 파일 분석 모드'}
-                          </div>
-                          <p className="text-[11px] text-slate-600 dark:text-slate-300 mt-0.5">
-                            {en
-                              ? 'Select a disk image (.img, .dd, .vhd, .bin) or generate a ready-to-scan 8MB FAT32 diagnostic image with deleted files.'
-                              : 'PC의 디스크 이미지(.img, .dd, .bin)를 선택하거나, 삭제 파일과 MBR/FAT32 구조가 포함된 진단용 8MB 이미지를 즉시 생성해 복구를 실행하세요.'}
-                          </p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const bytes = buildDiagnosticFat32DiskImageBytes();
-                          const copy = new Uint8Array(bytes.length);
-                          copy.set(bytes);
-                          const diagFile = new File([copy.buffer], 'DiskSentinel_Diag_8MB.img', {
-                            type: 'application/octet-stream',
-                            lastModified: Date.now()
-                          });
-                          setLocalSectorSize(512);
-                          handleFileChosen(diagFile);
-                        }}
-                        className="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
-                      >
-                        {en ? 'Load 8MB FAT32 Sample Image' : '8MB FAT32 진단 이미지 즉시 장착'}
-                      </button>
-                    </div>
-
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      className="hidden"
-                      onChange={e => handleFileChosen(e.target.files?.[0])}
-                    />
-
-                    <div
-                      onDragOver={e => {
-                        e.preventDefault();
-                        setIsDraggingFile(true);
-                      }}
-                      onDragLeave={() => setIsDraggingFile(false)}
-                      onDrop={e => {
-                        e.preventDefault();
-                        setIsDraggingFile(false);
-                        handleFileChosen(e.dataTransfer.files?.[0]);
-                      }}
-                      onClick={() => fileInputRef.current?.click()}
-                      className={`p-6 rounded-md border-2 border-dashed text-center cursor-pointer transition-colors space-y-2 ${
-                        isDraggingFile
-                          ? 'border-blue-500 bg-blue-500/10'
-                          : localFile
-                          ? 'border-emerald-500/60 bg-emerald-500/5'
-                          : 'border-slate-300 dark:border-slate-700 hover:border-blue-500 bg-slate-50 dark:bg-[#090D16]'
-                      }`}
-                    >
-                      <Upload className={`w-7 h-7 mx-auto ${localFile ? 'text-emerald-500' : 'text-blue-500'}`} />
-                      {localFile ? (
-                        <div className="space-y-1">
-                          <div className="font-bold text-slate-900 dark:text-slate-100 text-sm">
-                            {localFile.name}
-                          </div>
-                          <div className="text-xs font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
-                            {formatByteSize(localFile.size)} ({Math.floor(localFile.size / localSectorSize).toLocaleString()} sectors @ {localSectorSize}B)
-                          </div>
-                          <div className="text-[11px] text-slate-500">
-                            {en ? 'Click or drop another file to replace' : '다른 파일을 드롭하거나 클릭하여 변경'}
-                          </div>
-                          <div>
-                            <button
-                              type="button"
-                              onClick={e => {
-                                e.stopPropagation();
-                                setLocalFile(null);
-                                if (fileInputRef.current) fileInputRef.current.value = '';
-                              }}
-                              className="mt-1 px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-600 dark:text-slate-300 cursor-pointer inline-flex items-center gap-1"
-                            >
-                              <RotateCcw className="w-3 h-3" />
-                              <span>{en ? 'Unmount File' : '선택 이미지 해제'}</span>
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="space-y-1">
-                          <div className="font-bold text-slate-800 dark:text-slate-200">
-                            {en
-                              ? 'Click to browse or drag & drop disk image (.img, .dd, .vhd, .bin) or saved scan doc (.dsscan.json)'
-                              : '디스크 이미지(.img, .dd, .vhd, .bin) 또는 저장된 스캔 문서(.dsscan.json)를 클릭/드래그하여 선택'}
-                          </div>
-                          <div className="text-[11px] text-slate-500">
-                            {en
-                              ? 'Streaming File.slice() reader — or drop a .dsscan.json document to recover immediately without re-scanning'
-                              : 'File.slice() 스트리밍 판독 — .dsscan.json 문서를 선택하면 재스캔 없이 바로 4단계 복구로 이동합니다'}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="flex items-center justify-between gap-3 text-xs">
-                      <label className="text-slate-500 dark:text-slate-400 font-semibold">
-                        {en ? 'Logical Sector Geometry:' : '논리 섹터 크기:'}
-                      </label>
-                      <select
-                        value={localSectorSize}
-                        onChange={e => setLocalSectorSize(Number(e.target.value))}
-                        className="px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs"
-                      >
-                        <option value={512}>512 Bytes / Sector (Standard)</option>
-                        <option value={4096}>4096 Bytes / Sector (4Kn)</option>
-                      </select>
-                    </div>
-                  </div>
-                )}
-
-                {resolveBaseMediaTarget() && (
-                  <div
-                    className={`p-3 rounded-md border flex flex-wrap items-center justify-between gap-2 text-xs ${
-                      unlockedOverlays.length > 0
-                        ? 'border-emerald-500/40 bg-emerald-500/10'
-                        : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16]'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      {unlockedOverlays.length > 0 ? (
-                        <Unlock className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                      ) : (
-                        <KeyRound className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                      )}
-                      <div className="min-w-0">
-                        <div className="font-semibold text-slate-800 dark:text-slate-200">
-                          {unlockedOverlays.length > 0
-                            ? en
-                              ? `Decrypted Volume Overlay Active (${unlockedOverlays.map(o => o.kind).join(', ')})`
-                              : `암호화 볼륨 복호화 활성화됨 (${unlockedOverlays.map(o => `${o.kind}: ${o.cipherSummary}`).join(', ')})`
-                            : en
-                            ? 'Encrypted Disk? (BitLocker · Linux LUKS)'
-                            : 'BitLocker 또는 Linux LUKS로 암호화된 드라이브·이미지인가요?'}
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {en
-                            ? 'Unlock with your 48-digit recovery key or passphrase in volatile memory before scanning.'
-                            : '48자리 복구 키 또는 암호로 메모리에서만 안전하게 잠금을 해제하면 일반 디스크처럼 스캔·추출할 수 있습니다.'}
-                        </div>
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => setIsUnlockModalOpen(true)}
-                      className="px-3 py-1.5 rounded bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                    >
-                      <KeyRound className="w-3.5 h-3.5" />
-                      <span>
-                        {unlockedOverlays.length > 0
-                          ? en ? 'Manage Unlocked Keys' : '복호화 상태 관리'
-                          : en ? 'Inspect & Unlock Volume' : '암호화 볼륨 검사 · 해제'}
-                      </span>
-                    </button>
-                  </div>
-                )}
-              </div>
+              <WizardStep2Target
+                en={en}
+                drives={drives}
+                targetMode={targetMode}
+                onChangeTargetMode={setTargetMode}
+                targetDriveId={targetDriveId}
+                onChangeTargetDriveId={setTargetDriveId}
+                localFile={localFile}
+                onSetLocalFile={setLocalFile}
+                localSectorSize={localSectorSize}
+                onChangeLocalSectorSize={setLocalSectorSize}
+                isDraggingFile={isDraggingFile}
+                onChangeDraggingFile={setIsDraggingFile}
+                fileInputRef={fileInputRef}
+                onFileChosen={handleFileChosen}
+                hasBaseMediaTarget={Boolean(resolveBaseMediaTarget())}
+                unlockedOverlays={unlockedOverlays}
+                onOpenUnlockModal={() => setIsUnlockModalOpen(true)}
+              />
             )}
 
             {step === 3 && (
-              <div className="space-y-4">
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-xs font-bold uppercase tracking-wider text-slate-400">
-                    {en ? 'Configure Recovery Parameters' : '복구 세부 옵션 설정'}
-                  </h3>
-                  <span className="text-[11px] font-mono text-blue-600 dark:text-blue-400 truncate max-w-[320px]">
-                    {getTargetLabel()}
-                  </span>
-                </div>
-
-                {executionError && (
-                  <div className="p-3 rounded-md bg-red-500/10 border border-red-500/30 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
-                    <AlertTriangle className="w-4 h-4 shrink-0" />
-                    <span>{executionError}</span>
-                  </div>
-                )}
-
-                {activeScenario === 'deleted_files' && (
-                  <div className="space-y-3">
-                    {/* Plain-Language Situation Presets for Deleted File Recovery */}
-                    <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] space-y-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="space-y-0.5">
-                          <div className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                            {en ? 'Quick Situation Presets' : '상황별 간편 프리셋'}
-                          </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {en
-                              ? 'Choose what happened in plain terms — recovery options below update automatically.'
-                              : '찾고 싶은 상황을 고르면 아래 파일 필터와 탐색 방식이 자동으로 맞춰집니다.'}
-                          </div>
-                        </div>
-                        <span
-                          className={`text-[11px] font-semibold whitespace-nowrap shrink-0 ${
-                            activeDeletedPresetId
-                              ? 'text-blue-600 dark:text-blue-400'
-                              : 'text-slate-500 dark:text-slate-400'
-                          }`}
-                        >
-                          {activeDeletedPresetId
-                            ? (() => {
-                                const found = DELETED_FILE_PRESETS.find(
-                                  p => p.id === activeDeletedPresetId
-                                );
-                                return found
-                                  ? `${en ? 'Active:' : '적용됨:'} ${
-                                      en ? found.titleEn : found.titleKo
-                                    }`
-                                  : '';
-                              })()
-                            : en
-                            ? 'Custom settings'
-                            : '직접 세부 조정 중'}
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                        {DELETED_FILE_PRESETS.map(preset => {
-                          const isSelected = activeDeletedPresetId === preset.id;
-                          const presetIconMap: Record<
-                            DeletedFilePresetId,
-                            React.ComponentType<{ className?: string }>
-                          > = {
-                            recent_recycle: Trash2,
-                            balanced_all: Sparkles,
-                            photos_images: ImageIcon,
-                            work_docs: FileText,
-                            videos_audio: Film,
-                            deep_exhaustive: Search
-                          };
-                          const PresetIcon = presetIconMap[preset.id];
-                          return (
-                            <button
-                              key={preset.id}
-                              type="button"
-                              aria-pressed={isSelected}
-                              onClick={() => applyDeletedFilePreset(preset)}
-                              className={`text-left p-2.5 rounded-md border transition-colors cursor-pointer flex flex-col justify-between gap-2 ${
-                                isSelected
-                                  ? 'border-blue-600 bg-blue-50/80 dark:bg-blue-950/35 text-slate-900 dark:text-slate-100'
-                                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] hover:border-blue-400 dark:hover:border-blue-600 text-slate-800 dark:text-slate-200'
-                              }`}
-                            >
-                              <div className="space-y-1">
-                                <div className="flex items-start justify-between gap-1.5">
-                                  <div className="flex items-center gap-1.5 min-w-0">
-                                    <PresetIcon
-                                      className={`w-3.5 h-3.5 shrink-0 ${
-                                        isSelected
-                                          ? 'text-blue-600 dark:text-blue-400'
-                                          : 'text-slate-500 dark:text-slate-400'
-                                      }`}
-                                    />
-                                    <span className="text-xs font-bold leading-snug">
-                                      {en ? preset.titleEn : preset.titleKo}
-                                    </span>
-                                  </div>
-                                  {isSelected ? (
-                                    <CheckCircle2 className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
-                                  ) : (
-                                    preset.recommended && (
-                                      <span className="text-[10px] font-semibold text-blue-600 dark:text-blue-400 whitespace-nowrap shrink-0">
-                                        {en ? 'Recommended' : '권장'}
-                                      </span>
-                                    )
-                                  )}
-                                </div>
-                                <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-snug">
-                                  {en ? preset.descEn : preset.descKo}
-                                </p>
-                              </div>
-                              <div className="pt-1 border-t border-slate-100 dark:border-slate-800/80 text-[10px] font-medium text-slate-500 dark:text-slate-400">
-                                {en ? preset.summaryEn : preset.summaryKo}
-                              </div>
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                          {en ? 'Target File Category Filter' : '복구할 파일 종류 필터'}
-                        </label>
-                        <select
-                          value={fileFilterType}
-                          onChange={e => setFileFilterType(e.target.value)}
-                          className="w-full p-2.5 rounded-md text-xs bg-slate-50 dark:bg-[#090D16] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
-                        >
-                          <option value="all">{en ? 'All File Types' : '모든 파일 형식 (All File Types)'}</option>
-                          <option value="photos">{en ? 'Photos & Images (.jpg, .png, .gif, .bmp, .webp)' : '사진 및 이미지 (.jpg, .png, .gif, .bmp, .webp)'}</option>
-                          <option value="docs">{en ? 'Documents (.pdf, .docx, .xlsx, .txt, .json)' : '문서 및 스프레드시트 (.pdf, .docx, .xlsx, .txt, .json)'}</option>
-                          <option value="videos">{en ? 'Videos & Audio (.mp4, .avi, .wav)' : '동영상 및 오디오 (.mp4, .avi, .wav)'}</option>
-                          <option value="archives">{en ? 'Archives (.zip, .7z, .rar, .gz)' : '압축 파일 (.zip, .7z, .rar, .gz)'}</option>
-                        </select>
-                      </div>
-                      <div>
-                        <div className="flex items-center justify-between gap-2 mb-1">
-                          <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                            {en ? 'Filesystem Scan Depth' : '탐색 정밀도 (스캔 깊이)'}
-                          </label>
-                          {activeDepthProfile.isCustom && (
-                            <span className="text-[11px] font-mono text-blue-600 dark:text-blue-400 font-semibold">
-                              {en ? 'Custom Tuned' : '세부 수치 사용자 조정됨'}
-                            </span>
-                          )}
-                        </div>
-                        <select
-                          value={scanDepth}
-                          onChange={e => {
-                            setScanDepth(e.target.value as ScanDepthMode);
-                            setScanDepthOverrides({});
-                          }}
-                          className="w-full p-2.5 rounded-md text-xs bg-slate-50 dark:bg-[#090D16] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
-                        >
-                          <option value="standard">
-                            {en
-                              ? 'Fast · Just Deleted (16K MFT · 128 Dirs · 4MB Carve)'
-                              : '빠른 찾기 · 방금 지운 파일용 (MFT 16,384 · 4MB)'}
-                          </option>
-                          <option value="deep">
-                            {en
-                              ? 'Balanced · Recommended (131K MFT · 1,024 Dirs · 32MB Carve)'
-                              : '정밀 찾기 · 일반 권장 (MFT 131,072 · 32MB)'}
-                          </option>
-                          <option value="full">
-                            {en
-                              ? 'Thorough · Full Span (All MFT · 16K Dirs · 100% Media Carve)'
-                              : '전체 끝까지 찾기 · 오래된 파일용 (전체 MFT · 100% 카빙)'}
-                          </option>
-                        </select>
-                        <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-                          {scanDepth === 'standard'
-                            ? en
-                              ? 'Quick check for recently deleted files on USBs and small volumes.'
-                              : '소용량 드라이브나 방금 삭제한 파일을 빠르게 찾을 때 적합합니다.'
-                            : scanDepth === 'deep'
-                            ? en
-                              ? 'Balanced scan covering $MFT/$I30/FAT/ext4 trees + 32MB unallocated carving.'
-                              : '일반 디스크 복구에 권장되며 대다수 파일시스템 메타데이터와 32MB 카빙을 함께 탐색합니다.'
-                            : en
-                            ? 'Exhaustive scan across all MFT/ext4 groups and entire unallocated span (takes longer on large disks).'
-                            : '전체 MFT·ext4 그룹·비할당 영역 끝까지 전수 탐색합니다. 대용량 디스크에서는 파티션/LBA 범위 지정을 권장합니다.'}
-                        </p>
-                      </div>
-                    </div>
-
-                    {/* Capacity-Aware Depth Advisor + Per-Tier ETA + Collapsible Custom Numeric Controls */}
-                    <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] space-y-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="min-w-0 flex-1 space-y-0.5">
-                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs font-semibold text-slate-800 dark:text-slate-200">
-                            <HardDrive className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-                            <span>
-                              {en ? 'Capacity & Speed Advisor' : '용량·속도 기반 깊이 권장'}
-                            </span>
-                            <span className="font-mono tabular-nums text-[11px] font-normal text-slate-500 dark:text-slate-400">
-                              {depthRecommendation.interfaceLabel}
-                              {' · '}
-                              {depthRecommendation.targetScopeBytes > 0
-                                ? formatByteSize(depthRecommendation.targetScopeBytes)
-                                : en
-                                ? 'Target Unmounted'
-                                : '대상 미선택'}
-                              {' · '}
-                              {en ? 'Recommended:' : '권장:'}{' '}
-                              <strong className="text-blue-600 dark:text-blue-400">
-                                {depthRecommendation.recommendedDepth === 'standard'
-                                  ? en ? 'Standard Quick' : '표준 빠른 스캔'
-                                  : depthRecommendation.recommendedDepth === 'deep'
-                                  ? en ? 'Deep Scan' : '심층 정밀 스캔'
-                                  : en ? 'Full Exhaustive' : '전체 전수 스캔'}
-                              </strong>
-                            </span>
-                          </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {en ? depthRecommendation.reasonEn : depthRecommendation.reasonKo}
-                          </div>
-                          {depthRecommendation.targetScopeBytes > 0 && (
-                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 pt-0.5 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                              <span className="inline-flex items-center gap-1 text-slate-500 dark:text-slate-400">
-                                <Clock className="w-3 h-3 shrink-0" />
-                                <span>{en ? 'Est. Time:' : '예상 소요:'}</span>
-                              </span>
-                              <span className={scanDepth === 'standard' ? 'font-bold text-blue-600 dark:text-blue-400' : ''}>
-                                {en ? 'Standard' : '표준'}{' '}
-                                {en
-                                  ? depthRecommendation.estimates.standard.estimatedLabelEn
-                                  : depthRecommendation.estimates.standard.estimatedLabelKo}
-                              </span>
-                              <span className="text-slate-400">·</span>
-                              <span className={scanDepth === 'deep' ? 'font-bold text-blue-600 dark:text-blue-400' : ''}>
-                                {en ? 'Deep' : '심층'}{' '}
-                                {en
-                                  ? depthRecommendation.estimates.deep.estimatedLabelEn
-                                  : depthRecommendation.estimates.deep.estimatedLabelKo}
-                              </span>
-                              <span className="text-slate-400">·</span>
-                              <span className={scanDepth === 'full' ? 'font-bold text-blue-600 dark:text-blue-400' : ''}>
-                                {en ? 'Full' : '전체'}{' '}
-                                {en
-                                  ? depthRecommendation.estimates.full.estimatedLabelEn
-                                  : depthRecommendation.estimates.full.estimatedLabelKo}
-                              </span>
-                            </div>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-2 shrink-0">
-                          {(scanDepth !== depthRecommendation.recommendedDepth || activeDepthProfile.isCustom) && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setScanDepth(depthRecommendation.recommendedDepth);
-                                setScanDepthOverrides({});
-                              }}
-                              className="px-2.5 py-1 rounded border border-blue-500/40 bg-blue-500/10 hover:bg-blue-500/20 text-[11px] font-semibold text-blue-700 dark:text-blue-300 cursor-pointer whitespace-nowrap shrink-0"
-                            >
-                              {en ? 'Apply Recommended' : '적정 깊이 적용'}
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            aria-expanded={showCustomDepthDrawer}
-                            onClick={() => setShowCustomDepthDrawer(prev => !prev)}
-                            className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                          >
-                            <SlidersHorizontal className="w-3 h-3 shrink-0" />
-                            <span>{en ? 'Custom Depth Tuning' : '세부 깊이 사용자 지정'}</span>
-                            <ChevronDown
-                              className={`w-3.5 h-3.5 shrink-0 transition-transform ${
-                                showCustomDepthDrawer ? 'rotate-180' : ''
-                              }`}
-                            />
-                          </button>
-                        </div>
-                      </div>
-
-                      {showCustomDepthDrawer && (
-                        <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 space-y-3">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <span className="text-[11px] text-slate-600 dark:text-slate-400">
-                              {en
-                                ? 'Fine-tune record/directory caps & damaged metadata recovery engines. Unedited fields inherit the active preset.'
-                                : '메타데이터 상한 수치와 손상 복원 옵션을 개별 조정합니다. 수정하지 않은 항목은 위 프리셋 기준값을 따릅니다.'}
-                            </span>
-                            {activeDepthProfile.isCustom && (
-                              <button
-                                type="button"
-                                onClick={() => setScanDepthOverrides({})}
-                                className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-200/70 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-300 cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-                              >
-                                <RotateCcw className="w-3 h-3 shrink-0" />
-                                <span>{en ? 'Reset to Preset' : '프리셋 기본값 복원'}</span>
-                              </button>
-                            )}
-                          </div>
-
-                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                            <div>
-                              <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                                {en ? 'NTFS $MFT Record Cap' : 'NTFS $MFT 레코드 상한'}
-                              </label>
-                              <select
-                                value={activeDepthProfile.maxMftRecordsCap}
-                                onChange={e =>
-                                  setScanDepthOverrides(prev => ({
-                                    ...prev,
-                                    maxMftRecordsCap: Number(e.target.value)
-                                  }))
-                                }
-                                className="w-full p-2 rounded-md text-xs font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
-                              >
-                                {[4096, 16384, 65536, 131072, 524288, 2097152, 4194304].map(val => (
-                                  <option key={val} value={val}>
-                                    {val.toLocaleString()} {en ? 'records' : '개'}
-                                    {val === resolveBaseScanDepthProfile(scanDepth).maxMftRecordsCap
-                                      ? en ? ' (Preset)' : ' (프리셋)'
-                                      : ''}
-                                  </option>
-                                ))}
-                                {![4096, 16384, 65536, 131072, 524288, 2097152, 4194304].includes(
-                                  activeDepthProfile.maxMftRecordsCap
-                                ) && (
-                                  <option value={activeDepthProfile.maxMftRecordsCap}>
-                                    {activeDepthProfile.maxMftRecordsCap.toLocaleString()} {en ? 'records' : '개'}
-                                  </option>
-                                )}
-                              </select>
-                            </div>
-
-                            <div>
-                              <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                                {en ? 'Folder Traversal Cap (FAT/exFAT/$I30)' : '폴더 탐색 큐 상한 (FAT·exFAT·$I30)'}
-                              </label>
-                              <select
-                                value={activeDepthProfile.maxDirQueueCap}
-                                onChange={e =>
-                                  setScanDepthOverrides(prev => ({
-                                    ...prev,
-                                    maxDirQueueCap: Number(e.target.value)
-                                  }))
-                                }
-                                className="w-full p-2 rounded-md text-xs font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
-                              >
-                                {[64, 128, 512, 1024, 4096, 16384, 32768].map(val => (
-                                  <option key={val} value={val}>
-                                    {val.toLocaleString()} {en ? 'dirs' : '개 폴더'}
-                                    {val === resolveBaseScanDepthProfile(scanDepth).maxDirQueueCap
-                                      ? en ? ' (Preset)' : ' (프리셋)'
-                                      : ''}
-                                  </option>
-                                ))}
-                                {![64, 128, 512, 1024, 4096, 16384, 32768].includes(
-                                  activeDepthProfile.maxDirQueueCap
-                                ) && (
-                                  <option value={activeDepthProfile.maxDirQueueCap}>
-                                    {activeDepthProfile.maxDirQueueCap.toLocaleString()} {en ? 'dirs' : '개 폴더'}
-                                  </option>
-                                )}
-                              </select>
-                            </div>
-
-                            <div>
-                              <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                                {en ? 'Linux ext4 Group Cap' : 'Linux ext4 블록 그룹 상한'}
-                              </label>
-                              <select
-                                value={activeDepthProfile.ext4MaxGroups}
-                                onChange={e =>
-                                  setScanDepthOverrides(prev => ({
-                                    ...prev,
-                                    ext4MaxGroups: Number(e.target.value)
-                                  }))
-                                }
-                                className="w-full p-2 rounded-md text-xs font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
-                              >
-                                {[16, 32, 128, 256, 1024, 4096, 8192].map(val => (
-                                  <option key={val} value={val}>
-                                    {val.toLocaleString()} {en ? 'groups' : '개 그룹'}
-                                    {val === resolveBaseScanDepthProfile(scanDepth).ext4MaxGroups
-                                      ? en ? ' (Preset)' : ' (프리셋)'
-                                      : ''}
-                                  </option>
-                                ))}
-                                {![16, 32, 128, 256, 1024, 4096, 8192].includes(
-                                  activeDepthProfile.ext4MaxGroups
-                                ) && (
-                                  <option value={activeDepthProfile.ext4MaxGroups}>
-                                    {activeDepthProfile.ext4MaxGroups.toLocaleString()} {en ? 'groups' : '개 그룹'}
-                                  </option>
-                                )}
-                              </select>
-                            </div>
-
-                            <div>
-                              <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                                {en ? 'Journal Budget ($UsnJrnl / JBD2)' : '저널 분석 예산 ($UsnJrnl · JBD2)'}
-                              </label>
-                              <select
-                                value={activeDepthProfile.usnBudgetBytes}
-                                onChange={e => {
-                                  const bytesVal = Number(e.target.value);
-                                  setScanDepthOverrides(prev => ({
-                                    ...prev,
-                                    usnBudgetBytes: bytesVal,
-                                    jbd2BudgetBytes: Math.min(32 * 1024 * 1024, bytesVal * 2)
-                                  }));
-                                }}
-                                className="w-full p-2 rounded-md text-xs font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
-                              >
-                                {[
-                                  512 * 1024,
-                                  1024 * 1024,
-                                  2 * 1024 * 1024,
-                                  4 * 1024 * 1024,
-                                  8 * 1024 * 1024,
-                                  16 * 1024 * 1024
-                                ].map(val => (
-                                  <option key={val} value={val}>
-                                    {formatByteSize(val)}
-                                    {val === resolveBaseScanDepthProfile(scanDepth).usnBudgetBytes
-                                      ? en ? ' (Preset)' : ' (프리셋)'
-                                      : ''}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-
-                            <div>
-                              <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                                {en ? 'Unallocated Carve Window' : '비할당 시그니처 카빙 범위'}
-                              </label>
-                              <select
-                                value={activeDepthProfile.carveMaxBytes}
-                                onChange={e =>
-                                  setScanDepthOverrides(prev => ({
-                                    ...prev,
-                                    carveMaxBytes: Number(e.target.value)
-                                  }))
-                                }
-                                className="w-full p-2 rounded-md text-xs font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
-                              >
-                                {[
-                                  { v: 4 * 1024 * 1024, l: '4 MB' },
-                                  { v: 16 * 1024 * 1024, l: '16 MB' },
-                                  { v: 32 * 1024 * 1024, l: '32 MB' },
-                                  { v: 128 * 1024 * 1024, l: '128 MB' },
-                                  { v: 512 * 1024 * 1024, l: '512 MB' },
-                                  { v: 0, l: en ? '100% Full Media' : '전체 미디어 100%' }
-                                ].map(item => (
-                                  <option key={item.v} value={item.v}>
-                                    {item.l}
-                                    {item.v === resolveBaseScanDepthProfile(scanDepth).carveMaxBytes
-                                      ? en ? ' (Preset)' : ' (프리셋)'
-                                      : ''}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-
-                            <div>
-                              <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                                {en ? 'Max Carved Signatures' : '카빙 최대 파일 상한'}
-                              </label>
-                              <select
-                                value={activeDepthProfile.carveMaxFiles}
-                                onChange={e =>
-                                  setScanDepthOverrides(prev => ({
-                                    ...prev,
-                                    carveMaxFiles: Number(e.target.value)
-                                  }))
-                                }
-                                className="w-full p-2 rounded-md text-xs font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
-                              >
-                                {[60, 120, 250, 1000, 2500, 5000].map(val => (
-                                  <option key={val} value={val}>
-                                    {val.toLocaleString()} {en ? 'files' : '개'}
-                                    {val === resolveBaseScanDepthProfile(scanDepth).carveMaxFiles
-                                      ? en ? ' (Preset)' : ' (프리셋)'
-                                      : ''}
-                                  </option>
-                                ))}
-                                {![60, 120, 250, 1000, 2500, 5000].includes(
-                                  activeDepthProfile.carveMaxFiles
-                                ) && (
-                                  <option value={activeDepthProfile.carveMaxFiles}>
-                                    {activeDepthProfile.carveMaxFiles.toLocaleString()} {en ? 'files' : '개'}
-                                  </option>
-                                )}
-                              </select>
-                            </div>
-                          </div>
-
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                            <label className="flex items-center gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={activeDepthProfile.enableNtfsOrphanMftCarving}
-                                onChange={e =>
-                                  setScanDepthOverrides(prev => ({
-                                    ...prev,
-                                    enableNtfsOrphanMftCarving: e.target.checked
-                                  }))
-                                }
-                                className="rounded border-slate-300 text-blue-600"
-                              />
-                              <span>
-                                {en
-                                  ? 'NTFS Orphan FILE Record Slack Carving + $MFTMirr Fallback'
-                                  : 'NTFS 고아 FILE 레코드 카빙 + $MFTMirr 백업 폴백'}
-                              </span>
-                            </label>
-                            <label className="flex items-center gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={activeDepthProfile.enableNtfsLogFileDeepParse}
-                                onChange={e =>
-                                  setScanDepthOverrides(prev => ({
-                                    ...prev,
-                                    enableNtfsLogFileDeepParse: e.target.checked
-                                  }))
-                                }
-                                className="rounded border-slate-300 text-blue-600"
-                              />
-                              <span>
-                                {en
-                                  ? 'NTFS $LogFile RCRD Transaction Filename Mining'
-                                  : 'NTFS $LogFile RCRD 트랜잭션 파일명 심층 복원'}
-                              </span>
-                            </label>
-                            <label className="flex items-center gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={activeDepthProfile.enableExfatDirChainFollow}
-                                onChange={e =>
-                                  setScanDepthOverrides(prev => ({
-                                    ...prev,
-                                    enableExfatDirChainFollow: e.target.checked
-                                  }))
-                                }
-                                className="rounded border-slate-300 text-blue-600"
-                              />
-                              <span>
-                                {en
-                                  ? 'exFAT Fragmented Directory FAT-Chain Traversal'
-                                  : 'exFAT 단편화 디렉토리 FAT 체인 추적 (NoFatChain=0)'}
-                              </span>
-                            </label>
-                            <label className="flex items-center gap-2 text-[11px] text-slate-700 dark:text-slate-300 cursor-pointer">
-                              <input
-                                type="checkbox"
-                                checked={activeDepthProfile.enableExt4IndirectBlocks}
-                                onChange={e =>
-                                  setScanDepthOverrides(prev => ({
-                                    ...prev,
-                                    enableExt4IndirectBlocks: e.target.checked
-                                  }))
-                                }
-                                className="rounded border-slate-300 text-blue-600"
-                              />
-                              <span>
-                                {en
-                                  ? 'ext4 Indirect & Double-Indirect Block Pointer Traversal'
-                                  : 'ext4 간접·이중간접 블록 포인터(i_block[12/13]) 복원'}
-                              </span>
-                            </label>
-                          </div>
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 pt-1">
-                      <label className="flex items-start gap-2.5 p-2.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={includeJournalAndCarving}
-                          onChange={e => setIncludeJournalAndCarving(e.target.checked)}
-                          className="mt-0.5 rounded border-slate-300 text-blue-600"
-                        />
-                        <div className="space-y-0.5">
-                          <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                            {en
-                              ? 'NTFS Journal ($UsnJrnl / $LogFile) & Unallocated Carving'
-                              : 'NTFS 저널($UsnJrnl/$LogFile) 상관분석 + 비할당 카빙 병행'}
-                          </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {en
-                              ? 'Correlate deletion timestamps & recover unlinked/carved raw headers alongside FS trees.'
-                              : '삭제 시각 저널 추적과 메타데이터 유실 시그니처 카빙을 동시에 수행합니다.'}
-                          </div>
-                        </div>
-                      </label>
-                      <label className="flex items-start gap-2.5 p-2.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={preserveFolderStructure}
-                          onChange={e => setPreserveFolderStructure(e.target.checked)}
-                          className="mt-0.5 rounded border-slate-300 text-blue-600"
-                        />
-                        <div className="space-y-0.5">
-                          <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                            {en
-                              ? 'Preserve Folder Tree & Recovery Manifest'
-                              : '원본 폴더 구조 유지 복구 및 무결성 매니페스트 생성'}
-                          </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {en
-                              ? 'Recreate deleted/orphan directory trees and export recovery_manifest.json (CRC32 + LBA).'
-                              : '재구성된 디렉토리 계층을 그대로 저장하고 CRC32·충돌 진단 JSON 매니페스트를 포함합니다.'}
-                          </div>
-                        </div>
-                      </label>
-                    </div>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {en
-                        ? 'Parses NTFS ($MFT, $I30 B-tree slack, $Bitmap, $UsnJrnl/$LogFile), FAT32 0xE5, exFAT, and Linux ext4 (inodes, extent tree 0xF30A, JBD2 journal), with 0x00 zero-padding over bad sectors.'
-                        : 'NTFS($MFT·$I30 인덱스 B-트리·$Bitmap·$UsnJrnl/$LogFile), FAT32 0xE5, exFAT, Linux ext4(아이노드·0xF30A 익스텐트·JBD2 저널)를 통합 파싱하며, 배드섹터 중첩 구간은 0x00 패딩 복구 및 컨테이너 무결성 자동 검증을 수행합니다.'}
-                    </p>
-                  </div>
-                )}
-
-                {activeScenario === 'formatted_drive' && (
-                  <div className="space-y-3">
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                          {en ? 'File Type Filter' : '카빙 대상 파일 필터'}
-                        </label>
-                        <select
-                          value={fileFilterType}
-                          onChange={e => setFileFilterType(e.target.value)}
-                          className="w-full p-2.5 rounded-md text-xs bg-slate-50 dark:bg-[#090D16] border border-slate-200 dark:border-slate-700"
-                        >
-                          <option value="all">{en ? 'All 24+ Supported Signatures' : '전체 지원 시그니처 (24종 · OOXML/OLE2/RAW 포함)'}</option>
-                          <option value="photos">{en ? 'Photos & Camera RAW (.jpg, .png, .cr2, .nef, .arw, .dng)' : '사진 및 카메라 RAW (.jpg, .png, .cr2, .nef, .arw, .dng)'}</option>
-                          <option value="docs">{en ? 'PDF & Office (.docx, .xlsx, .pptx, .doc, .xls)' : 'PDF 및 오피스 문서 (.docx, .xlsx, .pptx, .doc, .xls)'}</option>
-                          <option value="archives">{en ? 'ZIP / 7z / RAR / GZIP' : 'ZIP / 7z / RAR / GZIP 압축'}</option>
-                          <option value="videos">{en ? 'MP4 / AVI / WAV Media' : '동영상 및 오디오'}</option>
-                        </select>
-                      </div>
-                      <div>
-                        <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                          {en ? 'Scan Scope / Window' : '스캔 범위'}
-                        </label>
-                        <select
-                          value={maxScanMb}
-                          onChange={e => setMaxScanMb(Number(e.target.value))}
-                          className="w-full p-2.5 rounded-md text-xs font-mono bg-slate-50 dark:bg-[#090D16] border border-slate-200 dark:border-slate-700"
-                        >
-                          <option value={8}>8 MB (Fast Scan)</option>
-                          <option value={32}>32 MB (Standard)</option>
-                          <option value={128}>128 MB (Deep Scan)</option>
-                          <option value={512}>512 MB (Extended)</option>
-                          <option value={0}>{en ? 'Full Media (100% Disk / Image)' : '전체 미디어 100% 스캔 (Full Image)'}</option>
-                        </select>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {(activeScenario === 'deleted_files' || activeScenario === 'formatted_drive') && (
-                  <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] space-y-2.5">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                          {en ? 'Target LBA Range Scope' : '스캔 LBA 구간 지정'}
-                        </div>
-                        <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {en
-                            ? 'Restrict scanning to a detected partition or custom Start/End LBA bounds to speed up large-disk recovery.'
-                            : '대용량 드라이브에서 전체 스캔 대신 특정 파티션 또는 사용자 지정 LBA 구간만 정밀 스캔합니다.'}
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        disabled={isProbingScopePartitions || !resolveMediaTarget()}
-                        onClick={() => void handleProbeScopePartitions()}
-                        className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-200/70 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-200 disabled:opacity-40 cursor-pointer whitespace-nowrap shrink-0"
-                      >
-                        {isProbingScopePartitions
-                          ? en ? 'Probing...' : '파티션 탐지 중...'
-                          : en ? 'Detect Partitions' : '파티션 목록 빠른 탐지'}
-                      </button>
-                    </div>
-
-                    <div className="flex flex-wrap items-center gap-1 p-1 rounded-md bg-slate-200/60 dark:bg-slate-900 w-fit">
-                      <button
-                        type="button"
-                        onClick={() => setScanScopeMode('full_media')}
-                        className={`px-3 py-1 rounded text-xs font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
-                          scanScopeMode === 'full_media'
-                            ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
-                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                        }`}
-                      >
-                        {en ? 'Full Media' : '전체 미디어'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setScanScopeMode('partition')}
-                        className={`px-3 py-1 rounded text-xs font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
-                          scanScopeMode === 'partition'
-                            ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
-                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                        }`}
-                      >
-                        {en ? 'Partition Range' : '파티션 범위'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setScanScopeMode('custom_lba')}
-                        className={`px-3 py-1 rounded text-xs font-medium cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
-                          scanScopeMode === 'custom_lba'
-                            ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
-                            : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                        }`}
-                      >
-                        {en ? 'Custom LBA' : '사용자 지정 LBA'}
-                      </button>
-                    </div>
-
-                    {scanScopeMode === 'partition' && (
-                      <div>
-                        {probedScopePartitions.length > 0 ? (
-                          <select
-                            value={selectedScopePartitionIdx}
-                            onChange={e => setSelectedScopePartitionIdx(Number(e.target.value))}
-                            className="w-full p-2 rounded-md text-xs font-mono tabular-nums bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
-                          >
-                            {probedScopePartitions.map((p, idx) => (
-                              <option key={`${p.startLba}-${idx}`} value={idx}>
-                                {p.label}
-                              </option>
-                            ))}
-                          </select>
-                        ) : (
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {en
-                              ? 'Click "Detect Partitions" above to list MBR/GPT/VBR bounds, or switch to Custom LBA.'
-                              : '"파티션 목록 빠른 탐지"를 누르거나 사용자 지정 LBA로 직접 구간을 입력하세요.'}
-                          </div>
-                        )}
-                      </div>
-                    )}
-
-                    {scanScopeMode === 'custom_lba' && (
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                            {en ? 'Start LBA' : '시작 LBA (Start LBA)'}
-                          </label>
-                          <input
-                            type="number"
-                            min={0}
-                            value={customStartLba}
-                            onChange={e => setCustomStartLba(Math.max(0, Number(e.target.value) || 0))}
-                            className="w-full p-2 rounded-md font-mono tabular-nums text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
-                          />
-                        </div>
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-600 dark:text-slate-300 mb-1">
-                            {en ? 'End LBA (0 = To Media EOF)' : '종료 LBA (0 = 미디어 끝까지)'}
-                          </label>
-                          <input
-                            type="number"
-                            min={0}
-                            value={customEndLba}
-                            onChange={e => setCustomEndLba(Math.max(0, Number(e.target.value) || 0))}
-                            className="w-full p-2 rounded-md font-mono tabular-nums text-xs bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
-                          />
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {activeScenario === 'lost_partition' && (
-                  <div className="space-y-3">
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                        {en ? 'Full-Disk Partition & Superblock Scan Depth' : '사라진 드라이브(파티션) 찾는 깊이'}
-                      </label>
-                      <select
-                        value={scanDepth}
-                        onChange={e => setScanDepth(e.target.value as ScanDepthMode)}
-                        className="w-full p-2.5 rounded-md text-xs bg-slate-50 dark:bg-[#090D16] border border-slate-200 dark:border-slate-700 text-slate-900 dark:text-slate-100"
-                      >
-                        <option value="standard">
-                          {en
-                            ? 'Fast Alignment Probe (LBA 0..33 + Tail Backup GPT + 1MB Coarse Stride)'
-                            : '빠른 기본 찾기 (앞·뒤 백업 목차 + 1MB 주요 경계 우선 탐색)'}
-                        </option>
-                        <option value="deep">
-                          {en
-                            ? 'Standard Full-Disk Scan (Full Media 1MB Stride + Smart Volume Jump)'
-                            : '꼼꼼 전체 찾기 (디스크 처음부터 끝까지 1MB 간격 전체 탐색)'}
-                        </option>
-                        <option value="full">
-                          {en
-                            ? 'Forensic Exhaustive Scan (64KB Sector Stride + Btrfs +64KB Probe)'
-                            : '초정밀 샅샅이 찾기 (64KB 촘촘한 간격 + 손상 백업 흔적 탐색)'}
-                        </option>
-                      </select>
-                      {depthRecommendation.targetScopeBytes > 0 && (
-                        <div className="mt-1.5 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                          {depthRecommendation.interfaceLabel} · {formatByteSize(depthRecommendation.targetScopeBytes)} ·{' '}
-                          {en ? 'Est.' : '예상'}{' '}
-                          {en
-                            ? depthRecommendation.estimates[scanDepth].estimatedLabelEn
-                            : depthRecommendation.estimates[scanDepth].estimatedLabelKo}
-                        </div>
-                      )}
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                      <label className="flex items-start gap-2.5 p-2.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={partitionIncludeBackupGpt}
-                          onChange={e => setPartitionIncludeBackupGpt(e.target.checked)}
-                          className="mt-0.5 rounded border-slate-300 text-blue-600"
-                        />
-                        <div className="space-y-0.5">
-                          <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                            {en
-                              ? 'Backup GPT & Tail NTFS Boot Sector Recovery'
-                              : '디스크 끝 백업 목차(Backup GPT · VBR)에서 복원'}
-                          </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {en
-                              ? 'Recovers entries from tail EFI PART arrays & NTFS end-of-volume boot sectors even if LBA 0..33 was wiped.'
-                              : '앞부분 목차가 지워져도 디스크 맨 뒤에 남아 있는 백업 목차로 드라이브 구역을 되살립니다.'}
-                          </div>
-                        </div>
-                      </label>
-                      <label className="flex items-start gap-2.5 p-2.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={partitionIncludeMultiFs}
-                          onChange={e => setPartitionIncludeMultiFs(e.target.checked)}
-                          className="mt-0.5 rounded border-slate-300 text-blue-600"
-                        />
-                        <div className="space-y-0.5">
-                          <div className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                            {en
-                              ? 'Multi-OS Superblock Decoder (ext4 · XFS · Btrfs · APFS · HFS+)'
-                              : 'Mac · 리눅스 · NAS 드라이브 형식도 함께 찾기'}
-                          </div>
-                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                            {en
-                              ? 'Detects NTFS, FAT32, exFAT VBRs alongside Linux & macOS volume superblocks and grades each A–F.'
-                              : '윈도우(NTFS/FAT32/exFAT)뿐 아니라 리눅스(ext4·XFS·Btrfs)·Mac 구역도 찾아 신뢰도 등급(A~F)을 매깁니다.'}
-                          </div>
-                        </div>
-                      </label>
-                    </div>
-                  </div>
-                )}
-
-                {!isEverydayWizardScenario(activeScenario) && (
-                  <div className="p-3.5 rounded-md border border-amber-500/40 bg-amber-500/10 flex flex-wrap items-center justify-between gap-2 text-xs">
-                    <span className="text-amber-800 dark:text-amber-300 font-semibold">
-                      {en
-                        ? 'This legacy scenario now runs directly in the Expert Recovery Workbench without Wizard duplication.'
-                        : '선택한 작업은 이제 중복 없는 전문가 워크벤치에서 실행됩니다. 일반 복구 시나리오를 선택하거나 1단계에서 도구를 열어주세요.'}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveScenario('deleted_files');
-                        setStep(1);
-                      }}
-                      className="px-3 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white font-bold cursor-pointer whitespace-nowrap"
-                    >
-                      {en ? 'Back to Step 1' : '1단계로 이동'}
-                    </button>
-                  </div>
-                )}
-              </div>
+              <WizardStep3Config
+                en={en}
+                activeScenario={activeScenario}
+                targetLabel={getTargetLabel()}
+                executionError={executionError}
+                activeDeletedPresetId={activeDeletedPresetId}
+                applyDeletedFilePreset={applyDeletedFilePreset}
+                fileFilterType={fileFilterType}
+                setFileFilterType={setFileFilterType}
+                scanDepth={scanDepth}
+                setScanDepth={setScanDepth}
+                setScanDepthOverrides={setScanDepthOverrides}
+                activeDepthProfile={activeDepthProfile}
+                depthRecommendation={depthRecommendation}
+                showCustomDepthDrawer={showCustomDepthDrawer}
+                setShowCustomDepthDrawer={setShowCustomDepthDrawer}
+                includeJournalAndCarving={includeJournalAndCarving}
+                setIncludeJournalAndCarving={setIncludeJournalAndCarving}
+                preserveFolderStructure={preserveFolderStructure}
+                setPreserveFolderStructure={setPreserveFolderStructure}
+                maxScanMb={maxScanMb}
+                setMaxScanMb={setMaxScanMb}
+                hasMediaTarget={Boolean(resolveMediaTarget())}
+                isProbingScopePartitions={isProbingScopePartitions}
+                onProbeScopePartitions={() => void handleProbeScopePartitions()}
+                scanScopeMode={scanScopeMode}
+                setScanScopeMode={setScanScopeMode}
+                probedScopePartitions={probedScopePartitions}
+                selectedScopePartitionIdx={selectedScopePartitionIdx}
+                setSelectedScopePartitionIdx={setSelectedScopePartitionIdx}
+                customStartLba={customStartLba}
+                setCustomStartLba={setCustomStartLba}
+                customEndLba={customEndLba}
+                setCustomEndLba={setCustomEndLba}
+                partitionIncludeBackupGpt={partitionIncludeBackupGpt}
+                setPartitionIncludeBackupGpt={setPartitionIncludeBackupGpt}
+                partitionIncludeMultiFs={partitionIncludeMultiFs}
+                setPartitionIncludeMultiFs={setPartitionIncludeMultiFs}
+                onBackToStep1={() => {
+                  setActiveScenario('deleted_files');
+                  setStep(1);
+                }}
+              />
             )}
 
             {step === 4 && (
@@ -7130,369 +5586,22 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                             </table>
                           </div>
 
-                          {/* Rich Multi-Format Preview Pane */}
-                          <div
-                            style={{ height: `${workbenchPaneHeightPx}px` }}
-                            className={`${
-                              showFolderTree ? 'lg:col-span-4' : 'lg:col-span-5'
-                            } border border-slate-200 dark:border-slate-800 rounded-md bg-slate-50 dark:bg-[#090D16] flex flex-col min-h-[260px] overflow-hidden`}
-                          >
-                            <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2 text-xs">
-                              <span className="truncate flex items-center gap-1.5 min-w-0">
-                                {previewArtifact ? (
-                                  (() => {
-                                    const pExisting = isExistingFolderFile(previewArtifact);
-                                    const pCarved =
-                                      !pExisting &&
-                                      (previewArtifact.entryStatus === 'carved' ||
-                                        previewArtifact.collisionState === 'carved_unallocated');
-                                    return (
-                                      <>
-                                        <span
-                                          className={`shrink-0 ${
-                                            pExisting
-                                              ? 'font-sans not-italic font-semibold text-emerald-700 dark:text-emerald-400'
-                                              : pCarved
-                                              ? 'font-mono italic font-bold text-amber-700 dark:text-amber-300'
-                                              : 'font-mono italic font-bold text-rose-600 dark:text-rose-400'
-                                          }`}
-                                        >
-                                          {pExisting
-                                            ? en
-                                              ? '[Existing]'
-                                              : '[현존 파일]'
-                                            : pCarved
-                                            ? en
-                                              ? '[Target · Carved]'
-                                              : '[복구대상 · 카빙]'
-                                            : en
-                                            ? '[Target · Deleted]'
-                                            : '[복구대상 · 삭제]'}
-                                        </span>
-                                        <span
-                                          className={`truncate ${
-                                            pExisting
-                                              ? 'font-sans not-italic font-normal text-emerald-700 dark:text-emerald-400'
-                                              : pCarved
-                                              ? 'font-mono italic font-bold underline decoration-dotted decoration-amber-500/70 underline-offset-2 text-amber-700 dark:text-amber-300'
-                                              : 'font-mono italic font-bold underline decoration-dashed decoration-rose-500/70 underline-offset-2 text-rose-600 dark:text-rose-400'
-                                          }`}
-                                        >
-                                          {previewArtifact.name}
-                                        </span>
-                                      </>
-                                    );
-                                  })()
-                                ) : (
-                                  <span className="font-bold text-slate-700 dark:text-slate-200">
-                                    {en ? 'Select a file to preview' : '파일을 클릭해 미리보기'}
-                                  </span>
-                                )}
-                              </span>
-                              {previewArtifact && (
-                                <div className="flex items-center gap-1.5 shrink-0">
-                                  {previewTruncatedHint && (
-                                    <span className="text-[10px] font-mono text-amber-600 dark:text-amber-400">
-                                      {en ? '8MB Sample' : '앞 8MB 샘플'}
-                                    </span>
-                                  )}
-                                  <div className="inline-flex border border-slate-200 dark:border-slate-700 rounded overflow-hidden text-[10px]">
-                                    <button
-                                      type="button"
-                                      onClick={() => setPreviewMode('auto')}
-                                      className={`px-2 py-0.5 cursor-pointer ${
-                                        previewMode === 'auto'
-                                          ? 'bg-blue-600 text-white font-bold'
-                                          : 'text-slate-500'
-                                      }`}
-                                    >
-                                      Auto
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => setPreviewMode('hex')}
-                                      className={`px-2 py-0.5 cursor-pointer ${
-                                        previewMode === 'hex'
-                                          ? 'bg-blue-600 text-white font-bold'
-                                          : 'text-slate-500'
-                                      }`}
-                                    >
-                                      Hex
-                                    </button>
-                                  </div>
-                                </div>
-                              )}
-                            </div>
-
-                            <div className="flex-1 min-h-0 overflow-y-auto p-3 text-xs flex flex-col gap-2">
-                              {isLoadingPreview ? (
-                                <div className="py-10 text-center text-slate-500 font-mono">
-                                  {en ? 'Extracting binary stream...' : '실제 바이너리 페이로드 판독 중...'}
-                                </div>
-                              ) : !previewArtifact || !previewBytes ? (
-                                <div className="py-10 text-center text-slate-500">
-                                  {en
-                                    ? 'Click any row on the left to inspect its genuine binary/image/archive/media content.'
-                                    : '목록에서 파일을 선택하면 이미지(EXIF)·ZIP 내부목록·PDF·텍스트(EUC-KR/UTF-8)·미디어·Hex 및 4축 점수를 표시합니다.'}
-                                </div>
-                              ) : previewMode === 'auto' && previewImageUrl ? (
-                                <div className="space-y-2 text-center flex-1 flex flex-col items-center justify-center min-h-0">
-                                  <img
-                                    src={previewImageUrl}
-                                    alt={previewArtifact.name}
-                                    className="max-h-[calc(100%-44px)] max-w-full mx-auto rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 object-contain"
-                                  />
-                                  <div className="text-[10px] font-mono tabular-nums text-slate-500 shrink-0 space-y-0.5">
-                                    <div>
-                                      {previewDerived?.imageMeta?.dimensions
-                                        ? `${previewDerived.imageMeta.dimensions} · `
-                                        : ''}
-                                      {previewBytes.length.toLocaleString()} B · CRC32 {previewCrc32}
-                                    </div>
-                                    {(previewDerived?.imageMeta?.cameraMake ||
-                                      previewDerived?.imageMeta?.cameraModel ||
-                                      previewDerived?.imageMeta?.capturedAt) && (
-                                      <div className="text-sky-600 dark:text-sky-400">
-                                        EXIF:{' '}
-                                        {[
-                                          previewDerived.imageMeta.cameraMake,
-                                          previewDerived.imageMeta.cameraModel,
-                                          previewDerived.imageMeta.capturedAt
-                                        ]
-                                          .filter(Boolean)
-                                          .join(' · ')}
-                                      </div>
-                                    )}
-                                  </div>
-                                </div>
-                              ) : previewMode === 'auto' && previewMediaUrl ? (
-                                <div className="flex-1 flex flex-col items-center justify-center gap-3 p-2">
-                                  {previewMediaUrl.kind === 'video' ? (
-                                    <video
-                                      controls
-                                      src={previewMediaUrl.url}
-                                      className="max-h-[240px] w-full rounded border border-slate-700 bg-black"
-                                    />
-                                  ) : (
-                                    <audio controls src={previewMediaUrl.url} className="w-full" />
-                                  )}
-                                  <div className="text-[11px] font-mono tabular-nums text-slate-500">
-                                    {previewMediaUrl.mime} · {formatByteSize(previewBytes.length)}
-                                    {previewTruncatedHint ? ` (${en ? 'Partial stream' : '앞부분 샘플'})` : ''}
-                                  </div>
-                                </div>
-                              ) : previewMode === 'auto' && previewDerived?.zipInfo ? (
-                                <div className="flex-1 flex flex-col min-h-0 space-y-2">
-                                  <div className="flex items-center justify-between text-[11px] font-mono text-slate-600 dark:text-slate-300">
-                                    <span className="font-bold">
-                                      {en ? 'Archive Central Directory' : '압축 / OOXML 내부 엔트리 목록'} (
-                                      {previewDerived.zipInfo.totalEntriesDeclared})
-                                    </span>
-                                    {previewDerived.zipInfo.truncatedParse && (
-                                      <span className="text-amber-600 dark:text-amber-400">
-                                        {en ? 'Local Headers Only (EOCD Missing)' : 'EOCD 누락 · 로컬 헤더 기반 복구'}
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className="flex-1 overflow-y-auto border border-slate-200 dark:border-slate-700 rounded bg-white dark:bg-slate-900">
-                                    <table className="w-full text-left text-[10px] font-mono">
-                                      <thead className="bg-slate-100 dark:bg-slate-800 text-slate-500 sticky top-0">
-                                        <tr>
-                                          <th className="p-1.5">{en ? 'Entry Path' : '내부 경로'}</th>
-                                          <th className="p-1.5 text-right">{en ? 'Size' : '원본 크기'}</th>
-                                          <th className="p-1.5 text-right">CRC32</th>
-                                        </tr>
-                                      </thead>
-                                      <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                                        {previewDerived.zipInfo.entries.map((entry, idx) => (
-                                          <tr key={`${entry.name}-${idx}`}>
-                                            <td className="p-1.5 truncate max-w-[180px] text-slate-700 dark:text-slate-200">
-                                              {entry.name}
-                                            </td>
-                                            <td className="p-1.5 text-right tabular-nums text-slate-500">
-                                              {formatByteSize(entry.uncompressedSize)}
-                                            </td>
-                                            <td className="p-1.5 text-right tabular-nums text-slate-400">
-                                              {entry.crc32Hex}
-                                            </td>
-                                          </tr>
-                                        ))}
-                                      </tbody>
-                                    </table>
-                                  </div>
-                                </div>
-                              ) : previewMode === 'auto' && previewDerived?.pdfMeta ? (
-                                <div className="flex-1 flex flex-col min-h-0 space-y-2">
-                                  <div className="p-2 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-[11px] space-y-1">
-                                    <div className="flex items-center justify-between">
-                                      <span className="font-bold text-blue-600 dark:text-blue-400">
-                                        PDF v{previewDerived.pdfMeta.pdfVersion} · ~{previewDerived.pdfMeta.estimatedPages}{' '}
-                                        {en ? 'page(s)' : '페이지'}
-                                      </span>
-                                      <span className="text-slate-500">
-                                        xref:{previewDerived.pdfMeta.hasXref ? 'OK' : 'MISSING'} · EOF:
-                                        {previewDerived.pdfMeta.hasEof ? 'OK' : 'MISSING'}
-                                      </span>
-                                    </div>
-                                    {previewDerived.pdfMeta.titleHint && (
-                                      <div className="text-slate-600 dark:text-slate-300 truncate">
-                                        Title: {previewDerived.pdfMeta.titleHint}
-                                      </div>
-                                    )}
-                                  </div>
-                                  <pre className="flex-1 min-h-[120px] p-2.5 rounded bg-slate-900 text-slate-200 font-mono text-[10px] leading-relaxed whitespace-pre-wrap break-all overflow-y-auto">
-                                    {previewDerived.decodedText?.text || ''}
-                                  </pre>
-                                </div>
-                              ) : previewMode === 'auto' &&
-                                previewDerived?.isTextLike &&
-                                previewDerived.decodedText ? (
-                                <div className="flex-1 flex flex-col min-h-0 space-y-1.5">
-                                  <div className="text-[10px] font-mono text-slate-500 flex items-center justify-between">
-                                    <span>
-                                      {en ? 'Detected Charset:' : '감지 인코딩:'}{' '}
-                                      <strong className="text-blue-600 dark:text-blue-400">
-                                        {previewDerived.decodedText.encoding}
-                                      </strong>
-                                    </span>
-                                    <span className="tabular-nums">{formatByteSize(previewBytes.length)}</span>
-                                  </div>
-                                  <pre className="flex-1 min-h-[150px] p-2.5 rounded bg-slate-900 text-slate-200 font-mono text-[10px] leading-relaxed whitespace-pre-wrap break-all overflow-y-auto">
-                                    {previewDerived.decodedText.text}
-                                  </pre>
-                                </div>
-                              ) : (
-                                <div className="flex-1 flex flex-col min-h-0 space-y-1.5">
-                                  {previewDerived && previewDerived.zeroRuns.length > 0 && (
-                                    <div className="px-2 py-1 rounded border border-amber-500/40 bg-amber-500/10 text-[10px] font-mono text-amber-700 dark:text-amber-300">
-                                      {en
-                                        ? `Detected ${previewDerived.zeroRuns.length} 0x00 zero-filled sector block(s) — highlighted below.`
-                                        : `0x00 패딩 의심 섹터 블록 ${previewDerived.zeroRuns.length}구간 감지됨 — 아래 Amber 행으로 강조 표시`}
-                                    </div>
-                                  )}
-                                  <div className="flex-1 min-h-[150px] p-2.5 rounded bg-slate-900 text-emerald-400 font-mono text-[10px] leading-snug overflow-x-auto overflow-y-auto tabular-nums">
-                                    {Array.from(
-                                      { length: Math.min(80, Math.ceil(previewBytes.length / 16)) },
-                                      (_, row) => {
-                                        const off = row * 16;
-                                        const slice = previewBytes.subarray(off, off + 16);
-                                        const byteArr = Array.from<number>(slice);
-                                        const isZeroRow =
-                                          byteArr.length >= 16 && byteArr.every(b => b === 0);
-                                        const inZeroSpan =
-                                          isZeroRow &&
-                                          Boolean(
-                                            previewDerived?.zeroRuns.some(
-                                              z => off >= z.offsetBytes && off < z.offsetBytes + z.lengthBytes
-                                            )
-                                          );
-                                        const hexCols = byteArr
-                                          .map((b: number) => b.toString(16).toUpperCase().padStart(2, '0'))
-                                          .join(' ')
-                                          .padEnd(47, ' ');
-                                        const ascii = byteArr
-                                          .map((b: number) =>
-                                            b >= 32 && b <= 126 ? String.fromCharCode(b) : '.'
-                                          )
-                                          .join('');
-                                        return (
-                                          <div
-                                            key={off}
-                                            className={`whitespace-pre ${
-                                              inZeroSpan
-                                                ? 'bg-amber-500/15 text-amber-300'
-                                                : isZeroRow
-                                                ? 'text-slate-500'
-                                                : ''
-                                            }`}
-                                          >
-                                            {`${off.toString(16).toUpperCase().padStart(6, '0')}  ${hexCols}  |${ascii}|${
-                                              inZeroSpan ? '  [0x00 PAD]' : ''
-                                            }`}
-                                          </div>
-                                        );
-                                      }
-                                    )}
-                                  </div>
-                                </div>
-                              )}
-                            </div>
-
-                            {previewArtifact && (
-                              <div className="px-3 py-2 border-t border-slate-200 dark:border-slate-800 text-[10px] font-mono tabular-nums text-slate-500 space-y-1 bg-slate-100/50 dark:bg-[#0B101D]">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="inline-flex items-center gap-1.5 min-w-0">
-                                    <span
-                                      className={`rounded border px-1.5 py-0.5 font-bold ${getGradeBadgeClasses(
-                                        previewArtifact.recoverabilityGrade
-                                      )}`}
-                                    >
-                                      {previewArtifact.recoverabilityGrade || 'C'}{' '}
-                                      {previewArtifact.recoverabilityScore ?? previewArtifact.confidencePct}
-                                    </span>
-                                    {previewArtifact.gradeBreakdown && (
-                                      <span className="truncate text-slate-600 dark:text-slate-300">
-                                        C:{previewArtifact.gradeBreakdown.clusterIntegrityPts}/40 · S:
-                                        {previewArtifact.gradeBreakdown.containerValidationPts}/30 · E:
-                                        {previewArtifact.gradeBreakdown.entropyHealthPts}/15 · M:
-                                        {previewArtifact.gradeBreakdown.metadataCompletenessPts}/15
-                                      </span>
-                                    )}
-                                  </span>
-                                  <span className="shrink-0">CRC32 {previewCrc32 || '-'}</span>
-                                </div>
-                                <div className="flex items-center justify-between gap-2">
-                                  <span
-                                    className={`truncate ${
-                                      (previewValidation?.state || previewArtifact.validationState) === 'valid'
-                                        ? 'text-emerald-600 dark:text-emerald-400'
-                                        : (previewValidation?.state || previewArtifact.validationState) === 'zero_padded' ||
-                                          (previewValidation?.state || previewArtifact.validationState) === 'truncated_footer'
-                                        ? 'text-amber-600 dark:text-amber-400'
-                                        : 'text-slate-500 dark:text-slate-400'
-                                    }`}
-                                  >
-                                    {previewArtifact.conflictingOwnerHint
-                                      ? `${previewArtifact.conflictingOwnerHint} · `
-                                      : ''}
-                                    {previewValidation?.note ||
-                                      previewArtifact.validationNote ||
-                                      previewArtifact.sourceMethod}
-                                  </span>
-                                  {(previewArtifact.zeroPaddedSectors ?? 0) > 0 && (
-                                    <span className="shrink-0 text-amber-600 dark:text-amber-400">
-                                      0x00 Pad: {previewArtifact.zeroPaddedSectors}s
-                                    </span>
-                                  )}
-                                </div>
-                                <div className="flex items-center justify-between gap-2 text-slate-400">
-                                  <span className="truncate">
-                                    {previewArtifact.recycleBinOriginalPath
-                                      ? `$I→${previewArtifact.recycleBinOriginalPath}`
-                                      : `${previewArtifact.journalSource || previewArtifact.sourceMethod}${
-                                          previewArtifact.originalNameSource ? ` · ${previewArtifact.originalNameSource}` : ''
-                                        }${
-                                          previewArtifact.originalNameFallback
-                                            ? ` (${previewArtifact.originalNameFallback} → ${previewArtifact.name})`
-                                            : ''
-                                        } · LBA #${previewArtifact.startLba.toLocaleString()}${
-                                          previewArtifact.clusterRanges && previewArtifact.clusterRanges.length > 1
-                                            ? ` (${previewArtifact.clusterRanges.length} extents)`
-                                            : ''
-                                        }`}
-                                  </span>
-                                  {(previewArtifact.deletedTimestampIso || previewArtifact.modifiedTimestampIso) && (
-                                    <span className="inline-flex items-center gap-1 shrink-0">
-                                      <Clock className="w-3 h-3" />
-                                      {(previewArtifact.deletedTimestampIso || previewArtifact.modifiedTimestampIso || '')
-                                        .replace('T', ' ')
-                                        .slice(0, 19)}
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-                            )}
-                          </div>
+                          <WizardStep4PreviewPane
+                            en={en}
+                            showFolderTree={showFolderTree}
+                            workbenchPaneHeightPx={workbenchPaneHeightPx}
+                            previewArtifact={previewArtifact}
+                            previewMode={previewMode}
+                            setPreviewMode={setPreviewMode}
+                            previewTruncatedHint={previewTruncatedHint}
+                            isLoadingPreview={isLoadingPreview}
+                            previewBytes={previewBytes}
+                            previewImageUrl={previewImageUrl}
+                            previewMediaUrl={previewMediaUrl}
+                            previewDerived={previewDerived}
+                            previewCrc32={previewCrc32}
+                            previewValidation={previewValidation}
+                          />
                         </div>
                       </div>
                       )
@@ -7553,94 +5662,24 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
             )}
           </div>
 
-          {/* Footer Navigation Buttons */}
-          <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] shrink-0">
-            <button
-              type="button"
-              onClick={() => setStep(prev => Math.max(1, prev - 1))}
-              disabled={step === 1 || isExecuting}
-              className="px-4 py-2 rounded-md border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
-            >
-              {en ? 'Previous' : '이전'}
-            </button>
-
-            <div className="flex flex-wrap items-center gap-2">
-              {hasPreservedResults && !isExecuting && step < 4 && (
-                <button
-                  type="button"
-                  onClick={() => setStep(4)}
-                  className="px-3.5 py-2 rounded-md border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"
-                >
-                  <span>{en ? 'View Preserved Results (Step 4)' : '보존된 결과 보기 (4단계)'}</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </button>
-              )}
-              {step < 3 ? (
-                <button
-                  type="button"
-                  disabled={step === 2 && !canProceedFromStep2()}
-                  onClick={() => setStep(prev => prev + 1)}
-                  className="px-4 py-2 rounded-md bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold shadow-xs cursor-pointer flex items-center gap-1.5 disabled:opacity-40"
-                >
-                  <span>{en ? 'Next' : '다음'}</span>
-                </button>
-              ) : step === 3 ? (
-                <button
-                  type="button"
-                  onClick={() => void handleRunWizard()}
-                  disabled={isExecuting}
-                  className="px-5 py-2 rounded-md bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold shadow-xs cursor-pointer flex items-center gap-1.5 disabled:opacity-50"
-                >
-                  <Play className="w-3.5 h-3.5" />
-                  <span>{en ? 'Execute Recovery Scan' : '실제 복구 스캔 및 추출 실행'}</span>
-                </button>
-              ) : isExecuting ? (
-                <div className="flex items-center gap-2">
-                  {(activeScenario === 'deleted_files' ||
-                    activeScenario === 'formatted_drive' ||
-                    activeScenario === 'lost_partition') && (
-                    <button
-                      type="button"
-                      onClick={handleTogglePauseScan}
-                      className={`px-4 py-2 rounded-md text-white text-xs font-bold shadow-xs cursor-pointer inline-flex items-center gap-1.5 ${
-                        isPaused ? 'bg-blue-600 hover:bg-blue-500' : 'bg-amber-600 hover:bg-amber-500'
-                      }`}
-                    >
-                      {isPaused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-                      <span>{isPaused ? (en ? 'Resume' : '재개') : en ? 'Pause' : '일시정지'}</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={handleCancelWizard}
-                    className="px-5 py-2 rounded-md bg-red-600 hover:bg-red-500 text-white text-xs font-bold shadow-xs cursor-pointer inline-flex items-center gap-1.5"
-                  >
-                    <Square className="w-3 h-3 fill-current" />
-                    <span>{en ? 'Abort Scan' : '작업 중단'}</span>
-                  </button>
-                </div>
-              ) : (
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={handleResetWizard}
-                    disabled={isExportingSelection}
-                    className="px-4 py-2 rounded-md border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer inline-flex items-center gap-1.5"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    <span>{en ? 'New Scan (Reset)' : '새 복구 (초기화)'}</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={onClose}
-                    className="px-5 py-2 rounded-md bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold shadow-xs cursor-pointer"
-                  >
-                    {en ? 'Finish & Close' : '완료 및 닫기'}
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
+          <WizardFooterNav
+            en={en}
+            step={step}
+            isExecuting={isExecuting}
+            isPaused={isPaused}
+            isExportingSelection={isExportingSelection}
+            hasPreservedResults={hasPreservedResults}
+            canProceedFromStep2={canProceedFromStep2()}
+            activeScenario={activeScenario}
+            onPrevStep={() => setStep(prev => Math.max(1, prev - 1))}
+            onNextStep={() => setStep(prev => prev + 1)}
+            onViewResults={() => setStep(4)}
+            onRunWizard={() => void handleRunWizard()}
+            onTogglePauseScan={handleTogglePauseScan}
+            onCancelWizard={handleCancelWizard}
+            onResetWizard={handleResetWizard}
+            onClose={onClose}
+          />
         </div>
       </div>
 

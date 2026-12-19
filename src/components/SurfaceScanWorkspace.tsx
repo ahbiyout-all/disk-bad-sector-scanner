@@ -27,6 +27,7 @@ import { ContiguousDegradationZone, PredictiveFailureReport } from '../utils/pre
 import { DriveLifespanPrediction } from '../utils/predictiveAnalyticsBridge';
 import { DriveVerdictActionId } from '../utils/driveVerdict';
 import { DriveActionVerdictCard } from './DriveActionVerdictCard';
+import { GuidedGoalCards, GuidedGoalId } from './GuidedGoalCards';
 import { TelemetryPanel } from './TelemetryPanel';
 import { SectorGrid } from './SectorGrid';
 import { ResponseBucketsBar, BucketKey } from './ResponseBucketsBar';
@@ -39,11 +40,14 @@ import {
   Activity,
   ArrowRight,
   BarChart3,
+  ChevronDown,
+  ChevronUp,
   Cpu,
   Crosshair,
   Play,
   RotateCcw,
-  SlidersHorizontal
+  SlidersHorizontal,
+  Wrench
 } from 'lucide-react';
 
 export type SurfaceScanSubTab = 'map' | 'graph' | 'analytics' | 'hardware' | 'config';
@@ -141,6 +145,7 @@ export interface SurfaceScanWorkspaceProps {
   onOpenUsbMatrix: () => void;
   onOpenGuide: () => void;
   onSwitchMainTab: (tab: MainAppTab) => void;
+  onSelectGuidedGoal: (goal: GuidedGoalId) => void;
 }
 
 export const SurfaceScanWorkspace: React.FC<SurfaceScanWorkspaceProps> = React.memo(({
@@ -232,10 +237,13 @@ export const SurfaceScanWorkspace: React.FC<SurfaceScanWorkspaceProps> = React.m
   onOpenHardwareTool,
   onOpenUsbMatrix,
   onOpenGuide,
-  onSwitchMainTab
+  onSwitchMainTab,
+  onSelectGuidedGoal
 }) => {
   const en = locale === 'en';
   const scanStatus = telemetry.status;
+  const [advancedDrawerOpen, setAdvancedDrawerOpen] = React.useState<boolean>(false);
+  const showAdvancedTabs = advancedDrawerOpen || surfaceScanSubTab !== 'map';
 
   const precisionLabel =
     surfacePrecisionOptions.precisionLevel === 'full_surface'
@@ -257,6 +265,13 @@ export const SurfaceScanWorkspace: React.FC<SurfaceScanWorkspaceProps> = React.m
         lifespanSummary={lifespanSummary}
         locale={locale}
         onAction={onVerdictAction}
+      />
+
+      {/* Upfront Guided Goal Cards for Everyday Users (hidden while scan is actively running) */}
+      <GuidedGoalCards
+        locale={locale}
+        isScanning={scanStatus === 'scanning'}
+        onSelectGoal={onSelectGuidedGoal}
       />
 
       {/* Streamlined Top Telemetry & Playback Controls Strip */}
@@ -312,77 +327,122 @@ export const SurfaceScanWorkspace: React.FC<SurfaceScanWorkspaceProps> = React.m
         </div>
       )}
 
-      {/* Sub-Tab Navigation Bar */}
-      <div className="flex items-center justify-between gap-2 bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-lg p-1.5 shadow-xs overflow-x-auto">
-        <div className="flex items-center gap-1 shrink-0" role="tablist" aria-label={en ? 'Surface scan views' : '디스크 표면검사 세부 탭'}>
-          {(
-            [
-              {
-                id: 'map',
-                label: en ? 'Sector Map' : 'LBA 섹터 지도',
-                icon: <Crosshair className="w-3.5 h-3.5 shrink-0" />,
-                meta: `${blocks.length >= 1000 ? `${Math.round(blocks.length / 1000)}k` : blocks.length}`
-              },
-              {
-                id: 'graph',
-                label: en ? 'Speed Graph' : '속도 그래프 · 지연 구간',
-                icon: <Activity className="w-3.5 h-3.5 shrink-0" />,
-                meta: badCount > 0 ? `${badCount} BAD` : undefined
-              },
-              {
-                id: 'analytics',
-                label: en ? 'Response Analytics' : '응답 통계 · 열화 예측',
-                icon: <BarChart3 className="w-3.5 h-3.5 shrink-0" />
-              },
-              {
-                id: 'hardware',
-                label: en ? 'Hardware & Queue' : '하드웨어 상태 · 작업 큐',
-                icon: <Cpu className="w-3.5 h-3.5 shrink-0" />,
-                meta: tasks.length > 0 ? `${tasks.length}` : undefined
-              },
-              {
-                id: 'config',
-                label: en ? 'Scan Settings' : '검사 설정 · 방식',
-                icon: <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
-              }
-            ] as const
-          ).map(tab => {
-            const isActive = surfaceScanSubTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={isActive}
-                onClick={() => onChangeSurfaceScanSubTab(tab.id)}
-                className={`px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-                  isActive
-                    ? 'bg-blue-600 text-white shadow-xs'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                {tab.icon}
-                <span>{tab.label}</span>
-                {'meta' in tab && tab.meta && (
-                  <span
-                    className={`text-[10px] font-mono tabular-nums ${
-                      isActive ? 'text-blue-100' : 'text-slate-400 dark:text-slate-500'
-                    }`}
-                  >
-                    ({tab.meta})
-                  </span>
-                )}
-              </button>
-            );
-          })}
+      {/* Sub-Tab Navigation Bar (Sector Map + Tucked-Away Advanced Technician Tools) */}
+      <div className="flex flex-wrap items-center justify-between gap-2 bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-lg p-1.5">
+        <div className="flex flex-wrap items-center gap-1" role="tablist" aria-label={en ? 'Surface scan views' : '디스크 표면검사 세부 탭'}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={surfaceScanSubTab === 'map'}
+            onClick={() => onChangeSurfaceScanSubTab('map')}
+            className={`px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+              surfaceScanSubTab === 'map'
+                ? 'bg-blue-600 text-white'
+                : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+            }`}
+          >
+            <Crosshair className="w-3.5 h-3.5 shrink-0" />
+            <span>{en ? 'Sector Map' : 'LBA 섹터 지도'}</span>
+            <span
+              className={`text-[10px] font-mono tabular-nums ${
+                surfaceScanSubTab === 'map' ? 'text-blue-100' : 'text-slate-400 dark:text-slate-500'
+              }`}
+            >
+              ({blocks.length >= 1000 ? `${Math.round(blocks.length / 1000)}k` : blocks.length})
+            </span>
+          </button>
+
+          {showAdvancedTabs &&
+            (
+              [
+                {
+                  id: 'graph',
+                  label: en ? 'Speed Graph' : '속도 그래프 · 지연 구간',
+                  icon: <Activity className="w-3.5 h-3.5 shrink-0" />,
+                  meta: badCount > 0 ? `${badCount} BAD` : undefined
+                },
+                {
+                  id: 'analytics',
+                  label: en ? 'Response Analytics' : '응답 통계 · 열화 예측',
+                  icon: <BarChart3 className="w-3.5 h-3.5 shrink-0" />
+                },
+                {
+                  id: 'hardware',
+                  label: en ? 'Hardware & Queue' : '하드웨어 상태 · 작업 큐',
+                  icon: <Cpu className="w-3.5 h-3.5 shrink-0" />,
+                  meta: tasks.length > 0 ? `${tasks.length}` : undefined
+                },
+                {
+                  id: 'config',
+                  label: en ? 'Scan Settings' : '검사 설정 · 방식',
+                  icon: <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                }
+              ] as const
+            ).map(tab => {
+              const isActive = surfaceScanSubTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => onChangeSurfaceScanSubTab(tab.id)}
+                  className={`px-2.5 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
+                    isActive
+                      ? 'bg-blue-600 text-white'
+                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                  }`}
+                >
+                  {tab.icon}
+                  <span>{tab.label}</span>
+                  {'meta' in tab && tab.meta && (
+                    <span
+                      className={`text-[10px] font-mono tabular-nums ${
+                        isActive ? 'text-blue-100' : 'text-slate-400 dark:text-slate-500'
+                      }`}
+                    >
+                      ({tab.meta})
+                    </span>
+                  )}
+                </button>
+              );
+            })}
         </div>
 
-        <div className="hidden xl:flex items-center gap-2 pr-2 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
-          <span className="font-semibold text-slate-700 dark:text-slate-200 truncate max-w-[180px]">
-            {activeDrive.model}
-          </span>
-          <span aria-hidden="true">·</span>
-          <span>{activeDrive.capacityGb !== null ? `${activeDrive.capacityGb}GB` : 'N/A'}</span>
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              if (showAdvancedTabs && surfaceScanSubTab !== 'map') {
+                onChangeSurfaceScanSubTab('map');
+                setAdvancedDrawerOpen(false);
+              } else {
+                setAdvancedDrawerOpen(prev => !prev);
+              }
+            }}
+            aria-expanded={showAdvancedTabs}
+            className="px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+          >
+            <Wrench className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
+            <span>
+              {showAdvancedTabs
+                ? en ? 'Hide Advanced Tools' : '고급 도구 접기'
+                : en ? 'Advanced Technician Tools' : '기술자 고급 도구'}
+            </span>
+            {showAdvancedTabs ? (
+              <ChevronUp className="w-3.5 h-3.5 text-slate-400" />
+            ) : (
+              <ChevronDown className="w-3.5 h-3.5 text-slate-400" />
+            )}
+          </button>
+
+          <div className="hidden xl:flex items-center gap-2 pr-1 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
+            <span className="font-semibold text-slate-700 dark:text-slate-200 truncate max-w-[180px]">
+              {activeDrive.model}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>{activeDrive.capacityGb !== null ? `${activeDrive.capacityGb}GB` : 'N/A'}</span>
+          </div>
         </div>
       </div>
 

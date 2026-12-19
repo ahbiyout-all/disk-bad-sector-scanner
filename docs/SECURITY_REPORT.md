@@ -60,6 +60,11 @@ This document specifies the protocols used to ensure that no confidential data, 
   - `src-tauri/src/main.rs` binds Win32 common file/folder/save dialogs to the foreground window (`get_active_dialog_owner_hwnd`), dispatches notifications cleanly without shell interpolation via WinRT Toast (`SecurityElement::Escape`) + 6s NotifyIcon fallback, isolates NTFS `$MFT Resident` payloads in a bounded `RUST_DEEP_RECOVER_RESIDENT_CACHE` (4,096 entries max), and guards `DiskSpans` against unaligned or `> 2 TiB` 32-bit LBA truncation.
   - `scripts/package-winpe.mjs` (`Inject_WinPE_BootWim.ps1 -Edition FullAllInOne`) bridges host System32 WebView2 support DLLs (`mf.dll`, `mfplat.dll`, `d3d11.dll`, etc.) strictly from the technician's local Windows host during offline `boot.wim` creation rather than redistributing OS binaries in public GitHub release archives.
   - All manifests, Rust crates, C++ DLLs, Win32 launchers, TS bridges, installer/packaging scripts, CI checks, and `docs/*` are verified at **`v4.7.1`** with zero exposed personal emails or credentials.
+- **v4.7.2 Deep Audit: Simulator Fault Isolation, Modular Guard Retention & Full Cross-Layer Parity**:
+  - `src/utils/demoScanScenario.ts` strictly gates deterministic simulated faults (`slow`/`critical`/`bad`) behind exact drive ID equality (`BAD_SECTOR_DEMO_DRIVE_ID = 'drive-browser-image-demo-bad-sectors-8mb'`), ensuring zero mutation or false-positive fault injection on physical drives, the healthy OPFS diagnostic image, or user-mounted `.img/.dd/.bin` dumps.
+  - `verifyAndDrillSuspectBlock` short-circuits cleanly only for `isBadSectorDemoDriveId(drive.id)` so real retry/drilldown logic on physical hardware remains unchanged.
+  - Extraction of `UserRecoveryWizardModal.tsx` into `useWizardWindowLayout` and 6 `recoveryWizard/*` components preserves all `checkRecoveryDestSafetyNative` / WinPE `X:` RAM-disk guards and BitLocker/LUKS volatile overlay controls (verified by `tests/wizardModularizationAndDemo.test.ts`).
+  - All manifests, Rust crates, C++ DLLs, Win32 launchers, TS bridges, installer/packaging scripts, CI checks, `README.md`, and `docs/*` are synchronized at **`v4.7.2`** (`2026-12-19`) with zero exposed personal emails or credentials.
 
 5. **Security Scan Checklist**:
    - [x] No personal API keys or OAuth tokens in code.

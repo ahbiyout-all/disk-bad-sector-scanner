@@ -45,6 +45,7 @@ import {
   unmountBrowserImageDrive,
   writeMountedBrowserImageRange
 } from './browserImageMount';
+import { evaluateDemoSectorFault, isBadSectorDemoDriveId } from './demoScanScenario';
 
 export interface NativeIoBenchmarkResult {
   supported: boolean;
@@ -1010,6 +1011,20 @@ export async function executeRealPhysicalSectorProbe(
         latencyMs: -1,
         throughputMbSec: 0,
         errorCode: 'IMAGE_EOF_OR_READ_FAIL',
+        zoneTag
+      };
+    }
+    const demoFault = evaluateDemoSectorFault(drive.id, startLbaNum, startLbaNum + sectorCount - 1);
+    if (demoFault) {
+      return {
+        status: demoFault.status,
+        latencyMs: demoFault.simulatedLatencyMs,
+        throughputMbSec:
+          demoFault.status === 'bad'
+            ? 0
+            : computeThroughputMbSec(bytes.length, demoFault.simulatedLatencyMs, 0.005),
+        errorCode: demoFault.errorCode,
+        checksum: demoFault.status === 'bad' ? undefined : 'DEMO_SIMULATED_FAULT',
         zoneTag
       };
     }
@@ -2203,6 +2218,23 @@ async function probeSubLbaWindow(
       };
     }
     const crc32Hex = computeBufferCrc32Hex(bytes);
+    const demoFault = evaluateDemoSectorFault(drive.id, clampedStart, clampedStart + browserCount - 1);
+    if (demoFault) {
+      return {
+        lba: clampedStart,
+        endLba: clampedStart + browserCount - 1,
+        sectorCount: browserCount,
+        status: demoFault.status,
+        latencyMs: demoFault.simulatedLatencyMs,
+        throughputMbSec:
+          demoFault.status === 'bad'
+            ? 0
+            : computeThroughputMbSec(bytes.length, demoFault.simulatedLatencyMs, 0.005),
+        errorCode: demoFault.errorCode,
+        crc32Hex: demoFault.status === 'bad' ? undefined : crc32Hex,
+        checksum: demoFault.status === 'bad' ? undefined : `CRC32:${crc32Hex}`
+      };
+    }
     const throughputMbSec = computeThroughputMbSec(bytes.length, latencyMs, 0.005);
     return {
       lba: clampedStart,
@@ -2289,6 +2321,21 @@ async function verifyAndDrillSuspectBlock(
   let anomalyVerdict: 'confirmed' | 'transient_spike' | 'crc_mismatch' | undefined;
   let errorCode = worstOutcome.errorCode;
   let crc32Hex = worstOutcome.crc32Hex;
+
+  // Deterministic demo faults should never be overwritten by a clean retry read
+  if (isBadSectorDemoDriveId(drive.id)) {
+    return {
+      finalStatus: worstOutcome.status,
+      finalLatencyMs: worstOutcome.latencyMs,
+      retryAttempts: worstOutcome.status === 'bad' ? 2 : 1,
+      anomalyVerdict: 'confirmed',
+      pinpointedLba: worstOutcome.lba,
+      pinpointedEndLba: worstOutcome.endLba,
+      pinpointNote: `시뮬레이터 데모 결함 구간: #${worstOutcome.lba.toLocaleString()}~#${worstOutcome.endLba.toLocaleString()} (물리 디스크와 무관)`,
+      errorCode: worstOutcome.errorCode,
+      crc32Hex: worstOutcome.crc32Hex
+    };
+  }
 
   // 1. Double-read CRC32 stability check if enabled
   if (worstOutcome.crcMismatch) {
@@ -2723,17 +2770,35 @@ async function sweepFullBlockPrecision(
         });
       } else {
         const crc32Hex = precisionOptions.enableCrcStabilityCheck ? computeBufferCrc32Hex(bytes) : undefined;
-        const throughputMbSec = computeThroughputMbSec(bytes.length, latencyMs, 0.005);
-        updateAggregate({
-          lba: bCursor,
-          endLba: bCursor + count - 1,
-          sectorCount: count,
-          status: classifyLatencyWithThresholds(latencyMs, thresholds),
-          latencyMs,
-          throughputMbSec,
-          crc32Hex,
-          checksum: crc32Hex ? `CRC32:${crc32Hex}` : 'BROWSER_FULL_SWEEP_OK'
-        });
+        const demoFault = evaluateDemoSectorFault(drive.id, bCursor, bCursor + count - 1);
+        if (demoFault) {
+          updateAggregate({
+            lba: bCursor,
+            endLba: bCursor + count - 1,
+            sectorCount: count,
+            status: demoFault.status,
+            latencyMs: demoFault.simulatedLatencyMs,
+            throughputMbSec:
+              demoFault.status === 'bad'
+                ? 0
+                : computeThroughputMbSec(bytes.length, demoFault.simulatedLatencyMs, 0.005),
+            errorCode: demoFault.errorCode,
+            crc32Hex: demoFault.status === 'bad' ? undefined : crc32Hex,
+            checksum: demoFault.status === 'bad' ? undefined : 'DEMO_SIMULATED_FAULT'
+          });
+        } else {
+          const throughputMbSec = computeThroughputMbSec(bytes.length, latencyMs, 0.005);
+          updateAggregate({
+            lba: bCursor,
+            endLba: bCursor + count - 1,
+            sectorCount: count,
+            status: classifyLatencyWithThresholds(latencyMs, thresholds),
+            latencyMs,
+            throughputMbSec,
+            crc32Hex,
+            checksum: crc32Hex ? `CRC32:${crc32Hex}` : 'BROWSER_FULL_SWEEP_OK'
+          });
+        }
       }
       bCursor += count;
     }
