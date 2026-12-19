@@ -48,9 +48,10 @@ if errorlevel 1 exit /b 1
 
 echo.
 echo ===================================================================
-echo   WINPE STANDALONE BUILD READY:
+echo   WINPE STANDALONE & ALL-IN-ONE FULL BUILDS READY:
 echo     dist-packages\DiskBadSectorScanner-WinPE-v%APP_VERSION%\
-echo   Run Start_DiskSentinel_WinPE.cmd in any Windows PE USB/RAM session.
+echo     dist-packages\DiskBadSectorScanner-WinPE-Full-AllInOne-v%APP_VERSION%\
+echo   Run Start_DiskSentinel_WinPE_Full.cmd for Full Desktop Features in WinPE.
 echo ===================================================================
 if /i not "%~1"=="--no-pause" pause
 exit /b 0

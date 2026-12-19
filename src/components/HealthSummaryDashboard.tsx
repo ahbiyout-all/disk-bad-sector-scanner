@@ -1112,7 +1112,7 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
                     <span>S.M.A.R.T. 하드웨어 자체 진단 (Hardware Self-Test)</span>
                   </div>
                   <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                    ATA SMART Execute Off-line Immediate (0xD4) 커널 패스스루 명령 전송
+                    ATA SMART Execute Off-line (0xD4) / NVMe Device Self-test (0x14) 커널 패스스루 명령 전송
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-1.5">
@@ -1136,8 +1136,9 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
                   </button>
                   <button
                     type="button"
-                    disabled={!isTauriRuntime || !drive.id.startsWith('drive-tauri-physical-') || smartSelfTestState?.status === 'running'}
+                    disabled={!isTauriRuntime || !drive.id.startsWith('drive-tauri-physical-') || drive.type === 'NVMe' || smartSelfTestState?.status === 'running'}
                     onClick={() => onRunSmartSelfTest('conveyance')}
+                    title={drive.type === 'NVMe' ? 'ATA/SATA 전용 (NVMe 미지원)' : 'ATA Conveyance (운송 손상 점검) 자가 진단'}
                     className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-[11px] font-semibold border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
                   >
                     Conveyance

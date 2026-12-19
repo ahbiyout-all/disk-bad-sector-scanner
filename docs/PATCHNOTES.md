@@ -4,8 +4,15 @@ All notable changes to this project will be documented in this file. This projec
 
 ---
 
-## [v4.7.1] - 2026-12-15
+## [v4.7.1] - 2026-12-18
 ### Added & Enhanced
+- **WinPE Full All-in-One 에디션 신설 및 GitHub Releases 자동 배포 (`scripts/package-winpe.mjs`, `.github/workflows/tauri-desktop.yml`, `build-winpe.bat`, `src-tauri/tauri.winpe.conf.json`, `package.json`)**:
+  - 용량 제한 없이 WinPE 환경에서 **전체 데스크톱 UI와 모든 진단·복구 기능을 그대로 구동하는 Mode 4(`DiskBadSectorScanner-WinPE-Full-AllInOne-v4.7.1-x64.zip`)** 를 GitHub Actions 릴리스 자산에 추가.
+  - CI 워크플로우에 `Provision Full WebView2 Runtime` 단계를 신설해 Microsoft Edge WebView2 Fixed Runtime(`msedgewebview2.exe`) 동봉을 강제 검증하고, `Start_DiskSentinel_WinPE_Full.cmd`(Full WebView2 우선 부팅 + `--use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader` VGA 소프트웨어 렌더링 + 비정상 종료 시 Lite 자동 폴백), 6종 정적 CRT Native DLL, MSVC C++ 런타임(`vcruntime140*`/`msvcp140`/`concrt140`), `Inject_WinPE_BootWim.ps1 -Edition FullAllInOne`(512MB 스크래치 자동 설정 및 호스트 PC `mfplat.dll`/`d3d11.dll` 등 System32 WebView2 의존 DLL 브릿지)을 통합.
+- **데스크톱 실기능·하드웨어 패스스루 & 트레이/알림 고도화 (`src/native/rust/src/lib.rs`, `src-tauri/src/main.rs`, `src/utils/recovery/deletedFilesScanner.ts`)**:
+  - **NVMe Self-Test & ATA Security Erase 실구현 (`lib.rs`)**: `DS_StartSmartSelfTest` / `DS_GetSmartSelfTestStatus`에 NVMe Admin Device Self-test(`0x14`) 및 Log Page `0x06` 파서를 구현하고, `DS_ExecuteSanitizeAction`에 ATA `IDENTIFY(Word 128)` 검사 → `0xF1` → `0xF3` → `0xF4` 및 실패 시 `0xF6(TEMP_ERASE_PW)` 자동 롤백을 구현.
+  - **순수 Rust `DeepRecover` IPC 폴백 (`main.rs`, `deletedFilesScanner.ts`)**: `DiskSentinelDeepRecover.dll` 미배치 환경에서도 `deep_recover_scan_media` / `deep_recover_read_artifact_bytes` / `deep_recover_read_artifact_with_report` / `deep_recover_extract_artifact_to_path`가 순수 Rust 코어(`rust-ipc-fallback`)로 완결 동작.
+  - **Win32 UX 완결성 (`main.rs`)**: 파일/폴더/저장 대화상자 `hwnd_owner` 활성 창 소유권 부여, WinRT `ToastNotificationManager` 우선 발송(+ 6초 `NotifyIcon` 폴백), `Tray Guardian` 백그라운드 주기 모니터링 스레드(`spawn_background_tray_guardian_monitor` + `GUARDIAN_BG_SHUTDOWN`) 구축.
 - **LBA 섹터 지도 호버 스케일 확대 & 통합 플로팅 툴팁 (`src/components/SectorGrid.tsx`)**:
   - 일반 DOM 그리드 타일(`hover:scale-[1.18]`, `cubic-bezier`, 향상된 그림자)과 50,000셀 HiDPI `<canvas>`(`scale(1.42)` 오버레이 하이라이트) 모두에서 부드러운 호버 확대 효과를 적용(`prefers-reduced-motion` 존중).
   - DOM/Canvas 통합 플로팅 툴팁(`#ID`, 상태, 지연시간/오류코드, 수복큐 여부, `LBA #start ~ #end`, `MB/s`)과 상/하 자동 반전 플립 및 뷰포트 가로/세로(`viewportWidth`, `viewportHeight`) 경계 클램핑을 구현.
@@ -23,6 +30,12 @@ All notable changes to this project will be documented in this file. This projec
   - `summarizeDriveLifespanPrediction`으로 NVMe·SATA SSD·HDD·USB 매체별 Weibull 잔여 수명(RUL)·90일 고장 확률·마모율(`% Used`)·TBW 잔여 연수를 동기 요약하고, `FleetOverviewDashboard` 테이블에 정렬 가능한 **`예상 수명(Est. Lifespan)`** 컬럼·위험 경고 연계·CSV/JSON 내보내기 필드 및 WinPE Lite 좌측 패널 수명 요약을 추가.
 
 ### Fixed (Self-Reflection Deep Audit)
+- **순수 Rust `DeepRecover` NTFS 상주(`Resident`) 파일 VBR 오독 및 `>2 TiB`/비정렬 `DiskSpans` 경계 교정 (`src-tauri/src/main.rs`)**:
+  - `rust_deep_recover_scan_fallback`이 `RecoveryDataExtent::Resident(bytes)` 페이로드를 유실해 읽기/추출 시 볼륨 부트 섹터(`offset 0`)를 읽던 결함을 `RUST_DEEP_RECOVER_RESIDENT_CACHE` 인메모리 캐시(`(target, mft_record_number, size_bytes)`)로 해결해 상주 파일 미리보기·추출 무결성 복구.
+  - `DiskSpans` 변환 시 복수 익스텐트이면서 모든 오프셋이 섹터 정렬 및 32비트 LBA 범위(`<= u32::MAX`) 내인 경우에만 `runs`를 생성하고, 단일 스팬·비정렬·`>2 TiB` 파일은 정확한 64비트 `offsetBytes` 경로를 유지하도록 보정.
+- **Sanitize 오류코드 구분 & NVMe/복구 모달 UI 정합화 (`src-tauri/src/main.rs`, `HealthSummaryDashboard.tsx`, `BitCarvingRecoveryModal.tsx`, `SmartRemapModal.tsx`, `tests/desktopAuditFixes.test.ts`)**:
+  - `execute_sanitize_or_trim_sync`에서 `win32_err == 19`(보안 동결)와 `win32_err == 50`(컨트롤러/드라이브 미지원) 메시지를 분리하고, `HealthSummaryDashboard` NVMe 드라이브에서 ATA 전용 `Conveyance` Self-Test 버튼 비활성화 및 부제(`0xD4`/`0x14`) 정합화.
+  - `BitCarvingRecoveryModal`의 조건부 ECC 비트 표기 및 `SmartRemapModal`의 실제 Win32 I/O 동작과 일치하는 레이블 정렬 적용.
 - **S.M.A.R.T. 판정 기준(`원시값 ≥` ↔ `점수 ≤`) 전환 시 비정상 임계치 쌍 잔존 & 복구 깊이 프리셋 잔존 오버라이드 수정 (`src/utils/smartThresholds.ts`, `src/components/OptionsModal.tsx`, `src/components/UserRecoveryWizardModal.tsx`)**:
   - `reconcileThresholdPairForModeSwitch` 순수 헬퍼를 신설해 모드 전환으로 `critical < warning` 또는 `> 255` 역전/범위 초과가 발생해도 즉시 유효한 쌍(카탈로그 기본값, 점수 스왑, 또는 모드 안전 기본값)으로 정규화하고 행 입력 초안(`rowDrafts`)·오류(`rowErrors`)와 새 규칙 추가 폼을 일관되게 동기화.
   - `UserRecoveryWizardModal`에서 `videos_audio` 등 부분 오버라이드를 포함한 프리셋을 적용한 뒤 기본 스캔 깊이 드롭다운(`scanDepth`)을 변경할 때 `scanDepthOverrides`가 남아 `full`(100%) / `standard`(4MB) 범위를 왜곡하던 문제를 초기화 동기화로 교정.
@@ -32,7 +45,7 @@ All notable changes to this project will be documented in this file. This projec
 - **손상 GPT `SizeOfPartitionEntry` OOM/오버플로 방어 & WinPE LBA 포화 산술 보강 (`src/native/rust/src/recovery_core.rs`, `src/native/winpe-lite/src/ui.rs`, `src/utils/partitionParser.ts`)**:
   - 손상된 GPT 헤더의 비정상 `SizeOfPartitionEntry` 값(`u32::MAX` 또는 `< 128`)으로 인한 다중 GB 할당(OOM)·정수 오버플로 패닉·경계 외 슬라이스 접근을 차단하기 위해 Rust와 TS 양쪽 모두 `[128, 4096]` 클램핑 + `eOff + 128` 경계 검증 + 회귀 테스트(`corrupted_gpt_entry_size_does_not_overflow_or_oom`)를 추가하고, LBA→바이트 곱셈에 `.saturating_mul()` 적용.
 - **전 계층 버전(`v4.7.1`) 동기화 & `docs/` 전수 갱신**:
-  - `package.json`, `package-lock.json`, `projectInfo.ts`(`2026-12-15`), `tauri.conf.json`, `tauri.winpe.conf.json`, Cargo/매니페스트(`src-tauri`, `rust`, `winpe-lite`, `app.manifest`), 런처(`C++/C#/Rust`), 5종 C++ DLL, Tauri Rust 패리티, TS 브리지 3종, `UserRecoveryWizardModal.tsx`, `setup.iss`, `build*.bat`, `scripts/package-*.mjs`, 워크플로(`tauri-desktop.yml`), 테스트 및 전체 `docs/*`(`Native_EXE_Packaging_Guide.md`, `USB_Surface_Scan_Matrix_Specification.md`, `DiskSentinel_Native_DLL_Specification.md`, `RUST_MIGRATION_GUIDE.md` 포함)를 **`v4.7.1`**로 완벽 동기화.
+  - `package.json`, `package-lock.json`, `projectInfo.ts`(`2026-12-18`), `tauri.conf.json`, `tauri.winpe.conf.json`, Cargo/매니페스트(`src-tauri`, `rust`, `winpe-lite`, `app.manifest`), 런처(`C++/C#/Rust`), 6종 C++ DLL, Tauri Rust 패리티, TS 브리지, `UserRecoveryWizardModal.tsx`, `setup.iss`, `build*.bat`, `scripts/package-*.mjs`, 워크플로(`tauri-desktop.yml`), 테스트 및 전체 `docs/*`(`MODULES.md`, `Native_EXE_Packaging_Guide.md`, `USB_Surface_Scan_Matrix_Specification.md`, `DiskSentinel_Native_DLL_Specification.md`, `RUST_MIGRATION_GUIDE.md` 포함)를 **`v4.7.1`**로 완벽 동기화.
 
 ---
 

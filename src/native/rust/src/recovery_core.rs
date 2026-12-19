@@ -1061,7 +1061,7 @@ pub fn launch_companion_winpe_executable(exe_filename: &str) -> Result<String, S
             }
             cmd.env(
                 "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-                "--no-sandbox --disable-gpu-sandbox --disable-dev-shm-usage --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
+                "--no-sandbox --disable-gpu-sandbox --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader --disable-dev-shm-usage --disable-background-networking --no-first-run --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
             );
         }
         cmd.spawn()

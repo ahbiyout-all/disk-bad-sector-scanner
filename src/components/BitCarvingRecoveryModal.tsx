@@ -815,7 +815,11 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
                         <span>
                           수복 페이로드 크기: <b className="font-mono">{(displayBytesCount / 1024).toFixed(2)} KB</b> ({displayBytesCount.toLocaleString()} B)
                         </span>
-                        <span>ECC 교정 비트: <b className="font-mono text-blue-600 dark:text-blue-400">{result.eccRecoveredBits}비트</b></span>
+                        {result.eccRecoveredBits > 0 ? (
+                          <span>ECC 교정 비트: <b className="font-mono text-blue-600 dark:text-blue-400">{result.eccRecoveredBits}비트</b></span>
+                        ) : (
+                          <span>검출 방식: <b className="font-mono text-blue-600 dark:text-blue-400">헤더 시그니처 &amp; EOF 경계 스캔</b></span>
+                        )}
                       </div>
                     </div>
 

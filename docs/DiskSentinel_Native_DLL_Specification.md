@@ -237,10 +237,11 @@ extern "C" {
   // 16. 하드웨어 표면 검증 (IOCTL_DISK_VERIFY) 및 읽기 폴백
   DS_API bool DS_CALL DS_VerifyLbaBlock(void* hDrive, uint64_t lba, uint32_t count, DSBlockResult* outResult);
 
-  // 17. ATA S.M.A.R.T. 자가 진단(Self-Test) 시작 (1=Short, 2=Extended, 3=Conveyance, 127=Abort)
+  // 17. ATA (0xD4) & NVMe (Opcode 0x14) S.M.A.R.T. 자가 진단(Self-Test) 시작
+  //     (1=Short, 2=Extended, 3=Conveyance[ATA 전용], 127=Abort)
   DS_API bool DS_CALL DS_StartSmartSelfTest(void* hDrive, uint32_t testTypeCode);
 
-  // 18. ATA S.M.A.R.T. 자가 진단 실행 상태 및 진행률(%) 조회
+  // 18. ATA (READ_ATTRIBUTES[363]) & NVMe (Log Page 0x06) 자가 진단 실행 상태 및 진행률(%) 조회
   DS_API bool DS_CALL DS_GetSmartSelfTestStatus(void* hDrive, uint32_t* outExecCode, uint32_t* outProgressPct);
 
   // 19. 열린 드라이브 핸들 기준 하드웨어 상세 정보(4K AF, 쓰기 캐시, TRIM, 온도, 수명 점수) 조회
@@ -288,6 +289,15 @@ extern "C" {
       uint64_t destStartLba,
       uint32_t chunkSectors,
       uint64_t* outBytesCopied,
+      uint32_t* outWin32Error
+  );
+
+  // 26. [disksentinel-core Rust 엔진 확장] 하드웨어 보안 삭제 실행
+  //     (1=NVMe Format User Data SES=1, 2=NVMe Crypto Erase SES=2,
+  //      3=ATA Security Erase 0xF1->0xF3->0xF4 + 실패 시 0xF6 비밀번호 자동 롤백)
+  DS_API bool DS_CALL DS_ExecuteSanitizeAction(
+      void* hDrive,
+      uint32_t actionCode,
       uint32_t* outWin32Error
   );
 }

@@ -364,13 +364,17 @@ async function scanDeletedFilesRealImpl(
     const physPath = target.drive.hardwareSpecs?.devicePhysicalPath || target.drive.mountPoint;
     if (physPath) {
       const dllStatus = await getDeepRecoverDllStatus();
-      if (dllStatus.nativeDllLoaded) {
+      if (dllStatus.nativeDllLoaded || dllStatus.backendMode === 'rust-ipc-fallback') {
         options.onProgress?.({
           percent: 12,
-          statusText: `네이티브 C++ DLL(${dllStatus.version})로 물리 디스크 직접 스캔 중...`
+          statusText: dllStatus.nativeDllLoaded
+            ? `네이티브 C++ DLL(${dllStatus.version})로 물리 디스크 직접 스캔 중...`
+            : `네이티브 Rust DeepRecover 엔진(${dllStatus.version})으로 물리 디스크 직접 스캔 중...`
         });
         options.onLog?.(
-          `[DeepRecover DLL] Invoking native C++ DSDR_ScanDeletedFilesystemArtifacts on ${physPath}${
+          `[${dllStatus.nativeDllLoaded ? 'DeepRecover DLL' : 'DeepRecover Rust Engine'}] Invoking ${
+            dllStatus.nativeDllLoaded ? 'native C++ DSDR_ScanDeletedFilesystemArtifacts' : 'Rust deep_recover_scan_media'
+          } on ${physPath}${
             hasLbaScope ? ` (LBA ${lbaBoundStart.toLocaleString()}..${(lbaBoundEnd || totalSectors - 1).toLocaleString()})` : ''
           }...`
         );
@@ -390,7 +394,14 @@ async function scanDeletedFilesRealImpl(
           10,
           (typeof performance !== 'undefined' ? performance.now() : Date.now()) - nativeScanT0
         );
-        if (nativeRes && nativeRes.engineSource === 'native-deep-recover-dll' && nativeRes.artifacts.length > 0 && !options.signal?.aborted) {
+        if (
+          nativeRes &&
+          (nativeRes.engineSource === 'native-deep-recover-dll' ||
+            nativeRes.engineSource === 'rust-ipc-fallback') &&
+          nativeRes.artifacts.length > 0 &&
+          !options.signal?.aborted
+        ) {
+          const isDllAccelerated = nativeRes.engineSource === 'native-deep-recover-dll';
           for (const na of nativeRes.artifacts) {
             const ext = na.extension || (na.fileName.includes('.') ? na.fileName.split('.').pop()!.toLowerCase() : 'bin');
             const category = classifyExtensionCategory(ext);
@@ -580,11 +591,11 @@ async function scanDeletedFilesRealImpl(
           });
           const nativeCoverage = buildCoverageReport();
           options.onLog?.(
-            `[DeepRecover DLL] Completed native scan: ${nativeRes.scannedUnits.toLocaleString()} entries, ${finalNative.length} artifact(s) ready (${nativeSpeedMbSec.toFixed(1)} MB/s).`
+            `[${isDllAccelerated ? 'DeepRecover DLL' : 'DeepRecover Rust Engine'}] Completed native scan: ${nativeRes.scannedUnits.toLocaleString()} entries, ${finalNative.length} artifact(s) ready (${nativeSpeedMbSec.toFixed(1)} MB/s).`
           );
           options.onProgress?.({
             percent: 100,
-            statusText: `네이티브 C++ DLL 삭제 파일 분석 완료 (${nativeRes.scannedUnits.toLocaleString()}개 엔트리 · ${finalNative.length}건 식별)`,
+            statusText: `${isDllAccelerated ? '네이티브 C++ DLL' : '네이티브 Rust 엔진'} 삭제 파일 분석 완료 (${nativeRes.scannedUnits.toLocaleString()}개 엔트리 · ${finalNative.length}건 식별)`,
             processedUnits: nativeRes.scannedUnits,
             totalUnits: nativeRes.scannedUnits,
             foundCount: finalNative.length,

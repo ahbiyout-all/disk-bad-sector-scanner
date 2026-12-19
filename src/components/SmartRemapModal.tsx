@@ -50,18 +50,18 @@ interface QueueSectorStepState {
 const REPAIR_PIPELINE_STEPS: Record<ZeroFillRepairMode, string[]> = {
   standard: [
     '0x00 제로필 쓰기 (Direct Write)',
-    '0x00 전수 일치 검증 (Verify)'
+    '0x00 재판독 일치 검증 (Verify)'
   ],
   deep_ecc: [
     '수복 전 LBA 읽기 프로브 (Pre-Probe)',
-    '0x00 제로필 다중 쓰기 (Zero-Fill)',
-    'ECC 패리티 & 0x00 무결성 검증'
+    '0x00 제로필 쓰기 (Zero-Fill)',
+    '0x00 재판독 무결성 검증 (Verify)'
   ],
   firmware_realloc: [
-    '결함 섹터 격리 프로브 (Isolate)',
-    '0x00 제로필 덮어쓰기 (Overwrite)',
-    '05h 예비 트랙 재할당 (Remap)',
-    '재할당 후 0x00 재판독 검증'
+    '결함 섹터 읽기 프로브 (Pre-Probe)',
+    '1차 0x00 제로필 덮어쓰기 (Pass 1)',
+    '2차 0x00 재할당 유도 쓰기 (Pass 2)',
+    '최종 0x00 재판독 검증 (Verify)'
   ]
 };
 
@@ -432,8 +432,8 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
         repairMode === 'standard'
           ? '표준 2단계 제로필'
           : repairMode === 'deep_ecc'
-          ? '심층 3단계 ECC 정합'
-          : '고강도 4단계 펌웨어 재할당'
+          ? '3단계 프로브 & 0x00 검증'
+          : '4단계 2회 덮어쓰기 재할당 유도'
       } (${totalStepsPerSector}단계/블록)`,
       `[시스템] 큐 구성: 비연속 ${totalToRepair}개 블록 (${nonContiguousSegmentCount}개 독립 LBA 구간, 총 ${totalPipelineSteps} 스텝)`
     ]);
@@ -593,11 +593,11 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
             }
             if (!verifyOk) {
               sectorFailed = true;
-              sectorFailureMsg = 'ECC 정합성 검증 실패 (0x00 불일치)';
+              sectorFailureMsg = '재판독 0x00 검증 실패 (불일치)';
             } else {
               setRepairLogs(prev => [
                 ...prev,
-                `[${timeStr}] [${i + 1}/${totalToRepair}] LBA #${lba.toLocaleString()} [Step 3/3] ECC 패리티 & 0x00 무결성 검증 완료 -> 수복 OK`
+                `[${timeStr}] [${i + 1}/${totalToRepair}] LBA #${lba.toLocaleString()} [Step 3/3] 0x00 재판독 무결성 검증 완료 -> 수복 OK`
               ]);
             }
           }
@@ -636,7 +636,7 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
             const secondPass = await executeRealZeroFillRepairBlock(targetBlockId, lba, driveSnapshot);
             if (!secondPass.success) {
               sectorFailed = true;
-              sectorFailureMsg = secondPass.unsupportedReason || '컨트롤러 예비 트랙 재할당 실패';
+              sectorFailureMsg = secondPass.unsupportedReason || '2차 0x00 쓰기 재할당 유도 실패';
             } else {
               repairTrackerRef.current.recordIoSample(
                 blockByteFootprint,
@@ -644,7 +644,7 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
               );
               setRepairLogs(prev => [
                 ...prev,
-                `[${timeStr}] [${i + 1}/${totalToRepair}] LBA #${lba.toLocaleString()} [Step 3/4] 05h 예비 트랙 컨트롤러 재할당 통과 (${secondPass.latencyMs}ms)`
+                `[${timeStr}] [${i + 1}/${totalToRepair}] LBA #${lba.toLocaleString()} [Step 3/4] 2차 0x00 덮어쓰기(컨트롤러 예비 트랙 치환 유도) 완료 (${secondPass.latencyMs}ms)`
               ]);
             }
           } else if (stepIdx === 3) {
@@ -660,11 +660,11 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
             }
             if (!verifyOk) {
               sectorFailed = true;
-              sectorFailureMsg = '재할당 후 0x00 재판독 검증 실패';
+              sectorFailureMsg = '재판독 0x00 검증 실패';
             } else {
               setRepairLogs(prev => [
                 ...prev,
-                `[${timeStr}] [${i + 1}/${totalToRepair}] LBA #${lba.toLocaleString()} [Step 4/4] 재할당 후 0x00 재판독 전수 검증 완료 -> HEALTHY OK`
+                `[${timeStr}] [${i + 1}/${totalToRepair}] LBA #${lba.toLocaleString()} [Step 4/4] 최종 0x00 재판독 전수 검증 완료 -> HEALTHY OK`
               ]);
             }
           }
@@ -1009,10 +1009,10 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
                 }`}
               >
                 <div className="flex items-center justify-between text-xs font-bold mb-1">
-                  <span className="text-white">심층 ECC 정합성</span>
+                  <span className="text-white">프로브 + 0x00 재판독 검증</span>
                   <span className="text-[10px] px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 font-mono">2.2x</span>
                 </div>
-                <p className="text-[10px] text-slate-400 leading-relaxed">패리티 검증 및 전하 무결성 확인</p>
+                <p className="text-[10px] text-slate-400 leading-relaxed">사전 읽기 프로브 후 0x00 쓰기 및 재판독 일치 확인</p>
               </button>
 
               <button
@@ -1026,10 +1026,10 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
                 }`}
               >
                 <div className="flex items-center justify-between text-xs font-bold mb-1">
-                  <span className="text-white">저수준 펌웨어 치환</span>
+                  <span className="text-white">이중 덮어쓰기 재할당 유도</span>
                   <span className="text-[10px] px-1.5 py-0.2 rounded bg-rose-500/20 text-rose-300 font-mono">4.0x</span>
                 </div>
-                <p className="text-[10px] text-slate-400 leading-relaxed">컨트롤러 예비 트랙 물리 맵핑 시도</p>
+                <p className="text-[10px] text-slate-400 leading-relaxed">2회 반복 0x00 덮어쓰기로 컨트롤러 재할당 유도</p>
               </button>
             </div>
 

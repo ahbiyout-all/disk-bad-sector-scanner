@@ -654,3 +654,35 @@
 - **Current Status**: `VERIFIED`
 - **Remaining Blockers**: None
 
+---
+
+### [TASK-AUDIT-31] Desktop Real-Functionality Hardening, DeepRecover Rust Cache & Self-Reflection Deep Audit (v4.7.1)
+- **Description**: NVMe Self-Test(`0x14`+Log Page `0x06`) & ATA Security Erase(`0xF1->0xF3->0xF4`+`0xF6` 롤백), 순수 Rust `DeepRecover` IPC 폴백(`rust-ipc-fallback` + NTFS `$MFT Resident` 인메모리 캐시 + 비정렬/`>2 TiB` `DiskSpans` 가드), Win32 대화상자 활성 오너 HWND(`get_active_dialog_owner_hwnd`), WinRT Toast(+ 6s `NotifyIcon` 폴백) + `Tray Guardian` 백그라운드 감시 스레드, `execute_sanitize_or_trim_sync` 오류 `19`/`50` 분리, `HealthSummaryDashboard` NVMe `Conveyance` 버튼 비활성화 및 `BitCarvingRecoveryModal`/`SmartRemapModal` 정직한 레이블 정렬 완료.
+- **Priority**: P0
+- **Dependencies**: `[TASK-WINPE-30]`
+- **Target Files**:
+  - `src/native/rust/src/lib.rs`, `src-tauri/src/main.rs`, `src/utils/recovery/deletedFilesScanner.ts`
+  - `src/components/{HealthSummaryDashboard,BitCarvingRecoveryModal,SmartRemapModal}.tsx`
+  - `tests/desktopAuditFixes.test.ts`
+- **Validation**:
+  - `npm test` & `npm run lint` & `npm run build`: PASS (0 errors)
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None
+
+---
+
+### [TASK-WINPE-32] Mode 4 Full All-in-One WinPE Edition & Automated GitHub WebView2 Provisioning (v4.7.1)
+- **Description**: 용량 제약 없이 WinPE에서 전체 데스크톱 React/WebView2 워크스테이션 UI와 모든 진단·복구 기능이 즉시 동작하는 **Mode 4 (`DiskBadSectorScanner-WinPE-Full-AllInOne-v4.7.1-x64.zip`)** 구축 — Microsoft Edge WebView2 Fixed Runtime 자동 프로비저닝(`.github/workflows/tauri-desktop.yml`), Full-First `Start_DiskSentinel_WinPE_Full.cmd`, SwiftShader VGA 소프트웨어 WebGL/합성 플래그(`tauri.winpe.conf.json`/`main.rs`/`recovery_core.rs`/`package-winpe.mjs`), MSVC 런타임 + 6종 정적 CRT DLL + Lite 자동 폴백, `Inject_WinPE_BootWim.ps1 -Edition FullAllInOne`(512MB 스크래치 + 호스트 System32 WebView2 의존 DLL 브릿지) 및 GitHub Releases 일괄 업로드 연동.
+- **Priority**: P0
+- **Dependencies**: `[TASK-AUDIT-31]`
+- **Target Files**:
+  - `.github/workflows/tauri-desktop.yml`, `scripts/package-winpe.mjs`, `build-winpe.bat`, `package.json`
+  - `src-tauri/tauri.winpe.conf.json`, `src-tauri/src/main.rs`, `src/native/rust/src/recovery_core.rs`
+  - `tests/winpeEdition.test.ts`, `docs/*`, `README.md`
+- **Validation**:
+  - `npm test` & `npm run lint` & `npm run build`: PASS (0 errors)
+  - 13-target CI manifest/native version parity + zero-email hygiene audit: PASS
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None
+
+

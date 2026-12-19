@@ -3069,8 +3069,176 @@ pub unsafe extern "system" fn DS_VerifyLbaBlock(
 }
 
 // ---------------------------------------------------------------------------
-// 15. DS_StartSmartSelfTest & DS_GetSmartSelfTestStatus (ATA SMART Self-Test)
+// 15. DS_StartSmartSelfTest & DS_GetSmartSelfTestStatus (ATA + NVMe Self-Test)
 // ---------------------------------------------------------------------------
+#[cfg(windows)]
+unsafe fn ds_is_nvme_bus_device(drive_handle: *mut c_void) -> bool {
+    let mut detail: DSPhysicalDriveDetail = std::mem::zeroed();
+    if ds_get_drive_basic_details(drive_handle, &mut detail) {
+        let bus = String::from_utf8_lossy(&detail.bus_type);
+        let trimmed = bus.trim_matches(char::from(0)).trim();
+        return trimmed.eq_ignore_ascii_case("NVMe");
+    }
+    false
+}
+
+#[cfg(windows)]
+unsafe fn ds_nvme_send_device_self_test(raw_handle: *mut c_void, stc: u8) -> bool {
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+    const IOCTL_STORAGE_PROTOCOL_COMMAND_CODE: u32 = 0x002D_1400;
+    const STORAGE_PROTOCOL_COMMAND_FLAG_ADAPTER_REQUEST: u32 = 0x8000_0000;
+
+    #[repr(C)]
+    struct NvmeStorageProtocolCmd {
+        version: u32,
+        length: u32,
+        protocol_type: u32,
+        flags: u32,
+        return_status: u32,
+        error_code: u32,
+        command_length: u32,
+        error_info_length: u32,
+        data_to_device_transfer_length: u32,
+        data_from_device_transfer_length: u32,
+        time_out_value: u32,
+        error_info_offset: u32,
+        data_to_device_buffer_offset: u32,
+        data_from_device_buffer_offset: u32,
+        command_specific: u32,
+        reserved0: u32,
+        fixed_protocol_return_data: u32,
+        reserved1: [u32; 3],
+        command: [u8; 64],
+    }
+
+    for nsid in [0xFFFF_FFFFu32, 1u32] {
+        let mut req: NvmeStorageProtocolCmd = std::mem::zeroed();
+        req.version = 1;
+        req.length = std::mem::size_of::<NvmeStorageProtocolCmd>() as u32;
+        req.protocol_type = 3; // ProtocolTypeNvme
+        req.flags = STORAGE_PROTOCOL_COMMAND_FLAG_ADAPTER_REQUEST;
+        req.command_length = 64;
+        req.time_out_value = 30;
+        req.command_specific = 1; // STORAGE_PROTOCOL_SPECIFIC_NVME_ADMIN_COMMAND
+
+        // NVMe Admin Command Opcode 0x14 = Device Self-test, CDW1 = NSID, CDW10[3:0] = STC
+        req.command[0] = 0x14;
+        req.command[4..8].copy_from_slice(&nsid.to_le_bytes());
+        req.command[40..44].copy_from_slice(&(stc as u32).to_le_bytes());
+
+        let mut bytes_ret: u32 = 0;
+        let ok = DeviceIoControl(
+            raw_handle as _,
+            IOCTL_STORAGE_PROTOCOL_COMMAND_CODE,
+            &req as *const _ as _,
+            std::mem::size_of::<NvmeStorageProtocolCmd>() as u32,
+            &mut req as *mut _ as _,
+            std::mem::size_of::<NvmeStorageProtocolCmd>() as u32,
+            &mut bytes_ret,
+            std::ptr::null_mut(),
+        );
+        if ok != 0 && req.return_status == 0 {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(windows)]
+unsafe fn ds_nvme_query_self_test_log(
+    raw_handle: *mut c_void,
+    out_exec_code: *mut u32,
+    out_progress_pct: *mut u32,
+) -> bool {
+    use windows_sys::Win32::System::Ioctl::{
+        IOCTL_STORAGE_QUERY_PROPERTY, NVMeDataTypeLogPage, PropertyStandardQuery, ProtocolTypeNvme,
+        STORAGE_PROPERTY_QUERY, STORAGE_PROTOCOL_DATA_DESCRIPTOR, STORAGE_PROTOCOL_SPECIFIC_DATA,
+        StorageAdapterProtocolSpecificProperty, StorageDeviceProtocolSpecificProperty,
+    };
+    use windows_sys::Win32::System::IO::DeviceIoControl;
+
+    // NVMe Device Self-test Log Page (LID 0x06): 4-byte header + 20 * 28-byte entries = 564 bytes
+    const LOG_PAGE_SIZE: usize = 564;
+    let query_header_size = std::mem::size_of::<STORAGE_PROPERTY_QUERY>()
+        + std::mem::size_of::<STORAGE_PROTOCOL_SPECIFIC_DATA>();
+    let mut buffer = vec![0u8; query_header_size + LOG_PAGE_SIZE];
+    let query_offset = std::mem::offset_of!(STORAGE_PROPERTY_QUERY, AdditionalParameters);
+
+    let try_prop = |prop_id: i32, buf: &mut [u8]| -> bool {
+        buf.fill(0);
+        let q = &mut *(buf.as_mut_ptr() as *mut STORAGE_PROPERTY_QUERY);
+        q.PropertyId = prop_id;
+        q.QueryType = PropertyStandardQuery;
+
+        let pdata =
+            &mut *(buf.as_mut_ptr().add(query_offset) as *mut STORAGE_PROTOCOL_SPECIFIC_DATA);
+        pdata.ProtocolType = ProtocolTypeNvme;
+        pdata.DataType = NVMeDataTypeLogPage as u32;
+        pdata.ProtocolDataRequestValue = 0x06; // LID 0x06: Device Self-test Log
+        pdata.ProtocolDataRequestSubValue = 0;
+        pdata.ProtocolDataOffset = std::mem::size_of::<STORAGE_PROTOCOL_SPECIFIC_DATA>() as u32;
+        pdata.ProtocolDataLength = LOG_PAGE_SIZE as u32;
+
+        let mut bytes_returned: u32 = 0;
+        let ok = DeviceIoControl(
+            raw_handle as _,
+            IOCTL_STORAGE_QUERY_PROPERTY,
+            buf.as_ptr() as _,
+            buf.len() as u32,
+            buf.as_mut_ptr() as _,
+            buf.len() as u32,
+            &mut bytes_returned,
+            std::ptr::null_mut(),
+        );
+        ok != 0 && bytes_returned >= std::mem::size_of::<STORAGE_PROTOCOL_DATA_DESCRIPTOR>() as u32
+    };
+
+    let ok = try_prop(StorageDeviceProtocolSpecificProperty, &mut buffer)
+        || try_prop(StorageAdapterProtocolSpecificProperty, &mut buffer);
+    if !ok {
+        return false;
+    }
+
+    let desc = &*(buffer.as_ptr() as *const STORAGE_PROTOCOL_DATA_DESCRIPTOR);
+    let data_offset = desc.ProtocolSpecificData.ProtocolDataOffset as usize;
+    let data_len = desc.ProtocolSpecificData.ProtocolDataLength as usize;
+    let base_ptr = (&desc.ProtocolSpecificData as *const STORAGE_PROTOCOL_SPECIFIC_DATA) as usize;
+    let rel_start = (base_ptr - buffer.as_ptr() as usize) + data_offset;
+    if data_offset == 0 || data_len < 32 || rel_start + 32 > buffer.len() {
+        return false;
+    }
+
+    let raw = &buffer[rel_start..rel_start + data_len.min(buffer.len() - rel_start)];
+    let cur_op = raw[0] & 0x0F;
+    let cur_pct = (raw[1] & 0x7F).min(100) as u32;
+    if cur_op == 1 || cur_op == 2 {
+        *out_exec_code = 0xF0 | cur_op as u32; // running
+        *out_progress_pct = cur_pct;
+        return true;
+    }
+
+    let newest_status = raw[4] & 0x0F;
+    match newest_status {
+        0x0 => {
+            *out_exec_code = 0x00; // completed without error
+            *out_progress_pct = 100;
+        }
+        0xF => {
+            *out_exec_code = 0x00; // unused / idle
+            *out_progress_pct = 0;
+        }
+        0x1..=0x4 => {
+            *out_exec_code = 0x10; // aborted
+            *out_progress_pct = 0;
+        }
+        _ => {
+            *out_exec_code = 0x70 | newest_status as u32; // failed
+            *out_progress_pct = 0;
+        }
+    }
+    true
+}
+
 #[no_mangle]
 pub unsafe extern "system" fn DS_StartSmartSelfTest(
     drive_handle: *mut c_void,
@@ -3090,6 +3258,16 @@ pub unsafe extern "system" fn DS_StartSmartSelfTest(
         let ctx = &*(drive_handle as *const DriveContext);
         if ctx.raw_handle.is_null() {
             return false;
+        }
+
+        if ds_is_nvme_bus_device(drive_handle) {
+            let stc = match test_type_code {
+                1 => 0x1,  // Short Device Self-test
+                2 => 0x2,  // Extended Device Self-test
+                127 => 0xF, // Abort Device Self-test
+                _ => return false,
+            };
+            return ds_nvme_send_device_self_test(ctx.raw_handle, stc);
         }
 
         let mut scip: SENDCMDINPARAMS = std::mem::zeroed();
@@ -3159,6 +3337,10 @@ pub unsafe extern "system" fn DS_GetSmartSelfTestStatus(
         let ctx = &*(drive_handle as *const DriveContext);
         if ctx.raw_handle.is_null() {
             return false;
+        }
+
+        if ds_is_nvme_bus_device(drive_handle) {
+            return ds_nvme_query_self_test_log(ctx.raw_handle, out_exec_code, out_progress_pct);
         }
 
         let mut scip: SENDCMDINPARAMS = std::mem::zeroed();
@@ -4564,7 +4746,76 @@ pub unsafe extern "system" fn DS_ExecuteSanitizeAction(
                 true
             }
             3 => {
-                // ATA SECURITY ERASE PREPARE (0xF3) followed by SECURITY ERASE UNIT (0xF4) with empty 32-byte user password
+                // ATA ACS Security Erase requires:
+                // 1) Verify security supported & NOT frozen via IDENTIFY DEVICE word 128
+                // 2) If Security Enabled == 0, issue SECURITY SET PASSWORD (0xF1) first
+                // 3) Issue SECURITY ERASE PREPARE (0xF3)
+                // 4) Issue SECURITY ERASE UNIT (0xF4) with exact matching 32-byte password
+                // 5) On failure after 0xF1, always roll back via SECURITY DISABLE PASSWORD (0xF6)
+                const DS_ATA_FLAGS_DATA_OUT: u16 = 0x04;
+                let mut ata_id = [0u8; 512];
+                let mut sec_already_enabled = false;
+                if DS_AtaIdentifyDevice(drive_handle, ata_id.as_mut_ptr()) {
+                    let w128 = u16::from_le_bytes([ata_id[256], ata_id[257]]);
+                    if (w128 & (1 << 0)) == 0 {
+                        if !out_win32_error.is_null() {
+                            *out_win32_error = 50; // ERROR_NOT_SUPPORTED
+                        }
+                        return false;
+                    }
+                    if (w128 & (1 << 3)) != 0 {
+                        if !out_win32_error.is_null() {
+                            *out_win32_error = 19; // Security Frozen (Cold boot / hotplug required)
+                        }
+                        return false;
+                    }
+                    sec_already_enabled = (w128 & (1 << 1)) != 0;
+                }
+
+                let send_ata_sec_data_out = |cmd: u8, pw_bytes: Option<&[u8; 32]>, timeout_s: u32| -> bool {
+                    let mut req: DSAtaPassThroughExWithBuf = std::mem::zeroed();
+                    req.apt.length = std::mem::size_of::<DSAtaPassThroughEx>() as u16;
+                    req.apt.ata_flags = DS_ATA_FLAGS_DRDY_REQUIRED | DS_ATA_FLAGS_DATA_OUT;
+                    req.apt.data_transfer_length = 512;
+                    req.apt.time_out_value = timeout_s;
+                    req.apt.data_buffer_offset = std::mem::offset_of!(DSAtaPassThroughExWithBuf, data);
+                    req.apt.current_task_file = [0, 0, 0, 0, 0, 0xA0, cmd, 0];
+                    if let Some(pw) = pw_bytes {
+                        req.data[2..34].copy_from_slice(pw);
+                    }
+                    let total_size = std::mem::size_of::<DSAtaPassThroughExWithBuf>() as u32;
+                    let mut bytes_returned: u32 = 0;
+                    let ok = DeviceIoControl(
+                        ctx.raw_handle as _,
+                        DS_IOCTL_ATA_PASS_THROUGH,
+                        &req as *const _ as _,
+                        total_size,
+                        &mut req as *mut _ as _,
+                        total_size,
+                        &mut bytes_returned,
+                        std::ptr::null_mut(),
+                    );
+                    ok != 0 && (req.apt.current_task_file[6] & 0x01) == 0
+                };
+
+                const TEMP_ERASE_PW: [u8; 32] = *b"DiskSentinelTempErase00000000000";
+                let pw_ref: Option<&[u8; 32]> = if sec_already_enabled {
+                    None
+                } else {
+                    Some(&TEMP_ERASE_PW)
+                };
+
+                let mut temp_pw_set = false;
+                if !sec_already_enabled {
+                    if !send_ata_sec_data_out(0xF1, pw_ref, 30) {
+                        if !out_win32_error.is_null() {
+                            *out_win32_error = GetLastError();
+                        }
+                        return false;
+                    }
+                    temp_pw_set = true;
+                }
+
                 let prepare_tf = [0, 0, 0, 0, 0, 0xA0, 0xF3, 0];
                 if !ds_exec_ata_passthrough(
                     ctx.raw_handle,
@@ -4574,38 +4825,23 @@ pub unsafe extern "system" fn DS_ExecuteSanitizeAction(
                     None,
                     None,
                 ) {
+                    let err = GetLastError();
+                    if temp_pw_set {
+                        let _ = send_ata_sec_data_out(0xF6, pw_ref, 30);
+                    }
                     if !out_win32_error.is_null() {
-                        *out_win32_error = GetLastError();
+                        *out_win32_error = err;
                     }
                     return false;
                 }
 
-                // Build SECURITY ERASE UNIT (0xF4) 512-byte parameter block (DATA_OUT = 0x04)
-                const DS_ATA_FLAGS_DATA_OUT: u16 = 0x04;
-                let mut req: DSAtaPassThroughExWithBuf = std::mem::zeroed();
-                req.apt.length = std::mem::size_of::<DSAtaPassThroughEx>() as u16;
-                req.apt.ata_flags = DS_ATA_FLAGS_DRDY_REQUIRED | DS_ATA_FLAGS_DATA_OUT;
-                req.apt.data_transfer_length = 512;
-                req.apt.time_out_value = 3600;
-                req.apt.data_buffer_offset = std::mem::offset_of!(DSAtaPassThroughExWithBuf, data);
-                req.apt.current_task_file = [0, 0, 0, 0, 0, 0xA0, 0xF4, 0];
-                // req.data stays zeroed (User Password identifier = 0, empty 32-byte password)
-
-                let total_size = std::mem::size_of::<DSAtaPassThroughExWithBuf>() as u32;
-                let mut bytes_returned: u32 = 0;
-                let ok = DeviceIoControl(
-                    ctx.raw_handle as _,
-                    DS_IOCTL_ATA_PASS_THROUGH,
-                    &req as *const _ as _,
-                    total_size,
-                    &mut req as *mut _ as _,
-                    total_size,
-                    &mut bytes_returned,
-                    std::ptr::null_mut(),
-                );
-                if ok == 0 || (req.apt.current_task_file[6] & 0x01) != 0 {
+                if !send_ata_sec_data_out(0xF4, pw_ref, 7200) {
+                    let err = GetLastError();
+                    if temp_pw_set {
+                        let _ = send_ata_sec_data_out(0xF6, pw_ref, 30);
+                    }
                     if !out_win32_error.is_null() {
-                        *out_win32_error = GetLastError();
+                        *out_win32_error = err;
                     }
                     return false;
                 }

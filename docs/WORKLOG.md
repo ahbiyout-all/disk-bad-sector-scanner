@@ -1,5 +1,19 @@
 # Disk Bad Sector Scanner - Developer Work Log (작업 로그)
 
+### 2026-12-18 (v4.7.1 데스크톱 실기능 보강 · 자아성찰 심층 감사 수정 · Mode 4 Full All-in-One WinPE 깃허브 배포 & 문서/버전 동기화)
+- **데스크톱 앱 실기능 감사 보강 (`src/native/rust/src/lib.rs`, `src-tauri/src/main.rs`, `src/utils/recovery/deletedFilesScanner.ts`, `src/components/{BitCarvingRecoveryModal,SmartRemapModal,HealthSummaryDashboard}.tsx`)**:
+  - **NVMe Self-Test & ATA Security Erase 구현(`lib.rs`)**: `DS_StartSmartSelfTest`/`DS_GetSmartSelfTestStatus`에 NVMe Admin `0x14` + Log Page `0x06` 파서를 추가하고, `DS_ExecuteSanitizeAction`에 ATA `IDENTIFY(Word 128)` 점검 → `0xF1` → `0xF3` → `0xF4` 및 실패 시 `0xF6(TEMP_ERASE_PW)` 자동 롤백을 구현.
+  - **순수 Rust `DeepRecover` IPC 폴백(`main.rs`, `deletedFilesScanner.ts`)**: `DiskSentinelDeepRecover.dll` 미존재 환경에서도 `rust-ipc-fallback` 백엔드로 스캔/버퍼 판독/리포트/추출 전 과정 동작.
+  - **Win32 UX 완결성(`main.rs`)**: 파일/폴더/저장 대화상자 `hwnd_owner` 활성 창 소유권 부여, WinRT Toast + 6s NotifyIcon 폴백(`dispatch_windows_notification_sync`), `spawn_background_tray_guardian_monitor` 백그라운드 상시 감시 스레드 추가.
+  - **정직한 UI 레이블 정합화**: `BitCarvingRecoveryModal` ECC 비트 조건부 표기, `SmartRemapModal` 직접 Win32 제로필/재판독 검증 기반 문구 정렬, `HealthSummaryDashboard` 부제(`0xD4`/`0x14`) 정합화 및 NVMe 드라이브의 ATA 전용 `Conveyance` 버튼 비활성화.
+- **자아성찰(Self-Reflection) 심층 감사 오류 수정 (`src-tauri/src/main.rs`, `tests/desktopAuditFixes.test.ts`)**:
+  - `rust_deep_recover_scan_fallback`이 NTFS `$MFT Resident` 파일 페이로드를 저장하지 않아 추출/미리보기 시 VBR(`offset 0`)을 읽던 결함을 `RUST_DEEP_RECOVER_RESIDENT_CACHE` 인메모리 캐시로 해결.
+  - `DiskSpans`에서 단일/비정렬/`>2 TiB` 익스텐트가 32비트 `lcnStart` 절단·오프셋 시프트를 일으키지 않도록 복수·섹터정렬·32비트 LBA 범위 조건부 `runs` 방출 가드를 적용.
+  - `execute_sanitize_or_trim_sync` 오류 메시지에서 `win32_err == 19`(보안 동결)와 `win32_err == 50`(컨트롤러/드라이브 미지원)을 명확히 분리.
+- **Mode 4 Full All-in-One WinPE 에디션 & GitHub Actions 자동 배포 (`scripts/package-winpe.mjs`, `.github/workflows/tauri-desktop.yml`, `build-winpe.bat`, `src-tauri/tauri.winpe.conf.json`, `src/native/rust/src/recovery_core.rs`, `package.json`, `tests/winpeEdition.test.ts`)**:
+  - 용량에 관계없이 WinPE에서 데스크톱 전체 기능(Full WebView2 React UI + SwiftShader VGA 렌더링 + 6종 정적 CRT Native DLL + MSVC C++ 런타임 + Lite 자동 폴백)이 동작하는 **`DiskBadSectorScanner-WinPE-Full-AllInOne-v4.7.1-x64.zip`** 패키지(`Start_DiskSentinel_WinPE_Full.cmd`, `-Edition FullAllInOne` 512MB 스크래치 & 호스트 `mfplat.dll`/`d3d11.dll` 브릿지)를 신설하고 `.github/workflows/tauri-desktop.yml`에서 Microsoft Edge WebView2 Fixed Runtime을 자동 확보·검증해 GitHub Releases에 업로드하도록 구축.
+- **문서·아키텍처·버전 일원화**: `README.md`, `MODULES.md`(6-DLL Hexa-DLL 아키텍처 현행화), `PATCHNOTES.md`, `ROADMAP.md`, `SECURITY_REPORT.md`, `DiskSentinel_Native_DLL_Specification.md`, `Native_EXE_Packaging_Guide.md`, `projectInfo.ts`(`2026-12-18`) 및 전 계층 **`v4.7.1`** 버전·Zero-Email CI 검증 완료.
+
 ### 2026-12-15 (v4.7.1 섹터 호버 확대·삭제 복구 프리셋·S.M.A.R.T. 임계치 가이드 · 자아성찰 감사 수정 & 버전 동기화)
 - **LBA 지도 호버 확대 및 통합 플로팅 툴팁 구현 (`src/components/SectorGrid.tsx`)**:
   - DOM 그리드 타일(`hover:scale-[1.18]`, `cubic-bezier`) 및 50k HiDPI `<canvas>`(`scale(1.42)` 오버레이 하이라이트) 호버 애니메이션, 상하 자동 반전·뷰포트 경계 클램핑(`viewportWidth`, `viewportHeight`) 통합 플로팅 툴팁, 패닝/초기화 시 잔존 툴팁 자동 해제 및 언마운트 타이머 정리 적용.

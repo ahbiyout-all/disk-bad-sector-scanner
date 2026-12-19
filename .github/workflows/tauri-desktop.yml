@@ -220,7 +220,36 @@ jobs:
           Compress-Archive -Path "$portableDir\*" -DestinationPath $portableZip -Force
           Write-Host "Created Desktop Portable Archive: $portableZip"
 
-      - name: Build Dedicated WinPE Standalone & Lite Editions (Mode 1/2/3)
+      - name: Provision Full WebView2 Runtime for WinPE All-in-One
+        shell: pwsh
+        run: |
+          $wvTarget = "bin/winpe/WebView2Runtime/msedgewebview2.exe"
+          if (!(Test-Path $wvTarget)) {
+            $hasInstalled = $false
+            foreach ($base in @("${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application", "$env:ProgramFiles\Microsoft\EdgeWebView\Application")) {
+              if ((Test-Path $base) -and (Get-ChildItem -Path $base -Filter "msedgewebview2.exe" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1)) {
+                $hasInstalled = $true
+                break
+              }
+            }
+            if (-not $hasInstalled) {
+              Write-Host "Downloading Microsoft Edge WebView2 Runtime Installer..."
+              $setupExe = Join-Path $env:TEMP "MicrosoftEdgeWebview2Setup.exe"
+              Invoke-WebRequest -Uri "https://go.microsoft.com/fwlink/p/?LinkId=2124703" -OutFile $setupExe
+              $proc = Start-Process -FilePath $setupExe -ArgumentList "/silent", "/install" -Wait -PassThru
+              Write-Host "WebView2 Installer exited with code $($proc.ExitCode)"
+            }
+            node scripts/package-winpe.mjs --prepare-webview2
+            if ($LASTEXITCODE -ne 0) {
+              throw "package-winpe.mjs --prepare-webview2 failed with exit code $LASTEXITCODE"
+            }
+          }
+          if (!(Test-Path $wvTarget)) {
+            throw "WebView2 Fixed Runtime provisioning failed: $wvTarget missing!"
+          }
+          Write-Host "Verified bundled WebView2 Runtime at $wvTarget"
+
+      - name: Build Dedicated WinPE Standalone, All-in-One Full & Lite Editions (Mode 1-4)
         shell: cmd
         run: |
           call cargo build --release --manifest-path src/native/winpe-lite/Cargo.toml
@@ -230,15 +259,20 @@ jobs:
           call node scripts/package-winpe.mjs --edition=all
           if errorlevel 1 exit /b 1
 
-      - name: Package WinPE Standalone & Lite Archives & Restore Desktop EXE
+      - name: Package WinPE Standalone, All-in-One Full & Lite Archives & Restore Desktop EXE
         shell: pwsh
         run: |
           $pkgVer = node -p "require('./package.json').version"
           $archives = @(
             @{ Dir = "dist-packages/DiskBadSectorScanner-WinPE-Lite-Single-v$pkgVer"; Zip = "dist-packages/DiskBadSectorScanner-WinPE-Lite-Single-v$pkgVer-x64.zip" },
             @{ Dir = "dist-packages/DiskBadSectorScanner-WinPE-Lite-v$pkgVer"; Zip = "dist-packages/DiskBadSectorScanner-WinPE-Lite-v$pkgVer-x64.zip" },
-            @{ Dir = "dist-packages/DiskBadSectorScanner-WinPE-v$pkgVer"; Zip = "dist-packages/DiskBadSectorScanner-WinPE-v$pkgVer-x64.zip" }
+            @{ Dir = "dist-packages/DiskBadSectorScanner-WinPE-v$pkgVer"; Zip = "dist-packages/DiskBadSectorScanner-WinPE-v$pkgVer-x64.zip" },
+            @{ Dir = "dist-packages/DiskBadSectorScanner-WinPE-Full-AllInOne-v$pkgVer"; Zip = "dist-packages/DiskBadSectorScanner-WinPE-Full-AllInOne-v$pkgVer-x64.zip" }
           )
+          $allInOneWv = "dist-packages/DiskBadSectorScanner-WinPE-Full-AllInOne-v$pkgVer/WebView2Runtime/msedgewebview2.exe"
+          if (!(Test-Path $allInOneWv)) {
+            throw "All-in-One WinPE Edition missing bundled WebView2Runtime ($allInOneWv)"
+          }
           foreach ($a in $archives) {
             if (!(Test-Path $a.Dir)) {
               throw "Expected WinPE staging directory not found: $($a.Dir)"
@@ -279,18 +313,19 @@ jobs:
           }
 
           $notes = @"
-          ## Disk Bad Sector Scanner $tag (Tauri v2 Desktop App)
+          ## Disk Bad Sector Scanner $tag (Tauri v2 Desktop App & WinPE Editions)
 
           - **Executable**: ``DiskBadSectorScanner.exe`` (Tauri v2 + Rust Direct Win32 I/O Core)
           - **Desktop Portable (EXE + 6 Native DLLs)**: ``DiskBadSectorScanner-Desktop-Portable-*-x64.zip``
           - **Inno Setup Installer**: ``DiskBadSectorScanner_Setup_v*.exe``
-          - **WinPE Lite Mode 1 (Single Static EXE)**: ``DiskBadSectorScanner-WinPE-Lite-Single-*-x64.zip`` (Pure-Rust GUI, ~4-8 MB, Zero WebView2)
+          - **WinPE Full All-in-One (Mode 4 — Complete Features in WinPE)**: ``DiskBadSectorScanner-WinPE-Full-AllInOne-*-x64.zip`` (Full WebView2-First + Bundled WebView2 Fixed Runtime + SwiftShader VGA + 6 Static-CRT DLLs + MSVC CRT + Lite Fallback + ``Inject_WinPE_BootWim.ps1 -Edition FullAllInOne``)
+          - **WinPE Dual Edition (Mode 3 — Lite-First + Full)**: ``DiskBadSectorScanner-WinPE-*-x64.zip`` (Lite-First on X: + on-demand WebView2 + DISM ``boot.wim`` injector)
           - **WinPE Lite Mode 2 (Lite + 6 Native DLLs)**: ``DiskBadSectorScanner-WinPE-Lite-*-x64.zip`` (Lite GUI + Static-CRT Hexa-DLLs)
-          - **WinPE Full + Lite Dual Edition**: ``DiskBadSectorScanner-WinPE-*-x64.zip`` (Fixed WebView2 + Lite GUI + DISM ``boot.wim`` injector)
+          - **WinPE Lite Mode 1 (Single Static EXE)**: ``DiskBadSectorScanner-WinPE-Lite-Single-*-x64.zip`` (Pure-Rust GUI, ~4-8 MB, Zero WebView2)
           - **NSIS Installer**: ``DiskBadSectorScanner_*_x64-setup.exe``
           - **MSI Installer**: ``DiskBadSectorScanner_*_x64_en-US.msi``
 
-          > GitHub Releases publishes Tauri v2 desktop builds, Desktop Portable ZIP, Inno Setup installer, and WinPE Standalone/Lite Recovery Editions.
+          > GitHub Releases publishes Tauri v2 desktop builds, Desktop Portable ZIP, Inno Setup installer, and WinPE Full All-in-One / Dual / Lite Recovery Editions.
           "@
           $notes | Out-File -FilePath "RELEASE_NOTES.md" -Encoding utf8
 

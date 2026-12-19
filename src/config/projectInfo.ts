@@ -33,7 +33,7 @@ export const PROJECT_INFO = {
   appKoreanName: '디스크 배드섹터 검사기',
   version: 'v4.7.1',
   versionNumber: '4.7.1',
-  buildDate: '2026-12-15',
+  buildDate: '2026-12-18',
   
   // Developer & Official Channels
   developer: {

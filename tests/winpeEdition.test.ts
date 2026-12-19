@@ -119,18 +119,35 @@ describe('WinPE Standalone & Ultra-Lightweight Lite Edition Configuration & Guar
     assert.match(cmd, /--full/);
     assert.match(cmd, /--cli/);
     assert.match(cmd, /--check/);
+    assert.match(cmd, /--use-angle=swiftshader/);
     assert.match(cmd, /start \/wait "" "%APP_DIR%\\DiskBadSectorScanner_WinPE\.exe"/);
     assert.match(cmd, /FULL_EXIT/);
     assert.match(cmd, /DiskBadSectorScanner_WinPE_Lite\.exe/);
     assert.match(cmd, /--batch %\*|--batch --action quick-verify/);
 
+    const fullCmd = buildWinpeLauncherCmd(
+      'DiskBadSectorScanner_WinPE.exe',
+      'DiskBadSectorScanner_WinPE_Lite.exe',
+      { defaultMode: 'full-first' }
+    );
+    assert.match(fullCmd, /EDITION_MODE=FULL_ALL_IN_ONE/);
+    assert.match(fullCmd, /goto RUN_FULL/);
+
     const ps1 = buildWinpeDismlScript('DiskBadSectorScanner-WinPE-v4.7.1');
     assert.match(ps1, /dism \/Mount-Image/);
-    assert.match(ps1, /ValidateSet\("Full","LiteSingle","LiteDll","Both"\)/);
+    assert.match(ps1, /ValidateSet\("Full","LiteSingle","LiteDll","Both","FullAllInOne"\)/);
     assert.match(ps1, /\$ScratchSpaceMB/);
     assert.match(ps1, /\/Set-ScratchSpace:\$ScratchSpaceMB/);
+    assert.match(ps1, /mfplat\.dll/);
     assert.match(ps1, /startnet\.cmd/);
     assert.match(ps1, /LASTEXITCODE -ge 8/);
+
+    const tauriWorkflow = fs.readFileSync(
+      path.join(rootDir, '.github', 'workflows', 'tauri-desktop.yml'),
+      'utf8'
+    );
+    assert.match(tauriWorkflow, /Provision Full WebView2 Runtime for WinPE All-in-One/);
+    assert.match(tauriWorkflow, /DiskBadSectorScanner-WinPE-Full-AllInOne-/);
 
     try {
       const mode1 = stageWinpeLiteSinglePackage({ dryRun: true });
@@ -152,6 +169,9 @@ describe('WinPE Standalone & Ultra-Lightweight Lite Edition Configuration & Guar
       assert.ok(all.liteSingle?.outRoot);
       assert.ok(all.liteDll?.outRoot);
       assert.ok(all.full?.outRoot);
+      assert.ok(all.fullAllInOne?.outRoot);
+      assert.ok(fs.existsSync(path.join(all.fullAllInOne.outRoot, 'Start_DiskSentinel_WinPE_Full.cmd')));
+      assert.ok(fs.existsSync(path.join(all.fullAllInOne.outRoot, 'WINPE_FULL_ALLINONE_README.txt')));
     } finally {
       // Clean up test staging folder so workspace stays spotless
       fs.rmSync(path.join(rootDir, 'dist-packages'), { recursive: true, force: true });

@@ -149,11 +149,11 @@ fn bootstrap_winpe_webview_runtime() {
         }
         let _ = WINPE_WEBVIEW_DATA_DIR.set(resolved_data);
 
-        // 3. Disable sandbox & GPU sandbox under WinPE SYSTEM account / software rendering
+        // 3. Disable sandbox & GPU sandbox under WinPE SYSTEM account and enable SwiftShader software rendering on bare VGA WinPE
         if in_winpe && std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS").is_err() {
             std::env::set_var(
                 "WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-                "--no-sandbox --disable-gpu-sandbox --disable-dev-shm-usage --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
+                "--no-sandbox --disable-gpu-sandbox --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader --disable-dev-shm-usage --disable-background-networking --no-first-run --disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection",
             );
         }
     }
@@ -259,14 +259,34 @@ async fn execute_winpe_power(action: String) -> Result<String, String> {
     .map_err(|e| format!("Worker thread failed: {}", e))?
 }
 
+#[cfg(windows)]
+fn get_active_dialog_owner_hwnd() -> isize {
+    use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+    let user32_w: Vec<u16> = "user32.dll\0".encode_utf16().collect();
+    let h_user = unsafe { LoadLibraryW(user32_w.as_ptr()) };
+    if h_user == 0 {
+        return 0;
+    }
+    type FnGetHwnd = unsafe extern "system" fn() -> isize;
+    let mut hwnd: isize = 0;
+    if let Some(p_fg) = unsafe { GetProcAddress(h_user, b"GetForegroundWindow\0".as_ptr()) } {
+        let get_fg: FnGetHwnd = unsafe { std::mem::transmute(p_fg) };
+        hwnd = unsafe { get_fg() };
+    }
+    if hwnd == 0 {
+        if let Some(p_act) = unsafe { GetProcAddress(h_user, b"GetActiveWindow\0".as_ptr()) } {
+            let get_act: FnGetHwnd = unsafe { std::mem::transmute(p_act) };
+            hwnd = unsafe { get_act() };
+        }
+    }
+    unsafe { FreeLibrary(h_user) };
+    hwnd
+}
+
 fn pick_single_inf_file_sync() -> Result<Option<String>, String> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-        #[link(name = "kernel32")]
-        extern "system" {
-            fn FreeLibrary(h_lib_module: isize) -> i32;
-        }
         #[repr(C)]
         struct OpenFileNameW {
             l_struct_size: u32,
@@ -293,6 +313,7 @@ fn pick_single_inf_file_sync() -> Result<Option<String>, String> {
             dw_reserved: u32,
             flags_ex: u32,
         }
+        let owner_hwnd = get_active_dialog_owner_hwnd();
         let comdlg_w: Vec<u16> = "comdlg32.dll\0".encode_utf16().collect();
         let h_com = unsafe { LoadLibraryW(comdlg_w.as_ptr()) };
         let mut picked: Option<String> = None;
@@ -308,6 +329,7 @@ fn pick_single_inf_file_sync() -> Result<Option<String>, String> {
                 let mut file_buf = vec![0u16; 1024];
                 let mut ofn: OpenFileNameW = unsafe { std::mem::zeroed() };
                 ofn.l_struct_size = std::mem::size_of::<OpenFileNameW>() as u32;
+                ofn.hwnd_owner = owner_hwnd;
                 ofn.lpstr_filter = filter_w.as_ptr();
                 ofn.lpstr_file = file_buf.as_mut_ptr();
                 ofn.n_max_file = file_buf.len() as u32;
@@ -1890,6 +1912,8 @@ async fn execute_bit_carving(drive_index: u32, lba: u64, cluster_span: u32) -> R
 
 #[tauri::command]
 async fn run_tray_guardian_check(poll_interval_sec: u32, temp_threshold_c: u32, alert_on_pending_sector: bool) -> Result<serde_json::Value, String> {
+    GUARDIAN_BG_INTERVAL_SEC.store(poll_interval_sec.clamp(15, 3600), std::sync::atomic::Ordering::Relaxed);
+    GUARDIAN_BG_POLL_ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
     tauri::async_runtime::spawn_blocking(move || {
         unsafe {
             DS_ConfigureTrayGuardian(poll_interval_sec, temp_threshold_c, alert_on_pending_sector);
@@ -4112,10 +4136,20 @@ fn execute_sanitize_or_trim_sync(
         "win32ErrorCode": win32_err,
         "message": if ok {
             format!("PhysicalDrive{}에 대한 하드웨어 보안 삭제({})가 정상 완료되었습니다.", drive_index, action)
+        } else if win32_err == 19 {
+            format!(
+                "드라이브가 보안 동결(Security Frozen) 상태입니다 (Win32 Error {}). Cold Boot(전원 완전 차단) 또는 SATA/전원 핫플러그 후 다시 시도하세요.",
+                win32_err
+            )
+        } else if win32_err == 50 {
+            format!(
+                "대상 드라이브 또는 스토리지 컨트롤러가 해당 하드웨어 보안 삭제 명령({})을 지원하지 않습니다 (Win32 Error 50).",
+                action
+            )
         } else {
             format!(
-                "컨트롤러가 명령을 거부했거나 보안 동결(Frozen) 상태입니다 (Win32 Error {}). Cold Boot/전원 재인가 후 다시 시도하세요.",
-                win32_err
+                "하드웨어 보안 삭제({}) 실행 중 컨트롤러가 명령을 거부했습니다 (Win32 Error {}). 드라이브 잠금/케이블 상태를 확인하세요.",
+                action, win32_err
             )
         }
     }))
@@ -9752,6 +9786,7 @@ fn pick_integrity_paths_sync(pick_folder: bool) -> Result<Vec<String>, String> {
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+        let owner_hwnd = get_active_dialog_owner_hwnd();
         let mut results = Vec::new();
 
         if pick_folder {
@@ -9805,7 +9840,7 @@ fn pick_integrity_paths_sync(pick_folder: bool) -> Result<Vec<String>, String> {
                     let sh_browse: FnBrowse = unsafe { std::mem::transmute(f_browse) };
                     let sh_get_path: FnGetPath = unsafe { std::mem::transmute(f_get_path) };
 
-                    let title_w: Vec<u16> = "LBA 무결성 감시 폴더 선택\0".encode_utf16().collect();
+                    let title_w: Vec<u16> = "폴더 선택 (Select Folder)\0".encode_utf16().collect();
                     let mut disp = [0u16; 260];
                     // Core WinPE often lacks full Explorer COM shell extensions needed for BIF_NEWDIALOGSTYLE
                     let folder_flags = if is_winpe_environment() {
@@ -9814,7 +9849,7 @@ fn pick_integrity_paths_sync(pick_folder: bool) -> Result<Vec<String>, String> {
                         0x0001 | 0x0040 // BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE
                     };
                     let mut bi = BrowseInfoW {
-                        hwnd_owner: 0,
+                        hwnd_owner: owner_hwnd,
                         pidl_root: 0,
                         psz_display_name: disp.as_mut_ptr(),
                         lpsz_title: title_w.as_ptr(),
@@ -9893,6 +9928,7 @@ fn pick_integrity_paths_sync(pick_folder: bool) -> Result<Vec<String>, String> {
                 let mut file_buf = vec![0u16; 8192];
                 let mut ofn: OpenFileNameW = unsafe { std::mem::zeroed() };
                 ofn.l_struct_size = std::mem::size_of::<OpenFileNameW>() as u32;
+                ofn.hwnd_owner = owner_hwnd;
                 ofn.lpstr_filter = filter_w.as_ptr();
                 ofn.lpstr_file = file_buf.as_mut_ptr();
                 ofn.n_max_file = file_buf.len() as u32;
@@ -9945,12 +9981,18 @@ async fn pick_integrity_paths(pick_folder: bool) -> Result<Vec<String>, String> 
 // System Tray Guardian & Native OS Notifications
 // ---------------------------------------------------------------------------
 static MINIMIZE_TO_TRAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static GUARDIAN_BG_POLL_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static GUARDIAN_BG_SHUTDOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static GUARDIAN_BG_INTERVAL_SEC: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(60);
 static TRAY_ICON_HANDLE: std::sync::OnceLock<std::sync::Mutex<Option<tauri::tray::TrayIcon>>> =
     std::sync::OnceLock::new();
 
 #[tauri::command]
 fn sync_tray_guardian_state(tooltip: String, minimize_on_close: bool) -> Result<bool, String> {
     MINIMIZE_TO_TRAY.store(minimize_on_close, std::sync::atomic::Ordering::Relaxed);
+    if minimize_on_close {
+        GUARDIAN_BG_POLL_ACTIVE.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
     if let Some(lock) = TRAY_ICON_HANDLE.get() {
         if let Ok(guard) = lock.lock() {
             if let Some(tray) = guard.as_ref() {
@@ -9962,12 +10004,10 @@ fn sync_tray_guardian_state(tooltip: String, minimize_on_close: bool) -> Result<
     Ok(false)
 }
 
-#[tauri::command]
-async fn send_native_os_notification(title: String, body: String, severity: String) -> Result<bool, String> {
+fn dispatch_windows_notification_sync(title: &str, body: &str, severity: &str) -> bool {
     if is_winpe_environment() {
-        return Ok(false);
+        return false;
     }
-    tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -9979,40 +10019,145 @@ async fn send_native_os_notification(title: String, body: String, severity: Stri
                 .take(240)
                 .collect::<String>()
         };
-        let safe_title = clean(&title);
-        let safe_body = clean(&body);
-        let icon_name = match severity.as_str() {
+        let safe_title = clean(title);
+        let safe_body = clean(body);
+        let icon_name = match severity {
             "critical" => "Error",
             "warning" => "Warning",
             _ => "Info",
         };
 
-        let script = "Add-Type -AssemblyName System.Windows.Forms; \
-            $n = New-Object System.Windows.Forms.NotifyIcon; \
-            $n.Icon = [System.Drawing.SystemIcons]::Information; \
-            $n.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]$env:DS_NOTIF_ICON; \
-            $n.BalloonTipTitle = [string]$env:DS_NOTIF_TITLE; \
-            $n.BalloonTipText = [string]$env:DS_NOTIF_BODY; \
-            $n.Visible = $true; \
-            $n.ShowBalloonTip(5000); \
-            Start-Sleep -Milliseconds 1200; \
-            $n.Dispose()";
+        let script = "$t = [System.Security.SecurityElement]::Escape([string]$env:DS_NOTIF_TITLE); \
+            $b = [System.Security.SecurityElement]::Escape([string]$env:DS_NOTIF_BODY); \
+            $toastSent = $false; \
+            try { \
+                [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime] | Out-Null; \
+                [Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime] | Out-Null; \
+                $xml = New-Object Windows.Data.Xml.Dom.XmlDocument; \
+                $xml.LoadXml(\"<toast><visual><binding template='ToastGeneric'><text>$t</text><text>$b</text></binding></visual></toast>\"); \
+                $toast = [Windows.UI.Notifications.ToastNotification]::new($xml); \
+                $appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe'; \
+                [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show($toast); \
+                $toastSent = $true; \
+            } catch { $toastSent = $false } \
+            if (-not $toastSent) { \
+                Add-Type -AssemblyName System.Windows.Forms; \
+                $n = New-Object System.Windows.Forms.NotifyIcon; \
+                $n.Icon = [System.Drawing.SystemIcons]::Information; \
+                $n.BalloonTipIcon = [System.Windows.Forms.ToolTipIcon]$env:DS_NOTIF_ICON; \
+                $n.BalloonTipTitle = [string]$env:DS_NOTIF_TITLE; \
+                $n.BalloonTipText = [string]$env:DS_NOTIF_BODY; \
+                $n.Visible = $true; \
+                $n.ShowBalloonTip(5000); \
+                Start-Sleep -Milliseconds 6000; \
+                $n.Dispose(); \
+            }";
 
-        let _ = std::process::Command::new("powershell")
+        return std::process::Command::new("powershell")
             .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", script])
             .env("DS_NOTIF_ICON", icon_name)
             .env("DS_NOTIF_TITLE", &safe_title)
             .env("DS_NOTIF_BODY", &safe_body)
             .creation_flags(CREATE_NO_WINDOW)
-            .spawn();
-        return Ok(true);
+            .spawn()
+            .is_ok();
     }
 
     #[cfg(not(windows))]
     {
         let _ = (title, body, severity);
-        Ok(false)
+        false
     }
+}
+
+fn spawn_background_tray_guardian_monitor() {
+    if is_winpe_environment() {
+        return;
+    }
+    std::thread::spawn(|| {
+        let mut last_alert_at: Option<(u32, u32, std::time::Instant)> = None;
+        loop {
+            if GUARDIAN_BG_SHUTDOWN.load(std::sync::atomic::Ordering::Relaxed) {
+                break;
+            }
+            let interval_sec = GUARDIAN_BG_INTERVAL_SEC
+                .load(std::sync::atomic::Ordering::Relaxed)
+                .clamp(15, 3600);
+            for _ in 0..interval_sec {
+                if GUARDIAN_BG_SHUTDOWN.load(std::sync::atomic::Ordering::Relaxed) {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
+            if !MINIMIZE_TO_TRAY.load(std::sync::atomic::Ordering::Relaxed)
+                && !GUARDIAN_BG_POLL_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
+            {
+                continue;
+            }
+            let mut status: DSTrayGuardianStatus = unsafe { std::mem::zeroed() };
+            let ok = unsafe { DS_RunTrayGuardianCheck(&mut status) };
+            if !ok {
+                continue;
+            }
+            let msg = String::from_utf8_lossy(&status.last_alert_message)
+                .trim_matches(char::from(0))
+                .to_string();
+            let tooltip_text = if status.highest_temp_celsius > 0 {
+                format!(
+                    "Disk Bad Sector Scanner · Peak {}°C · {} drives",
+                    status.highest_temp_celsius, status.monitored_drive_count
+                )
+            } else {
+                format!(
+                    "Disk Bad Sector Scanner · {} drives monitored",
+                    status.monitored_drive_count
+                )
+            };
+            if let Some(lock) = TRAY_ICON_HANDLE.get() {
+                if let Ok(guard) = lock.lock() {
+                    if let Some(tray) = guard.as_ref() {
+                        let _ = tray.set_tooltip(Some(tooltip_text));
+                    }
+                }
+            }
+            if status.critical_alert_triggered && !msg.is_empty() {
+                let should_notify = match last_alert_at {
+                    Some((prev_code, prev_drv, prev_t)) => {
+                        prev_code != status.last_alert_code
+                            || prev_drv != status.warning_drive_index
+                            || prev_t.elapsed() >= std::time::Duration::from_secs(600)
+                    }
+                    None => true,
+                };
+                if should_notify {
+                    let sev = if status.last_alert_code == 2 || status.last_alert_code == 4 {
+                        "critical"
+                    } else {
+                        "warning"
+                    };
+                    dispatch_windows_notification_sync(
+                        "Disk Bad Sector Scanner Guardian Alert",
+                        &msg,
+                        sev,
+                    );
+                    last_alert_at = Some((
+                        status.last_alert_code,
+                        status.warning_drive_index,
+                        std::time::Instant::now(),
+                    ));
+                }
+            }
+        }
+    });
+}
+
+#[tauri::command]
+async fn send_native_os_notification(title: String, body: String, severity: String) -> Result<bool, String> {
+    if is_winpe_environment() {
+        return Ok(false);
+    }
+    tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
+        Ok(dispatch_windows_notification_sync(&title, &body, &severity))
     })
     .await
     .map_err(|e| format!("Worker thread failed: {}", e))?
@@ -10363,15 +10508,494 @@ async fn deep_recover_scan_media(
         }
     }
 
-    let _ = (target_path, mode, depth_mode, max_scan_bytes, sector_size, lba_start_hint, lba_end_hint);
-    Ok(serde_json::json!({
-        "engineSource": "rust-ipc-fallback",
-        "scannedUnits": 0,
-        "artifacts": []
-    }))
+    let rust_res = rust_deep_recover_scan_fallback(
+        &target_path,
+        &mode,
+        depth_mode,
+        max_scan_bytes,
+        sector_size,
+        lba_start_hint,
+        lba_end_hint,
+    );
+    Ok(rust_res)
     })
     .await
     .map_err(|e| format!("Worker thread failed: {}", e))?
+}
+
+fn parse_deep_recover_media_target(target_path: &str) -> disksentinel_core::recovery_core::MediaTarget {
+    let trimmed = target_path.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(pos) = lower.find("physicaldrive") {
+        let tail = &trimmed[pos + "physicaldrive".len()..];
+        let digits: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if let Ok(idx) = digits.parse::<u32>() {
+            return disksentinel_core::recovery_core::MediaTarget::PhysicalDrive(idx);
+        }
+    }
+    disksentinel_core::recovery_core::MediaTarget::ImageFile(std::path::PathBuf::from(trimmed))
+}
+
+fn clear_rust_deep_recover_resident_cache_for(target_path: &str) {
+    let key_prefix = target_path.trim().to_ascii_lowercase();
+    if let Ok(mut map) = rust_resident_cache_lock().lock() {
+        map.retain(|(p, _, _), _| p != &key_prefix);
+    }
+}
+
+fn store_rust_deep_recover_resident_artifact(
+    target_path: &str,
+    mft_record_number: u32,
+    size_bytes: u64,
+    bytes: Vec<u8>,
+) {
+    let target_key = target_path.trim().to_ascii_lowercase();
+    if let Ok(mut map) = rust_resident_cache_lock().lock() {
+        if map.len() >= 4096 {
+            map.clear();
+        }
+        map.insert((target_key, mft_record_number, size_bytes), bytes);
+    }
+}
+
+fn lookup_rust_deep_recover_resident_artifact(
+    target_path: &str,
+    mft_record_number: u32,
+    size_bytes: u64,
+) -> Option<Vec<u8>> {
+    let target_key = target_path.trim().to_ascii_lowercase();
+    rust_resident_cache_lock()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(&(target_key, mft_record_number, size_bytes)).cloned())
+}
+
+fn rust_resident_cache_lock(
+) -> &'static std::sync::Mutex<std::collections::HashMap<(String, u32, u64), Vec<u8>>> {
+    static RUST_DEEP_RECOVER_RESIDENT_CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<(String, u32, u64), Vec<u8>>>,
+    > = std::sync::OnceLock::new();
+    RUST_DEEP_RECOVER_RESIDENT_CACHE
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn rust_deep_recover_scan_fallback(
+    target_path: &str,
+    mode: &str,
+    depth_mode: u32,
+    max_scan_bytes: u64,
+    sector_size: u32,
+    lba_start_hint: Option<u64>,
+    lba_end_hint: Option<u64>,
+) -> serde_json::Value {
+    use disksentinel_core::recovery_core::{
+        scan_deleted_files_advanced, ArtifactSourceKind, CollisionStatus, RawMediaHandle,
+        RecoveryDataExtent, RecoveryScanMode, RecoveryScanOptions, ScanDepthMode,
+        ValidationStatus,
+    };
+    use std::sync::atomic::AtomicBool;
+
+    clear_rust_deep_recover_resident_cache_for(target_path);
+
+    let target = parse_deep_recover_media_target(target_path);
+    let Ok(mut media) = RawMediaHandle::open_readonly(target) else {
+        return serde_json::json!({
+            "engineSource": "rust-ipc-fallback",
+            "scannedUnits": 0,
+            "artifacts": []
+        });
+    };
+    if sector_size == 512 || sector_size == 4096 {
+        media.set_sector_size(sector_size);
+    }
+    let eff_ss = media.sector_size.max(512) as u64;
+    let raw_depth = depth_mode & 0xFF;
+    let no_carve = (depth_mode & 0x100) != 0;
+    let depth = match raw_depth {
+        2 => ScanDepthMode::Full,
+        1 => ScanDepthMode::Deep,
+        _ => ScanDepthMode::Standard,
+    };
+    let scan_mode = if mode == "carve" {
+        RecoveryScanMode::RawCarving
+    } else if no_carve {
+        RecoveryScanMode::FilesystemAndJournal
+    } else {
+        RecoveryScanMode::Combined
+    };
+
+    let start_lba = lba_start_hint.unwrap_or(0);
+    let sector_count = if let Some(end_lba) = lba_end_hint.filter(|&e| e > start_lba) {
+        end_lba - start_lba
+    } else if max_scan_bytes > 0 {
+        max_scan_bytes / eff_ss
+    } else {
+        0
+    };
+
+    let opts = RecoveryScanOptions {
+        depth,
+        mode: scan_mode,
+        include_live_active: false,
+        partition_offset_bytes: None,
+        carve_start_lba: start_lba,
+        carve_sector_count: sector_count,
+        max_results: 1024,
+    };
+
+    let cancel = AtomicBool::new(false);
+    let Ok(items) = scan_deleted_files_advanced(&mut media, &opts, &cancel, |_| {}) else {
+        return serde_json::json!({
+            "engineSource": "rust-ipc-fallback",
+            "scannedUnits": 0,
+            "artifacts": []
+        });
+    };
+
+    let artifacts: Vec<serde_json::Value> = items
+        .iter()
+        .enumerate()
+        .map(|(idx, it)| {
+            let fs_kind: u32 = match it.filesystem.to_ascii_uppercase().as_str() {
+                s if s.contains("NTFS") => 1,
+                s if s.contains("FAT32") => 2,
+                s if s.contains("EXFAT") => 3,
+                s if s.contains("CARV") => 4,
+                s if s.contains("EXT4") => 5,
+                _ => 0,
+            };
+            let source_kind: u32 = match it.source_kind {
+                ArtifactSourceKind::SignatureCarve => 0,
+                ArtifactSourceKind::NtfsMft
+                | ArtifactSourceKind::NtfsMftMirror
+                | ArtifactSourceKind::NtfsJournal
+                | ArtifactSourceKind::NtfsRecycleBin => 2,
+                ArtifactSourceKind::NtfsIndexSlack => 6,
+                ArtifactSourceKind::Fat32Deleted => 3,
+                ArtifactSourceKind::ExfatDeleted => 5,
+                ArtifactSourceKind::Ext4Deleted => 7,
+                ArtifactSourceKind::Ext4Journal => 9,
+                ArtifactSourceKind::ActiveFilesystem => 2,
+            };
+            let (offset_bytes, runs_json): (u64, Vec<serde_json::Value>) = match &it.extent {
+                RecoveryDataExtent::Resident(res_bytes) => {
+                    store_rust_deep_recover_resident_artifact(
+                        target_path,
+                        it.id as u32,
+                        it.size_bytes,
+                        res_bytes.clone(),
+                    );
+                    (0u64, Vec::new())
+                }
+                RecoveryDataExtent::DiskSpans(spans) if !spans.is_empty() => {
+                    let first_off = spans[0].0;
+                    // Emit lcnStart/clusterCount runs only when multiple spans exist and every span is
+                    // sector-aligned within 32-bit LBA bounds (~2 TiB at 512B/s); otherwise preserve exact offsetBytes.
+                    let all_runs_fit = spans.len() > 1
+                        && spans.iter().take(16).all(|&(byte_off, _)| {
+                            byte_off % eff_ss == 0 && (byte_off / eff_ss) <= u32::MAX as u64
+                        });
+                    if all_runs_fit {
+                        let rjson: Vec<serde_json::Value> = spans
+                            .iter()
+                            .take(16)
+                            .map(|&(byte_off, byte_len)| {
+                                let lba_start = (byte_off / eff_ss) as u32;
+                                let secs = ((byte_len + eff_ss - 1) / eff_ss).max(1);
+                                serde_json::json!({
+                                    "lcnStart": lba_start,
+                                    "clusterCount": secs.min(u32::MAX as u64) as u32
+                                })
+                            })
+                            .collect();
+                        (first_off, rjson)
+                    } else {
+                        (first_off, Vec::new())
+                    }
+                }
+                _ => (it.start_lba.saturating_mul(eff_ss), Vec::new()),
+            };
+            let collision_state: u32 = match it.collision_status {
+                CollisionStatus::Intact => 0,
+                CollisionStatus::PartiallyOverwritten => 1,
+                CollisionStatus::HeavilyOverwritten => 2,
+                CollisionStatus::CarvedUnallocated => 4,
+                CollisionStatus::EncryptedLocked | CollisionStatus::Unknown => 1,
+            };
+            let validation_state: u32 = match it.validation_status {
+                ValidationStatus::Unverified => 0,
+                ValidationStatus::VerifiedValid => 1,
+                ValidationStatus::CorruptFooter => 2,
+                ValidationStatus::ZeroFilled => 3,
+                ValidationStatus::PartialHeaderOnly => 4,
+            };
+            let crc_val = u32::from_str_radix(it.crc32_hex.trim_start_matches("0x"), 16).unwrap_or(0);
+            let is_carve = matches!(it.source_kind, ArtifactSourceKind::SignatureCarve);
+            let jflags: u32 = match it.source_kind {
+                ArtifactSourceKind::NtfsJournal => 0x02,
+                ArtifactSourceKind::NtfsIndexSlack => 0x80,
+                ArtifactSourceKind::Fat32Deleted => 0x10,
+                ArtifactSourceKind::ExfatDeleted => 0x20,
+                ArtifactSourceKind::Ext4Journal => 0x100,
+                ArtifactSourceKind::SignatureCarve => 0x40,
+                _ => 0x01,
+            };
+
+            serde_json::json!({
+                "artifactIndex": idx as u32,
+                "fsKind": fs_kind,
+                "sourceKind": source_kind,
+                "confidencePct": it.confidence,
+                "footerVerified": matches!(it.validation_status, ValidationStatus::VerifiedValid),
+                "isDeleted": !it.is_active,
+                "sizeBytes": it.size_bytes,
+                "offsetBytes": offset_bytes,
+                "startLba": it.start_lba,
+                "partitionStartLba": 0u64,
+                "bytesPerSector": eff_ss as u32,
+                "sectorsPerCluster": 1u32,
+                "fatStartSector": 0u32,
+                "clusterHeapSector": 0u32,
+                "firstCluster": 0u32,
+                "mftRecordNumber": it.id as u32,
+                "crc32": crc_val,
+                "shannonEntropy": it.entropy,
+                "runs": runs_json,
+                "fileName": it.filename,
+                "fullPath": it.full_path,
+                "extension": it.extension.to_ascii_lowercase(),
+                "sourceMethod": if is_carve { "Rust Signature Carve" } else { "Rust FS Recovery Engine" },
+                "journalFlags": jflags,
+                "deletedTimestampUnix": 0u64,
+                "collisionState": collision_state,
+                "conflictPct": it.collision_pct as u32,
+                "conflictHint": it.conflict_hint,
+                "validationState": validation_state,
+                "zeroPaddedSectors": 0u32,
+            })
+        })
+        .collect();
+
+    serde_json::json!({
+        "engineSource": "rust-ipc-fallback",
+        "scannedUnits": artifacts.len().max(1),
+        "artifacts": artifacts
+    })
+}
+
+fn rust_resolve_artifact_spans(
+    offset_bytes: u64,
+    size_bytes: u64,
+    partition_start_lba: u64,
+    bytes_per_sector: u32,
+    sectors_per_cluster: u32,
+    runs: &[serde_json::Value],
+) -> Vec<(u64, u64)> {
+    let bps = bytes_per_sector.max(512) as u64;
+    let spc = sectors_per_cluster.max(1) as u64;
+    let mut spans: Vec<(u64, u64)> = Vec::new();
+    for r in runs {
+        let lcn = r.get("lcnStart").and_then(|v| v.as_u64()).unwrap_or(0);
+        let cnt = r.get("clusterCount").and_then(|v| v.as_u64()).unwrap_or(0);
+        if cnt > 0 {
+            let start = partition_start_lba.saturating_add(lcn.saturating_mul(spc)).saturating_mul(bps);
+            let len = cnt.saturating_mul(spc).saturating_mul(bps);
+            spans.push((start, len));
+        }
+    }
+    if spans.is_empty() && size_bytes > 0 {
+        spans.push((offset_bytes, size_bytes));
+    }
+    spans
+}
+
+fn rust_read_artifact_buffer_fallback(
+    target_path: &str,
+    size_bytes: u64,
+    offset_bytes: u64,
+    partition_start_lba: u64,
+    bytes_per_sector: u32,
+    sectors_per_cluster: u32,
+    mft_record_number: u32,
+    runs: &[serde_json::Value],
+) -> Result<(Vec<u8>, u32, u32), String> {
+    use disksentinel_core::recovery_core::{inspect_carve_buffer_bytes, RawMediaHandle, ValidationStatus};
+
+    let cap = std::cmp::min(size_bytes, 16 * 1024 * 1024) as usize;
+    if cap == 0 {
+        return Ok((Vec::new(), 0, 0));
+    }
+
+    if runs.is_empty() && offset_bytes == 0 {
+        if let Some(mut res) = lookup_rust_deep_recover_resident_artifact(target_path, mft_record_number, size_bytes) {
+            res.truncate(cap);
+            let val_state = match inspect_carve_buffer_bytes(&res[..res.len().min(65536)]).validation_status {
+                ValidationStatus::VerifiedValid => 1,
+                ValidationStatus::CorruptFooter => 2,
+                ValidationStatus::ZeroFilled => 3,
+                ValidationStatus::PartialHeaderOnly => 4,
+                ValidationStatus::Unverified => 0,
+            };
+            return Ok((res, 0, val_state));
+        }
+    }
+
+    let target = parse_deep_recover_media_target(target_path);
+    let mut media = RawMediaHandle::open_readonly(target)?;
+    if bytes_per_sector == 512 || bytes_per_sector == 4096 {
+        media.set_sector_size(bytes_per_sector);
+    }
+    let eff_ss = media.sector_size.max(512) as usize;
+    let spans = rust_resolve_artifact_spans(
+        offset_bytes,
+        cap as u64,
+        partition_start_lba,
+        media.sector_size,
+        sectors_per_cluster,
+        runs,
+    );
+    let mut out = Vec::with_capacity(cap);
+    let mut rem = cap as u64;
+    let mut zero_padded_sectors = 0u32;
+
+    for (off, len) in spans {
+        if rem == 0 {
+            break;
+        }
+        let take = rem.min(len);
+        let mut pos = 0u64;
+        while pos < take {
+            let chunk = (take - pos).min(512 * 1024) as usize;
+            match media.read_decrypted_bytes(off + pos, chunk) {
+                Ok(buf) if !buf.is_empty() => {
+                    out.extend_from_slice(&buf);
+                    pos += buf.len() as u64;
+                    rem = rem.saturating_sub(buf.len() as u64);
+                }
+                _ => {
+                    let mut sub = 0usize;
+                    while sub < chunk {
+                        let step = (chunk - sub).min(eff_ss);
+                        match media.read_decrypted_bytes(off + pos + sub as u64, step) {
+                            Ok(b) if b.len() == step => out.extend_from_slice(&b),
+                            _ => {
+                                zero_padded_sectors = zero_padded_sectors.saturating_add(1);
+                                out.resize(out.len() + step, 0);
+                            }
+                        }
+                        sub += step;
+                    }
+                    pos += chunk as u64;
+                    rem = rem.saturating_sub(chunk as u64);
+                }
+            }
+        }
+    }
+
+    let val_state = if out.is_empty() || zero_padded_sectors as usize * eff_ss >= out.len() {
+        3
+    } else {
+        match inspect_carve_buffer_bytes(&out[..out.len().min(65536)]).validation_status {
+            ValidationStatus::VerifiedValid => 1,
+            ValidationStatus::CorruptFooter => 2,
+            ValidationStatus::ZeroFilled => 3,
+            ValidationStatus::PartialHeaderOnly => 4,
+            ValidationStatus::Unverified => 0,
+        }
+    };
+    Ok((out, zero_padded_sectors, val_state))
+}
+
+fn rust_extract_artifact_to_path_fallback(
+    target_path: &str,
+    dest_file_path: &str,
+    size_bytes: u64,
+    offset_bytes: u64,
+    partition_start_lba: u64,
+    bytes_per_sector: u32,
+    sectors_per_cluster: u32,
+    mft_record_number: u32,
+    runs: &[serde_json::Value],
+) -> Result<u64, String> {
+    use disksentinel_core::recovery_core::RawMediaHandle;
+    use std::io::Write;
+
+    if runs.is_empty() && offset_bytes == 0 {
+        if let Some(res) = lookup_rust_deep_recover_resident_artifact(target_path, mft_record_number, size_bytes) {
+            let mut out_file = std::fs::File::create(dest_file_path)
+                .map_err(|e| format!("복구 파일 생성 실패 ({}): {}", dest_file_path, e))?;
+            let write_len = res.len().min(size_bytes as usize);
+            out_file
+                .write_all(&res[..write_len])
+                .map_err(|e| format!("상주($MFT Resident) 데이터 쓰기 실패: {}", e))?;
+            out_file
+                .flush()
+                .map_err(|e| format!("복구 파일 Flush 실패: {}", e))?;
+            return Ok(write_len as u64);
+        }
+    }
+
+    let target = parse_deep_recover_media_target(target_path);
+    let mut media = RawMediaHandle::open_readonly(target)?;
+    if bytes_per_sector == 512 || bytes_per_sector == 4096 {
+        media.set_sector_size(bytes_per_sector);
+    }
+    let eff_ss = media.sector_size.max(512) as usize;
+    let spans = rust_resolve_artifact_spans(
+        offset_bytes,
+        size_bytes,
+        partition_start_lba,
+        media.sector_size,
+        sectors_per_cluster,
+        runs,
+    );
+
+    let mut out_file = std::fs::File::create(dest_file_path)
+        .map_err(|e| format!("복구 파일 생성 실패 ({}): {}", dest_file_path, e))?;
+    let mut rem = size_bytes;
+    let mut written = 0u64;
+
+    for (off, len) in spans {
+        if rem == 0 {
+            break;
+        }
+        let take = rem.min(len);
+        let mut pos = 0u64;
+        while pos < take {
+            let chunk = (take - pos).min(512 * 1024) as usize;
+            match media.read_decrypted_bytes(off + pos, chunk) {
+                Ok(buf) if !buf.is_empty() => {
+                    out_file
+                        .write_all(&buf)
+                        .map_err(|e| format!("복구 데이터 쓰기 실패: {}", e))?;
+                    written += buf.len() as u64;
+                    pos += buf.len() as u64;
+                    rem = rem.saturating_sub(buf.len() as u64);
+                }
+                _ => {
+                    let mut sub = 0usize;
+                    while sub < chunk {
+                        let step = (chunk - sub).min(eff_ss);
+                        let sec_buf = match media.read_decrypted_bytes(off + pos + sub as u64, step) {
+                            Ok(b) if b.len() == step => b,
+                            _ => vec![0u8; step],
+                        };
+                        out_file
+                            .write_all(&sec_buf)
+                            .map_err(|e| format!("폴백 섹터 쓰기 실패: {}", e))?;
+                        written += step as u64;
+                        sub += step;
+                    }
+                    pos += chunk as u64;
+                    rem = rem.saturating_sub(chunk as u64);
+                }
+            }
+        }
+    }
+    out_file
+        .flush()
+        .map_err(|e| format!("복구 파일 Flush 실패: {}", e))?;
+    Ok(written)
 }
 
 #[tauri::command]
@@ -10466,12 +11090,18 @@ async fn deep_recover_extract_artifact_to_path(
         }
     }
 
-    let _ = (
-        target_path, dest_file_path, fs_kind, source_kind, size_bytes, offset_bytes,
-        partition_start_lba, bytes_per_sector, sectors_per_cluster, fat_start_sector,
-        cluster_heap_sector, first_cluster, mft_record_number, runs,
-    );
-    Err("DiskSentinelDeepRecover.dll not loaded on this platform; using web stream extraction.".to_string())
+    let _ = (fs_kind, source_kind, fat_start_sector, cluster_heap_sector, first_cluster);
+    rust_extract_artifact_to_path_fallback(
+        &target_path,
+        &dest_file_path,
+        size_bytes,
+        offset_bytes,
+        partition_start_lba,
+        bytes_per_sector,
+        sectors_per_cluster,
+        mft_record_number,
+        &runs,
+    )
     })
     .await
     .map_err(|e| format!("Worker thread failed: {}", e))?
@@ -10540,12 +11170,18 @@ async fn deep_recover_read_artifact_bytes(
         }
     }
 
-    let _ = (
-        target_path, fs_kind, source_kind, size_bytes, offset_bytes,
-        partition_start_lba, bytes_per_sector, sectors_per_cluster, fat_start_sector,
-        cluster_heap_sector, first_cluster, mft_record_number, runs,
-    );
-    Err("DiskSentinelDeepRecover.dll unavailable for buffer extraction.".to_string())
+    let _ = (fs_kind, source_kind, fat_start_sector, cluster_heap_sector, first_cluster);
+    let (bytes, _, _) = rust_read_artifact_buffer_fallback(
+        &target_path,
+        size_bytes,
+        offset_bytes,
+        partition_start_lba,
+        bytes_per_sector,
+        sectors_per_cluster,
+        mft_record_number,
+        &runs,
+    )?;
+    Ok(bytes)
     })
     .await
     .map_err(|e| format!("Worker thread failed: {}", e))?
@@ -10640,12 +11276,22 @@ async fn deep_recover_read_artifact_with_report(
         }
     }
 
-    let _ = (
-        target_path, fs_kind, source_kind, size_bytes, offset_bytes,
-        partition_start_lba, bytes_per_sector, sectors_per_cluster, fat_start_sector,
-        cluster_heap_sector, first_cluster, mft_record_number, runs, extension,
-    );
-    Err("DiskSentinelDeepRecover.dll unavailable for buffer extraction.".to_string())
+    let _ = (fs_kind, source_kind, fat_start_sector, cluster_heap_sector, first_cluster, extension);
+    let (bytes, zero_padded_sectors, validation_state) = rust_read_artifact_buffer_fallback(
+        &target_path,
+        size_bytes,
+        offset_bytes,
+        partition_start_lba,
+        bytes_per_sector,
+        sectors_per_cluster,
+        mft_record_number,
+        &runs,
+    )?;
+    Ok(serde_json::json!({
+        "bytes": bytes,
+        "zeroPaddedSectors": zero_padded_sectors,
+        "validationState": validation_state,
+    }))
     })
     .await
     .map_err(|e| format!("Worker thread failed: {}", e))?
@@ -11254,6 +11900,7 @@ fn main() {
                         }
                         "tray_quit" => {
                             MINIMIZE_TO_TRAY.store(false, std::sync::atomic::Ordering::Relaxed);
+                            GUARDIAN_BG_SHUTDOWN.store(true, std::sync::atomic::Ordering::Relaxed);
                             app.exit(0);
                         }
                         _ => {}
@@ -11284,6 +11931,7 @@ fn main() {
                     *guard = Some(tray_icon);
                 }
             }
+            spawn_background_tray_guardian_monitor();
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -11299,6 +11947,7 @@ fn main() {
                 }
                 tauri::WindowEvent::Destroyed => {
                     if window.label() == "main" {
+                        GUARDIAN_BG_SHUTDOWN.store(true, std::sync::atomic::Ordering::Relaxed);
                         use tauri::Manager;
                         if let Some(wiz) = window.app_handle().get_webview_window("recovery-wizard") {
                             let _ = wiz.close();
