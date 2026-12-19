@@ -42,7 +42,7 @@ export interface NavbarProps {
   onMountLocalImage: () => void;
 }
 
-export const Navbar: React.FC<NavbarProps> = ({
+export const Navbar: React.FC<NavbarProps> = React.memo(({
   drives,
   selectedDriveId,
   onSelectDrive,
@@ -307,4 +307,6 @@ export const Navbar: React.FC<NavbarProps> = ({
       </div>
     </header>
   );
-};
+});
+
+Navbar.displayName = 'Navbar';

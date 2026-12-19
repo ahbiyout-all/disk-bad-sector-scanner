@@ -52,7 +52,7 @@ interface SidebarNavItem {
   activeDot?: boolean;
 }
 
-export const Sidebar: React.FC<SidebarProps> = ({
+export const Sidebar: React.FC<SidebarProps> = React.memo(({
   activeTab,
   onSelectTab,
   collapsed,
@@ -402,4 +402,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
       )}
     </>
   );
-};
+});
+
+Sidebar.displayName = 'Sidebar';

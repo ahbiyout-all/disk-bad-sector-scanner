@@ -349,7 +349,11 @@ describe('WinPE Standalone & Ultra-Lightweight Lite Edition Configuration & Guar
     assert.match(tauriMain, /check_winpe_ramdisk_write_risk/);
 
     const appTsx = fs.readFileSync(path.join(rootDir, 'src', 'App.tsx'), 'utf8');
-    assert.match(appTsx, /WinPE Operational Strip/);
+    const winpeStripTsx = fs.readFileSync(
+      path.join(rootDir, 'src', 'components', 'WinpeOperationalStrip.tsx'),
+      'utf8'
+    );
+    assert.match(`${appTsx}\n${winpeStripTsx}`, /WinPE Operational Strip/);
     assert.match(appTsx, /invokeTauriLaunchWinpeUtility/);
     assert.match(appTsx, /invokeTauriExecuteWinpePower/);
   });
