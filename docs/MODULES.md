@@ -5,7 +5,7 @@
 - **소속**: [CISNet](https://www.cisnet.co.kr)
 - **공식 기술 블로그**: [ahbiyoutvibe.blogspot.com](https://ahbiyoutvibe.blogspot.com/)
 - **라이선스**: Apache-2.0
-- **버전**: v4.7.2 (최신 모듈화 · 시뮬레이터 개선 및 전 계층 버전 동기화 완료)
+- **버전**: v4.7.4 (복구 마법사 실행·내보내기 훅 분리 · Step 4 CSV/필터 초기화 UX 및 전 계층 버전 동기화 완료)
 
 ---
 
@@ -15,17 +15,25 @@ Disk Bad Sector Scanner는 고성능 하드웨어 표면 정밀 진단 시스템
 
 본 문서는 프로젝트 내 모든 핵심 모듈의 역할, 아키텍처, 기존 네이티브 코드 감사 결과(버그 및 개선 사항), 그리고 **순수 창작 DLL들의 동작 원리와 세부 인터페이스**를 상세히 기록합니다.
 
-### 1.1 프론트엔드 모듈화 및 시뮬레이터 구성 (v4.7.2)
+### 1.1 프론트엔드 모듈화 및 시뮬레이터 구성 (v4.7.2 ~ v4.7.4)
 - **메인 셸 훅 분리 (`src/App.tsx`, 4,380줄 → 1,082줄)**: `useHardwareDrives`, `useWinpeSession`, `useSurfaceScanEngine`, `useWatchdogAndHistory`, `useAppPreferences`, `useRecoveryWizardController`, `useCommandPaletteAndShortcuts`, `useHardwareSafetyEffects`.
-- **복구 마법사 서브모듈 (`src/components/UserRecoveryWizardModal.tsx`, 7,714줄 → 5,752줄)**:
+- **복구 마법사 서브모듈 (`src/components/UserRecoveryWizardModal.tsx`, 7,714줄 → 2,128줄)**:
   - `src/hooks/useWizardWindowLayout.ts`: 모달 창 리사이즈/최대화/로컬 크기 영속화 및 워크벤치 패널 높이 계산.
+  - `src/hooks/useWizardScanRunner.ts`: 스캔 실행, 깊이 상향, LBA 범위 파티션 탐색, 파티션 내부 파일 탐색·복귀, 일시정지/중단·로그 버퍼링 및 순수 범위/선택/요약 헬퍼.
+  - `src/hooks/useWizardExportAndDocuments.ts`: 스트리밍 폴더/ZIP/CSV/JSON 내보내기, WinPE `X:` 램디스크·동일 드라이브 덮어쓰기 가드 및 `.dsscan.json` 저장/불러오기.
   - `src/components/recoveryWizard/WizardStepIndicator.tsx`: 리사이즈 핸들, 클릭형 4단계 진행 바, 보존 결과 배너.
   - `src/components/recoveryWizard/WizardStep1Scenario.tsx`: `.dsscan.json` 불러오기, 간편/전문가 전환, 일상 시나리오 및 전문가 워크벤치 런처.
   - `src/components/recoveryWizard/WizardStep2Target.tsx`: 물리/마운트 드라이브 선택, 로컬 `.img/.dd/.bin` 드래그앤드롭, 8MB 샘플 로드, BitLocker/LUKS 잠금 해제 안내.
   - `src/components/recoveryWizard/WizardStep3Config.tsx`: 삭제 복구 6종 프리셋, 용량·속도 깊이 권장기, 세부 수치 조정 서랍, LBA 범위 지정, 파티션 복구 옵션.
+  - `src/components/recoveryWizard/WizardStep4ProgressBanner.tsx`: Step 4 초기 전체 진행 HUD 및 고정 2단 실시간/완료 상태 배너.
+  - `src/components/recoveryWizard/WizardStep4ScenarioBanners.tsx`: `WizardStep4ScenarioBanners`(상태/깊이 상향/내보내기 진행/파티션 복구 워크벤치·`ddrescue`·카빙·MFT·소거 결과/BitLocker·LUKS 안내) 및 `WizardStep4ExecutionLog`.
+  - `src/components/recoveryWizard/WizardStep4Toolbar.tsx`: 등급 트리아지 프리셋, 직접 복구/ZIP/CSV 내보내기, 정규식/Glob 검색, 다중 패싯 필터, 원클릭 필터 초기화 및 현존/삭제/카빙 범례.
+  - `src/components/recoveryWizard/WizardStep4FolderTree.tsx`: 접기형 복원 디렉토리 트리 사이드바.
+  - `src/components/recoveryWizard/WizardStep4ArtifactTable.tsx`: 정렬 가능 아티팩트 테이블, 체크박스 선택, 상태 배지, 빈 필터 초기화 버튼, 행 액션 및 200건 페이지네이션.
   - `src/components/recoveryWizard/WizardStep4PreviewPane.tsx`: 이미지(EXIF)/미디어/ZIP/PDF/텍스트(`EUC-KR`/`UTF-8`)/`0x00` 강조 Hex 미리보기 및 4축 복구 가능성 점수 푸터.
   - `src/components/recoveryWizard/WizardFooterNav.tsx`: 이전/다음/실행/일시정지/중단/초기화/완료 푸터 액션 바.
-- **웹 비주얼 시뮬레이터 (`src/utils/demoScanScenario.ts`, `BrowserSimulatorStrip.tsx`, `EmptyDriveOnboardingCard.tsx`)**: 전용 데모 볼륨(`drive-browser-image-demo-bad-sectors-8mb`)에 결정론적 `slow`/`critical`/`bad` 구간을 주입하는 원클릭 체험 스캔 엔진.
+  - `src/utils/wizardStep4Export.ts`: 순수 요약 집계(`computeGradeSummaryCounts`), 확장자 통계, 필터/정렬 엔진, 매니페스트 JSON, UTF-8 BOM RFC-4180 CSV(`buildArtifactCsv`, `buildArtifactCsvFilename`) 및 파일명 생성기.
+- **웹 비주얼 시뮬레이터 (`src/utils/demoScanScenario.ts`, `BrowserSimulatorStrip.tsx`, `EmptyDriveOnboardingCard.tsx`, `LbaFileTracerModal.tsx`, `ScanCompletionSummaryModal.tsx`, `ReportModal.tsx`)**: 전용 데모 볼륨(`drive-browser-image-demo-bad-sectors-8mb`)에 결정론적 `slow`/`critical`/`bad` 구간을 주입하고, `getPrimaryDemoBadLba()`·`describeDemoFaultForLba()`·`getDemoFaultSummary()`로 LBA 파일 역추적 및 진단 보고서 미리보기까지 일관 연동.
 
 ---
 

@@ -133,7 +133,7 @@ describe('WinPE Standalone & Ultra-Lightweight Lite Edition Configuration & Guar
     assert.match(fullCmd, /EDITION_MODE=FULL_ALL_IN_ONE/);
     assert.match(fullCmd, /goto RUN_FULL/);
 
-    const ps1 = buildWinpeDismlScript('DiskBadSectorScanner-WinPE-v4.7.2');
+    const ps1 = buildWinpeDismlScript('DiskBadSectorScanner-WinPE-v4.7.4');
     assert.match(ps1, /dism \/Mount-Image/);
     assert.match(ps1, /ValidateSet\("Full","LiteSingle","LiteDll","Both","FullAllInOne"\)/);
     assert.match(ps1, /\$ScratchSpaceMB/);
@@ -480,7 +480,7 @@ describe('WinPE Standalone & Ultra-Lightweight Lite Edition Configuration & Guar
 
     for (const comp of [
       'src/components/RecoveryWorkbench.tsx',
-      'src/components/UserRecoveryWizardModal.tsx',
+      'src/hooks/useWizardExportAndDocuments.ts',
       'src/components/BitCarvingRecoveryModal.tsx',
       'src/components/SectorHexPartitionModal.tsx'
     ]) {
@@ -513,7 +513,7 @@ describe('WinPE Standalone & Ultra-Lightweight Lite Edition Configuration & Guar
     assert.match(cmd, /WinPE Lite-First mode/);
     assert.match(cmd, /start "" "%APP_DIR%\\DiskBadSectorScanner_WinPE_Lite\.exe" %\*/);
 
-    const ps1 = buildWinpeDismlScript('DiskBadSectorScanner-WinPE-v4.7.2');
+    const ps1 = buildWinpeDismlScript('DiskBadSectorScanner-WinPE-v4.7.4');
     assert.match(ps1, /\[string\]\$DriverPath\s*=\s*""/);
     assert.match(ps1, /dism \/Image:"\$MountDir" \/Add-Driver \/Driver:"\$DriverPath" \/Recurse/);
     assert.match(ps1, /LASTEXITCODE -ge 8/);

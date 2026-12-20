@@ -1,11 +1,13 @@
 import React from 'react';
 import { SavedScanRecord } from '../types';
+import { getDemoFaultSummary } from '../utils/demoScanScenario';
 import { 
   ShieldCheck, 
   ShieldAlert, 
   X, 
   Clock, 
   Activity, 
+  FileSearch,
   FileText, 
   Wrench, 
   CheckCircle2, 
@@ -18,6 +20,7 @@ interface ScanCompletionSummaryModalProps {
   onClose: () => void;
   onOpenFullReport: (record: SavedScanRecord) => void;
   onOpenRepair?: () => void;
+  onTraceBadLba?: (lba: number) => void;
 }
 
 export const ScanCompletionSummaryModal: React.FC<ScanCompletionSummaryModalProps> = ({
@@ -25,11 +28,13 @@ export const ScanCompletionSummaryModal: React.FC<ScanCompletionSummaryModalProp
   record,
   onClose,
   onOpenFullReport,
-  onOpenRepair
+  onOpenRepair,
+  onTraceBadLba
 }) => {
   if (!isOpen || !record) return null;
 
   const hasBadSectors = record.badCount > 0;
+  const demoSummary = getDemoFaultSummary(record.driveId);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-xs overflow-y-auto animate-in fade-in zoom-in-95 duration-200">
@@ -147,18 +152,47 @@ export const ScanCompletionSummaryModal: React.FC<ScanCompletionSummaryModalProp
             </div>
           </div>
 
+          {demoSummary && (
+            <div className="p-3 rounded-md border border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200 space-y-1.5 text-[11px]">
+              <div className="font-bold text-amber-800 dark:text-amber-300">
+                시뮬레이션 데모 볼륨 결과 안내
+              </div>
+              <p className="leading-relaxed opacity-90">{demoSummary.disclaimerKo}</p>
+              <div className="flex flex-wrap gap-x-3 gap-y-0.5 font-mono tabular-nums text-[10px]">
+                {demoSummary.zones.map(zone => (
+                  <span key={zone.id}>
+                    {zone.status.toUpperCase()} #{zone.startLba.toLocaleString()}~#{zone.endLba.toLocaleString()}
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Action Footer Buttons */}
-          <div className="pt-2 flex flex-col sm:flex-row items-center gap-2">
+          <div className="pt-2 flex flex-col sm:flex-row flex-wrap items-center gap-2">
             <button
               onClick={() => {
                 onClose();
                 onOpenFullReport(record);
               }}
-              className="w-full sm:flex-1 py-2 px-4 rounded-md bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+              className="w-full sm:flex-1 py-2 px-4 rounded-md bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
-              <FileText className="w-4 h-4" />
+              <FileText className="w-4 h-4 shrink-0" />
               <span>상세 진단서 보기</span>
             </button>
+
+            {demoSummary && onTraceBadLba && (
+              <button
+                onClick={() => {
+                  onClose();
+                  onTraceBadLba(demoSummary.primaryBadLba);
+                }}
+                className="w-full sm:flex-1 py-2 px-4 rounded-md bg-rose-600 hover:bg-rose-500 text-white font-bold text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+              >
+                <FileSearch className="w-4 h-4 shrink-0" />
+                <span>불량 LBA 역추적</span>
+              </button>
+            )}
 
             {hasBadSectors && onOpenRepair && (
               <button
@@ -166,16 +200,16 @@ export const ScanCompletionSummaryModal: React.FC<ScanCompletionSummaryModalProp
                   onClose();
                   onOpenRepair();
                 }}
-                className="w-full sm:flex-1 py-2 px-4 rounded-md bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+                className="w-full sm:flex-1 py-2 px-4 rounded-md bg-amber-600 hover:bg-amber-500 text-white font-bold text-xs transition-colors flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
               >
-                <Wrench className="w-4 h-4" />
+                <Wrench className="w-4 h-4 shrink-0" />
                 <span>불량 구역 복구 열기</span>
               </button>
             )}
 
             <button
               onClick={onClose}
-              className="w-full sm:w-auto py-2 px-4 rounded-md border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold text-xs transition-colors cursor-pointer"
+              className="w-full sm:w-auto py-2 px-4 rounded-md border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-300 font-semibold text-xs transition-colors cursor-pointer whitespace-nowrap"
             >
               확인
             </button>

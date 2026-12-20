@@ -1356,7 +1356,7 @@ static bool extract_ext4_inode_runs(
 DSDR_API bool DSDR_CALL DSDR_GetEngineInfo(DSDREngineInfo* outInfo) {
     if (!outInfo) return false;
     std::memset(outInfo, 0, sizeof(*outInfo));
-    dsdr_strcpy(outInfo->version, "4.7.2-deep-recover", sizeof(outInfo->version));
+    dsdr_strcpy(outInfo->version, "4.7.4-deep-recover", sizeof(outInfo->version));
     outInfo->capabilityMask =
         DSDR_CAP_DIRECT_MEDIA_IO |
         DSDR_CAP_NTFS_DEEP |

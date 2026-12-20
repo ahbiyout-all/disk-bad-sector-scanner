@@ -619,6 +619,8 @@ export default function App() {
               onMountSampleDrive={() => void hardware.handleMountOpfsDiagnosticDrive()}
               onRunBadSectorDemo={() => void handleLaunchBadSectorDemoScan()}
               onExportActiveBrowserImage={() => void hardware.handleExportActiveBrowserImage()}
+              onTraceDemoBadLba={lba => openRecoveryTool('tracer', { targetLba: lba })}
+              onPreviewDemoReport={handleOpenCurrentReport}
             />
           )}
 
@@ -913,6 +915,7 @@ export default function App() {
                 onOpenRecoveryWizard={options => wizardCtrl.handleOpenRecoveryWizard(options)}
                 onMountOpfsDiagnosticDrive={hardware.handleMountOpfsDiagnosticDrive}
                 onMountLocalImage={hardware.handleTriggerLocalImagePicker}
+                onOpenReportPreview={handleOpenCurrentReport}
               />
             </Suspense>
           )}
@@ -1037,6 +1040,7 @@ export default function App() {
           onCloseCompletedSummary={() => setCompletedSummaryRecord(null)}
           onOpenReportFromSummary={rec => setActiveReportRecord(rec)}
           onOpenRemapFromSummary={() => openHardwareTool('remap')}
+          onTraceBadLbaFromSummary={lba => openRecoveryTool('tracer', { targetLba: lba })}
           exportTargetRecord={exportTargetRecord}
           onCloseExport={() => setExportTargetRecord(null)}
           resolveBadBlocksForRecord={resolveBadBlocksForRecord}

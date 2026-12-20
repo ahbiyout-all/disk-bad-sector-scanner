@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { SavedScanRecord, SectorBlock } from '../types';
 import { X, Printer, Download, FileSpreadsheet, ShieldAlert, CheckCircle2, HardDrive, Calendar, Check, Activity, ShieldCheck, FileText, Loader2 } from 'lucide-react';
 import { exportCsvReport, exportPdfReport, exportJsonReport, exportOtelMetricsReport } from '../utils/reportGenerator';
+import { getDemoFaultSummary } from '../utils/demoScanScenario';
 
 interface ReportModalProps {
   record: SavedScanRecord;
@@ -44,6 +45,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({
   };
 
   const isHealthy = record.badCount === 0;
+  const demoSummary = getDemoFaultSummary(record.driveId);
 
   return (
     <div className="print-modal-root fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-slate-950/80 backdrop-blur-xs overflow-y-auto animate-in fade-in duration-150">
@@ -184,6 +186,38 @@ export const ReportModal: React.FC<ReportModalProps> = ({
               <p className="text-slate-700 dark:text-slate-200 leading-relaxed text-xs">
                 {record.mediaSpecificDiagnosis}
               </p>
+            </div>
+          )}
+
+          {demoSummary && (
+            <div className="p-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200 text-xs space-y-2">
+              <div className="font-bold text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
+                <ShieldAlert className="w-4 h-4 shrink-0" />
+                <span>시뮬레이션 데모 볼륨 진단 미리보기 ({demoSummary.fileName})</span>
+              </div>
+              <p className="text-[11px] leading-relaxed opacity-90">{demoSummary.disclaimerKo}</p>
+              <div className="overflow-x-auto border border-amber-500/30 rounded bg-white/80 dark:bg-slate-950/60">
+                <table className="w-full text-left text-[11px] font-mono tabular-nums">
+                  <thead className="bg-amber-500/15 text-amber-900 dark:text-amber-200">
+                    <tr>
+                      <th className="px-2.5 py-1">등급</th>
+                      <th className="px-2.5 py-1">LBA 범위</th>
+                      <th className="px-2.5 py-1">시뮬레이션 코드</th>
+                      <th className="px-2.5 py-1 font-sans">설명</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-amber-500/20">
+                    {demoSummary.zones.map(zone => (
+                      <tr key={zone.id}>
+                        <td className="px-2.5 py-1 font-bold uppercase">{zone.status}</td>
+                        <td className="px-2.5 py-1">#{zone.startLba.toLocaleString()}~#{zone.endLba.toLocaleString()}</td>
+                        <td className="px-2.5 py-1">{zone.errorCode}</td>
+                        <td className="px-2.5 py-1 font-sans">{zone.labelKo}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
           )}
 

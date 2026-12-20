@@ -33,6 +33,7 @@ export interface AppModalsProps {
   onCloseCompletedSummary: () => void;
   onOpenReportFromSummary: (rec: SavedScanRecord) => void;
   onOpenRemapFromSummary: () => void;
+  onTraceBadLbaFromSummary?: (lba: number) => void;
   exportTargetRecord: SavedScanRecord | null;
   onCloseExport: () => void;
   resolveBadBlocksForRecord: (record: SavedScanRecord) => SectorBlock[];
@@ -73,6 +74,7 @@ export function AppModals({
   onCloseCompletedSummary,
   onOpenReportFromSummary,
   onOpenRemapFromSummary,
+  onTraceBadLbaFromSummary,
   exportTargetRecord,
   onCloseExport,
   resolveBadBlocksForRecord,
@@ -120,6 +122,7 @@ export function AppModals({
             onClose={onCloseCompletedSummary}
             onOpenFullReport={onOpenReportFromSummary}
             onOpenRepair={onOpenRemapFromSummary}
+            onTraceBadLba={onTraceBadLbaFromSummary}
           />
         )}
 

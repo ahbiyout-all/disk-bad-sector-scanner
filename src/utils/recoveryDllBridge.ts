@@ -586,7 +586,7 @@ export async function getRecoveryDllStatus(): Promise<RecoveryDllStatus> {
   return {
     nativeDllLoaded: false,
     dllPath: null,
-    version: '4.7.2-ts-parity',
+    version: '4.7.4-ts-parity',
     capabilityMask: 0x0f,
     selfTestPassed: crc === 0xcbf43926,
     signatureRuleCount: 16,

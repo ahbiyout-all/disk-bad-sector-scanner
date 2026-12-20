@@ -1,5 +1,23 @@
 # Disk Bad Sector Scanner - Developer Work Log (작업 로그)
 
+### 2026-12-19 (v4.7.4 복구 마법사 실행·내보내기 훅 분리 · Step 4 배너/CSV 내보내기/필터 초기화 · 테스트 & 전 계층 버전 동기화)
+- **`UserRecoveryWizardModal.tsx` 실행·내보내기 훅 & 결과 배너 모듈화 (`src/hooks/useWizardScanRunner.ts`, `src/hooks/useWizardExportAndDocuments.ts`, `src/components/recoveryWizard/WizardStep4ScenarioBanners.tsx`)**:
+  - 단일 파일 **4,453줄 → 2,128줄(-2,325줄, 누적 7,714줄 대비 -72.4%)** 로 대폭 축소.
+  - 스캔 실행·깊이 상향·파티션 범위 탐색·파티션 내부 파일 탐색·로그 버퍼링(`useWizardScanRunner`), 스트리밍 폴더/ZIP/CSV/JSON 내보내기·WinPE `X:`/동일 드라이브 안전 가드·`.dsscan.json` 저장/복원(`useWizardExportAndDocuments`), Step 4 상태/시나리오 결과 배너·실행 로그 서랍(`WizardStep4ScenarioBanners`, `WizardStep4ExecutionLog`)을 독립 모듈로 추출 완료.
+- **CSV 내보내기 연결 & Step 4 필터 초기화 UX (`src/utils/wizardStep4Export.ts`, `WizardStep4Toolbar.tsx`, `WizardStep4ArtifactTable.tsx`, `SimpleExplorerFileView.tsx`)**:
+  - 미연결 상태였던 `buildArtifactCsv` + `buildArtifactCsvFilename`을 `WizardStep4Toolbar`와 `SimpleExplorerFileView` CSV 내보내기 버튼에 연결.
+  - 다중 필터 적용 중 또는 필터 결과 0건 상태에서 즉시 전체 조건을 되돌리는 `필터 초기화 / Reset Filters` 버튼 추가.
+- **테스트 & 전 계층 `v4.7.4` 동기화**: `tests/wizardExecutionAndExportHooks.test.ts` 신설 및 기존 모듈화/가드 테스트 갱신(전체 **102/102 PASS**), 매니페스트/네이티브/DLL/브리지/스크립트/명세서 + 핵심 문서·`README.md` **`v4.7.4`** 동기화 및 Zero-Email 검증 완료.
+
+### 2026-12-19 (v4.7.3 복구 마법사 Step 4 분할 · 데모 배드섹터 LBA 역추적/보고서 연동 · 단위 테스트 & 전 계층 버전 동기화)
+- **`UserRecoveryWizardModal.tsx` Step 4 모듈화 완료 (`src/components/recoveryWizard/*`, `src/utils/wizardStep4Export.ts`)**:
+  - 단일 파일 **5,753줄 → 4,453줄(-1,300줄)** 로 축소하고 미사용 임포트 18건을 제거.
+  - `WizardStep4ProgressBanner.tsx`(초기 실행 HUD + 2단 실시간/완료 배너), `WizardStep4Toolbar.tsx`(트리아지 프리셋·내보내기 버튼·검색/정규식·다중 패싯 필터·범례), `WizardStep4FolderTree.tsx`(디렉토리 트리), `WizardStep4ArtifactTable.tsx`(정렬 테이블·페이지네이션) 및 순수 유틸리티 `wizardStep4Export.ts`(집계·필터·정렬·매니페스트 JSON·RFC-4180 CSV·파일명 빌더) 분리 완료.
+- **데모 배드섹터 → LBA 역추적 & 진단서 미리보기 연동 (`src/utils/demoScanScenario.ts`, `BrowserSimulatorStrip.tsx`, `LbaFileTracerModal.tsx`, `ScanCompletionSummaryModal.tsx`, `ReportModal.tsx`, `RecoveryWorkbench.tsx`, `AppModals.tsx`, `App.tsx`)**:
+  - `getPrimaryDemoBadLba()`, `describeDemoFaultForLba()`, `getDemoFaultSummary()`를 신설해 `drive-browser-image-demo-bad-sectors-8mb` 전용으로만 동작하도록 격리.
+  - 시뮬레이터 스트립, `LbaFileTracerModal`(4개 결함 구역 퀵 점프 + 보고서 미리보기), `ScanCompletionSummaryModal`(불량 LBA 역추적 버튼 + 구역 요약), `ReportModal`(시뮬레이션 면책 고지 + 4개 구역 표)까지 전 흐름 연결 완료.
+- **테스트 & 전 계층 `v4.7.3` 동기화**: `tests/wizardStep4AndDemoFlow.test.ts` 신설(전체 **96/96 PASS**), 42개 코드/매니페스트/DLL/브리지/스크립트/명세서 + 핵심 문서·`README.md` **`v4.7.3`** 동기화 및 Zero-Email 검증 완료.
+
 ### 2026-12-19 (v4.7.2 복구 마법사 모듈화 분할 · 원클릭 배드섹터 데모 스캔 · 단위 테스트 & 전 계층 버전 동기화)
 - **`UserRecoveryWizardModal.tsx` 단계별/훅 모듈화 (`src/hooks/useWizardWindowLayout.ts`, `src/components/recoveryWizard/*`)**:
   - 단일 파일 **7,714줄 → 5,752줄(-1,962줄)** 로 축소. 창 크기 조절/최대화/영속화 상태를 `useWizardWindowLayout` 훅으로 추출하고, 리사이즈 핸들/단계 표시줄/보존 결과 배너(`WizardStepIndicator.tsx`), Step 1 시나리오·워크벤치 런처(`WizardStep1Scenario.tsx`), Step 2 대상 디스크/이미지 선택(`WizardStep2Target.tsx`), Step 3 프리셋/스캔 깊이/LBA 범위 설정(`WizardStep3Config.tsx`), Step 4 멀티포맷 미리보기 패널(`WizardStep4PreviewPane.tsx`), 하단 내비게이션(`WizardFooterNav.tsx`)으로 분리.

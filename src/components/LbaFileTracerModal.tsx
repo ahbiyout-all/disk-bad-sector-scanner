@@ -43,6 +43,10 @@ import {
   isTauriDesktopRuntime
 } from '../utils/nativeDriveEngine';
 import { isBrowserMountedDrive } from '../utils/browserImageMount';
+import {
+  describeDemoFaultForLba,
+  getDemoFaultSummary
+} from '../utils/demoScanScenario';
 import { formatScanDuration } from '../utils/scanSpeedAndEta';
 import { formatByteSize } from '../utils/recovery/recoveryMediaIo';
 import {
@@ -67,6 +71,7 @@ interface LbaFileTracerModalProps {
   badLbaHistory?: number[];
   onOpenHexInspector?: (lba: number) => void;
   onOpenLbaCloner?: (range: { startLba: number; endLba: number }) => void;
+  onOpenReportPreview?: () => void;
   onRepairSectors?: (driveId: string, repairedBlockIds: number[], latencyByBlockId?: Record<number, number>) => void;
   isInline?: boolean;
   overwriteGuardBlocked?: boolean;
@@ -214,6 +219,7 @@ export const LbaFileTracerModal: React.FC<LbaFileTracerModalProps> = ({
   badLbaHistory = [],
   onOpenHexInspector,
   onOpenLbaCloner,
+  onOpenReportPreview,
   onRepairSectors,
   isInline = false,
   overwriteGuardBlocked = false,
@@ -258,6 +264,18 @@ export const LbaFileTracerModal: React.FC<LbaFileTracerModalProps> = ({
 
   const tauriActive = isTauriDesktopRuntime() && drive.id.startsWith('drive-tauri-physical-');
   const mediaActive = tauriActive || isBrowserMountedDrive(drive);
+  const demoSummary = useMemo(() => getDemoFaultSummary(drive.id), [drive.id]);
+  const parsedLbaForDemo = Number.parseInt(lbaInput, 10);
+  const activeDemoFault = useMemo(
+    () =>
+      demoSummary
+        ? describeDemoFaultForLba(
+            drive.id,
+            traceResult ? traceResult.targetLba : Number.isFinite(parsedLbaForDemo) ? parsedLbaForDemo : initialLba
+          )
+        : null,
+    [demoSummary, drive.id, traceResult, parsedLbaForDemo, initialLba]
+  );
 
   const [sortByCriticality, setSortByCriticality] = useState<boolean>(false);
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -1718,6 +1736,67 @@ export const LbaFileTracerModal: React.FC<LbaFileTracerModalProps> = ({
               <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
               <div className="text-[11px]">
                 실제 디스크의 MBR/GPT, VBR BPB, NTFS $MFT 및 FAT32 클러스터 체인 판독은 Tauri 데스크톱 IPC 또는 마운트된 브라우저 디스크 이미지(.img/OPFS)에서 수행됩니다.
+              </div>
+            </div>
+          )}
+
+          {demoSummary && (
+            <div className="p-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200 space-y-2 text-[11px]">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 font-bold text-amber-800 dark:text-amber-300">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>시뮬레이션 데모 볼륨 불량 구역 연동 안내</span>
+                </div>
+                {onOpenReportPreview && (
+                  <button
+                    type="button"
+                    onClick={onOpenReportPreview}
+                    className="px-2.5 py-1 rounded border border-amber-500/40 bg-white dark:bg-slate-900 hover:bg-amber-50 dark:hover:bg-amber-950/40 text-amber-800 dark:text-amber-200 font-semibold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0"
+                  >
+                    <FileText className="w-3.5 h-3.5" />
+                    <span>보고서 미리보기</span>
+                  </button>
+                )}
+              </div>
+              <p className="leading-relaxed opacity-90">{demoSummary.disclaimerKo}</p>
+              {activeDemoFault ? (
+                <div className="font-mono tabular-nums px-2.5 py-1.5 rounded border border-amber-500/30 bg-white/70 dark:bg-slate-950/60 flex flex-wrap items-center gap-x-3 gap-y-0.5">
+                  <strong className={activeDemoFault.status === 'bad' ? 'text-red-600 dark:text-red-400' : 'text-amber-700 dark:text-amber-300'}>
+                    {activeDemoFault.labelKo}
+                  </strong>
+                  <span>LBA #{activeDemoFault.startLba.toLocaleString()}~#{activeDemoFault.endLba.toLocaleString()}</span>
+                  <span>{activeDemoFault.errorCode}</span>
+                  <span>
+                    {activeDemoFault.simulatedLatencyMs < 0
+                      ? '응답 불가 (Read Error)'
+                      : `지연 ${activeDemoFault.simulatedLatencyMs}ms`}
+                  </span>
+                </div>
+              ) : (
+                <div className="text-[11px] font-mono text-amber-800/80 dark:text-amber-300/80">
+                  현재 입력한 LBA는 정상 시뮬레이션 구역입니다. 아래 구역을 선택하면 해당 결함 LBA로 즉시 역추적합니다.
+                </div>
+              )}
+              <div className="flex flex-wrap items-center gap-1.5 font-mono tabular-nums">
+                {demoSummary.zones.map(zone => (
+                  <button
+                    key={zone.id}
+                    type="button"
+                    onClick={() => {
+                      setLbaInput(String(zone.startLba));
+                      void runTrace(zone.startLba);
+                    }}
+                    className={`px-2 py-1 rounded border text-[10px] font-bold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
+                      zone.status === 'bad'
+                        ? 'border-red-500/40 bg-red-500/10 hover:bg-red-500/20 text-red-700 dark:text-red-300'
+                        : zone.status === 'critical'
+                        ? 'border-orange-500/40 bg-orange-500/10 hover:bg-orange-500/20 text-orange-700 dark:text-orange-300'
+                        : 'border-amber-500/40 bg-white/70 dark:bg-slate-900 hover:bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                    }`}
+                  >
+                    {zone.status.toUpperCase()} #{zone.startLba.toLocaleString()}
+                  </button>
+                ))}
               </div>
             </div>
           )}

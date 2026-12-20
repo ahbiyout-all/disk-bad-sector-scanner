@@ -103,3 +103,59 @@ export function evaluateDemoSectorFault(
   }
   return worst;
 }
+
+export interface DemoFaultSummary {
+  driveId: string;
+  fileName: string;
+  primaryBadLba: number;
+  zones: readonly DemoFaultZone[];
+  disclaimerKo: string;
+  disclaimerEn: string;
+}
+
+/**
+ * Returns the start LBA of the first deterministic bad-sector cluster in the
+ * browser demo volume so UI actions can jump straight to it in LbaFileTracerModal.
+ */
+export function getPrimaryDemoBadLba(): number {
+  const firstBad = BAD_SECTOR_DEMO_FAULT_ZONES.find(zone => zone.status === 'bad');
+  return firstBad ? firstBad.startLba : BAD_SECTOR_DEMO_FAULT_ZONES[0].startLba;
+}
+
+/**
+ * Returns the simulated fault zone containing a single target LBA strictly for
+ * BAD_SECTOR_DEMO_DRIVE_ID. Returns null for all real drives and non-demo images.
+ */
+export function describeDemoFaultForLba(
+  driveId: string | undefined | null,
+  lba: number
+): DemoFaultZone | null {
+  if (!Number.isFinite(lba)) {
+    return null;
+  }
+  const normalizedLba = Math.max(0, Math.floor(lba));
+  return evaluateDemoSectorFault(driveId, normalizedLba, normalizedLba);
+}
+
+/**
+ * Returns a complete read-only summary of all simulated fault zones for the
+ * bad-sector demo volume, or null for every physical drive or user-mounted image.
+ */
+export function getDemoFaultSummary(
+  driveId: string | undefined | null
+): DemoFaultSummary | null {
+  if (!isBadSectorDemoDriveId(driveId)) {
+    return null;
+  }
+  return {
+    driveId: BAD_SECTOR_DEMO_DRIVE_ID,
+    fileName: BAD_SECTOR_DEMO_FILE_NAME,
+    primaryBadLba: getPrimaryDemoBadLba(),
+    zones: BAD_SECTOR_DEMO_FAULT_ZONES,
+    disclaimerKo:
+      '이 진단 결과의 지연·위험·배드섹터 구간은 8MB 체험용 데모 볼륨에 주입된 시뮬레이션 데이터이며, 실제 물리 저장장치 상태와 무관합니다.',
+    disclaimerEn:
+      'Slow, critical, and bad-sector zones shown here are deterministic simulated faults injected solely into the 8MB demo volume and do not reflect any physical storage hardware.'
+  };
+}
+

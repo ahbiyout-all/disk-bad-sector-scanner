@@ -25,7 +25,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD ul_reason_for_call, LPVOID lpReserv
 }
 #endif
 
-static const char* DSI_ENGINE_VERSION = "4.7.2-integrity";
+static const char* DSI_ENGINE_VERSION = "4.7.4-integrity";
 
 static inline double dsi_clamp(double v, double lo, double hi) {
     if (!isfinite(v)) return lo;

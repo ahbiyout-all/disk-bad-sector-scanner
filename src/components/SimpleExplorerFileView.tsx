@@ -124,6 +124,7 @@ export interface SimpleExplorerFileViewProps {
   isExportingSelection: boolean;
   onSaveSelectedToFolder: () => void;
   onDownloadSelectedZip: () => void;
+  onExportCsv?: () => void;
   onPreviewArtifact: (artifact: RecoveredFileArtifact) => void;
   onDownloadArtifact: (artifact: RecoveredFileArtifact) => void;
   previewArtifact: RecoveredFileArtifact | null;
@@ -270,6 +271,7 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
   isExportingSelection,
   onSaveSelectedToFolder,
   onDownloadSelectedZip,
+  onExportCsv,
   onPreviewArtifact,
   onDownloadArtifact,
   previewArtifact,
@@ -645,6 +647,18 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
               <Archive className="w-3.5 h-3.5 shrink-0" />
               <span>{en ? 'Save as ZIP' : 'ZIP으로 저장'}</span>
             </button>
+            {onExportCsv && (
+              <button
+                type="button"
+                disabled={isExportingSelection || (selectedTotalCount === 0 && filteredArtifacts.length === 0)}
+                onClick={onExportCsv}
+                title={en ? 'Export filtered or selected file metadata list as UTF-8 CSV' : '선택/표시된 파일 목록을 UTF-8 CSV로 내보내기'}
+                className="px-2.5 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0D1322] hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 text-slate-700 dark:text-slate-200 text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                <span>{en ? 'Export CSV' : 'CSV 목록'}</span>
+              </button>
+            )}
           </div>
         </div>
       </div>

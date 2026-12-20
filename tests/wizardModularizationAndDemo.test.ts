@@ -55,6 +55,10 @@ describe('UserRecoveryWizardModal Modularization', () => {
       path.join(root, 'src/components/UserRecoveryWizardModal.tsx'),
       'utf8'
     );
+    const exportHookSrc = fs.readFileSync(
+      path.join(root, 'src/hooks/useWizardExportAndDocuments.ts'),
+      'utf8'
+    );
     const step2Src = fs.readFileSync(
       path.join(root, 'src/components/recoveryWizard/WizardStep2Target.tsx'),
       'utf8'
@@ -64,7 +68,7 @@ describe('UserRecoveryWizardModal Modularization', () => {
       'utf8'
     );
 
-    assert.match(wizardSrc, /checkRecoveryDestSafetyNative/);
+    assert.match(`${wizardSrc}\n${exportHookSrc}`, /checkRecoveryDestSafetyNative/);
     assert.match(step2Src, /onOpenUnlockModal/);
     assert.match(step3Src, /DELETED_FILE_PRESETS/);
   });

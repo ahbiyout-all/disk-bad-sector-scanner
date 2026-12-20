@@ -106,6 +106,7 @@ export interface RecoveryWorkbenchProps {
   onOpenRecoveryWizard?: (options?: RecoveryWizardLaunchOptions) => void;
   onMountOpfsDiagnosticDrive?: () => Promise<void> | void;
   onMountLocalImage?: () => void;
+  onOpenReportPreview?: () => void;
 }
 
 export interface RecoveryStepItem {
@@ -329,7 +330,8 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
   isRescanning = false,
   onOpenRecoveryWizard,
   onMountOpfsDiagnosticDrive,
-  onMountLocalImage
+  onMountLocalImage,
+  onOpenReportPreview
 }) => {
   const en = locale === 'en';
   const [internalUiMode, setInternalUiMode] = useState<RecoveryUiMode>(() => loadRecoveryUiMode());
@@ -1562,6 +1564,7 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
                 .flatMap(r => r.badLbaList || [])}
               onOpenHexInspector={onOpenHexInspector}
               onOpenLbaCloner={onOpenLbaCloner}
+              onOpenReportPreview={onOpenReportPreview}
               onRepairSectors={onRepairSectors}
               overwriteGuardBlocked={overwriteGuard.blocked}
               overwriteGuardReason={overwriteGuard.reason}

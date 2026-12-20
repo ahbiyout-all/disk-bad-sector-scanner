@@ -65,6 +65,14 @@ This document specifies the protocols used to ensure that no confidential data, 
   - `verifyAndDrillSuspectBlock` short-circuits cleanly only for `isBadSectorDemoDriveId(drive.id)` so real retry/drilldown logic on physical hardware remains unchanged.
   - Extraction of `UserRecoveryWizardModal.tsx` into `useWizardWindowLayout` and 6 `recoveryWizard/*` components preserves all `checkRecoveryDestSafetyNative` / WinPE `X:` RAM-disk guards and BitLocker/LUKS volatile overlay controls (verified by `tests/wizardModularizationAndDemo.test.ts`).
   - All manifests, Rust crates, C++ DLLs, Win32 launchers, TS bridges, installer/packaging scripts, CI checks, `README.md`, and `docs/*` are synchronized at **`v4.7.2`** (`2026-12-19`) with zero exposed personal emails or credentials.
+- **v4.7.3 Deep Audit: Step 4 Export Escaping, Demo Trace/Report Isolation & Full Cross-Layer Parity**:
+  - `src/utils/wizardStep4Export.ts` keeps `buildArtifactCsv` properly RFC-4180 escaped with UTF-8 BOM, while `UserRecoveryWizardModal.tsx` preserves all `checkRecoveryDestSafetyNative` / WinPE `X:` RAM-disk write guards and canonical path confinement across the newly extracted Step 4 components.
+  - `describeDemoFaultForLba` and `getDemoFaultSummary` (`src/utils/demoScanScenario.ts`) return `null` for all physical drives, the healthy 8 MB OPFS image, user-mounted `.img/.dd/.bin` dumps, and non-finite LBAs — ensuring simulated callouts in `LbaFileTracerModal`, `ScanCompletionSummaryModal`, and `ReportModal` never leak onto real hardware diagnostics.
+  - All manifests, Rust crates, C++ DLLs, Win32 launchers, TS bridges, installer/packaging scripts, CI checks, `README.md`, and active `docs/*` are synchronized at **`v4.7.3`** (`2026-12-19`) with zero exposed personal emails or credentials.
+- **v4.7.4 Deep Audit: Execution/Export Hook Isolation, CSV Export Safety & Full Cross-Layer Parity**:
+  - `src/hooks/useWizardExportAndDocuments.ts` retains `checkSameDriveOverwriteRisk`, `checkRecoveryDestSafetyNative`, `ramDiskWarning`, and `.dsscan.json` prototype-safe parsing (`parseScanDocumentJson`), ensuring zero regression of WinPE `X:` RAM-disk and same-drive write blocks after extracting export logic out of `UserRecoveryWizardModal.tsx`.
+  - Newly exposed CSV artifact export actions (`WizardStep4Toolbar.tsx`, `SimpleExplorerFileView.tsx`) route exclusively through RFC-4180 + UTF-8 BOM `buildArtifactCsv` and `buildArtifactCsvFilename`, and scan runner extraction (`src/hooks/useWizardScanRunner.ts`) preserves volatile key material cleanup (`wipeAllDecryptedOverlays`) and bounded LBA clamping.
+  - All manifests, Rust crates, C++ DLLs, Win32 launchers, TS bridges, installer/packaging scripts, CI checks, `README.md`, and active `docs/*` are synchronized at **`v4.7.4`** (`2026-12-19`) with zero exposed personal emails or credentials.
 
 5. **Security Scan Checklist**:
    - [x] No personal API keys or OAuth tokens in code.

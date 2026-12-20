@@ -4,6 +4,37 @@ All notable changes to this project will be documented in this file. This projec
 
 ---
 
+## [v4.7.4] - 2026-12-19
+### Added & Enhanced
+- **`UserRecoveryWizardModal` 실행·내보내기 훅 & Step 4 결과 배너 분리 (`src/hooks/useWizardScanRunner.ts`, `src/hooks/useWizardExportAndDocuments.ts`, `src/components/recoveryWizard/WizardStep4ScenarioBanners.tsx`)**:
+  - `src/components/UserRecoveryWizardModal.tsx`를 **4,453줄 → 2,128줄(-2,325줄, 누적 7,714줄 대비 -72.4%)** 로 추가 슬림화.
+  - **`useWizardScanRunner.ts`**: 스캔 실행(`handleRunWizard`), 깊이 상향(`handleEscalateScanDepth`), 범위 파티션 탐색(`handleProbeScopePartitions`), 파티션 내부 탐색·복귀(`handleBrowsePartitionFiles`, `handleReturnToPartitionWorkbench`), 일시정지/중단·로그 버퍼링 및 순수 헬퍼 5종(`resolveWizardLbaScope`, `mergeExpandedFoldersForArtifacts`, `reconcileSelectedArtifactIdsOnCompletion`, `buildWizardCompletionSummary`, `formatWizardElapsedTime`)을 분리.
+  - **`useWizardExportAndDocuments.ts`**: 스트리밍 폴더/ZIP/CSV/JSON 내보내기, WinPE `X:` 램디스크·동일 드라이브 덮어쓰기 안전 가드(`checkRecoveryDestSafetyNative`, `ramDiskWarning`, `checkSameDriveOverwriteRisk`), `.dsscan.json` 저장/불러오기 및 순수 헬퍼 4종(`resolveExportTargetArtifacts`, `resolveWizardEngineLabel`, `buildScanDocumentTargetSnapshot`, `buildCsvExportNotice`)을 분리.
+  - **`WizardStep4ScenarioBanners.tsx`**: `WizardStep4ScenarioBanners`(상태/깊이 상향/내보내기 진행/파티션 복구 워크벤치·`ddrescue`·비트 카빙·MFT·소거 결과 패널·BitLocker/LUKS 잠금 해제 안내) 및 `WizardStep4ExecutionLog` 추출.
+- **CSV 아티팩트 목록 내보내기 노출 & Step 4 필터 초기화 UX (`src/utils/wizardStep4Export.ts`, `src/components/recoveryWizard/WizardStep4Toolbar.tsx`, `src/components/recoveryWizard/WizardStep4ArtifactTable.tsx`, `src/components/SimpleExplorerFileView.tsx`)**:
+  - `buildArtifactCsv` 및 신규 `buildArtifactCsvFilename`을 전문가 Step 4 툴바(`CSV (count)`)와 간편 탐색기(`Export CSV` / `CSV 목록`) 내보내기 액션에 정식 연결해 선택/표시된 아티팩트를 UTF-8 BOM RFC-4180 CSV로 즉시 다운로드.
+  - `WizardStep4Toolbar` 활성 필터 상태 및 `WizardStep4ArtifactTable` 빈 결과 상태에 원클릭 **`필터 초기화` / `Reset Filters`** 버튼을 추가해 다중 필터 탐색 복귀 동선 개선.
+- **단위 테스트 확장 & 전 계층 버전(`v4.7.4`) 동기화 (`tests/wizardExecutionAndExportHooks.test.ts`, `tests/*.test.ts`)**:
+  - `tests/wizardExecutionAndExportHooks.test.ts`(6개 테스트 케이스)를 신설하고 기존 테스트(`winpeEdition`, `wizardModularizationAndDemo`, `wizardStep4AndDemoFlow`, `desktopAuditFixes`)를 분리 구조에 맞춰 정합화해 전체 **102개 테스트(0 fail)** 통과.
+  - 매니페스트, Rust 크레이트, C++ DLL, Win32/C# 런처, TS 브리지, `setup.iss`, `build*.bat`, `scripts/package-*.mjs`, 워크플로(`tauri-desktop.yml`), `README.md` 및 전체 활성 `docs/*`를 **`v4.7.4`**(`2026-12-19`)로 완전 동기화.
+
+---
+
+## [v4.7.3] - 2026-12-19
+### Added & Enhanced
+- **`UserRecoveryWizardModal` Step 4 모듈화 완료 (`src/components/recoveryWizard/WizardStep4{ProgressBanner,Toolbar,FolderTree,ArtifactTable}.tsx`, `src/utils/wizardStep4Export.ts`, `tests/wizardStep4AndDemoFlow.test.ts`)**:
+  - `src/components/UserRecoveryWizardModal.tsx`를 **5,753줄 → 4,453줄(-1,300줄, 누적 7,714줄 대비 -42.3%)** 로 추가 슬림화하고 Step 4의 미사용 아이콘/유틸리티 임포트 18건을 정리.
+  - **UI 모듈 4종 추출**: `WizardStep4ProgressBanner.tsx`(`WizardStep4InitialProgress` 초기 실행 HUD + `WizardStep4UnifiedBanner` 고정 2단 실시간/완료 배너), `WizardStep4Toolbar.tsx`(등급 트리아지 프리셋·폴더 구조/직접 복구/ZIP 저장·정규식/Glob 검색·다중 패싯 필터·구분 범례), `WizardStep4FolderTree.tsx`(접기형 디렉토리 트리 사이드바), `WizardStep4ArtifactTable.tsx`(정렬 가능 아티팩트 테이블·체크박스 선택·상태 배지·200건 페이지네이션).
+  - **순수 내보내기/필터 유틸리티 분리 (`src/utils/wizardStep4Export.ts`)**: `computeGradeSummaryCounts`, `computeAvailableExtensions`, `filterAndSortRecoveryArtifacts`, `buildRecoveryManifestItem`, `buildRecoveryManifestJson`, `buildArtifactCsv`(UTF-8 BOM + RFC 4180 이스케이프), `buildRecoveredZipFilename`, `buildScanDocumentFilename`, `buildRecoveryReportFilename`.
+- **배드섹터 체험 데모 → LBA 파일 역추적 & 진단 보고서 미리보기 연동 (`src/utils/demoScanScenario.ts`, `src/components/{BrowserSimulatorStrip,LbaFileTracerModal,ScanCompletionSummaryModal,ReportModal,RecoveryWorkbench,AppModals}.tsx`, `src/App.tsx`)**:
+  - `demoScanScenario.ts`에 전용 데모 볼륨(`drive-browser-image-demo-bad-sectors-8mb`) 전용 순수 헬퍼 `getPrimaryDemoBadLba()`, `describeDemoFaultForLba()`, `getDemoFaultSummary()`를 추가(실제 물리 드라이브·정상 8MB 샘플·사용자 마운트 이미지에는 항상 `null`).
+  - `BrowserSimulatorStrip`에 **`불량 LBA 역추적` (`Trace LBA #10,752`)** 및 **`보고서 미리보기` (`Preview Report`)** 단일 행 액션을 추가하고, `LbaFileTracerModal`에는 활성 결함 구역 안내·4개 시뮬레이션 구역 퀵 점프 버튼·보고서 미리보기 연동을, `ScanCompletionSummaryModal`과 `ReportModal`에는 시뮬레이션 면책 고지·4개 결함 구역 표·`불량 LBA 역추적` 바로가기를 통합.
+- **단위 테스트 확장 & 전 계층 버전(`v4.7.3`) 동기화**:
+  - `tests/wizardStep4AndDemoFlow.test.ts`(6개 테스트 케이스)를 신설해 전체 **96개 테스트(0 fail)** 통과.
+  - 13종 CI 매니페스트/네이티브 진입점, 5종 C++ DLL, TS 브리지, `UserRecoveryWizardModal.tsx`, `setup.iss`, `build*.bat`, `scripts/package-*.mjs`, 워크플로(`tauri-desktop.yml`), 테스트, `README.md` 및 전체 활성 `docs/*`를 **`v4.7.3`**(`2026-12-19`)로 완전 동기화.
+
+---
+
 ## [v4.7.2] - 2026-12-19
 ### Added & Enhanced
 - **`App.tsx` 훅 기반 슬림화 & 가이드형 메인 화면/시뮬레이터 정비 (`src/App.tsx`, `src/hooks/*`, `src/components/{GuidedGoalCards,BrowserSimulatorStrip,EmptyDriveOnboardingCard,AppModals,AppFooter,ErrorLogsView,BackgroundTelemetryRefresher,WinpePowerConfirmModal}.tsx`, `tests/appCleanupAndSimulator.test.ts`)**:

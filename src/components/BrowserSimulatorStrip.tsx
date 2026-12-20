@@ -1,7 +1,8 @@
 import React from 'react';
 import { AppLocale, DiskDrive } from '../types';
 import { isBrowserMountedDrive } from '../utils/browserImageMount';
-import { AlertTriangle, Database, Download, FolderOpen, Monitor } from 'lucide-react';
+import { getPrimaryDemoBadLba, isBadSectorDemoDriveId } from '../utils/demoScanScenario';
+import { AlertTriangle, Database, Download, FileSearch, FileText, FolderOpen, Monitor } from 'lucide-react';
 
 export interface BrowserSimulatorStripProps {
   locale: AppLocale;
@@ -11,6 +12,8 @@ export interface BrowserSimulatorStripProps {
   onMountSampleDrive: () => void;
   onRunBadSectorDemo?: () => void;
   onExportActiveBrowserImage?: () => void;
+  onTraceDemoBadLba?: (lba: number) => void;
+  onPreviewDemoReport?: () => void;
 }
 
 export const BrowserSimulatorStrip: React.FC<BrowserSimulatorStripProps> = React.memo(({
@@ -20,10 +23,13 @@ export const BrowserSimulatorStrip: React.FC<BrowserSimulatorStripProps> = React
   onTriggerLocalImagePicker,
   onMountSampleDrive,
   onRunBadSectorDemo,
-  onExportActiveBrowserImage
+  onExportActiveBrowserImage,
+  onTraceDemoBadLba,
+  onPreviewDemoReport
 }) => {
   const en = locale === 'en';
   const isBrowserImg = Boolean(activeDrive && isBrowserMountedDrive(activeDrive));
+  const isDemoBadDrive = isBadSectorDemoDriveId(activeDrive?.id);
   const sizeLabel =
     activeDrive && activeDrive.capacityGb !== null
       ? activeDrive.capacityGb < 0.1
@@ -91,6 +97,30 @@ export const BrowserSimulatorStrip: React.FC<BrowserSimulatorStripProps> = React
           >
             <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
             <span>{en ? 'Demo Bad Sectors' : '배드섹터 체험 스캔'}</span>
+          </button>
+        )}
+
+        {isDemoBadDrive && onTraceDemoBadLba && (
+          <button
+            type="button"
+            onClick={() => onTraceDemoBadLba(getPrimaryDemoBadLba())}
+            title={en ? 'Jump to simulated bad sector cluster #1 in LBA File Tracer' : '시뮬레이션 배드섹터 클러스터 #1을 LBA 파일 역추적기에서 즉시 확인합니다'}
+            className="px-2.5 py-1.5 rounded-md border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+          >
+            <FileSearch className="w-3.5 h-3.5 shrink-0" />
+            <span>{en ? `Trace LBA #${getPrimaryDemoBadLba().toLocaleString()}` : `불량 LBA 역추적`}</span>
+          </button>
+        )}
+
+        {isDemoBadDrive && onPreviewDemoReport && (
+          <button
+            type="button"
+            onClick={onPreviewDemoReport}
+            title={en ? 'Preview the simulated diagnostic report certificate' : '체험용 데모 진단 결과 보고서를 미리 봅니다'}
+            className="px-2.5 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors whitespace-nowrap shrink-0"
+          >
+            <FileText className="w-3.5 h-3.5 shrink-0 text-blue-600 dark:text-blue-400" />
+            <span>{en ? 'Preview Report' : '보고서 미리보기'}</span>
           </button>
         )}
 

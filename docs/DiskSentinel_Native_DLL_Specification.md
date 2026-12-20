@@ -5,7 +5,7 @@
 - **소속**: [CISNet](https://www.cisnet.co.kr)
 - **공식 기술 블로그**: [ahbiyoutvibe.blogspot.com](https://ahbiyoutvibe.blogspot.com/)
 - **라이선스**: Apache-2.0 (순수 독자 창작 알고리즘 및 소스 코드)
-- **엔진 버전**: v4.7.2 (ABI v1)
+- **엔진 버전**: v4.7.4 (ABI v1)
 - **대상 플랫폼**: Windows 10/11 x64 및 ARM64 (C ABI 호환: C#, Python, Rust, Node-API/Electron)
 
 ---

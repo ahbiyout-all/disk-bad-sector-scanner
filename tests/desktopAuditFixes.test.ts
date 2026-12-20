@@ -113,7 +113,7 @@ describe('Desktop Audit Fixes — Protocol, IPC Fallbacks, Dialogs & Honest Labe
               return {
                 nativeDllLoaded: false,
                 dllPath: null,
-                version: '4.7.2-rust-core',
+                version: '4.7.4-rust-core',
                 capabilityMask: 0x1ff,
                 selfTestPassed: true,
                 supportedSignatureCount: 24,

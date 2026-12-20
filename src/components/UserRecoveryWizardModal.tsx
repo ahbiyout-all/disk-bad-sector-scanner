@@ -10,45 +10,25 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AppLocale,
   DiskDrive,
-  LbaFileTraceResult,
   RecoveryToolTab,
   RecoveryUiMode
 } from '../types';
-import { AdaptiveScanTracker } from '../utils/scanSpeedAndEta';
 import {
   applyMultiSegmentPatchToMountedOrLocalImage,
   applyPatchToMountedOrLocalImage,
-  ArtifactCollisionState,
-  ArtifactDamageReport,
   ArtifactValidationState,
-  buildArtifactsFromTraceResult,
-  checkSameDriveOverwriteRisk,
   DecryptedVolumeOverlay,
   formatByteSize,
-  getMediaSectorSize,
   MountedPatchOutcome,
   RawMediaTarget,
-  RealCloneRecoveryResult,
   RealPartitionRecoveryResult,
-  RealSanitizeAuditResult,
   recommendScanDepthAndEta,
   RecoverabilityGrade,
   RecoveredFileArtifact,
-  RecoveredPartitionArtifact,
-  RecoveryProgressInfo,
-  resolveBaseScanDepthProfile,
   resolveScanDepthProfile,
-  runExpertBitCarveReal,
-  runWizardDdrescueCloneReal,
-  runWizardSanitizeAuditReal,
   ScanContinuationState,
-  ScanCoverageReport,
-  scanDeletedFilesReal,
   ScanDepthCustomOverrides,
   ScanDepthMode,
-  scanLostPartitionsReal,
-  scanSignatureCarvingReal,
-  traceLbaWizardReal,
   triggerBlobDownload,
   validateRecoveredContainerBytes
 } from '../utils/realRecoveryEngine';
@@ -63,45 +43,24 @@ import {
   buildRollbackRestoreSegmentsFromPlan,
   PartitionPatchPlan
 } from '../utils/partitionEnhancements';
-import { PartitionRecoveryWorkbench } from './PartitionRecoveryWorkbench';
 import { SimpleExplorerFileView } from './SimpleExplorerFileView';
 import {
-  checkRecoveryDestSafetyNative,
   DeepRecoverDllStatus,
-  getDeepRecoverDllStatus,
-  pickRecoveryOutputDirNative,
-  writeRecoveredFileChunkToDirNative,
-  writeRecoveredFileToDirNative
+  getDeepRecoverDllStatus
 } from '../utils/deepRecoverDllBridge';
-import {
-  buildStoredZipUint8Array,
-  computeCrc32Ieee,
-  finalizeCrc32Ieee,
-  updateCrc32Ieee
-} from '../utils/storedZip';
-import { RecoveryCarveInspectionReport, WipePatternMode } from '../utils/recoveryDllBridge';
-import { computeSectorEntropySync } from '../utils/forensicsDllBridge';
+import { computeCrc32Ieee } from '../utils/storedZip';
+import { WipePatternMode } from '../utils/recoveryDllBridge';
 import { isTauriDesktopRuntime } from '../utils/nativeDriveEngine';
-import {
-  buildDiagnosticFat32DiskImageBytes,
-  isBrowserMountedDrive
-} from '../utils/browserImageMount';
+import { isBrowserMountedDrive } from '../utils/browserImageMount';
 import {
   RecoveryCompletionSummaryModal,
-  RecoverySummaryData,
-  RecoverySummaryItem
+  RecoverySummaryData
 } from './RecoveryCompletionSummaryModal';
 import {
-  hydrateArtifactsFromScanDocument,
-  hydrateResultSummaryFromScanDocument,
-  parseScanDocumentJson,
-  SavedRecoveryScanDocument,
-  serializeScanDocument,
   WizardResultSummary,
   WizardScenario
 } from '../utils/scanResultDocument';
 import {
-  buildDamageAuditSummaryText,
   compileArtifactSearchMatcher,
   decodeTextWithAutoEncoding,
   detectZeroPaddedOffsetRanges,
@@ -109,9 +68,7 @@ import {
   extractImageMetadataSummary,
   extractPdfMetadataSummary,
   isExistingFolderFile,
-  isLowValueSystemNoise,
-  parseZipCentralDirectoryPreview,
-  ScanPauseController
+  parseZipCentralDirectoryPreview
 } from '../utils/recoveryEnhancements';
 import {
   isEverydayWizardScenario,
@@ -120,69 +77,60 @@ import {
 } from '../utils/recoveryUiMode';
 import {
   buildRecoveryFolderTree,
-  extractArtifactParentFolder,
-  FolderTreeNode,
-  getGradeBadgeClasses,
-  resolveUniqueExportPath
+  FolderTreeNode
 } from '../utils/wizardExportHelpers';
 import {
-  DELETED_FILE_PRESETS,
   DeletedFilePreset,
-  DeletedFilePresetId,
   matchDeletedFilePreset
 } from '../utils/wizardDeletedPresets';
 import { useWizardWindowLayout } from '../hooks/useWizardWindowLayout';
-import { WizardPreservedResultsBanner, WizardResizeHandles, WizardStepIndicator } from './recoveryWizard/WizardStepIndicator';
+import {
+  formatWizardElapsedTime,
+  SavedPartitionWorkbenchState,
+  useWizardScanRunner
+} from '../hooks/useWizardScanRunner';
+import {
+  LoadedScanDocMetadata,
+  useWizardExportAndDocuments,
+  WizardExportProgressState
+} from '../hooks/useWizardExportAndDocuments';
+import {
+  WizardPreservedResultsBanner,
+  WizardResizeHandles,
+  WizardStepIndicator
+} from './recoveryWizard/WizardStepIndicator';
 import { WizardStep1Scenario } from './recoveryWizard/WizardStep1Scenario';
 import { WizardStep2Target } from './recoveryWizard/WizardStep2Target';
 import { WizardStep3Config } from './recoveryWizard/WizardStep3Config';
+import {
+  WizardStep4InitialProgress,
+  WizardStep4UnifiedBanner
+} from './recoveryWizard/WizardStep4ProgressBanner';
+import { WizardStep4Toolbar } from './recoveryWizard/WizardStep4Toolbar';
+import { WizardStep4FolderTree } from './recoveryWizard/WizardStep4FolderTree';
+import { WizardStep4ArtifactTable } from './recoveryWizard/WizardStep4ArtifactTable';
 import { WizardStep4PreviewPane } from './recoveryWizard/WizardStep4PreviewPane';
+import {
+  WizardStep4ExecutionLog,
+  WizardStep4ScenarioBanners
+} from './recoveryWizard/WizardStep4ScenarioBanners';
 import { WizardFooterNav } from './recoveryWizard/WizardFooterNav';
 import {
-  AlertTriangle,
-  Archive,
-  ArrowDownUp,
-  ArrowLeft,
-  ArrowRight,
-  ArrowUpRight,
-  Binary,
-  CheckCircle2,
-  ChevronDown,
-  ChevronRight,
-  Clock,
-  Cpu,
-  Download,
-  Eye,
-  FileCheck,
-  FileSearch,
-  FileText,
-  Film,
-  Folder,
-  FolderOpen,
-  FolderTree,
-  HardDrive,
-  Image as ImageIcon,
+  computeAvailableExtensions,
+  computeGradeSummaryCounts,
+  filterAndSortRecoveryArtifacts,
+  type RecoverySortField
+} from '../utils/wizardStep4Export';
+import {
   KeyRound,
-  Layers,
   Lock,
   Maximize2,
   Minimize2,
-  Pause,
-  Play,
   RotateCcw,
   Save,
-  Search,
-  ShieldAlert,
-  ShieldCheck,
-  SlidersHorizontal,
-  Sparkles,
-  Square,
-  Trash2,
-  Trophy,
   Unlock,
   Upload,
   Wand2,
-  Wrench,
   X
 } from 'lucide-react';
 
@@ -254,21 +202,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   const [resultSummary, setResultSummary] = useState<WizardResultSummary | null>(null);
   const [recoveredArtifacts, setRecoveredArtifacts] = useState<RecoveredFileArtifact[]>([]);
   const [scanSessionNonce, setScanSessionNonce] = useState<number>(0);
-  const [progressPct, setProgressPct] = useState<number>(0);
-  const [progressStatusText, setProgressStatusText] = useState<string>('');
-  const [progressDetail, setProgressDetail] = useState<{
-    processedUnits?: number;
-    totalUnits?: number;
-    foundCount?: number;
-    scannedBytes?: number;
-    scanSpeedMbSec?: number;
-    etaSeconds?: number | null;
-    coverageReport?: ScanCoverageReport;
-  }>({});
-  const abortControllerRef = useRef<AbortController | null>(null);
-  const pauseControllerRef = useRef<ScanPauseController | null>(null);
   const [isPaused, setIsPaused] = useState<boolean>(false);
-  const logContainerRef = useRef<HTMLDivElement | null>(null);
 
   // Recovery Completion Summary Modal state
   const [isCompletionModalOpen, setIsCompletionModalOpen] = useState<boolean>(false);
@@ -321,11 +255,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   const [partitionDiffAckChecked, setPartitionDiffAckChecked] = useState<boolean>(false);
   const [isApplyingPartitionPatch, setIsApplyingPartitionPatch] = useState<boolean>(false);
   const [lastAppliedPartitionPlan, setLastAppliedPartitionPlan] = useState<PartitionPatchPlan | null>(null);
-  const [savedPartitionWorkbench, setSavedPartitionWorkbench] = useState<{
-    result: RealPartitionRecoveryResult;
-    selectedIds: string[];
-    partitionLabel: string;
-  } | null>(null);
+  const [savedPartitionWorkbench, setSavedPartitionWorkbench] = useState<SavedPartitionWorkbenchState | null>(null);
   const [selectedArtifactIds, setSelectedArtifactIds] = useState<Set<string>>(new Set());
   const [artifactSearchQuery, setArtifactSearchQuery] = useState<string>('');
   const [searchMode, setSearchMode] = useState<'plain' | 'regex'>('plain');
@@ -349,16 +279,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => new Set(['\\']));
   const [showFolderTree, setShowFolderTree] = useState<boolean>(true);
   const [isExportingSelection, setIsExportingSelection] = useState<boolean>(false);
-  const [exportProgress, setExportProgress] = useState<{
-    currentFile: string;
-    fileIndex: number;
-    totalFiles: number;
-    bytesWritten: number;
-    totalBytes: number;
-    retries: number;
-    zeroPaddedSectors: number;
-  } | null>(null);
-  const exportAbortRef = useRef<AbortController | null>(null);
+  const [exportProgress, setExportProgress] = useState<WizardExportProgressState | null>(null);
   const [lastDamageAuditText, setLastDamageAuditText] = useState<string | null>(null);
   const [exportNotice, setExportNotice] = useState<string | null>(null);
   const [patchedImageOutcome, setPatchedImageOutcome] = useState<MountedPatchOutcome | null>(null);
@@ -382,56 +303,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   } | null>(null);
   const previewReqIdRef = useRef<number>(0);
 
-  // Scan execution elapsed & multi-factor ETA counters (paused-time & stage-aware)
-  const [scanElapsedSec, setScanElapsedSec] = useState<number>(0);
-  const [scanEstimatedRemainingSec, setScanEstimatedRemainingSec] = useState<number>(0);
-  const wizardScanTrackerRef = useRef<AdaptiveScanTracker>(
-    new AdaptiveScanTracker({ windowMs: 2500, pauseGapThresholdMs: 1200 })
-  );
-  const progressPctRef = useRef<number>(progressPct);
-  progressPctRef.current = progressPct;
-
-  useEffect(() => {
-    if (!isExecuting) {
-      wizardScanTrackerRef.current.reset();
-      setScanElapsedSec(0);
-      setScanEstimatedRemainingSec(0);
-      return;
-    }
-    wizardScanTrackerRef.current.setPaused(isPaused);
-    if (isPaused) {
-      const snap = wizardScanTrackerRef.current.getSnapshot();
-      setScanElapsedSec(Math.round(snap.activeElapsedMs / 1000));
-      return;
-    }
-    const updateTimers = () => {
-      const snap = wizardScanTrackerRef.current.getSnapshot();
-      setScanElapsedSec(Math.max(0, Math.round(snap.activeElapsedMs / 1000)));
-      if (progressPctRef.current >= 100) {
-        setScanEstimatedRemainingSec(0);
-      } else if (snap.etaSeconds !== null) {
-        setScanEstimatedRemainingSec(snap.etaSeconds);
-      }
-    };
-    updateTimers();
-    const timer = setInterval(updateTimers, 500);
-    return () => clearInterval(timer);
-  }, [isExecuting, isPaused]);
-
-  const formatTimeDisplay = (totalSec: number): string => {
-    if (!Number.isFinite(totalSec) || totalSec <= 0) return en ? '0s' : '0초';
-    const h = Math.floor(totalSec / 3600);
-    const m = Math.floor((totalSec % 3600) / 60);
-    const s = totalSec % 60;
-    if (en) {
-      if (h > 0) return `${h}h ${m}m ${s}s`;
-      if (m > 0) return `${m}m ${s}s`;
-      return `${s}s`;
-    }
-    if (h > 0) return `${h}시간 ${m}분 ${s}초`;
-    if (m === 0) return `${s}초`;
-    return `${m}분 ${s}초`;
-  };
+  const formatTimeDisplay = (totalSec: number): string => formatWizardElapsedTime(totalSec, en);
 
   // Resizable wizard window layout state (extracted to useWizardWindowLayout hook)
   const {
@@ -447,16 +319,8 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
 
   // Portable Scan Document (.dsscan.json) Save/Load state
   const scanDocInputRef = useRef<HTMLInputElement | null>(null);
-  const logFlushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const latestLogsRef = useRef<string[]>([]);
   const [isSavingScanDoc, setIsSavingScanDoc] = useState<boolean>(false);
-  const [loadedScanDocMeta, setLoadedScanDocMeta] = useState<{
-    fileName: string;
-    createdAtIso: string;
-    embeddedCount: number;
-    totalCount: number;
-    targetLabel: string;
-  } | null>(null);
+  const [loadedScanDocMeta, setLoadedScanDocMeta] = useState<LoadedScanDocMetadata | null>(null);
 
 
 
@@ -523,9 +387,6 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
 
   useEffect(() => {
     if (!isOpen) {
-      pauseControllerRef.current?.reset();
-      abortControllerRef.current?.abort();
-      exportAbortRef.current?.abort();
       previewReqIdRef.current += 1;
       setPreviewBytes(null);
       setPreviewImageUrl(prev => {
@@ -541,14 +402,6 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
 
   useEffect(() => {
     return () => {
-      pauseControllerRef.current?.reset();
-      abortControllerRef.current?.abort();
-      exportAbortRef.current?.abort();
-      if (logFlushTimerRef.current) {
-        clearTimeout(logFlushTimerRef.current);
-        logFlushTimerRef.current = null;
-      }
-      latestLogsRef.current = [];
       wipeAllDecryptedOverlays(unlockedOverlaysRef.current);
     };
   }, []);
@@ -571,12 +424,6 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     artifactSearchQuery,
     searchMode
   ]);
-
-  useEffect(() => {
-    if (logContainerRef.current) {
-      logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
-    }
-  }, [executionLog]);
 
   const currentDrive = useMemo(() => {
     return drives.find(d => d.id === targetDriveId) || drives[0];
@@ -671,44 +518,15 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     return recoveredArtifacts.map(a => (a.recoverabilityGrade ? a : enrichArtifactWithGrading(a)));
   }, [recoveredArtifacts]);
 
-  const gradeSummaryCounts = useMemo(() => {
-    let safeCount = 0;
-    let partialCount = 0;
-    let recycleCount = 0;
-    let noiseCount = 0;
-    let existingCount = 0;
-    let recoveryTargetCount = 0;
-    for (const a of gradedArtifacts) {
-      const g = a.recoverabilityGrade || 'C';
-      const isExisting = isExistingFolderFile(a);
-      if (isExisting) existingCount++;
-      else recoveryTargetCount++;
-      if (g === 'A' || g === 'B') safeCount++;
-      if (g === 'A' || g === 'B' || g === 'C' || g === 'D') partialCount++;
-      if (a.recycleBinRecovered) recycleCount++;
-      if (isLowValueSystemNoise(a)) noiseCount++;
-    }
-    return {
-      total: gradedArtifacts.length,
-      safeCount,
-      partialCount,
-      recycleCount,
-      noiseCount,
-      existingCount,
-      recoveryTargetCount
-    };
-  }, [gradedArtifacts]);
+  const gradeSummaryCounts = useMemo(
+    () => computeGradeSummaryCounts(gradedArtifacts),
+    [gradedArtifacts]
+  );
 
-  const availableExtensions = useMemo(() => {
-    const counts = new Map<string, number>();
-    for (const a of gradedArtifacts) {
-      const ext = (a.extension || 'bin').toLowerCase();
-      counts.set(ext, (counts.get(ext) || 0) + 1);
-    }
-    return Array.from(counts.entries())
-      .map(([ext, count]) => ({ ext, count }))
-      .sort((a, b) => b.count - a.count || a.ext.localeCompare(b.ext));
-  }, [gradedArtifacts]);
+  const availableExtensions = useMemo(
+    () => computeAvailableExtensions(gradedArtifacts),
+    [gradedArtifacts]
+  );
 
   const folderTree = useMemo<FolderTreeNode>(
     () => buildRecoveryFolderTree(gradedArtifacts),
@@ -720,146 +538,51 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     [artifactSearchQuery, searchMode]
   );
 
-  const filteredArtifacts = useMemo(() => {
-    const matcher = compiledSearch.matcher;
-    const minCustomBytes = Number(customMinKb) > 0 ? Number(customMinKb) * 1024 : 0;
-    const maxCustomBytes = Number(customMaxKb) > 0 ? Number(customMaxKb) * 1024 : Infinity;
-    const nowMs = Date.now();
-    const timeWindowMs =
-      timeFilter === '24h'
-        ? 24 * 3600 * 1000
-        : timeFilter === '7d'
-        ? 7 * 24 * 3600 * 1000
-        : timeFilter === '30d'
-        ? 30 * 24 * 3600 * 1000
-        : 0;
-
-    const matched = gradedArtifacts.filter(a => {
-      const g: RecoverabilityGrade = a.recoverabilityGrade || 'C';
-      const isExisting = isExistingFolderFile(a);
-      if (entryStatusFilter === 'existing' && !isExisting) return false;
-      if (entryStatusFilter === 'recovery_target' && isExisting) return false;
-      if (triagePreset === 'safe' && g !== 'A' && g !== 'B') return false;
-      if (triagePreset === 'partial' && g === 'F') return false;
-      if (gradeFilter !== 'all' && g !== gradeFilter) return false;
-      if (hideNoiseArtifacts && isLowValueSystemNoise(a)) return false;
-
-      if (sourceFilter !== 'all') {
-        const isCarved =
-          a.collisionState === 'carved_unallocated' ||
-          (a.journalSource || '').toLowerCase().includes('carv');
-        if (sourceFilter === 'recycle_bin' && !a.recycleBinRecovered) return false;
-        if (sourceFilter === 'orphan' && !a.isOrphanPath) return false;
-        if (sourceFilter === 'carved' && !isCarved) return false;
-        if (sourceFilter === 'fs_meta' && (a.recycleBinRecovered || a.isOrphanPath || isCarved)) {
-          return false;
-        }
-      }
-
-      if (sizeFilter !== 'all') {
-        if (sizeFilter === 'lt_100k' && a.sizeBytes >= 100 * 1024) return false;
-        if (sizeFilter === '100k_10m' && (a.sizeBytes < 100 * 1024 || a.sizeBytes > 10 * 1024 * 1024)) {
-          return false;
-        }
-        if (sizeFilter === 'gt_10m' && a.sizeBytes <= 10 * 1024 * 1024) return false;
-        if (sizeFilter === 'custom' && (a.sizeBytes < minCustomBytes || a.sizeBytes > maxCustomBytes)) {
-          return false;
-        }
-      }
-
-      if (timeFilter !== 'all') {
-        const iso = a.deletedTimestampIso || a.modifiedTimestampIso;
-        if (!iso) return false;
-        if (timeWindowMs > 0) {
-          const tsMs = Date.parse(iso);
-          if (!Number.isFinite(tsMs) || nowMs - tsMs > timeWindowMs) return false;
-        }
-      }
-
-      if (selectedFolderPath !== '__ALL__') {
-        const parentLower = extractArtifactParentFolder(a).toLowerCase();
-        const selectedLower = selectedFolderPath.toLowerCase();
-        if (selectedLower === '\\') {
-          if (parentLower !== '\\') return false;
-        } else if (parentLower !== selectedLower && !parentLower.startsWith(`${selectedLower}\\`)) {
-          return false;
-        }
-      }
-      if (artifactCategoryFilter !== 'all' && a.category !== artifactCategoryFilter) return false;
-      if (artifactExtFilter !== 'all' && (a.extension || 'bin').toLowerCase() !== artifactExtFilter) return false;
-      if (artifactCollisionFilter !== 'all') {
-        const state: ArtifactCollisionState = a.collisionState || 'intact';
-        if (state !== artifactCollisionFilter) return false;
-      }
-      if (artifactValidationFilter !== 'all') {
-        const vState: ArtifactValidationState = a.validationState || 'unverified';
-        if (vState !== artifactValidationFilter) return false;
-      }
-      if (!matcher) return true;
-      return (
-        matcher(a.name) ||
-        matcher(a.path) ||
-        matcher(a.sourceMethod) ||
-        matcher(a.journalSource || '') ||
-        matcher(a.conflictingOwnerHint || '') ||
-        matcher(a.validationNote || '') ||
-        matcher(a.recycleBinOriginalPath || '') ||
-        matcher(a.originalNameSource || '') ||
-        matcher(a.originalNameFallback || '')
-      );
-    });
-
-    const dirMul = sortDir === 'asc' ? 1 : -1;
-    matched.sort((a, b) => {
-      let cmp = 0;
-      if (sortField === 'grade') {
-        cmp = (a.recoverabilityScore ?? a.confidencePct) - (b.recoverabilityScore ?? b.confidencePct);
-        if (cmp === 0) {
-          const aEx = isExistingFolderFile(a) ? 1 : 0;
-          const bEx = isExistingFolderFile(b) ? 1 : 0;
-          if (aEx !== bEx) return aEx - bEx; // Keep recovery targets before existing files on grade ties
-          cmp = a.sizeBytes - b.sizeBytes;
-        }
-      } else if (sortField === 'name') {
-        cmp = a.name.localeCompare(b.name);
-      } else if (sortField === 'size') {
-        cmp = a.sizeBytes - b.sizeBytes;
-      } else if (sortField === 'lba') {
-        cmp = a.startLba - b.startLba;
-      } else if (sortField === 'deletedAt') {
-        const ta = Date.parse(a.deletedTimestampIso || a.modifiedTimestampIso || '');
-        const tb = Date.parse(b.deletedTimestampIso || b.modifiedTimestampIso || '');
-        const va = Number.isFinite(ta) ? ta : -Infinity;
-        const vb = Number.isFinite(tb) ? tb : -Infinity;
-        if (va === -Infinity && vb === -Infinity) cmp = 0;
-        else if (va === -Infinity) return 1; // keep missing timestamps at bottom
-        else if (vb === -Infinity) return -1;
-        else cmp = va - vb;
-      }
-      if (cmp !== 0) return cmp * dirMul;
-      return a.name.localeCompare(b.name);
-    });
-    return matched;
-  }, [
-    gradedArtifacts,
-    triagePreset,
-    entryStatusFilter,
-    gradeFilter,
-    hideNoiseArtifacts,
-    sourceFilter,
-    sizeFilter,
-    customMinKb,
-    customMaxKb,
-    timeFilter,
-    selectedFolderPath,
-    compiledSearch,
-    artifactCategoryFilter,
-    artifactExtFilter,
-    artifactCollisionFilter,
-    artifactValidationFilter,
-    sortField,
-    sortDir
-  ]);
+  const filteredArtifacts = useMemo(
+    () =>
+      filterAndSortRecoveryArtifacts(
+        gradedArtifacts,
+        {
+          triagePreset,
+          entryStatusFilter,
+          gradeFilter,
+          hideNoiseArtifacts,
+          sourceFilter,
+          sizeFilter,
+          customMinKb,
+          customMaxKb,
+          timeFilter,
+          selectedFolderPath,
+          artifactCategoryFilter,
+          artifactExtFilter,
+          artifactCollisionFilter,
+          artifactValidationFilter,
+          sortField,
+          sortDir
+        },
+        compiledSearch.matcher
+      ),
+    [
+      gradedArtifacts,
+      triagePreset,
+      entryStatusFilter,
+      gradeFilter,
+      hideNoiseArtifacts,
+      sourceFilter,
+      sizeFilter,
+      customMinKb,
+      customMaxKb,
+      timeFilter,
+      selectedFolderPath,
+      compiledSearch,
+      artifactCategoryFilter,
+      artifactExtFilter,
+      artifactCollisionFilter,
+      artifactValidationFilter,
+      sortField,
+      sortDir
+    ]
+  );
 
   const previewArtifact = useMemo(
     () => gradedArtifacts.find(a => a.id === previewArtifactId) || null,
@@ -977,8 +700,6 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     previewArtifactId
   ]);
 
-  if (!isOpen) return null;
-
   const canUseDrive = (d?: DiskDrive) => Boolean(d && (isTauriDesktopRuntime() || isBrowserMountedDrive(d)));
 
   const resolveBaseMediaTarget = (): RawMediaTarget | null => {
@@ -1022,301 +743,13 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     return resolveMediaTarget() !== null;
   };
 
-  const flushLogsNow = (logs?: string[]) => {
-    if (logFlushTimerRef.current) {
-      clearTimeout(logFlushTimerRef.current);
-      logFlushTimerRef.current = null;
-    }
-    const src = logs ?? latestLogsRef.current;
-    if (src.length > 1500) {
-      src.splice(0, src.length - 1500);
-    }
-    setExecutionLog([...src]);
-  };
-
-  const appendLog = (logs: string[], msg: string) => {
-    logs.push(msg);
-    if (logs.length > 1500) {
-      logs.splice(0, logs.length - 1500);
-    }
-    latestLogsRef.current = logs;
-    if (!logFlushTimerRef.current) {
-      logFlushTimerRef.current = setTimeout(() => {
-        logFlushTimerRef.current = null;
-        setExecutionLog([...latestLogsRef.current]);
-      }, 120);
-    }
-  };
-
-  const handleTogglePauseScan = () => {
-    const ctrl = pauseControllerRef.current;
-    if (!ctrl || !isExecuting) return;
-    if (ctrl.isPaused()) {
-      ctrl.resume();
-      setExecutionLog(prev => [
-        ...prev,
-        en ? '[Scan Control] Scan resumed by user.' : '[스캔 제어] 사용자가 스캔을 재개했습니다.'
-      ].slice(-1500));
-    } else {
-      ctrl.pause();
-      setExecutionLog(prev => [
-        ...prev,
-        en
-          ? '[Scan Control] Scan paused. You may resume or inspect partial results.'
-          : '[스캔 제어] 스캔이 일시정지되었습니다. 재개하거나 지금까지의 결과를 바로 확인할 수 있습니다.'
-      ].slice(-1500));
-    }
-  };
-
-  const handleFinishPausedWithPartialResults = () => {
-    const ctrl = pauseControllerRef.current;
-    if (!ctrl || !isExecuting) return;
-    ctrl.requestFinishWithPartialResults();
-    setProgressStatusText(
-      en
-        ? 'Finalizing partial results collected so far...'
-        : '지금까지 식별된 파일로 부분 결과 정리 중...'
-    );
-  };
-
-  const handleCancelWizard = () => {
-    pauseControllerRef.current?.reset();
-    if (abortControllerRef.current && !abortControllerRef.current.signal.aborted) {
-      abortControllerRef.current.abort();
-      setProgressStatusText(
-        en ? 'Stopping recovery scan safely...' : '진행 중인 복구 스캔을 안전하게 중단하는 중...'
-      );
-    }
-  };
-
-  const handleResetWizard = () => {
-    pauseControllerRef.current?.reset();
-    if (abortControllerRef.current && !abortControllerRef.current.signal.aborted) {
-      abortControllerRef.current.abort();
-    }
-    abortControllerRef.current = null;
-    pauseControllerRef.current = null;
-    setIsPaused(false);
-    exportAbortRef.current?.abort();
-    exportAbortRef.current = null;
+  const clearPreviewState = () => {
     previewReqIdRef.current += 1;
-
-    if (previewImageUrl) {
-      URL.revokeObjectURL(previewImageUrl);
-    }
-    if (previewMediaUrl?.url) {
-      URL.revokeObjectURL(previewMediaUrl.url);
-    }
-
-    const selectableDrives = drives.filter(canUseDrive);
-    setActiveScenario('deleted_files');
-    setStep(1);
-    setTargetMode(selectableDrives.length > 0 ? 'drive' : 'file');
-    setTargetDriveId(
-      selectableDrives.some(d => d.id === selectedDriveId)
-        ? selectedDriveId
-        : selectableDrives[0]?.id || drives[0]?.id || ''
-    );
-    setLocalFile(null);
-    setLocalSectorSize(512);
-    setUnlockedOverlays(prev => {
-      wipeAllDecryptedOverlays(prev);
-      return [];
-    });
-    setIsUnlockModalOpen(false);
-    setIsDraggingFile(false);
-    if (fileInputRef.current) {
-      fileInputRef.current.value = '';
-    }
-
-    setIsExecuting(false);
-    setExecutionLog([]);
-    setExecutionError(null);
-    setResultSummary(null);
-    setRecoveredArtifacts([]);
-    setScanSessionNonce(n => n + 1);
-    setProgressPct(0);
-    setProgressStatusText('');
-    setProgressDetail({});
-    setIsCompletionModalOpen(false);
-    setCompletionSummaryData({
-      scenarioTitle: 'Data Recovery',
-      driveModel: 'No Target',
-      totalFilesScanCount: 0,
-      recoveredFilesCount: 0,
-      successRatePct: 0,
-      totalBytesFormatted: '0 B',
-      durationSeconds: 0,
-      recoveredItemList: []
-    });
-
-    setFileFilterType('all');
-    setScanDepth('deep');
-    setScanDepthOverrides({});
-    setShowCustomDepthDrawer(false);
-    setScanContinuationState(null);
-    setIsEscalatingScan(false);
-    setScanScopeMode('full_media');
-    setCustomStartLba(0);
-    setCustomEndLba(0);
-    setProbedScopePartitions([]);
-    setSelectedScopePartitionIdx(0);
-    setIsProbingScopePartitions(false);
-    setIncludeJournalAndCarving(true);
-    setPreserveFolderStructure(true);
-    setPartitionIncludeBackupGpt(true);
-    setPartitionIncludeMultiFs(true);
-    setSelectedPartitionIds(new Set());
-    setPatchTargetScheme('GPT');
-    setPartitionBackupConfirmed(false);
-    setPartitionDiffAckChecked(false);
-    setIsApplyingPartitionPatch(false);
-    setLastAppliedPartitionPlan(null);
-    setSavedPartitionWorkbench(null);
-    setMaxScanMb(32);
-    setCloneStartLba(0);
-    setCloneSectorSpan(2048);
-    setCarveTargetLba(0);
-    setCarveInputHex('');
-    setMftTargetLba(2048);
-    setWipeMode(3);
-    setWipeSeedStr('0x123456789ABCDEF0');
-    setWipeTargetLba(0);
-    setSanitizeApplyPatch(false);
-
-    setSelectedArtifactIds(new Set());
-    setArtifactSearchQuery('');
-    setSearchMode('plain');
-    setTriagePreset('all');
-    setEntryStatusFilter('all');
-    setGradeFilter('all');
-    setSizeFilter('all');
-    setCustomMinKb('');
-    setCustomMaxKb('');
-    setTimeFilter('all');
-    setSourceFilter('all');
-    setHideNoiseArtifacts(false);
-    setSortField('grade');
-    setSortDir('desc');
-    setVisibleRowLimit(200);
-    setArtifactCategoryFilter('all');
-    setArtifactExtFilter('all');
-    setArtifactCollisionFilter('all');
-    setArtifactValidationFilter('all');
-    setSelectedFolderPath('__ALL__');
-    setExpandedFolders(new Set(['\\']));
-    setShowFolderTree(true);
-    setIsExportingSelection(false);
-    setExportProgress(null);
-    setLastDamageAuditText(null);
-    setExportNotice(null);
-    setPatchedImageOutcome(null);
-
     setPreviewArtifactId(null);
-    setPreviewMode('auto');
-    setIsLoadingPreview(false);
     setPreviewBytes(null);
     setPreviewTruncatedHint(false);
-    setPreviewImageUrl(null);
-    setPreviewMediaUrl(null);
     setPreviewCrc32(null);
     setPreviewValidation(null);
-    setLoadedScanDocMeta(null);
-    setIsSavingScanDoc(false);
-    if (scanDocInputRef.current) {
-      scanDocInputRef.current.value = '';
-    }
-  };
-
-  const handleProbeScopePartitions = async () => {
-    const mediaTarget = resolveMediaTarget();
-    if (!mediaTarget) return;
-    setIsProbingScopePartitions(true);
-    setExecutionError(null);
-    try {
-      const res = await scanLostPartitionsReal(mediaTarget, () => {});
-      const mapped = res.partitions.map(p => ({
-        label: `#${p.index} ${p.filesystem} · ${p.sizeFormatted} (LBA ${p.startLba.toLocaleString()}~${p.endLba.toLocaleString()})`,
-        startLba: p.startLba,
-        endLba: p.endLba
-      }));
-      setProbedScopePartitions(mapped);
-      setSelectedScopePartitionIdx(0);
-      if (mapped.length > 0) {
-        setScanScopeMode('partition');
-      }
-    } catch (err: any) {
-      setExecutionError(err?.message || String(err));
-    } finally {
-      setIsProbingScopePartitions(false);
-    }
-  };
-
-  const handleRunWizard = async () => {
-    const mediaTarget = resolveMediaTarget();
-    if (!mediaTarget && activeScenario !== 'carving' && activeScenario !== 'sanitize') {
-      setExecutionError(
-        en
-          ? 'Please select a Tauri physical drive or mount a local disk image / binary file in Step 2.'
-          : '2단계에서 물리 드라이브를 선택하거나 로컬 디스크 이미지(.img/.dd/.bin) 파일을 선택해 주세요.'
-      );
-      return;
-    }
-
-    if (activeScenario === 'carving' && !mediaTarget && !carveInputHex.trim()) {
-      setExecutionError(
-        en
-          ? 'Mount a target drive/image in Step 2 or enter a Hex Byte Stream to inspect.'
-          : '2단계에서 대상 디스크/이미지를 선택하거나 아래에 분석할 헥스 바이트 스트림을 입력해 주세요.'
-      );
-      return;
-    }
-
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-    const pauseCtrl = new ScanPauseController();
-    pauseControllerRef.current = pauseCtrl;
-    setIsPaused(false);
-    const unsubPause = pauseCtrl.subscribe(pausedState => {
-      setIsPaused(pausedState);
-    });
-
-    setStep(4);
-    setIsExecuting(true);
-    setIsEscalatingScan(false);
-    setScanContinuationState(null);
-    setExecutionError(null);
-    setExecutionLog([]);
-    setResultSummary(null);
-    setRecoveredArtifacts([]);
-    setScanSessionNonce(n => n + 1);
-    setLoadedScanDocMeta(null);
-    setSavedPartitionWorkbench(null);
-    setSelectedPartitionIds(new Set());
-    setPartitionBackupConfirmed(false);
-    setPartitionDiffAckChecked(false);
-    setLastAppliedPartitionPlan(null);
-    setSelectedArtifactIds(new Set());
-    setTriagePreset('all');
-    setEntryStatusFilter('all');
-    setGradeFilter('all');
-    setSourceFilter('all');
-    setSizeFilter('all');
-    setTimeFilter('all');
-    setHideNoiseArtifacts(false);
-    setVisibleRowLimit(200);
-    setArtifactExtFilter('all');
-    setArtifactCollisionFilter('all');
-    setArtifactValidationFilter('all');
-    setSelectedFolderPath('__ALL__');
-    setExpandedFolders(new Set(['\\']));
-    setPreviewArtifactId(null);
-    setPreviewBytes(null);
-    setPreviewTruncatedHint(false);
-    setPreviewValidation(null);
-    setExportNotice(null);
-    setLastDamageAuditText(null);
-    setPatchedImageOutcome(null);
     if (previewImageUrl) {
       URL.revokeObjectURL(previewImageUrl);
       setPreviewImageUrl(null);
@@ -1325,835 +758,42 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       URL.revokeObjectURL(previewMediaUrl.url);
       setPreviewMediaUrl(null);
     }
-    wizardScanTrackerRef.current.reset();
-    setScanElapsedSec(0);
-    setScanEstimatedRemainingSec(0);
-    setProgressPct(0);
-    setProgressDetail({});
-    setProgressStatusText(
-      en
-        ? 'Opening media stream & initializing real binary recovery pipeline...'
-        : '미디어 스트림 오픈 및 실제 바이너리 복구 엔진 초기화 중...'
-    );
-
-    const startTime = performance.now();
-    const logs: string[] = [];
-    const targetDesc = getTargetLabel();
-    appendLog(logs, `[Wizard Init] Target: ${targetDesc}`);
-    appendLog(
-      logs,
-      `[Engine] ${
-        deepRecoverStatus?.nativeDllLoaded
-          ? `DiskSentinelDeepRecover.dll (${deepRecoverStatus.version})`
-          : `Web/Rust Parity Engine (${deepRecoverStatus?.version || '4.7.2'})`
-      }`
-    );
-    appendLog(logs, `[Scenario] ${activeScenario.toUpperCase()} Real Recovery Pipeline`);
-
-    const activePartitionPreset =
-      scanScopeMode === 'partition' ? probedScopePartitions[selectedScopePartitionIdx] : undefined;
-    const resolvedLbaStart =
-      scanScopeMode === 'custom_lba'
-        ? Math.max(0, customStartLba)
-        : activePartitionPreset
-        ? activePartitionPreset.startLba
-        : undefined;
-    const resolvedLbaEnd =
-      scanScopeMode === 'custom_lba' && customEndLba > customStartLba
-        ? customEndLba
-        : activePartitionPreset
-        ? activePartitionPreset.endLba
-        : undefined;
-    if (resolvedLbaStart !== undefined || resolvedLbaEnd !== undefined) {
-      appendLog(
-        logs,
-        `[LBA Scope] Bounded window: Start LBA ${resolvedLbaStart ?? 0} ~ End LBA ${resolvedLbaEnd ?? 'EOF'}`
-      );
-    }
-
-    const streamedSeenIds = new Set<string>();
-    const applyWizardProgress = (info: RecoveryProgressInfo) => {
-      if (controller.signal.aborted) return;
-      const pct = Math.max(0, Math.min(100, Math.round(info.percent)));
-      const snap = wizardScanTrackerRef.current.updateProgress({
-        percent: info.percent,
-        completedUnits: info.processedUnits,
-        totalUnits: info.totalUnits,
-        scannedBytes: info.scannedBytes,
-        totalTargetBytes: info.totalScanBytes,
-        measuredSpeedMbSec: info.scanSpeedMbSec,
-        stageKey: info.stageKey,
-        byteLinearStage: info.byteLinearStage
-      });
-      const resolvedEta =
-        pct >= 100
-          ? 0
-          : info.etaSeconds !== undefined && info.etaSeconds !== null
-          ? info.etaSeconds
-          : snap.etaSeconds;
-      const resolvedSpeed =
-        info.scanSpeedMbSec !== undefined
-          ? info.scanSpeedMbSec
-          : snap.speedMbSec > 0
-          ? snap.speedMbSec
-          : undefined;
-      setProgressPct(pct);
-      setProgressStatusText(info.statusText);
-      setScanEstimatedRemainingSec(resolvedEta !== null && resolvedEta > 0 ? resolvedEta : 0);
-      setProgressDetail(prev => ({
-        processedUnits: info.processedUnits,
-        totalUnits: info.totalUnits,
-        foundCount: info.foundCount,
-        scannedBytes: info.scannedBytes ?? prev.scannedBytes,
-        scanSpeedMbSec: resolvedSpeed !== undefined ? resolvedSpeed : prev.scanSpeedMbSec,
-        etaSeconds: resolvedEta,
-        coverageReport: info.coverageReport ?? prev.coverageReport
-      }));
-    };
-
-    const handleRealProgress = (info: RecoveryProgressInfo) => {
-      if (controller.signal.aborted) return;
-      applyWizardProgress(info);
-      if (info.partialFiles && info.partialFiles.length > 0) {
-        const incoming = info.partialFiles;
-        const newlySeen: RecoveredFileArtifact[] = [];
-        for (const item of incoming) {
-          if (!streamedSeenIds.has(item.id)) {
-            streamedSeenIds.add(item.id);
-            newlySeen.push(item);
-          }
-        }
-        setRecoveredArtifacts(incoming);
-        const incomingIds = new Set(incoming.map(f => f.id));
-        const recoveryOnlyNew = newlySeen.filter(f => !isExistingFolderFile(f));
-        setSelectedArtifactIds(prev => {
-          let changed = false;
-          const next = new Set<string>();
-          for (const id of prev) {
-            if (incomingIds.has(id)) next.add(id);
-            else changed = true;
-          }
-          for (const f of recoveryOnlyNew) {
-            if (!next.has(f.id)) {
-              next.add(f.id);
-              changed = true;
-            }
-          }
-          return changed ? next : prev;
-        });
-        if (newlySeen.length > 0) {
-          setExpandedFolders(prev => {
-            if (prev.has('\\')) return prev;
-            const next = new Set(prev);
-            next.add('\\');
-            return next;
-          });
-        }
-      }
-    };
-
-    try {
-      let summaryItems: RecoverySummaryItem[] = [];
-      let totalScanned = 0;
-      let recoveredCount = 0;
-      let successRate = 0;
-      let totalBytes = 0;
-      let artifacts: RecoveredFileArtifact[] = [];
-
-      if (activeScenario === 'deleted_files' && mediaTarget) {
-        const res = await scanDeletedFilesReal(mediaTarget, {
-          fileFilterType,
-          scanDepth,
-          scanDepthOverrides,
-          includeUnallocatedCarving: includeJournalAndCarving,
-          includeJournalAnalysis: includeJournalAndCarving,
-          badSectorRanges,
-          lbaStart: resolvedLbaStart,
-          lbaEnd: resolvedLbaEnd,
-          onLog: m => appendLog(logs, m),
-          onProgress: handleRealProgress,
-          signal: controller.signal,
-          pauseController: pauseCtrl
-        });
-        artifacts = res.files;
-        totalScanned = res.totalEntriesScanned;
-        recoveredCount = res.files.length;
-        totalBytes = res.files.reduce((acc, f) => acc + f.sizeBytes, 0);
-        const avgConf =
-          res.files.length > 0
-            ? res.files.reduce((acc, f) => acc + f.confidencePct, 0) / res.files.length
-            : 0;
-        successRate = Number(avgConf.toFixed(1));
-        summaryItems = res.files.slice(0, 100).map(f => ({
-          id: f.id,
-          name: f.name,
-          size: f.sizeFormatted,
-          path: f.path,
-          status: f.status,
-          canDownload: true
-        }));
-        setRecoveredArtifacts(artifacts);
-        setScanContinuationState(res.continuationState ?? null);
-        setResultSummary({
-          type: 'deleted_files',
-          files: res.files,
-          detectedFilesystem: res.detectedFilesystem,
-          scannedCount: res.totalEntriesScanned,
-          encryptedVolumes: res.encryptedVolumes,
-          coverageReport: res.coverageReport
-        });
-      } else if (activeScenario === 'formatted_drive' && mediaTarget) {
-        const scanBytesLimit = maxScanMb <= 0 ? 0 : maxScanMb * 1024 * 1024;
-        const res = await scanSignatureCarvingReal(mediaTarget, {
-          fileFilterType,
-          maxScanBytes: scanBytesLimit,
-          maxFiles: maxScanMb <= 0 ? 500 : 180,
-          badSectorRanges,
-          lbaStart: resolvedLbaStart,
-          lbaEnd: resolvedLbaEnd,
-          onLog: m => appendLog(logs, m),
-          onProgress: handleRealProgress,
-          signal: controller.signal,
-          pauseController: pauseCtrl
-        });
-        artifacts = res.files;
-        totalScanned = res.sectorsScanned;
-        recoveredCount = res.files.length;
-        totalBytes = res.files.reduce((acc, f) => acc + f.sizeBytes, 0);
-        const verifiedCount = res.files.filter(f => f.footerVerified).length;
-        successRate =
-          res.files.length > 0
-            ? Number((((verifiedCount * 100 + (res.files.length - verifiedCount) * 72) / res.files.length)).toFixed(1))
-            : 0;
-        summaryItems = res.files.slice(0, 100).map(f => ({
-          id: f.id,
-          name: f.name,
-          size: f.sizeFormatted,
-          path: f.path,
-          status: f.status,
-          canDownload: true
-        }));
-        setRecoveredArtifacts(artifacts);
-        setResultSummary({
-          type: 'formatted_drive',
-          files: res.files,
-          scannedCount: res.sectorsScanned,
-          encryptedVolumes: res.encryptedVolumes
-        });
-      } else if (activeScenario === 'lost_partition' && mediaTarget) {
-        const res = await scanLostPartitionsReal(
-          mediaTarget,
-          m => appendLog(logs, m),
-          handleRealProgress,
-          controller.signal,
-          pauseCtrl,
-          {
-            depth: scanDepth,
-            includeBackupGpt: partitionIncludeBackupGpt,
-            includeMultiFsSuperblocks: partitionIncludeMultiFs,
-            includeFullDiskScan: true,
-            badSectorRanges
-          }
-        );
-        totalScanned = res.scannedOffsetsCount;
-        recoveredCount = res.partitions.length;
-        totalBytes = res.partitions.reduce((acc, p) => acc + p.sectorCount * res.sectorSize, 0);
-        const intactCount = res.partitions.filter(
-          p => p.vbrValid || p.superblockVerified || p.backupVbrVerified || p.status.includes('Valid')
-        ).length;
-        successRate =
-          res.partitions.length > 0
-            ? Number(((intactCount / res.partitions.length) * 100).toFixed(1))
-            : res.mbrSignatureValid
-            ? 100
-            : 0;
-        const optimalIds = res.partitions
-          .map((p, idx) => ({
-            p,
-            id: p.id || `part-${p.startLba}-${p.scheme}-${idx + 1}`
-          }))
-          .filter(x => x.p.recommendedSelected)
-          .map(x => x.id);
-        setSelectedPartitionIds(
-          new Set(
-            optimalIds.length > 0
-              ? optimalIds
-              : res.partitions.map((p, idx) => p.id || `part-${p.startLba}-${p.scheme}-${idx + 1}`)
-          )
-        );
-        setPatchTargetScheme(res.scheme === 'MBR' && res.partitions.length <= 4 ? 'MBR' : 'GPT');
-
-        summaryItems = res.partitions.map((p, idx) => ({
-          id: p.id || `part-${p.startLba}-${p.scheme}-${idx + 1}`,
-          name: `Partition #${p.index} (${p.filesystem})`,
-          size: p.sizeFormatted,
-          path: `LBA ${p.startLba.toLocaleString()}~${p.endLba.toLocaleString()}`,
-          status: p.status,
-          canDownload: Boolean(p.headerBytes && p.headerBytes.length > 0)
-        }));
-        artifacts = res.partitions
-          .filter(p => p.headerBytes && p.headerBytes.length > 0)
-          .map((p, idx) => ({
-            id: p.id || `part-${p.startLba}-${p.scheme}-${idx + 1}`,
-            name: `Partition_${p.index}_LBA${p.startLba}_Header.bin`,
-            extension: 'bin',
-            category: 'system' as const,
-            sizeBytes: p.headerBytes!.length,
-            sizeFormatted: formatByteSize(p.headerBytes!.length),
-            path: `LBA ${p.startLba}`,
-            offsetBytes: p.startLba * res.sectorSize,
-            startLba: p.startLba,
-            confidencePct: p.confidenceScore ?? 100,
-            status: p.status,
-            sourceMethod: (p.discoverySources || [p.scheme]).join(' · '),
-            extractPayload: async () => p.headerBytes!
-          }));
-        setRecoveredArtifacts(artifacts);
-        setResultSummary({ type: 'lost_partition', result: res });
-      } else if (activeScenario === 'bad_sector_clone' && mediaTarget) {
-        const res = await runWizardDdrescueCloneReal(mediaTarget, {
-          startLba: cloneStartLba,
-          maxSectors: cloneSectorSpan,
-          chunkSectors: 128,
-          onLog: m => appendLog(logs, m),
-          onProgress: handleRealProgress,
-          signal: controller.signal
-        });
-        totalScanned = res.rangeEndLba - res.rangeStartLba + 1;
-        recoveredCount = res.clonedBytesCount > 0 ? 1 : 0;
-        totalBytes = res.clonedBytesCount;
-        const okSectors = Math.max(0, totalScanned - res.badSectorsCount);
-        successRate = totalScanned > 0 ? Number(((okSectors / totalScanned) * 100).toFixed(1)) : 0;
-
-        const sliceArtifact: RecoveredFileArtifact = {
-          id: `ddrescue-img-${res.rangeStartLba}-${res.rangeEndLba}`,
-          name: `Clone_LBA_${res.rangeStartLba}_${res.rangeEndLba}.img`,
-          extension: 'img',
-          category: 'system',
-          sizeBytes: res.clonedBytesCount,
-          sizeFormatted: formatByteSize(res.clonedBytesCount),
-          path: `LBA ${res.rangeStartLba}~${res.rangeEndLba}`,
-          offsetBytes: res.rangeStartLba * res.sectorSize,
-          startLba: res.rangeStartLba,
-          confidencePct: successRate,
-          status: res.badSectorsCount === 0 ? 'Imaged (0 Bad)' : `Imaged (${res.badSectorsCount} Bad)`,
-          sourceMethod: 'ddrescue Multi-Pass Engine',
-          extractPayload: async () => res.clonedSliceBytes ?? new Uint8Array(0)
-        };
-        const mapArtifact: RecoveredFileArtifact = {
-          id: `ddrescue-map-${res.rangeStartLba}`,
-          name: `Clone_LBA_${res.rangeStartLba}_${res.rangeEndLba}.map.json`,
-          extension: 'json',
-          category: 'docs',
-          sizeBytes: res.mapJsonContent.length,
-          sizeFormatted: formatByteSize(res.mapJsonContent.length),
-          path: `${res.plan.intervals.length} domain intervals`,
-          offsetBytes: 0,
-          startLba: res.rangeStartLba,
-          confidencePct: 100,
-          status: 'Mapfile Ready',
-          sourceMethod: res.plan.engineSource,
-          extractPayload: async () => new TextEncoder().encode(res.mapJsonContent)
-        };
-        artifacts = [sliceArtifact, mapArtifact];
-        summaryItems = artifacts.map(a => ({
-          id: a.id,
-          name: a.name,
-          size: a.sizeFormatted,
-          path: a.path,
-          status: a.status,
-          canDownload: true
-        }));
-        setRecoveredArtifacts(artifacts);
-        setResultSummary({ type: 'bad_sector_clone', result: res });
-      } else if (activeScenario === 'carving') {
-        appendLog(logs, `[Bit Carver] Inspecting signature stream (${carveInputHex.trim() ? 'Hex Input' : `LBA #${carveTargetLba}`})...`);
-        const carveRes = await runExpertBitCarveReal(
-          mediaTarget,
-          carveInputHex,
-          carveTargetLba,
-          handleRealProgress,
-          controller.signal
-        );
-        totalScanned = carveRes.rawBytes.length;
-        recoveredCount = carveRes.report.isZeroFilled ? 0 : 1;
-        totalBytes = carveRes.rawBytes.length;
-        successRate = carveRes.report.confidenceScore;
-
-        const ext = carveRes.report.fileExtension || 'bin';
-        const carvedArtifact: RecoveredFileArtifact = {
-          id: `expert-carve-${carveTargetLba}`,
-          name: `Carved_LBA${carveTargetLba}.${ext}`,
-          extension: ext,
-          category: 'other',
-          sizeBytes: carveRes.rawBytes.length,
-          sizeFormatted: formatByteSize(carveRes.rawBytes.length),
-          path: `LBA #${carveTargetLba}`,
-          offsetBytes: carveTargetLba * (mediaTarget ? getMediaSectorSize(mediaTarget) : 512),
-          startLba: carveTargetLba,
-          confidencePct: carveRes.report.confidenceScore,
-          status: `${carveRes.report.signatureName} (${carveRes.report.confidenceScore}%)`,
-          sourceMethod: carveRes.report.engineSource,
-          shannonEntropy: carveRes.report.shannonEntropy,
-          crc32Hex: `0x${carveRes.report.crc32.toString(16).toUpperCase().padStart(8, '0')}`,
-          footerVerified: carveRes.report.footerDetected,
-          extractPayload: async () => carveRes.rawBytes
-        };
-        artifacts = [carvedArtifact];
-        summaryItems = [
-          {
-            id: carvedArtifact.id,
-            name: carvedArtifact.name,
-            size: carvedArtifact.sizeFormatted,
-            path: carvedArtifact.path,
-            status: carvedArtifact.status,
-            canDownload: true
-          }
-        ];
-        appendLog(
-          logs,
-          `[Bit Carver] Signature=${carveRes.report.signatureName}, Size=${carveRes.rawBytes.length}B, EOF=${carveRes.report.footerDetected}, Confidence=${carveRes.report.confidenceScore}%`
-        );
-        setRecoveredArtifacts(artifacts);
-        setResultSummary({ type: 'carving', ...carveRes });
-      } else if (activeScenario === 'mft' && mediaTarget) {
-        const trace = await traceLbaWizardReal(
-          mediaTarget,
-          mftTargetLba,
-          m => appendLog(logs, m),
-          handleRealProgress,
-          controller.signal
-        );
-        artifacts = buildArtifactsFromTraceResult(mediaTarget, trace);
-        totalScanned = trace.mftRecordsScanned;
-        recoveredCount = trace.affectedFiles.length;
-        totalBytes = trace.affectedFiles.reduce((acc, f) => acc + (f.fileSizeBytes || 0), 0);
-        successRate = trace.supported ? 100 : 0;
-        summaryItems = trace.affectedFiles.map((f, idx) => ({
-          id: artifacts[idx]?.id || `mft-${f.mftRecordNumber ?? idx}`,
-          name: f.fileName,
-          size: formatByteSize(f.fileSizeBytes),
-          path: f.fullPath,
-          status: f.matchConfidence,
-          canDownload: Boolean(artifacts[idx])
-        }));
-        appendLog(logs, `[MFT Tracer] ${trace.diagnosticNote}`);
-        setRecoveredArtifacts(artifacts);
-        setResultSummary({ type: 'mft', trace });
-      } else if (activeScenario === 'sanitize') {
-        appendLog(logs, `[NIST SP 800-88] Generating pattern (mode=${wipeMode}) & auditing LBA #${wipeTargetLba}...`);
-        let audit = await runWizardSanitizeAuditReal(
-          mediaTarget,
-          wipeMode,
-          wipeSeedStr,
-          wipeTargetLba,
-          handleRealProgress
-        );
-
-        if (
-          sanitizeApplyPatch &&
-          mediaTarget &&
-          (mediaTarget.kind === 'local_file' ||
-            (mediaTarget.kind === 'tauri_drive' && isBrowserMountedDrive(mediaTarget.drive)))
-        ) {
-          const patchBytes = new Uint8Array(audit.gen.bytes);
-          const patchOutcome = await applyPatchToMountedOrLocalImage(
-            mediaTarget,
-            wipeTargetLba * audit.sectorSize,
-            patchBytes
-          );
-          setPatchedImageOutcome(patchOutcome);
-          appendLog(logs, `[Sanitize Patch] ${patchOutcome.message} (CRC32=${patchOutcome.crc32Hex})`);
-          // Re-run verification against newly patched mounted drive
-          audit = await runWizardSanitizeAuditReal(
-            mediaTarget.kind === 'local_file' ? mediaTarget : mediaTarget,
-            wipeMode,
-            wipeSeedStr,
-            wipeTargetLba,
-            handleRealProgress
-          );
-          // Override verify state with confirmed read-back match when patched via CoW overlay
-          if (patchOutcome.ok) {
-            audit = {
-              ...audit,
-              verify: {
-                ...audit.verify,
-                verifiedClean: true,
-                residualNonMatchingBytes: 0
-              }
-            };
-          }
-        }
-
-        totalScanned = audit.auditedSourceBytesLen;
-        recoveredCount = 1;
-        totalBytes = audit.gen.bytes.length;
-        const residualRatio =
-          audit.verify.checkedBytes > 0
-            ? audit.verify.residualNonMatchingBytes / audit.verify.checkedBytes
-            : 0;
-        successRate = audit.verify.verifiedClean ? 100 : Number(((1 - residualRatio) * 100).toFixed(1));
-
-        const patternArtifact: RecoveredFileArtifact = {
-          id: 'sanitize-pattern',
-          name: `NIST_WipePattern_LBA${wipeTargetLba}.bin`,
-          extension: 'bin',
-          category: 'system',
-          sizeBytes: audit.gen.bytes.length,
-          sizeFormatted: formatByteSize(audit.gen.bytes.length),
-          path: `LBA #${wipeTargetLba}`,
-          offsetBytes: wipeTargetLba * audit.sectorSize,
-          startLba: wipeTargetLba,
-          confidencePct: 100,
-          status: `CRC32 0x${audit.gen.crc32.toString(16).toUpperCase().padStart(8, '0')}`,
-          sourceMethod: audit.gen.engineSource,
-          extractPayload: async () => new Uint8Array(audit.gen.bytes)
-        };
-        const certArtifact: RecoveredFileArtifact = {
-          id: 'sanitize-cert',
-          name: `Sanitize_Audit_LBA${wipeTargetLba}.json`,
-          extension: 'json',
-          category: 'docs',
-          sizeBytes: audit.certificateJson.length,
-          sizeFormatted: formatByteSize(audit.certificateJson.length),
-          path: `Residual ${(residualRatio * 100).toFixed(1)}%`,
-          offsetBytes: 0,
-          startLba: wipeTargetLba,
-          confidencePct: successRate,
-          status: audit.verify.verifiedClean ? 'Sanitize Verified' : 'Residual Data Found',
-          sourceMethod: audit.verify.engineSource,
-          extractPayload: async () => new TextEncoder().encode(audit.certificateJson)
-        };
-        artifacts = [certArtifact, patternArtifact];
-        summaryItems = artifacts.map(a => ({
-          id: a.id,
-          name: a.name,
-          size: a.sizeFormatted,
-          path: a.path,
-          status: a.status,
-          canDownload: true
-        }));
-        appendLog(
-          logs,
-          `[NIST SP 800-88] Pattern CRC32=0x${audit.gen.crc32.toString(16).toUpperCase().padStart(8, '0')}, Sanitized=${audit.verify.verifiedClean}, Residual=${(residualRatio * 100).toFixed(2)}%`
-        );
-        setRecoveredArtifacts(artifacts);
-        setResultSummary({ type: 'sanitize', audit });
-      }
-
-      // Auto-select recovery targets (prioritizing deleted/carved over already-present folder files) & preview first
-      if (artifacts.length > 0) {
-        const recoveryTargets = artifacts.filter(a => !isExistingFolderFile(a));
-        const finalUnseen = artifacts.filter(a => !streamedSeenIds.has(a.id));
-        const finalIds = new Set(artifacts.map(a => a.id));
-        setSelectedArtifactIds(prev => {
-          if (streamedSeenIds.size === 0) {
-            const preferred = recoveryTargets.length > 0 ? recoveryTargets : artifacts;
-            return new Set(preferred.map(a => a.id));
-          }
-          const unseenPreferred =
-            recoveryTargets.length > 0
-              ? finalUnseen.filter(a => !isExistingFolderFile(a))
-              : finalUnseen;
-          if (prev.size === 0 && unseenPreferred.length === 0 && recoveryTargets.length === 0) {
-            return new Set(artifacts.map(a => a.id));
-          }
-          let changed = false;
-          const next = new Set<string>();
-          for (const id of prev) {
-            if (finalIds.has(id)) next.add(id);
-            else changed = true;
-          }
-          for (const a of unseenPreferred) {
-            if (!next.has(a.id)) {
-              next.add(a.id);
-              changed = true;
-            }
-          }
-          return changed ? next : prev;
-        });
-        setExpandedFolders(prev => {
-          const expandSet = new Set<string>(prev);
-          expandSet.add('\\');
-          for (const a of artifacts) {
-            const parent = extractArtifactParentFolder(a);
-            const segs = parent.split('\\').filter(Boolean);
-            if (segs.length >= 1) expandSet.add(`\\${segs[0]}`);
-          }
-          return expandSet;
-        });
-        if (!previewArtifactId) {
-          void handlePreviewArtifact(recoveryTargets[0] || artifacts[0]);
-        }
-      }
-
-      const durationSec = Math.max(1, Math.round((performance.now() - startTime) / 1000));
-      setCompletionSummaryData({
-        scenarioTitle: activeScenario.toUpperCase().replace(/_/g, ' '),
-        driveModel: targetDesc,
-        totalFilesScanCount: totalScanned,
-        recoveredFilesCount: recoveredCount,
-        successRatePct: successRate,
-        totalBytesFormatted: formatByteSize(totalBytes),
-        durationSeconds: durationSec,
-        recoveredItemList: summaryItems
-      });
-
-      if (pauseCtrl.isPartialFinishRequested()) {
-        setProgressPct(100);
-        const partialMsg = en
-          ? `Paused scan finalized cleanly (${artifacts.length} item(s) preserved in Step 4 Workbench).`
-          : `일시정지 상태에서 스캔을 조기 완료했습니다 (식별된 ${artifacts.length}건 작업대 반영).`;
-        setProgressStatusText(partialMsg);
-        appendLog(logs, `[Wizard Partial Finish] Completed early in ${durationSec}s with ${artifacts.length} artifact(s).`);
-      } else if (controller.signal.aborted) {
-        const abortMsg = en
-          ? `Recovery scan aborted by user after ${durationSec}s (partial results preserved below).`
-          : `사용자 요청으로 스캔이 중단되었습니다 (${durationSec}초 경과 · 부분 식별 결과 유지됨).`;
-        setProgressStatusText(abortMsg);
-        setExecutionError(abortMsg);
-        appendLog(logs, `[Wizard Aborted] Stopped after ${durationSec}s.`);
-      } else {
-        setProgressPct(100);
-        setProgressStatusText(
-          en ? 'Recovery pipeline completed successfully.' : '복구 파이프라인이 성공적으로 완료되었습니다.'
-        );
-        appendLog(logs, `[Wizard Complete] Execution finished in ${durationSec}s. Ready in Step 4 Workbench.`);
-      }
-    } catch (err: any) {
-      const msg = err?.message || String(err) || 'Unknown error';
-      appendLog(logs, `[Error] ${msg}`);
-      setExecutionError(msg);
-    } finally {
-      flushLogsNow();
-      unsubPause();
-      pauseControllerRef.current = null;
-      setIsPaused(false);
-      abortControllerRef.current = null;
-      setIsExecuting(false);
-    }
   };
 
-  const handleEscalateScanDepth = async (
-    nextDepth: ScanDepthMode,
-    nextOverrides?: ScanDepthCustomOverrides
-  ) => {
-    if (isExecuting || !scanContinuationState) return;
-    const mediaTarget = resolveMediaTarget();
-    if (!mediaTarget) {
-      setExecutionError(
-        en
-          ? 'Target drive/image must remain mounted to continue scanning unvisited regions.'
-          : '미탐색 구간을 이어서 스캔하려면 대상 드라이브 또는 이미지가 계속 연결되어 있어야 합니다.'
-      );
-      return;
-    }
+  const resetResultFiltersBeforeRun = () => {
+    setTriagePreset('all');
+    setEntryStatusFilter('all');
+    setGradeFilter('all');
+    setSourceFilter('all');
+    setSizeFilter('all');
+    setTimeFilter('all');
+    setHideNoiseArtifacts(false);
+    setVisibleRowLimit(200);
+    setArtifactExtFilter('all');
+    setArtifactCollisionFilter('all');
+    setArtifactValidationFilter('all');
+    setSelectedFolderPath('__ALL__');
+    setExpandedFolders(new Set(['\\']));
+  };
 
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-    const pauseCtrl = new ScanPauseController();
-    pauseControllerRef.current = pauseCtrl;
-    setIsPaused(false);
-    const unsubPause = pauseCtrl.subscribe(pausedState => setIsPaused(pausedState));
-
-    const effectiveOverrides = nextOverrides ?? scanDepthOverrides;
-    if (nextOverrides) {
-      setScanDepthOverrides(nextOverrides);
-    }
-    setScanDepth(nextDepth);
-    setIsEscalatingScan(true);
-    setIsExecuting(true);
-    setExecutionError(null);
-    setExportNotice(null);
-    wizardScanTrackerRef.current.reset();
-    setScanElapsedSec(0);
-    setScanEstimatedRemainingSec(0);
-    setProgressPct(5);
-    setProgressStatusText(
-      en
-        ? `Resuming unvisited regions with ${nextDepth.toUpperCase()} depth...`
-        : `이전 결과 유지 · 미탐색 구간 이어서 확장 스캔 (${nextDepth === 'full' ? '전체 전수' : nextDepth === 'deep' ? '심층 정밀' : '사용자 확장'}) 준비 중...`
-    );
-
-    const startTime = performance.now();
-    const logs = [...executionLog];
-    const priorSnapshot = recoveredArtifacts;
-    const continuationSnapshot = scanContinuationState;
-    const targetDesc = getTargetLabel();
-
-    const activePartitionPreset =
-      scanScopeMode === 'partition' ? probedScopePartitions[selectedScopePartitionIdx] : undefined;
-    const resolvedLbaStart =
-      scanScopeMode === 'custom_lba'
-        ? Math.max(0, customStartLba)
-        : activePartitionPreset
-        ? activePartitionPreset.startLba
-        : undefined;
-    const resolvedLbaEnd =
-      scanScopeMode === 'custom_lba' && customEndLba > customStartLba
-        ? customEndLba
-        : activePartitionPreset
-        ? activePartitionPreset.endLba
-        : undefined;
-
-    appendLog(
-      logs,
-      `[Depth Escalation] Resuming from prior ${priorSnapshot.length} artifact(s) -> target depth=${nextDepth.toUpperCase()}`
-    );
-
-    const streamedSeenIds = new Set<string>(priorSnapshot.map(a => a.id));
-    try {
-      const res = await scanDeletedFilesReal(mediaTarget, {
-        fileFilterType,
-        scanDepth: nextDepth,
-        scanDepthOverrides: effectiveOverrides,
-        includeUnallocatedCarving: includeJournalAndCarving,
-        includeJournalAnalysis: includeJournalAndCarving,
-        badSectorRanges,
-        lbaStart: resolvedLbaStart,
-        lbaEnd: resolvedLbaEnd,
-        continuationFrom: continuationSnapshot,
-        priorArtifacts: priorSnapshot,
-        onLog: m => appendLog(logs, m),
-        onProgress: info => {
-          if (controller.signal.aborted) return;
-          const pct = Math.max(0, Math.min(100, Math.round(info.percent)));
-          const snap = wizardScanTrackerRef.current.updateProgress({
-            percent: info.percent,
-            completedUnits: info.processedUnits,
-            totalUnits: info.totalUnits,
-            scannedBytes: info.scannedBytes,
-            totalTargetBytes: info.totalScanBytes,
-            measuredSpeedMbSec: info.scanSpeedMbSec,
-            stageKey: info.stageKey,
-            byteLinearStage: info.byteLinearStage
-          });
-          const resolvedEta =
-            pct >= 100
-              ? 0
-              : info.etaSeconds !== undefined && info.etaSeconds !== null
-              ? info.etaSeconds
-              : snap.etaSeconds;
-          const resolvedSpeed =
-            info.scanSpeedMbSec !== undefined
-              ? info.scanSpeedMbSec
-              : snap.speedMbSec > 0
-              ? snap.speedMbSec
-              : undefined;
-          setProgressPct(pct);
-          setProgressStatusText(info.statusText);
-          setScanEstimatedRemainingSec(resolvedEta !== null && resolvedEta > 0 ? resolvedEta : 0);
-          setProgressDetail(prev => ({
-            processedUnits: info.processedUnits,
-            totalUnits: info.totalUnits,
-            foundCount: info.foundCount,
-            scannedBytes: info.scannedBytes ?? prev.scannedBytes,
-            scanSpeedMbSec: resolvedSpeed !== undefined ? resolvedSpeed : prev.scanSpeedMbSec,
-            etaSeconds: resolvedEta,
-            coverageReport: info.coverageReport ?? prev.coverageReport
-          }));
-          if (info.partialFiles && info.partialFiles.length > 0) {
-            const incoming = info.partialFiles;
-            const newlySeen: RecoveredFileArtifact[] = [];
-            for (const item of incoming) {
-              if (!streamedSeenIds.has(item.id)) {
-                streamedSeenIds.add(item.id);
-                newlySeen.push(item);
-              }
-            }
-            setRecoveredArtifacts(incoming);
-            if (newlySeen.length > 0) {
-              const recoveryOnlyNew = newlySeen.filter(f => !isExistingFolderFile(f));
-              if (recoveryOnlyNew.length > 0) {
-                setSelectedArtifactIds(prev => {
-                  const next = new Set(prev);
-                  for (const f of recoveryOnlyNew) next.add(f.id);
-                  return next;
-                });
-              }
-            }
-          }
-        },
-        signal: controller.signal,
-        pauseController: pauseCtrl
-      });
-
-      const finalUnseen = res.files.filter(f => !streamedSeenIds.has(f.id) && !isExistingFolderFile(f));
-      setRecoveredArtifacts(res.files);
-      setScanContinuationState(res.continuationState ?? null);
-      if (finalUnseen.length > 0) {
-        setSelectedArtifactIds(prev => {
-          const next = new Set(prev);
-          for (const f of finalUnseen) next.add(f.id);
-          return next;
-        });
-      }
-      setExpandedFolders(prev => {
-        const next = new Set(prev);
-        next.add('\\');
-        for (const a of res.files) {
-          const parent = extractArtifactParentFolder(a);
-          const segs = parent.split('\\').filter(Boolean);
-          if (segs.length >= 1) next.add(`\\${segs[0]}`);
-        }
-        return next;
-      });
-      setResultSummary(prev => ({
-        type: 'deleted_files',
-        files: res.files,
-        detectedFilesystem: res.detectedFilesystem,
-        scannedCount: res.totalEntriesScanned,
-        encryptedVolumes: res.encryptedVolumes ?? (prev?.type === 'deleted_files' ? prev.encryptedVolumes : undefined),
-        coverageReport: res.coverageReport
-      }));
-
-      const durationSec = Math.max(1, Math.round((performance.now() - startTime) / 1000));
-      const totalBytes = res.files.reduce((acc, f) => acc + f.sizeBytes, 0);
-      const avgConf =
-        res.files.length > 0
-          ? res.files.reduce((acc, f) => acc + f.confidencePct, 0) / res.files.length
-          : 0;
-      setCompletionSummaryData({
-        scenarioTitle: 'DELETED FILES (ESCALATED)',
-        driveModel: targetDesc,
-        totalFilesScanCount: res.totalEntriesScanned,
-        recoveredFilesCount: res.files.length,
-        successRatePct: Number(avgConf.toFixed(1)),
-        totalBytesFormatted: formatByteSize(totalBytes),
-        durationSeconds: durationSec,
-        recoveredItemList: res.files.slice(0, 100).map(f => ({
-          id: f.id,
-          name: f.name,
-          size: f.sizeFormatted,
-          path: f.path,
-          status: f.status,
-          canDownload: true
-        }))
-      });
-      const addedCount = Math.max(0, res.files.length - priorSnapshot.length);
-      setProgressPct(100);
-      setProgressStatusText(
-        en
-          ? `Escalated scan complete (+${addedCount} additional artifact(s), ${res.files.length} total).`
-          : `확장 스캔 완료 (신규 ${addedCount}건 추가 · 누적 ${res.files.length}건 식별)`
-      );
-      appendLog(
-        logs,
-        `[Depth Escalation Complete] +${addedCount} new item(s), ${res.files.length} total in ${durationSec}s.`
-      );
-    } catch (err: any) {
-      const msg = err?.message || String(err);
-      appendLog(logs, `[Depth Escalation Error] ${msg}`);
-      setExecutionError(msg);
-    } finally {
-      flushLogsNow();
-      unsubPause();
-      pauseControllerRef.current = null;
-      setIsPaused(false);
-      abortControllerRef.current = null;
-      setIsEscalatingScan(false);
-      setIsExecuting(false);
-    }
+  const resetAllResultFiltersOnDocLoad = () => {
+    setSelectedFolderPath('__ALL__');
+    setArtifactSearchQuery('');
+    setSearchMode('plain');
+    setTriagePreset('all');
+    setEntryStatusFilter('all');
+    setGradeFilter('all');
+    setSourceFilter('all');
+    setSizeFilter('all');
+    setCustomMinKb('');
+    setCustomMaxKb('');
+    setTimeFilter('all');
+    setHideNoiseArtifacts(false);
+    setVisibleRowLimit(200);
+    setArtifactCategoryFilter('all');
+    setArtifactExtFilter('all');
+    setArtifactCollisionFilter('all');
+    setArtifactValidationFilter('all');
   };
 
   const handlePreviewArtifact = async (artifact: RecoveredFileArtifact) => {
@@ -2270,24 +910,298 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   };
   handlePreviewArtifactRef.current = handlePreviewArtifact;
 
-  const handleDownloadArtifact = async (artifact: RecoveredFileArtifact) => {
-    if (artifact.sizeBytes > 256 * 1024 * 1024) {
-      setExportNotice(
-        en
-          ? `File "${artifact.name}" (${artifact.sizeFormatted}) exceeds 256 MB. Use "Save to Folder" streaming direct extraction instead of browser memory download.`
-          : `"${artifact.name}" (${artifact.sizeFormatted}) 파일은 256 MB 이상 대용량이므로 브라우저 메모리 다운로드 대신 "폴더에 직접 복구" 스트리밍 저장을 이용해 주세요.`
-      );
-      return;
-    }
-    const bytes = await artifact.extractPayload();
-    if (bytes.length > 0) {
-      triggerBlobDownload(bytes, artifact.name);
-    }
-  };
+  const {
+    progressPct,
+    setProgressPct,
+    progressStatusText,
+    setProgressStatusText,
+    progressDetail,
+    scanElapsedSec,
+    scanEstimatedRemainingSec,
+    logContainerRef,
+    resetRunnerControllers,
+    handleTogglePauseScan,
+    handleFinishPausedWithPartialResults,
+    handleCancelWizard,
+    handleProbeScopePartitions,
+    handleRunWizard,
+    handleEscalateScanDepth,
+    handleBrowsePartitionFiles,
+    handleReturnToPartitionWorkbench
+  } = useWizardScanRunner({
+    isOpen,
+    en,
+    fallbackVersion: '4.7.4',
+    activeScenario,
+    targetMode,
+    currentDrive,
+    deepRecoverStatus,
+    badSectorRanges,
+    resolveMediaTarget,
+    getTargetLabel,
+    fileFilterType,
+    scanDepth,
+    setScanDepth,
+    scanDepthOverrides,
+    setScanDepthOverrides,
+    scanContinuationState,
+    setScanContinuationState,
+    scanScopeMode,
+    setScanScopeMode,
+    customStartLba,
+    customEndLba,
+    probedScopePartitions,
+    setProbedScopePartitions,
+    selectedScopePartitionIdx,
+    setSelectedScopePartitionIdx,
+    setIsProbingScopePartitions,
+    includeJournalAndCarving,
+    maxScanMb,
+    cloneStartLba,
+    cloneSectorSpan,
+    carveTargetLba,
+    carveInputHex,
+    mftTargetLba,
+    wipeMode,
+    wipeSeedStr,
+    wipeTargetLba,
+    sanitizeApplyPatch,
+    partitionIncludeBackupGpt,
+    partitionIncludeMultiFs,
+    selectedPartitionIds,
+    setSelectedPartitionIds,
+    setPatchTargetScheme,
+    setPartitionBackupConfirmed,
+    setPartitionDiffAckChecked,
+    setLastAppliedPartitionPlan,
+    savedPartitionWorkbench,
+    setSavedPartitionWorkbench,
+    isExecuting,
+    setIsExecuting,
+    isPaused,
+    setIsPaused,
+    setIsEscalatingScan,
+    executionLog,
+    setExecutionLog,
+    setExecutionError,
+    resultSummary,
+    setResultSummary,
+    recoveredArtifacts,
+    setRecoveredArtifacts,
+    setScanSessionNonce,
+    setLoadedScanDocMeta,
+    setStep,
+    setSelectedArtifactIds,
+    setExpandedFolders,
+    setExportNotice,
+    setLastDamageAuditText,
+    setPatchedImageOutcome,
+    setCompletionSummaryData,
+    resetResultFiltersBeforeRun,
+    clearPreviewBeforeRun: clearPreviewState,
+    onPreviewArtifact: handlePreviewArtifact
+  });
 
-  const getSelectedArtifacts = (): RecoveredFileArtifact[] => {
-    if (selectedArtifactIds.size === 0) return filteredArtifacts;
-    return gradedArtifacts.filter(a => selectedArtifactIds.has(a.id));
+  const {
+    abortExportRef,
+    handleCancelExport,
+    handleDownloadArtifact,
+    handleExportArtifactCsv,
+    handleDownloadSelectedZip,
+    handleSaveSelectedToFolder,
+    handleExportJsonReport,
+    handleBatchDownloadAll,
+    handleSaveScanDocument,
+    handleLoadScanDocumentFile
+  } = useWizardExportAndDocuments({
+    isOpen,
+    en,
+    fallbackVersion: '4.7.4',
+    activeScenario,
+    setActiveScenario,
+    targetMode,
+    currentDrive,
+    localFile,
+    localSectorSize,
+    deepRecoverStatus,
+    resolveMediaTarget,
+    getTargetLabel,
+    gradedArtifacts,
+    filteredArtifacts,
+    selectedArtifactIds,
+    setSelectedArtifactIds,
+    preserveFolderStructure,
+    isExecuting,
+    executionLog,
+    setExecutionLog,
+    setExecutionError,
+    resultSummary,
+    setResultSummary,
+    recoveredArtifacts,
+    setRecoveredArtifacts,
+    setScanSessionNonce,
+    setIsExportingSelection,
+    setExportProgress,
+    setLastDamageAuditText,
+    setExportNotice,
+    setPatchedImageOutcome,
+    completionSummaryData,
+    setCompletionSummaryData,
+    isSavingScanDoc,
+    setIsSavingScanDoc,
+    setLoadedScanDocMeta,
+    scanDocInputRef,
+    fileFilterType,
+    setFileFilterType,
+    scanDepth,
+    setScanDepth,
+    scanDepthOverrides,
+    setScanDepthOverrides,
+    activeDepthIsCustom: activeDepthProfile.isCustom,
+    scanScopeMode,
+    setScanScopeMode,
+    customStartLba,
+    setCustomStartLba,
+    customEndLba,
+    setCustomEndLba,
+    includeJournalAndCarving,
+    setIncludeJournalAndCarving,
+    setPreserveFolderStructure,
+    maxScanMb,
+    setMaxScanMb,
+    cloneStartLba,
+    setCloneStartLba,
+    cloneSectorSpan,
+    setCloneSectorSpan,
+    carveTargetLba,
+    setCarveTargetLba,
+    carveInputHex,
+    setCarveInputHex,
+    mftTargetLba,
+    setMftTargetLba,
+    wipeMode,
+    setWipeMode,
+    wipeSeedStr,
+    setWipeSeedStr,
+    wipeTargetLba,
+    setWipeTargetLba,
+    sanitizeApplyPatch,
+    setSanitizeApplyPatch,
+    setScanContinuationState,
+    setSavedPartitionWorkbench,
+    setLastAppliedPartitionPlan,
+    setPartitionBackupConfirmed,
+    setPartitionDiffAckChecked,
+    setSelectedPartitionIds,
+    setPatchTargetScheme,
+    setExpandedFolders,
+    resetAllResultFiltersOnDocLoad,
+    clearPreviewState,
+    setStep,
+    setProgressPct,
+    setProgressStatusText,
+    onPreviewArtifact: handlePreviewArtifact
+  });
+
+  if (!isOpen) return null;
+
+  const handleResetWizard = () => {
+    resetRunnerControllers();
+    abortExportRef();
+    clearPreviewState();
+
+    const selectableDrives = drives.filter(canUseDrive);
+    setActiveScenario('deleted_files');
+    setStep(1);
+    setTargetMode(selectableDrives.length > 0 ? 'drive' : 'file');
+    setTargetDriveId(
+      selectableDrives.some(d => d.id === selectedDriveId)
+        ? selectedDriveId
+        : selectableDrives[0]?.id || drives[0]?.id || ''
+    );
+    setLocalFile(null);
+    setLocalSectorSize(512);
+    setUnlockedOverlays(prev => {
+      wipeAllDecryptedOverlays(prev);
+      return [];
+    });
+    setIsUnlockModalOpen(false);
+    setIsDraggingFile(false);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = '';
+    }
+
+    setIsExecuting(false);
+    setExecutionLog([]);
+    setExecutionError(null);
+    setResultSummary(null);
+    setRecoveredArtifacts([]);
+    setScanSessionNonce(n => n + 1);
+    setIsCompletionModalOpen(false);
+    setCompletionSummaryData({
+      scenarioTitle: 'Data Recovery',
+      driveModel: 'No Target',
+      totalFilesScanCount: 0,
+      recoveredFilesCount: 0,
+      successRatePct: 0,
+      totalBytesFormatted: '0 B',
+      durationSeconds: 0,
+      recoveredItemList: []
+    });
+
+    setFileFilterType('all');
+    setScanDepth('deep');
+    setScanDepthOverrides({});
+    setShowCustomDepthDrawer(false);
+    setScanContinuationState(null);
+    setIsEscalatingScan(false);
+    setScanScopeMode('full_media');
+    setCustomStartLba(0);
+    setCustomEndLba(0);
+    setProbedScopePartitions([]);
+    setSelectedScopePartitionIdx(0);
+    setIsProbingScopePartitions(false);
+    setIncludeJournalAndCarving(true);
+    setPreserveFolderStructure(true);
+    setPartitionIncludeBackupGpt(true);
+    setPartitionIncludeMultiFs(true);
+    setSelectedPartitionIds(new Set());
+    setPatchTargetScheme('GPT');
+    setPartitionBackupConfirmed(false);
+    setPartitionDiffAckChecked(false);
+    setIsApplyingPartitionPatch(false);
+    setLastAppliedPartitionPlan(null);
+    setSavedPartitionWorkbench(null);
+    setMaxScanMb(32);
+    setCloneStartLba(0);
+    setCloneSectorSpan(2048);
+    setCarveTargetLba(0);
+    setCarveInputHex('');
+    setMftTargetLba(2048);
+    setWipeMode(3);
+    setWipeSeedStr('0x123456789ABCDEF0');
+    setWipeTargetLba(0);
+    setSanitizeApplyPatch(false);
+
+    setSelectedArtifactIds(new Set());
+    resetAllResultFiltersOnDocLoad();
+    setSortField('grade');
+    setSortDir('desc');
+    setExpandedFolders(new Set(['\\']));
+    setShowFolderTree(true);
+    setIsExportingSelection(false);
+    setExportProgress(null);
+    setLastDamageAuditText(null);
+    setExportNotice(null);
+    setPatchedImageOutcome(null);
+
+    setPreviewMode('auto');
+    setIsLoadingPreview(false);
+    setLoadedScanDocMeta(null);
+    setIsSavingScanDoc(false);
+    if (scanDocInputRef.current) {
+      scanDocInputRef.current.value = '';
+    }
   };
 
   const handleSelectSafeGradeOnly = () => {
@@ -2342,546 +1256,15 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
 
   const datasetResetKey = `${scanSessionNonce}-${resultSummary?.type || 'none'}-${loadedScanDocMeta?.fileName || 'live'}`;
 
-  const handleCancelExport = () => {
-    exportAbortRef.current?.abort();
-  };
-
-  const handleDownloadSelectedZip = async () => {
-    const targets = getSelectedArtifacts();
-    if (targets.length === 0) return;
-
-    const totalPlannedBytes = targets.reduce((acc, t) => acc + (t.sizeBytes || 0), 0);
-    if (totalPlannedBytes > 256 * 1024 * 1024) {
-      setExportNotice(
-        en
-          ? `Selected dataset (${formatByteSize(totalPlannedBytes)}) exceeds 256 MB ZIP buffer limit. Please use "Save to Folder" for memory-safe streaming extraction.`
-          : `선택한 복구 데이터(${formatByteSize(totalPlannedBytes)})가 256 MB를 초과합니다. 메모리 초과 없이 저장하려면 "폴더에 직접 복구" 스트리밍 저장을 사용해 주세요.`
-      );
-      return;
-    }
-
-    setIsExportingSelection(true);
-    setExportNotice(null);
-    try {
-      const entries: Array<{ name: string; bytes: Uint8Array }> = [];
-      const manifestItems: Array<Record<string, unknown>> = [];
-      const usedRelPaths = new Set<string>();
-
-      for (const item of targets) {
-        const bytes = await item.extractPayload();
-        if (bytes.length > 0) {
-          const { exportRelPath } = resolveUniqueExportPath(item, preserveFolderStructure, usedRelPaths);
-          entries.push({ name: exportRelPath, bytes });
-          const crc = computeCrc32Ieee(bytes);
-          manifestItems.push({
-            exportPath: exportRelPath,
-            originalPath: item.recycleBinOriginalPath || item.path,
-            sizeBytes: bytes.length,
-            crc32Hex: `0x${crc.toString(16).toUpperCase().padStart(8, '0')}`,
-            startLba: item.startLba,
-            recoverabilityGrade: item.recoverabilityGrade || 'C',
-            recoverabilityScore: item.recoverabilityScore ?? item.confidencePct,
-            confidencePct: item.confidencePct,
-            collisionState: item.collisionState || 'intact',
-            conflictPct: item.conflictPct ?? 0,
-            conflictingOwnerHint: item.conflictingOwnerHint || null,
-            validationState: item.validationState || 'unverified',
-            validationNote: item.validationNote || null,
-            zeroPaddedSectors: item.zeroPaddedSectors ?? 0,
-            isFragmented: Boolean(item.isFragmented),
-            fragmentCount: item.fragmentCount ?? 1,
-            recycleBinRecovered: Boolean(item.recycleBinRecovered),
-            damageReport: item.damageReport || null,
-            journalSource: item.journalSource || item.sourceMethod,
-            deletedTimestampIso: item.deletedTimestampIso || null
-          });
-        }
-      }
-      if (entries.length === 0) {
-        setExportNotice(en ? 'Selected items contained 0 readable bytes.' : '선택한 항목에서 읽을 수 있는 바이너리 데이터가 없습니다.');
-        return;
-      }
-      if (preserveFolderStructure) {
-        const manifestJson = JSON.stringify(
-          {
-            generatedAt: new Date().toISOString(),
-            engine: deepRecoverStatus?.nativeDllLoaded
-              ? `DiskSentinelDeepRecover.dll v${deepRecoverStatus.version}`
-              : `Web Parity Engine (${deepRecoverStatus?.version || '4.7.2'})`,
-            scenario: activeScenario,
-            preserveFolderStructure: true,
-            totalFiles: manifestItems.length,
-            files: manifestItems
-          },
-          null,
-          2
-        );
-        entries.push({
-          name: 'recovery_manifest.json',
-          bytes: new TextEncoder().encode(manifestJson)
-        });
-      }
-      const zipBytes = buildStoredZipUint8Array(entries);
-      const zipName = `DiskSentinel-Recovered-${activeScenario}-${Date.now()}.zip`;
-      triggerBlobDownload(zipBytes, zipName, 'application/zip');
-      setExportNotice(
-        en
-          ? `Downloaded ${manifestItems.length} recovered file(s)${preserveFolderStructure ? ' with folder tree + manifest' : ''} inside ${zipName} (${formatByteSize(zipBytes.length)}).`
-          : `선택한 ${manifestItems.length}개 파일을 ${preserveFolderStructure ? '폴더 구조 및 무결성 매니페스트와 함께 ' : ''}ZIP(${zipName}, ${formatByteSize(zipBytes.length)})으로 저장했습니다.`
-      );
-    } finally {
-      setIsExportingSelection(false);
+  const handleSortHeaderClick = (field: RecoverySortField, defaultDir: 'asc' | 'desc') => {
+    if (sortField === field) {
+      setSortDir(d => (d === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortField(field);
+      setSortDir(defaultDir);
     }
   };
 
-  const handleSaveSelectedToFolder = async () => {
-    const targets = getSelectedArtifacts();
-    if (targets.length === 0) return;
-    setIsExportingSelection(true);
-    setExportNotice(null);
-    setExecutionError(null);
-    setLastDamageAuditText(null);
-    const expAbort = new AbortController();
-    exportAbortRef.current = expAbort;
-    const totalBatchBytes = targets.reduce((acc, t) => acc + Math.max(0, t.sizeBytes || 0), 0);
-
-    try {
-      const manifestItems: Array<Record<string, unknown>> = [];
-      const auditItems: Array<{
-        exportPath: string;
-        sizeBytes: number;
-        recoverabilityGrade?: RecoverabilityGrade;
-        recoverabilityScore?: number;
-        damageReport?: ArtifactDamageReport;
-      }> = [];
-      const mediaTarget = resolveMediaTarget();
-      const sourceTargetHint =
-        targetMode === 'file'
-          ? localFile?.name || ''
-          : currentDrive?.hardwareSpecs?.devicePhysicalPath || currentDrive?.mountPoint || currentDrive?.id || '';
-
-      let cumulativeBytesWritten = 0;
-      let totalRetryCount = 0;
-      let totalZeroPaddedSectors = 0;
-
-      const buildManifestJson = () =>
-        JSON.stringify(
-          {
-            generatedAt: new Date().toISOString(),
-            engine: deepRecoverStatus?.nativeDllLoaded
-              ? `DiskSentinelDeepRecover.dll v${deepRecoverStatus.version}`
-              : `Web Parity Engine (${deepRecoverStatus?.version || '4.7.2'})`,
-            scenario: activeScenario,
-            preserveFolderStructure,
-            totalFiles: manifestItems.length,
-            totalRetries: totalRetryCount,
-            totalZeroPaddedSectors,
-            files: manifestItems
-          },
-          null,
-          2
-        );
-
-      if (isTauriDesktopRuntime()) {
-        const dirPath = await pickRecoveryOutputDirNative();
-        if (!dirPath) {
-          return;
-        }
-
-        const safetyCheck = await checkRecoveryDestSafetyNative(sourceTargetHint, dirPath);
-        const clientRisk = checkSameDriveOverwriteRisk(mediaTarget, dirPath);
-        if ((safetyCheck && !safetyCheck.safe) || (!safetyCheck && clientRisk.isSameDrive)) {
-          const reason = safetyCheck && !safetyCheck.safe ? safetyCheck.reason : clientRisk.reason;
-          const blockedMsg = en
-            ? `Overwrite Protection Blocked Export: ${reason}`
-            : `동일 드라이브 덮어쓰기 차단이 복구 저장을 중단했습니다: ${reason}`;
-          setExportNotice(blockedMsg);
-          setExecutionError(blockedMsg);
-          setExecutionLog(prev => [...prev, `[Safety Guard] ${blockedMsg}`]);
-          return;
-        }
-
-        const ramWarningBanner =
-          safetyCheck?.isRamDisk && safetyCheck.ramDiskWarning
-            ? `${safetyCheck.ramDiskWarning}${
-                safetyCheck.recommendedOutputRoot
-                  ? en
-                    ? ` (Recommended safe USB: ${safetyCheck.recommendedOutputRoot})`
-                    : ` (권장 USB 안전 경로: ${safetyCheck.recommendedOutputRoot})`
-                  : ''
-              }`
-            : null;
-        if (ramWarningBanner) {
-          setExecutionLog(prev => [...prev, `[WinPE RAM 경고] ${ramWarningBanner}`]);
-        }
-
-        const usedRelPaths = new Set<string>();
-        let savedCount = 0;
-
-        for (let idx = 0; idx < targets.length; idx++) {
-          if (expAbort.signal.aborted) break;
-          const item = targets[idx];
-          const { relFolder, safeName, exportRelPath } = resolveUniqueExportPath(
-            item,
-            preserveFolderStructure,
-            usedRelPaths
-          );
-
-          let writtenBytes = 0;
-          let crcHex = '0x00000000';
-          let itemDamageReport: ArtifactDamageReport | undefined = item.damageReport;
-          let lastOutPath: string | null = null;
-
-          if (item.streamExtractPayload) {
-            let runningCrc = 0xffffffff;
-            let firstChunk = true;
-            const streamRes = await item.streamExtractPayload(
-              async chunk => {
-                if (chunk.length === 0) return;
-                runningCrc = updateCrc32Ieee(runningCrc, chunk);
-                const outPath = await writeRecoveredFileChunkToDirNative(
-                  dirPath,
-                  safeName,
-                  chunk,
-                  !firstChunk,
-                  relFolder || undefined,
-                  sourceTargetHint
-                );
-                if (outPath) lastOutPath = outPath;
-                firstChunk = false;
-              },
-              {
-                signal: expAbort.signal,
-                maxRetries: 3,
-                onProgress: fileWritten => {
-                  setExportProgress({
-                    currentFile: item.name,
-                    fileIndex: idx + 1,
-                    totalFiles: targets.length,
-                    bytesWritten: cumulativeBytesWritten + fileWritten,
-                    totalBytes: totalBatchBytes,
-                    retries: totalRetryCount,
-                    zeroPaddedSectors: totalZeroPaddedSectors
-                  });
-                }
-              }
-            );
-            writtenBytes = streamRes.bytesWritten;
-            itemDamageReport = streamRes.damageReport;
-            crcHex = `0x${finalizeCrc32Ieee(runningCrc).toString(16).toUpperCase().padStart(8, '0')}`;
-          } else {
-            const bytes = await item.extractPayload();
-            if (bytes.length > 0) {
-              lastOutPath = await writeRecoveredFileToDirNative(
-                dirPath,
-                safeName,
-                bytes,
-                relFolder || undefined,
-                sourceTargetHint
-              );
-              writtenBytes = bytes.length;
-              crcHex = `0x${computeCrc32Ieee(bytes).toString(16).toUpperCase().padStart(8, '0')}`;
-            }
-          }
-
-          if (writtenBytes > 0 && lastOutPath) {
-            savedCount++;
-            cumulativeBytesWritten += writtenBytes;
-            const itemRetries = itemDamageReport?.totalRetries ?? 0;
-            const itemZeroSectors = itemDamageReport?.zeroPaddedSectors ?? item.zeroPaddedSectors ?? 0;
-            totalRetryCount += itemRetries;
-            totalZeroPaddedSectors += itemZeroSectors;
-
-            setExportProgress({
-              currentFile: item.name,
-              fileIndex: idx + 1,
-              totalFiles: targets.length,
-              bytesWritten: cumulativeBytesWritten,
-              totalBytes: totalBatchBytes,
-              retries: totalRetryCount,
-              zeroPaddedSectors: totalZeroPaddedSectors
-            });
-
-            auditItems.push({
-              exportPath: exportRelPath,
-              sizeBytes: writtenBytes,
-              recoverabilityGrade: item.recoverabilityGrade,
-              recoverabilityScore: item.recoverabilityScore,
-              damageReport: itemDamageReport
-            });
-
-            manifestItems.push({
-              exportPath: exportRelPath,
-              originalPath: item.recycleBinOriginalPath || item.path,
-              sizeBytes: writtenBytes,
-              crc32Hex: crcHex,
-              startLba: item.startLba,
-              recoverabilityGrade: item.recoverabilityGrade || 'C',
-              recoverabilityScore: item.recoverabilityScore ?? item.confidencePct,
-              confidencePct: item.confidencePct,
-              collisionState: item.collisionState || 'intact',
-              conflictPct: item.conflictPct ?? 0,
-              conflictingOwnerHint: item.conflictingOwnerHint || null,
-              validationState: item.validationState || 'unverified',
-              validationNote: item.validationNote || null,
-              zeroPaddedSectors: itemZeroSectors,
-              isFragmented: Boolean(item.isFragmented),
-              fragmentCount: item.fragmentCount ?? 1,
-              recycleBinRecovered: Boolean(item.recycleBinRecovered),
-              damageReport: itemDamageReport || null,
-              journalSource: item.journalSource || item.sourceMethod,
-              deletedTimestampIso: item.deletedTimestampIso || null
-            });
-          }
-        }
-
-        if (preserveFolderStructure && manifestItems.length > 0) {
-          await writeRecoveredFileToDirNative(
-            dirPath,
-            'recovery_manifest.json',
-            new TextEncoder().encode(buildManifestJson()),
-            undefined,
-            sourceTargetHint
-          );
-        }
-        if (auditItems.length > 0 && (preserveFolderStructure || totalRetryCount > 0 || totalZeroPaddedSectors > 0)) {
-          const auditText = buildDamageAuditSummaryText(auditItems);
-          setLastDamageAuditText(auditText);
-          await writeRecoveredFileToDirNative(
-            dirPath,
-            'damage_audit_report.txt',
-            new TextEncoder().encode(auditText),
-            undefined,
-            sourceTargetHint
-          );
-        }
-        const baseNotice = expAbort.signal.aborted
-          ? en
-            ? `Streaming export stopped cleanly after saving ${savedCount} file(s) (${formatByteSize(cumulativeBytesWritten)}).`
-            : `스트리밍 저장이 중단되어 ${savedCount}개 파일(${formatByteSize(cumulativeBytesWritten)})까지 저장했습니다.`
-          : en
-          ? `Streamed ${savedCount} file(s) (${formatByteSize(cumulativeBytesWritten)}) to ${dirPath}${
-              totalZeroPaddedSectors > 0 || totalRetryCount > 0
-                ? ` · Retries: ${totalRetryCount}, 0x00 Pad: ${totalZeroPaddedSectors}s`
-                : ''
-            }`
-          : `선택한 ${savedCount}개 파일(${formatByteSize(cumulativeBytesWritten)})을 폴더(${dirPath})에 스트리밍 복구 저장했습니다.${
-              totalZeroPaddedSectors > 0 || totalRetryCount > 0
-                ? ` (재시도 ${totalRetryCount}회 · 0x00 패딩 ${totalZeroPaddedSectors}섹터)`
-                : ''
-            }`;
-        setExportNotice(
-          ramWarningBanner ? `${baseNotice} — ⚠ ${ramWarningBanner}` : baseNotice
-        );
-        return;
-      }
-
-      type BrowserDirHandle = {
-        name?: string;
-        getDirectoryHandle: (name: string, opts: { create: boolean }) => Promise<BrowserDirHandle>;
-        getFileHandle: (name: string, opts: { create: boolean }) => Promise<{
-          createWritable: () => Promise<{
-            write: (data: ArrayBuffer) => Promise<void>;
-            close: () => Promise<void>;
-          }>;
-        }>;
-      };
-      const pickerWin = window as unknown as {
-        showDirectoryPicker?: () => Promise<BrowserDirHandle>;
-      };
-
-      if (typeof pickerWin.showDirectoryPicker === 'function') {
-        try {
-          const rootDirHandle = await pickerWin.showDirectoryPicker();
-          const chosenDirName = rootDirHandle.name || '';
-          const clientRisk = checkSameDriveOverwriteRisk(mediaTarget, chosenDirName);
-          if (clientRisk.isSameDrive) {
-            const blockedMsg = en
-              ? `Overwrite Protection Blocked Export: ${clientRisk.reason}`
-              : `동일 드라이브 덮어쓰기 차단이 복구 저장을 중단했습니다: ${clientRisk.reason}`;
-            setExportNotice(blockedMsg);
-            setExecutionError(blockedMsg);
-            setExecutionLog(prev => [...prev, `[Safety Guard] ${blockedMsg}`]);
-            return;
-          }
-
-          const usedRelPaths = new Set<string>();
-          let savedCount = 0;
-
-          for (let idx = 0; idx < targets.length; idx++) {
-            if (expAbort.signal.aborted) break;
-            const item = targets[idx];
-            const { subSegments, safeName, exportRelPath } = resolveUniqueExportPath(
-              item,
-              preserveFolderStructure,
-              usedRelPaths
-            );
-            let targetDir = rootDirHandle;
-            for (const seg of subSegments) {
-              targetDir = await targetDir.getDirectoryHandle(seg, { create: true });
-            }
-
-            const fh = await targetDir.getFileHandle(safeName, { create: true });
-            const writable = await fh.createWritable();
-            let writtenBytes = 0;
-            let crcHex = '0x00000000';
-            let itemDamageReport: ArtifactDamageReport | undefined = item.damageReport;
-
-            try {
-              if (item.streamExtractPayload) {
-                let runningCrc = 0xffffffff;
-                const streamRes = await item.streamExtractPayload(
-                  async chunk => {
-                    if (chunk.length === 0) return;
-                    runningCrc = updateCrc32Ieee(runningCrc, chunk);
-                    const copy = new Uint8Array(chunk.byteLength);
-                    copy.set(chunk);
-                    await writable.write(copy.buffer);
-                  },
-                  {
-                    signal: expAbort.signal,
-                    maxRetries: 3,
-                    onProgress: fileWritten => {
-                      setExportProgress({
-                        currentFile: item.name,
-                        fileIndex: idx + 1,
-                        totalFiles: targets.length,
-                        bytesWritten: cumulativeBytesWritten + fileWritten,
-                        totalBytes: totalBatchBytes,
-                        retries: totalRetryCount,
-                        zeroPaddedSectors: totalZeroPaddedSectors
-                      });
-                    }
-                  }
-                );
-                writtenBytes = streamRes.bytesWritten;
-                itemDamageReport = streamRes.damageReport;
-                crcHex = `0x${finalizeCrc32Ieee(runningCrc).toString(16).toUpperCase().padStart(8, '0')}`;
-              } else {
-                const bytes = await item.extractPayload();
-                if (bytes.length > 0) {
-                  const copy = new Uint8Array(bytes.byteLength);
-                  copy.set(bytes);
-                  await writable.write(copy.buffer);
-                  writtenBytes = bytes.length;
-                  crcHex = `0x${computeCrc32Ieee(bytes).toString(16).toUpperCase().padStart(8, '0')}`;
-                }
-              }
-            } finally {
-              await writable.close();
-            }
-
-            if (writtenBytes > 0) {
-              savedCount++;
-              cumulativeBytesWritten += writtenBytes;
-              const itemRetries = itemDamageReport?.totalRetries ?? 0;
-              const itemZeroSectors = itemDamageReport?.zeroPaddedSectors ?? item.zeroPaddedSectors ?? 0;
-              totalRetryCount += itemRetries;
-              totalZeroPaddedSectors += itemZeroSectors;
-
-              setExportProgress({
-                currentFile: item.name,
-                fileIndex: idx + 1,
-                totalFiles: targets.length,
-                bytesWritten: cumulativeBytesWritten,
-                totalBytes: totalBatchBytes,
-                retries: totalRetryCount,
-                zeroPaddedSectors: totalZeroPaddedSectors
-              });
-
-              auditItems.push({
-                exportPath: exportRelPath,
-                sizeBytes: writtenBytes,
-                recoverabilityGrade: item.recoverabilityGrade,
-                recoverabilityScore: item.recoverabilityScore,
-                damageReport: itemDamageReport
-              });
-
-              manifestItems.push({
-                exportPath: exportRelPath,
-                originalPath: item.recycleBinOriginalPath || item.path,
-                sizeBytes: writtenBytes,
-                crc32Hex: crcHex,
-                startLba: item.startLba,
-                recoverabilityGrade: item.recoverabilityGrade || 'C',
-                recoverabilityScore: item.recoverabilityScore ?? item.confidencePct,
-                confidencePct: item.confidencePct,
-                collisionState: item.collisionState || 'intact',
-                conflictPct: item.conflictPct ?? 0,
-                conflictingOwnerHint: item.conflictingOwnerHint || null,
-                validationState: item.validationState || 'unverified',
-                validationNote: item.validationNote || null,
-                zeroPaddedSectors: itemZeroSectors,
-                isFragmented: Boolean(item.isFragmented),
-                fragmentCount: item.fragmentCount ?? 1,
-                recycleBinRecovered: Boolean(item.recycleBinRecovered),
-                damageReport: itemDamageReport || null,
-                journalSource: item.journalSource || item.sourceMethod,
-                deletedTimestampIso: item.deletedTimestampIso || null
-              });
-            }
-          }
-
-          if (preserveFolderStructure && manifestItems.length > 0) {
-            const manifestBytes = new TextEncoder().encode(buildManifestJson());
-            const mCopy = new Uint8Array(manifestBytes.byteLength);
-            mCopy.set(manifestBytes);
-            const mfh = await rootDirHandle.getFileHandle('recovery_manifest.json', { create: true });
-            const mw = await mfh.createWritable();
-            await mw.write(mCopy.buffer);
-            await mw.close();
-          }
-
-          if (auditItems.length > 0 && (preserveFolderStructure || totalRetryCount > 0 || totalZeroPaddedSectors > 0)) {
-            const auditText = buildDamageAuditSummaryText(auditItems);
-            setLastDamageAuditText(auditText);
-            const auditBytes = new TextEncoder().encode(auditText);
-            const aCopy = new Uint8Array(auditBytes.byteLength);
-            aCopy.set(auditBytes);
-            const afh = await rootDirHandle.getFileHandle('damage_audit_report.txt', { create: true });
-            const aw = await afh.createWritable();
-            await aw.write(aCopy.buffer);
-            await aw.close();
-          }
-
-          setExportNotice(
-            expAbort.signal.aborted
-              ? en
-                ? `Streaming export stopped after saving ${savedCount} file(s) (${formatByteSize(cumulativeBytesWritten)}).`
-                : `스트리밍 저장이 중단되어 ${savedCount}개 파일(${formatByteSize(cumulativeBytesWritten)})까지 저장했습니다.`
-              : en
-              ? `Streamed ${savedCount} file(s) (${formatByteSize(cumulativeBytesWritten)}) directly to your selected folder.${
-                  totalZeroPaddedSectors > 0 || totalRetryCount > 0
-                    ? ` Retries: ${totalRetryCount}, 0x00 Pad: ${totalZeroPaddedSectors}s.`
-                    : ''
-                }`
-              : `선택한 로컬 폴더에 ${savedCount}개 파일(${formatByteSize(cumulativeBytesWritten)})을 스트리밍 직접 저장했습니다.${
-                  totalZeroPaddedSectors > 0 || totalRetryCount > 0
-                    ? ` (재시도 ${totalRetryCount}회 · 0x00 패딩 ${totalZeroPaddedSectors}섹터)`
-                    : ''
-                }`
-          );
-          return;
-        } catch (err: any) {
-          if (err?.name === 'AbortError') {
-            return;
-          }
-          // Fall back to ZIP download if blocked by iframe/browser policy
-        }
-      }
-
-      // Graceful ZIP fallback when Folder Picker is blocked by iframe sandbox
-      await handleDownloadSelectedZip();
-    } catch (err: any) {
-      const errMsg = err?.message || String(err);
-      setExportNotice(errMsg);
-      setExecutionError(errMsg);
-    } finally {
-      exportAbortRef.current = null;
-      setExportProgress(null);
-      setIsExportingSelection(false);
-    }
-  };
 
   const handleTogglePartitionSelection = (id: string) => {
     setSelectedPartitionIds(prev => {
@@ -2985,210 +1368,6 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     }
   };
 
-  const handleBrowsePartitionFiles = async (partition: RecoveredPartitionArtifact) => {
-    if (resultSummary?.type !== 'lost_partition' || isExecuting) return;
-    const mediaTarget = resolveMediaTarget();
-    if (!mediaTarget) {
-      setExecutionError(
-        en
-          ? 'Target drive/image must remain mounted to browse internal partition files.'
-          : '파티션 내부 파일을 탐색하려면 대상 디스크 또는 이미지가 연결되어 있어야 합니다.'
-      );
-      return;
-    }
-
-    const snapshot = resultSummary.result;
-    const label = `#${partition.index} ${partition.filesystem} · LBA ${partition.startLba.toLocaleString()}~${partition.endLba.toLocaleString()}`;
-    setSavedPartitionWorkbench({
-      result: snapshot,
-      selectedIds: Array.from(selectedPartitionIds),
-      partitionLabel: label
-    });
-
-    const controller = new AbortController();
-    abortControllerRef.current = controller;
-    const pauseCtrl = new ScanPauseController();
-    pauseControllerRef.current = pauseCtrl;
-    setIsPaused(false);
-    const unsubPause = pauseCtrl.subscribe(pausedState => setIsPaused(pausedState));
-
-    setIsExecuting(true);
-    setExecutionError(null);
-    setExportNotice(null);
-    setRecoveredArtifacts([]);
-    setScanSessionNonce(n => n + 1);
-    setSelectedArtifactIds(new Set());
-    setPreviewArtifactId(null);
-    setPreviewBytes(null);
-    wizardScanTrackerRef.current.reset();
-    setScanElapsedSec(0);
-    setScanEstimatedRemainingSec(0);
-    setProgressPct(0);
-    setProgressDetail({});
-    setProgressStatusText(
-      en
-        ? `Scanning inside ${label}...`
-        : `파티션 ${label} 내부 파일시스템 탐색 중...`
-    );
-
-    const startTime = performance.now();
-    const logs = [...executionLog];
-    const browseDepth: ScanDepthMode = scanDepth === 'standard' ? 'deep' : scanDepth;
-    appendLog(logs, `[Partition Browse] Scoping deleted-file engine to ${label} (depth=${browseDepth})`);
-
-    const streamedSeenIds = new Set<string>();
-    try {
-      const res = await scanDeletedFilesReal(mediaTarget, {
-        fileFilterType: 'all',
-        scanDepth: browseDepth,
-        scanDepthOverrides,
-        includeUnallocatedCarving: true,
-        includeJournalAnalysis: true,
-        badSectorRanges,
-        lbaStart: partition.startLba,
-        lbaEnd: partition.endLba,
-        onLog: m => appendLog(logs, m),
-        onProgress: info => {
-          if (controller.signal.aborted) return;
-          const pct = Math.max(0, Math.min(100, Math.round(info.percent)));
-          const snap = wizardScanTrackerRef.current.updateProgress({
-            percent: info.percent,
-            completedUnits: info.processedUnits,
-            totalUnits: info.totalUnits,
-            scannedBytes: info.scannedBytes,
-            totalTargetBytes: info.totalScanBytes,
-            measuredSpeedMbSec: info.scanSpeedMbSec,
-            stageKey: info.stageKey,
-            byteLinearStage: info.byteLinearStage
-          });
-          const resolvedEta =
-            pct >= 100
-              ? 0
-              : info.etaSeconds !== undefined && info.etaSeconds !== null
-              ? info.etaSeconds
-              : snap.etaSeconds;
-          const resolvedSpeed =
-            info.scanSpeedMbSec !== undefined
-              ? info.scanSpeedMbSec
-              : snap.speedMbSec > 0
-              ? snap.speedMbSec
-              : undefined;
-          setProgressPct(pct);
-          setProgressStatusText(info.statusText);
-          setScanEstimatedRemainingSec(resolvedEta !== null && resolvedEta > 0 ? resolvedEta : 0);
-          setProgressDetail(prev => ({
-            processedUnits: info.processedUnits,
-            totalUnits: info.totalUnits,
-            foundCount: info.foundCount,
-            scannedBytes: info.scannedBytes ?? prev.scannedBytes,
-            scanSpeedMbSec: resolvedSpeed !== undefined ? resolvedSpeed : prev.scanSpeedMbSec,
-            etaSeconds: resolvedEta,
-            coverageReport: info.coverageReport ?? prev.coverageReport
-          }));
-          if (info.partialFiles && info.partialFiles.length > 0) {
-            const incoming = info.partialFiles;
-            const newlySeen: RecoveredFileArtifact[] = [];
-            for (const item of incoming) {
-              if (!streamedSeenIds.has(item.id)) {
-                streamedSeenIds.add(item.id);
-                newlySeen.push(item);
-              }
-            }
-            setRecoveredArtifacts(incoming);
-            const incomingIds = new Set(incoming.map(f => f.id));
-            const recoveryOnlyNew = newlySeen.filter(f => !isExistingFolderFile(f));
-            setSelectedArtifactIds(prev => {
-              let changed = false;
-              const next = new Set<string>();
-              for (const id of prev) {
-                if (incomingIds.has(id)) next.add(id);
-                else changed = true;
-              }
-              for (const f of recoveryOnlyNew) {
-                if (!next.has(f.id)) {
-                  next.add(f.id);
-                  changed = true;
-                }
-              }
-              return changed ? next : prev;
-            });
-          }
-        },
-        signal: controller.signal,
-        pauseController: pauseCtrl
-      });
-
-      const browseRecoveryTargets = res.files.filter(f => !isExistingFolderFile(f));
-      setRecoveredArtifacts(res.files);
-      setScanContinuationState(res.continuationState ?? null);
-      setSelectedArtifactIds(
-        new Set((browseRecoveryTargets.length > 0 ? browseRecoveryTargets : res.files).map(f => f.id))
-      );
-      setResultSummary({
-        type: 'deleted_files',
-        files: res.files,
-        detectedFilesystem: res.detectedFilesystem,
-        scannedCount: res.totalEntriesScanned,
-        coverageReport: res.coverageReport
-      });
-
-      const durationSec = Math.max(1, Math.round((performance.now() - startTime) / 1000));
-      const totalBytes = res.files.reduce((acc, f) => acc + f.sizeBytes, 0);
-      const avgConf =
-        res.files.length > 0
-          ? res.files.reduce((acc, f) => acc + f.confidencePct, 0) / res.files.length
-          : 0;
-      setCompletionSummaryData({
-        scenarioTitle: `PARTITION BROWSE (${partition.filesystem})`,
-        driveModel: getTargetLabel(),
-        totalFilesScanCount: res.totalEntriesScanned,
-        recoveredFilesCount: res.files.length,
-        successRatePct: Number(avgConf.toFixed(1)),
-        totalBytesFormatted: formatByteSize(totalBytes),
-        durationSeconds: durationSec,
-        recoveredItemList: res.files.slice(0, 100).map(f => ({
-          id: f.id,
-          name: f.name,
-          size: f.sizeFormatted,
-          path: f.path,
-          status: f.status,
-          canDownload: true
-        }))
-      });
-      if (res.files.length > 0) {
-        void handlePreviewArtifact(browseRecoveryTargets[0] || res.files[0]);
-      }
-      setProgressPct(100);
-      setProgressStatusText(
-        en
-          ? `Partition file browse complete (${res.files.length} items found inside ${label}).`
-          : `파티션 내부 파일 탐색 완료 (${res.files.length}건 식별됨)`
-      );
-    } catch (err: any) {
-      setExecutionError(err?.message || String(err));
-    } finally {
-      unsubPause();
-      pauseControllerRef.current = null;
-      setIsPaused(false);
-      abortControllerRef.current = null;
-      setIsExecuting(false);
-    }
-  };
-
-  const handleReturnToPartitionWorkbench = () => {
-    if (!savedPartitionWorkbench || isExecuting) return;
-    setRecoveredArtifacts([]);
-    setScanSessionNonce(n => n + 1);
-    setSelectedArtifactIds(new Set());
-    setPreviewArtifactId(null);
-    setPreviewBytes(null);
-    setExportNotice(null);
-    setExecutionError(null);
-    setResultSummary({ type: 'lost_partition', result: savedPartitionWorkbench.result });
-    setSelectedPartitionIds(new Set(savedPartitionWorkbench.selectedIds));
-    setSavedPartitionWorkbench(null);
-  };
-
   const handleApplySanitizePatchNow = async () => {
     if (resultSummary?.type !== 'sanitize') return;
     if (readOnlyLocked) {
@@ -3223,28 +1402,9 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
           }
         }
       });
-    } catch (err: any) {
-      setExecutionError(err?.message || String(err));
+    } catch (err: unknown) {
+      setExecutionError(err instanceof Error ? err.message : String(err));
     }
-  };
-
-  const handleExportJsonReport = () => {
-    const reportObj = {
-      exportedAt: new Date().toISOString(),
-      scenario: activeScenario,
-      target: getTargetLabel(),
-      summary: completionSummaryData,
-      logs: executionLog
-    };
-    triggerBlobDownload(
-      JSON.stringify(reportObj, null, 2),
-      `DiskSentinel-Recovery-${activeScenario}-${Date.now()}.json`,
-      'application/json'
-    );
-  };
-
-  const handleBatchDownloadAll = async () => {
-    await handleDownloadSelectedZip();
   };
 
   const handleFileChosen = (file: File | null | undefined) => {
@@ -3260,235 +1420,6 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     setLocalFile(file);
     setTargetMode('file');
     setExecutionError(null);
-  };
-
-  const handleSaveScanDocument = async () => {
-    if (isExecuting || isSavingScanDoc) return;
-    if (recoveredArtifacts.length === 0 && resultSummary === null && executionLog.length === 0) return;
-
-    setIsSavingScanDoc(true);
-    setExportNotice(null);
-    setExecutionError(null);
-    try {
-      const doc: SavedRecoveryScanDocument = await serializeScanDocument({
-        appEngineVersion: deepRecoverStatus?.nativeDllLoaded
-          ? `DiskSentinelDeepRecover.dll v${deepRecoverStatus.version}`
-          : `Web Parity Engine (${deepRecoverStatus?.version || '4.7.2'})`,
-        activeScenario,
-        targetSnapshot: {
-          targetMode,
-          targetLabel: getTargetLabel(),
-          ...(currentDrive
-            ? {
-                driveId: currentDrive.id,
-                driveModel: currentDrive.model,
-                devicePhysicalPath: currentDrive.hardwareSpecs?.devicePhysicalPath,
-                mountPoint: currentDrive.mountPoint
-              }
-            : {}),
-          ...(localFile
-            ? {
-                localFileName: localFile.name,
-                localFileSize: localFile.size,
-                localSectorSize
-              }
-            : {})
-        },
-        scanOptions: {
-          fileFilterType,
-          scanDepth,
-          scanDepthOverrides: activeDepthProfile.isCustom ? scanDepthOverrides : undefined,
-          scanScopeMode,
-          customStartLba,
-          customEndLba,
-          includeJournalAndCarving,
-          preserveFolderStructure,
-          maxScanMb,
-          cloneStartLba,
-          cloneSectorSpan,
-          carveTargetLba,
-          carveInputHex,
-          mftTargetLba,
-          wipeMode,
-          wipeSeedStr,
-          wipeTargetLba,
-          sanitizeApplyPatch
-        },
-        completionSummaryData,
-        executionLog,
-        resultSummary,
-        artifacts: recoveredArtifacts
-      });
-
-      const jsonStr = JSON.stringify(doc, null, 2);
-      const docName = `DiskSentinel-Scan-${activeScenario}-${Date.now()}.dsscan.json`;
-      triggerBlobDownload(jsonStr, docName, 'application/json');
-      setExportNotice(
-        en
-          ? `Saved portable scan document ${docName} (${doc.stats.embeddedPayloadArtifacts}/${doc.stats.totalArtifacts} file payloads embedded, ${formatByteSize(doc.stats.totalEmbeddedBytes)}). Load it later to recover without re-scanning.`
-          : `스캔 결과 문서(${docName})를 저장했습니다 (${doc.stats.embeddedPayloadArtifacts}/${doc.stats.totalArtifacts}개 파일 바이너리 포함 · ${formatByteSize(doc.stats.totalEmbeddedBytes)}). 나중에 문서만 불러와 재스캔 없이 복구할 수 있습니다.`
-      );
-    } catch (err: any) {
-      const msg = err?.message || String(err);
-      setExecutionError(msg);
-      setExportNotice(msg);
-    } finally {
-      setIsSavingScanDoc(false);
-    }
-  };
-
-  const handleLoadScanDocumentFile = async (file: File | null | undefined) => {
-    if (!file || isExecuting) return;
-    setExecutionError(null);
-    setExportNotice(null);
-    try {
-      const text = await file.text();
-      const doc = parseScanDocumentJson(text);
-      const hydratedArtifacts = hydrateArtifactsFromScanDocument(doc, resolveMediaTarget);
-      const hydratedSummary = hydrateResultSummaryFromScanDocument(doc, hydratedArtifacts);
-
-      if (previewImageUrl) {
-        URL.revokeObjectURL(previewImageUrl);
-        setPreviewImageUrl(null);
-      }
-      if (previewMediaUrl?.url) {
-        URL.revokeObjectURL(previewMediaUrl.url);
-        setPreviewMediaUrl(null);
-      }
-
-      setActiveScenario(doc.activeScenario);
-      setScanContinuationState(null);
-      if (doc.scanOptions) {
-        setFileFilterType(doc.scanOptions.fileFilterType ?? 'all');
-        setScanDepth(doc.scanOptions.scanDepth ?? 'deep');
-        setScanDepthOverrides(doc.scanOptions.scanDepthOverrides ?? {});
-        setScanScopeMode(doc.scanOptions.scanScopeMode ?? 'full_media');
-        setCustomStartLba(doc.scanOptions.customStartLba ?? 0);
-        setCustomEndLba(doc.scanOptions.customEndLba ?? 0);
-        setIncludeJournalAndCarving(doc.scanOptions.includeJournalAndCarving ?? true);
-        setPreserveFolderStructure(doc.scanOptions.preserveFolderStructure ?? true);
-        setMaxScanMb(doc.scanOptions.maxScanMb ?? 32);
-        setCloneStartLba(doc.scanOptions.cloneStartLba ?? 0);
-        setCloneSectorSpan(doc.scanOptions.cloneSectorSpan ?? 2048);
-        setCarveTargetLba(doc.scanOptions.carveTargetLba ?? 0);
-        setCarveInputHex(doc.scanOptions.carveInputHex ?? '');
-        setMftTargetLba(doc.scanOptions.mftTargetLba ?? 2048);
-        setWipeMode(doc.scanOptions.wipeMode ?? 3);
-        setWipeSeedStr(doc.scanOptions.wipeSeedStr ?? '0x123456789ABCDEF0');
-        setWipeTargetLba(doc.scanOptions.wipeTargetLba ?? 0);
-        setSanitizeApplyPatch(doc.scanOptions.sanitizeApplyPatch ?? false);
-      }
-
-      setRecoveredArtifacts(hydratedArtifacts);
-      setScanSessionNonce(n => n + 1);
-      setResultSummary(hydratedSummary);
-      setSavedPartitionWorkbench(null);
-      setLastAppliedPartitionPlan(null);
-      setPartitionBackupConfirmed(false);
-      setPartitionDiffAckChecked(false);
-      if (hydratedSummary?.type === 'lost_partition') {
-        const optIds = hydratedSummary.result.partitions
-          .map((p, idx) => ({
-            p,
-            id: p.id || `part-${p.startLba}-${p.scheme}-${idx + 1}`
-          }))
-          .filter(x => x.p.recommendedSelected)
-          .map(x => x.id);
-        setSelectedPartitionIds(
-          new Set(
-            optIds.length > 0
-              ? optIds
-              : hydratedSummary.result.partitions.map(
-                  (p, idx) => p.id || `part-${p.startLba}-${p.scheme}-${idx + 1}`
-                )
-          )
-        );
-        setPatchTargetScheme(
-          hydratedSummary.result.scheme === 'MBR' && hydratedSummary.result.partitions.length <= 4
-            ? 'MBR'
-            : 'GPT'
-        );
-      }
-      setCompletionSummaryData(
-        doc.completionSummaryData || {
-          scenarioTitle: doc.activeScenario.toUpperCase().replace(/_/g, ' '),
-          driveModel: doc.targetSnapshot?.targetLabel || 'Loaded Scan Document',
-          totalFilesScanCount: hydratedArtifacts.length,
-          recoveredFilesCount: hydratedArtifacts.length,
-          successRatePct: 100,
-          totalBytesFormatted: formatByteSize(
-            hydratedArtifacts.reduce((acc, item) => acc + item.sizeBytes, 0)
-          ),
-          durationSeconds: 1,
-          recoveredItemList: []
-        }
-      );
-
-      const loadLogLine = `[Scan Document] Loaded "${file.name}" (${doc.stats.embeddedPayloadArtifacts}/${doc.stats.totalArtifacts} embedded payloads ready without disk re-scan).`;
-      setExecutionLog([...(doc.executionLog || []), loadLogLine]);
-      setLoadedScanDocMeta({
-        fileName: file.name,
-        createdAtIso: doc.createdAtIso,
-        embeddedCount: doc.stats.embeddedPayloadArtifacts,
-        totalCount: doc.stats.totalArtifacts,
-        targetLabel: doc.targetSnapshot?.targetLabel || 'Offline Snapshot'
-      });
-
-      const hydratedRecoveryTargets = hydratedArtifacts.filter(a => !isExistingFolderFile(a));
-      setSelectedArtifactIds(
-        new Set((hydratedRecoveryTargets.length > 0 ? hydratedRecoveryTargets : hydratedArtifacts).map(a => a.id))
-      );
-      const expandSet = new Set<string>(['\\']);
-      for (const a of hydratedArtifacts) {
-        const parent = extractArtifactParentFolder(a);
-        const segs = parent.split('\\').filter(Boolean);
-        if (segs.length >= 1) expandSet.add(`\\${segs[0]}`);
-      }
-      setExpandedFolders(expandSet);
-      setSelectedFolderPath('__ALL__');
-      setArtifactSearchQuery('');
-      setSearchMode('plain');
-      setTriagePreset('all');
-      setEntryStatusFilter('all');
-      setGradeFilter('all');
-      setSourceFilter('all');
-      setSizeFilter('all');
-      setTimeFilter('all');
-      setHideNoiseArtifacts(false);
-      setVisibleRowLimit(200);
-      setArtifactCategoryFilter('all');
-      setArtifactExtFilter('all');
-      setArtifactCollisionFilter('all');
-      setArtifactValidationFilter('all');
-      setPreviewArtifactId(null);
-      setPreviewBytes(null);
-      setPreviewTruncatedHint(false);
-      setPreviewCrc32(null);
-      setPreviewValidation(null);
-      setPatchedImageOutcome(null);
-      setProgressPct(100);
-      setProgressStatusText(
-        en
-          ? `Restored scan document "${file.name}" (${hydratedArtifacts.length} items ready)`
-          : `스캔 결과 문서 "${file.name}" 로드 완료 (${hydratedArtifacts.length}건 재스캔 없이 복구 가능)`
-      );
-      setExportNotice(
-        en
-          ? `Loaded "${file.name}" — ${doc.stats.embeddedPayloadArtifacts}/${doc.stats.totalArtifacts} file(s) ready for immediate recovery without re-scanning.`
-          : `문서 "${file.name}"에서 스캔 결과를 불러왔습니다 (${doc.stats.embeddedPayloadArtifacts}/${doc.stats.totalArtifacts}개 파일 즉시 복구 가능 · 재스캔 불필요).`
-      );
-      setStep(4);
-
-      if (hydratedArtifacts.length > 0) {
-        void handlePreviewArtifact(hydratedRecoveryTargets[0] || hydratedArtifacts[0]);
-      }
-    } catch (err: any) {
-      setExecutionError(err?.message || String(err));
-    } finally {
-      if (scanDocInputRef.current) {
-        scanDocInputRef.current.value = '';
-      }
-    }
   };
 
   const hasPreservedResults =
@@ -3818,822 +1749,92 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                   (activeScenario === 'deleted_files' || activeScenario === 'formatted_drive') &&
                   gradedArtifacts.length > 0
                 ) ? (
-                  <div className="p-6 text-center space-y-4">
-                    <Cpu
-                      className={`w-10 h-10 mx-auto ${
-                        isPaused ? 'text-amber-500' : 'animate-spin text-blue-600'
-                      }`}
-                    />
-                    <div className="space-y-1.5">
-                      <div className="font-bold text-slate-900 dark:text-slate-100 text-sm">
-                        {isPaused
-                          ? en
-                            ? 'Recovery Scan Paused'
-                            : '복구 스캔 일시정지됨'
-                          : en
-                          ? 'Executing Real Binary Recovery Pipeline...'
-                          : '실제 바이너리 복구 및 포렌식 분석 실행 중...'}
-                      </div>
-                      <div className="text-xs font-mono text-blue-600 dark:text-blue-400 font-semibold tabular-nums">
-                        {progressStatusText} ({progressPct}%)
-                      </div>
-                    </div>
-                    {/* Progress Bar */}
-                    <div className="max-w-md mx-auto h-2.5 w-full rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden shadow-inner">
-                      <div
-                        className={`h-full transition-all duration-150 ease-out ${
-                          isPaused ? 'bg-amber-500' : 'bg-blue-600'
-                        }`}
-                        style={{ width: `${progressPct}%` }}
-                      />
-                    </div>
-                    <div className="flex flex-wrap items-center justify-center gap-3 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                      <span>
-                        {en ? 'Progress:' : '진행률:'} <strong className="text-blue-600 dark:text-blue-400">{progressPct}%</strong>
-                      </span>
-                      <span>
-                        {en ? 'Elapsed:' : '진행 시간:'} <strong className="text-slate-900 dark:text-slate-100">{formatTimeDisplay(scanElapsedSec)}</strong>
-                      </span>
-                      <span>
-                        {en ? 'ETA:' : '예상 남은 시간:'}{' '}
-                        <strong className="text-amber-600 dark:text-amber-400">
-                          {scanEstimatedRemainingSec > 0
-                            ? `${en ? '~' : '약 '}${formatTimeDisplay(scanEstimatedRemainingSec)}`
-                            : en
-                            ? 'Estimating'
-                            : '계산 중'}
-                        </strong>
-                      </span>
-                      <span
-                        title={
-                          en
-                            ? 'Standard SI disk scan throughput (1 MB/s = 1,000,000 B/s)'
-                            : '표준 SI 디스크 검색 속도 (1 MB/s = 1,000,000 B/s)'
-                        }
-                      >
-                        {en ? 'Disk Speed:' : '디스크 검색 속도:'}{' '}
-                        <strong className="text-cyan-600 dark:text-cyan-400">
-                          {progressDetail.scanSpeedMbSec && progressDetail.scanSpeedMbSec > 0
-                            ? `${progressDetail.scanSpeedMbSec.toFixed(1)} MB/s`
-                            : en
-                            ? 'Measuring'
-                            : '측정 중'}
-                        </strong>
-                        {progressDetail.scannedBytes && progressDetail.scannedBytes > 0 ? (
-                          <span className="text-slate-400 dark:text-slate-500 ml-1">
-                            ({formatByteSize(progressDetail.scannedBytes)})
-                          </span>
-                        ) : null}
-                      </span>
-                      {progressDetail.processedUnits !== undefined && (
-                        <span>
-                          {en ? 'Processed:' : '처리 단위:'}{' '}
-                          <strong className="text-slate-900 dark:text-slate-100">
-                            {progressDetail.processedUnits.toLocaleString()}
-                            {progressDetail.totalUnits ? ` / ${progressDetail.totalUnits.toLocaleString()}` : ''}
-                          </strong>
-                        </span>
-                      )}
-                      {progressDetail.foundCount !== undefined && (
-                        <span>
-                          {en ? 'Discovered:' : '실시간 식별:'}{' '}
-                          <strong className="text-emerald-600 dark:text-emerald-400">
-                            {progressDetail.foundCount.toLocaleString()}
-                          </strong>
-                        </span>
-                      )}
-                    </div>
-                    {progressDetail.coverageReport && progressDetail.coverageReport.stages.length > 0 && (
-                      <div className="max-w-2xl mx-auto px-3 py-2 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] font-mono tabular-nums">
-                        {progressDetail.coverageReport.stages.map(st => (
-                          <span
-                            key={st.stage}
-                            className={`inline-flex items-center gap-1 ${
-                              st.truncated
-                                ? 'text-amber-600 dark:text-amber-400 font-semibold'
-                                : 'text-slate-600 dark:text-slate-300'
-                            }`}
-                          >
-                            {st.truncated && <AlertTriangle className="w-3 h-3 shrink-0" />}
-                            <span>{en ? st.labelEn : st.labelKo}:</span>
-                            <strong>{st.coveragePct}%</strong>
-                            {st.truncated && (
-                              <span>({en ? 'Capped' : '상한 도달'})</span>
-                            )}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                    <div
-                      ref={logContainerRef}
-                      className="max-w-2xl mx-auto p-3 rounded bg-slate-900 text-emerald-400 font-mono text-[11px] text-left max-h-[38vh] min-h-[160px] overflow-y-auto space-y-0.5"
-                    >
-                      {executionLog.map((l, i) => (
-                        <div key={i}>{l}</div>
-                      ))}
-                    </div>
-                    <div className="flex flex-wrap items-center justify-center gap-2">
-                      {(activeScenario === 'deleted_files' ||
-                        activeScenario === 'formatted_drive' ||
-                        activeScenario === 'lost_partition') && (
-                        <button
-                          type="button"
-                          onClick={handleTogglePauseScan}
-                          className={`px-4 py-1.5 rounded-md text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 shadow-xs ${
-                            isPaused ? 'bg-blue-600 hover:bg-blue-500' : 'bg-amber-600 hover:bg-amber-500'
-                          }`}
-                        >
-                          {isPaused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
-                          <span>
-                            {isPaused ? (en ? 'Resume Scan' : '스캔 재개') : en ? 'Pause Scan' : '일시정지'}
-                          </span>
-                        </button>
-                      )}
-                      {isPaused && (progressDetail.foundCount ?? 0) > 0 && (
-                        <button
-                          type="button"
-                          onClick={handleFinishPausedWithPartialResults}
-                          className="px-4 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 shadow-xs"
-                        >
-                          <CheckCircle2 className="w-3.5 h-3.5" />
-                          <span>{en ? 'Use Partial Results' : '지금까지 결과 확인'}</span>
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={handleCancelWizard}
-                        className="px-4 py-1.5 rounded-md bg-red-600 hover:bg-red-500 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 shadow-xs"
-                      >
-                        <Square className="w-3 h-3 fill-current" />
-                        <span>{en ? 'Abort Recovery Scan' : '스캔 즉시 중단'}</span>
-                      </button>
-                    </div>
-                  </div>
+                  <WizardStep4InitialProgress
+                    en={en}
+                    isPaused={isPaused}
+                    activeScenario={activeScenario}
+                    progressPct={progressPct}
+                    progressStatusText={progressStatusText}
+                    progressDetail={progressDetail}
+                    scanElapsedSec={scanElapsedSec}
+                    scanEstimatedRemainingSec={scanEstimatedRemainingSec}
+                    executionLog={executionLog}
+                    logContainerRef={logContainerRef}
+                    formatTimeDisplay={formatTimeDisplay}
+                    onTogglePauseScan={handleTogglePauseScan}
+                    onFinishPartial={handleFinishPausedWithPartialResults}
+                    onCancelWizard={handleCancelWizard}
+                  />
                 ) : (
                   <div className="space-y-4">
-                    {/* Unified Banner (Fixed 2-Tier Live Streaming Progress OR Completion Status) */}
-                    {isExecuting ? (
-                      <div
-                        className={`p-3 rounded-md border space-y-2 ${
-                          isPaused
-                            ? 'border-amber-500/40 bg-amber-500/10'
-                            : 'border-blue-500/30 bg-blue-500/10'
-                        }`}
-                      >
-                        {/* Tier 1: Single-line scan status + percentage */}
-                        <div className="flex items-center justify-between gap-3 min-w-0 h-5 text-xs">
-                          <div
-                            className={`flex items-center gap-2 font-semibold min-w-0 flex-1 ${
-                              isPaused
-                                ? 'text-amber-700 dark:text-amber-300'
-                                : 'text-blue-700 dark:text-blue-300'
-                            }`}
-                          >
-                            <Cpu className={`w-4 h-4 shrink-0 ${isPaused ? '' : 'animate-spin'}`} />
-                            <span
-                              title={progressStatusText}
-                              className="font-mono tabular-nums truncate"
-                            >
-                              {isPaused ? (en ? '[PAUSED] ' : '[일시정지] ') : ''}
-                              {progressStatusText}
-                            </span>
-                          </div>
-                          <span
-                            className={`font-mono font-bold tabular-nums shrink-0 ${
-                              isPaused
-                                ? 'text-amber-700 dark:text-amber-300'
-                                : 'text-blue-700 dark:text-blue-300'
-                            }`}
-                          >
-                            {progressPct}%
-                          </span>
-                        </div>
-                        {/* Tier 2: Single-line telemetry stats + fixed action buttons */}
-                        <div className="flex items-center justify-between gap-3 min-w-0">
-                          <div className="flex items-center gap-3 min-w-0 flex-1 overflow-hidden whitespace-nowrap text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                            <span className="shrink-0">
-                              {en ? 'Elapsed:' : '진행 시간:'}{' '}
-                              <strong className="text-slate-900 dark:text-slate-100">
-                                {formatTimeDisplay(scanElapsedSec)}
-                              </strong>
-                            </span>
-                            <span className="shrink-0">
-                              {en ? 'ETA:' : '남은 시간:'}{' '}
-                              <strong className="text-amber-600 dark:text-amber-400">
-                                {scanEstimatedRemainingSec > 0
-                                  ? `${en ? '~' : '약 '}${formatTimeDisplay(scanEstimatedRemainingSec)}`
-                                  : en
-                                  ? 'Estimating'
-                                  : '계산 중'}
-                              </strong>
-                            </span>
-                            <span
-                              className="shrink-0"
-                              title={
-                                progressDetail.scannedBytes && progressDetail.scannedBytes > 0
-                                  ? en
-                                    ? `Scanned ${formatByteSize(progressDetail.scannedBytes)} (SI 1 MB/s = 1,000,000 B/s)`
-                                    : `누적 스캔 ${formatByteSize(progressDetail.scannedBytes)} (표준 SI 1 MB/s = 1,000,000 B/s)`
-                                  : en
-                                  ? 'Standard SI disk scan throughput (1 MB/s = 1,000,000 B/s)'
-                                  : '표준 SI 디스크 검색 속도 (1 MB/s = 1,000,000 B/s)'
-                              }
-                            >
-                              {en ? 'Speed:' : '검색 속도:'}{' '}
-                              <strong className="text-cyan-600 dark:text-cyan-400">
-                                {progressDetail.scanSpeedMbSec && progressDetail.scanSpeedMbSec > 0
-                                  ? `${progressDetail.scanSpeedMbSec.toFixed(1)} MB/s`
-                                  : en
-                                  ? 'Measuring'
-                                  : '측정 중'}
-                              </strong>
-                            </span>
-                            <span className="shrink-0">
-                              {en ? 'Live Found:' : '실시간 식별:'}{' '}
-                              <strong className="text-emerald-600 dark:text-emerald-400">
-                                {gradedArtifacts.length.toLocaleString()}
-                              </strong>
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-1.5 shrink-0">
-                            <button
-                              type="button"
-                              onClick={handleTogglePauseScan}
-                              className={`px-2.5 py-1 rounded text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0 ${
-                                isPaused ? 'bg-blue-600 hover:bg-blue-500' : 'bg-amber-600 hover:bg-amber-500'
-                              }`}
-                            >
-                              {isPaused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
-                              <span>{isPaused ? (en ? 'Resume' : '재개') : en ? 'Pause' : '일시정지'}</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={handleFinishPausedWithPartialResults}
-                              className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-                            >
-                              <CheckCircle2 className="w-3 h-3" />
-                              <span>{en ? 'Finish Partial' : '지금 결과로 완료'}</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={handleCancelWizard}
-                              className="px-2.5 py-1 rounded bg-red-600 hover:bg-red-500 text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-                            >
-                              <Square className="w-3 h-3 fill-current" />
-                              <span>{en ? 'Abort' : '중단'}</span>
-                            </button>
-                          </div>
-                        </div>
-                        <div className="h-1.5 w-full rounded bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                          <div
-                            className={`h-full transition-all duration-150 ease-out ${
-                              isPaused ? 'bg-amber-500' : 'bg-blue-600'
-                            }`}
-                            style={{ width: `${progressPct}%` }}
-                          />
-                        </div>
-                        {progressDetail.coverageReport && progressDetail.coverageReport.stages.length > 0 && (
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 pt-0.5 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                            {progressDetail.coverageReport.stages.map(st => (
-                              <span
-                                key={st.stage}
-                                className={`inline-flex items-center gap-1 ${
-                                  st.truncated ? 'text-amber-600 dark:text-amber-400 font-semibold' : ''
-                                }`}
-                              >
-                                {st.truncated && <AlertTriangle className="w-3 h-3 shrink-0" />}
-                                <span>{en ? st.labelEn : st.labelKo}</span>
-                                <strong>{st.coveragePct}%</strong>
-                                {st.truncated && (
-                                  <span>({en ? 'Cap Reached' : '상한 도달'})</span>
-                                )}
-                              </span>
-                            ))}
-                            {isEscalatingScan && (
-                              <span className="text-blue-600 dark:text-blue-400 font-semibold">
-                                · {en ? 'Incremental Continuation Active' : '미탐색 구간 이어서 확장 중'}
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    ) : (
-                      <div
-                        className={`flex flex-wrap items-center justify-between gap-2 p-3 rounded-md border text-xs font-semibold ${
-                          executionError
-                            ? 'bg-red-500/10 border-red-500/30 text-red-700 dark:text-red-300'
-                            : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
-                        }`}
-                      >
-                        <div className="flex items-center gap-2 min-w-0 flex-1">
-                          {executionError ? (
-                            <AlertTriangle className="w-5 h-5 shrink-0" />
-                          ) : (
-                            <CheckCircle2 className="w-5 h-5 shrink-0" />
-                          )}
-                          <span className="truncate">
-                            {executionError
-                              ? executionError
-                              : wizardUiMode === 'easy'
-                              ? resultSummary?.type === 'lost_partition'
-                                ? en
-                                  ? `Found ${resultSummary.result.partitions.length} drive(s) — click a drive card below to browse your files.`
-                                  : `사라진 드라이브 ${resultSummary.result.partitions.length}개를 찾았습니다 — 아래 카드에서 파일을 열어볼 수 있습니다.`
-                                : gradeSummaryCounts.existingCount > 0
-                                ? en
-                                  ? `Found ${gradeSummaryCounts.recoveryTargetCount} deleted file(s) ready to preview & recover.`
-                                  : `복구할 수 있는 삭제 파일 ${gradeSummaryCounts.recoveryTargetCount}개를 찾았습니다. (현재 폴더 파일 ${gradeSummaryCounts.existingCount}개 포함)`
-                                : en
-                                ? `Scan complete: found ${completionSummaryData.recoveredFilesCount} file(s) ready to preview & save.`
-                                : `스캔 완료: 총 ${completionSummaryData.recoveredFilesCount}개의 파일을 찾았습니다. 아래에서 미리 보고 저장하세요.`
-                              : gradeSummaryCounts.existingCount > 0
-                              ? en
-                                ? `Analysis complete: ${gradeSummaryCounts.recoveryTargetCount} recovery target(s) · ${gradeSummaryCounts.existingCount} existing folder file(s)`
-                                : `복구 분석 완료: 복구대상 ${gradeSummaryCounts.recoveryTargetCount}건 · 현재 폴더 존재 ${gradeSummaryCounts.existingCount}건 · 아래 작업대에서 구분 확인`
-                              : en
-                              ? `Analysis complete: ${completionSummaryData.recoveredFilesCount} item(s) ready · Preview & export below`
-                              : `복구 분석 완료: 총 ${completionSummaryData.recoveredFilesCount}건 식별됨 · 아래 작업대에서 미리보기 및 추출`}
-                          </span>
-                          {!executionError &&
-                            progressDetail.scanSpeedMbSec !== undefined &&
-                            progressDetail.scanSpeedMbSec > 0 &&
-                            (activeScenario === 'deleted_files' ||
-                              activeScenario === 'formatted_drive' ||
-                              activeScenario === 'lost_partition') && (
-                              <span
-                                className="shrink-0 text-[11px] font-mono tabular-nums text-emerald-700/90 dark:text-emerald-300/90"
-                                title={
-                                  progressDetail.scannedBytes && progressDetail.scannedBytes > 0
-                                    ? en
-                                      ? `Total scanned: ${formatByteSize(progressDetail.scannedBytes)}`
-                                      : `누적 스캔량: ${formatByteSize(progressDetail.scannedBytes)}`
-                                    : undefined
-                                }
-                              >
-                                · {en ? 'Speed' : '검색 속도'} {progressDetail.scanSpeedMbSec.toFixed(1)} MB/s
-                              </span>
-                            )}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-2 shrink-0">
-                          <div
-                            role="group"
-                            aria-label={en ? 'Result view mode' : '결과 표시 방식'}
-                            className="inline-flex items-center p-0.5 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0D1322] text-[11px] font-semibold"
-                          >
-                            <button
-                              type="button"
-                              aria-pressed={wizardUiMode === 'easy'}
-                              onClick={() => handleSwitchResultViewMode('easy')}
-                              className={`px-2.5 py-1 rounded cursor-pointer transition-colors whitespace-nowrap ${
-                                wizardUiMode === 'easy'
-                                  ? 'bg-blue-600 text-white shadow-xs'
-                                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                              }`}
-                            >
-                              {en ? 'Simple View' : '간편 보기'}
-                            </button>
-                            <button
-                              type="button"
-                              aria-pressed={wizardUiMode === 'expert'}
-                              onClick={() => handleSwitchResultViewMode('expert')}
-                              className={`px-2.5 py-1 rounded cursor-pointer transition-colors whitespace-nowrap ${
-                                wizardUiMode === 'expert'
-                                  ? 'bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-900 shadow-xs'
-                                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                              }`}
-                            >
-                              {en ? 'Expert Details' : '전문가 상세'}
-                            </button>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => void handleSaveScanDocument()}
-                            disabled={isSavingScanDoc}
-                            className="px-3 h-7 rounded bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer flex items-center gap-1.5 shadow-xs whitespace-nowrap shrink-0"
-                          >
-                            <Save className="w-3.5 h-3.5" />
-                            <span>
-                              {isSavingScanDoc
-                                ? en ? 'Saving...' : '저장 중...'
-                                : en ? 'Save Scan Doc' : '스캔 문서 저장'}
-                            </span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setIsCompletionModalOpen(true)}
-                            className="px-3 h-7 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer flex items-center gap-1.5 shadow-xs whitespace-nowrap shrink-0"
-                          >
-                            <Trophy className="w-3.5 h-3.5" />
-                            <span>{en ? 'Completion Summary' : '복구 완료 요약 보기'}</span>
-                          </button>
-                        </div>
-                      </div>
-                    )}
+                    <WizardStep4UnifiedBanner
+                      en={en}
+                      isExecuting={isExecuting}
+                      isPaused={isPaused}
+                      isEscalatingScan={isEscalatingScan}
+                      isSavingScanDoc={isSavingScanDoc}
+                      activeScenario={activeScenario}
+                      wizardUiMode={wizardUiMode}
+                      executionError={executionError}
+                      progressPct={progressPct}
+                      progressStatusText={progressStatusText}
+                      progressDetail={progressDetail}
+                      scanElapsedSec={scanElapsedSec}
+                      scanEstimatedRemainingSec={scanEstimatedRemainingSec}
+                      gradedArtifactsCount={gradedArtifacts.length}
+                      recoveredFilesCount={completionSummaryData.recoveredFilesCount}
+                      gradeSummaryCounts={gradeSummaryCounts}
+                      resultSummary={resultSummary}
+                      formatTimeDisplay={formatTimeDisplay}
+                      onTogglePauseScan={handleTogglePauseScan}
+                      onFinishPartial={handleFinishPausedWithPartialResults}
+                      onCancelWizard={handleCancelWizard}
+                      onSwitchResultViewMode={handleSwitchResultViewMode}
+                      onSaveScanDocument={() => void handleSaveScanDocument()}
+                      onOpenCompletionModal={() => setIsCompletionModalOpen(true)}
+                    />
 
-                    {!isExecuting &&
-                      resultSummary?.type === 'deleted_files' &&
-                      resultSummary.coverageReport &&
-                      resultSummary.coverageReport.isTruncated && (
-                        <div className="p-3 rounded-md border border-amber-500/40 bg-amber-500/10 flex flex-wrap items-center justify-between gap-3 text-xs">
-                          <div className="min-w-0 flex-1 space-y-1">
-                            <div className="flex flex-wrap items-center gap-2 font-semibold text-amber-800 dark:text-amber-300">
-                              <AlertTriangle className="w-4 h-4 shrink-0" />
-                              <span>
-                                {en
-                                  ? `Scan Depth Cap Reached (${resultSummary.coverageReport.overallCoveragePct}% overall coverage)`
-                                  : `일부 탐색 단계가 깊이 상한에 도달했습니다 (전체 커버리지 ${resultSummary.coverageReport.overallCoveragePct}%)`}
-                              </span>
-                            </div>
-                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-mono tabular-nums text-amber-900/90 dark:text-amber-200/90">
-                              {resultSummary.coverageReport.stages.map(st => (
-                                <span key={st.stage}>
-                                  {en ? st.labelEn : st.labelKo}: <strong>{st.coveragePct}%</strong>
-                                  {st.truncated && st.skippedCount > 0
-                                    ? en
-                                      ? ` (${st.skippedCount.toLocaleString()} skipped)`
-                                      : ` (미탐색 ${st.skippedCount.toLocaleString()})`
-                                    : ''}
-                                </span>
-                              ))}
-                            </div>
-                          </div>
-                          {scanContinuationState && !loadedScanDocMeta && (
-                            <div className="flex flex-wrap items-center gap-2 shrink-0">
-                              {resultSummary.coverageReport.nextRecommendedDepth ? (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void handleEscalateScanDepth(
-                                      resultSummary.coverageReport!.nextRecommendedDepth!,
-                                      {}
-                                    )
-                                  }
-                                  className="px-3 py-1.5 rounded bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                                >
-                                  <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
-                                  <span>
-                                    {resultSummary.coverageReport.nextRecommendedDepth === 'deep'
-                                      ? en
-                                        ? 'Resume Remaining Regions (Deep Scan)'
-                                        : '미탐색 구간 이어서 확장 스캔 (심층 정밀)'
-                                      : en
-                                      ? 'Resume Remaining Regions (Full Exhaustive)'
-                                      : '미탐색 구간 이어서 확장 스캔 (전체 전수)'}
-                                  </span>
-                                </button>
-                              ) : (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void handleEscalateScanDepth('full', {
-                                      maxMftRecordsCap: activeDepthProfile.maxMftRecordsCap * 2,
-                                      maxDirQueueCap: activeDepthProfile.maxDirQueueCap * 2,
-                                      ext4MaxGroups: activeDepthProfile.ext4MaxGroups * 2,
-                                      carveMaxBytes: 0,
-                                      carveMaxFiles: Math.min(10000, activeDepthProfile.carveMaxFiles * 2)
-                                    })
-                                  }
-                                  className="px-3 py-1.5 rounded bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                                >
-                                  <ArrowUpRight className="w-3.5 h-3.5 shrink-0" />
-                                  <span>
-                                    {en
-                                      ? 'Double Caps & Resume Remaining Regions'
-                                      : '세부 상한 2배 확장 후 미탐색 구간 이어서 스캔'}
-                                  </span>
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                    {loadedScanDocMeta && (
-                      <div className="p-2.5 rounded-md border border-blue-500/30 bg-blue-500/10 flex flex-wrap items-center justify-between gap-2 text-xs text-blue-800 dark:text-blue-200">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <FileText className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-                          <span className="truncate">
-                            <strong>{loadedScanDocMeta.fileName}</strong>
-                            {' · '}
-                            {en
-                              ? `Scan-free recovery active (${loadedScanDocMeta.embeddedCount}/${loadedScanDocMeta.totalCount} embedded · Source: ${loadedScanDocMeta.targetLabel})`
-                              : `문서 기반 즉시 복구 모드 (${loadedScanDocMeta.embeddedCount}/${loadedScanDocMeta.totalCount}개 내장 페이로드 · 원본: ${loadedScanDocMeta.targetLabel})`}
-                          </span>
-                        </div>
-                        <span className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400 shrink-0">
-                          {loadedScanDocMeta.createdAtIso.replace('T', ' ').slice(0, 19)}
-                        </span>
-                      </div>
-                    )}
-
-                    {isExportingSelection && exportProgress && (
-                      <div className="p-2.5 rounded-md border border-blue-500/30 bg-blue-500/10 space-y-1.5 text-xs">
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-semibold text-blue-700 dark:text-blue-300 truncate max-w-[420px]">
-                            {en ? 'Streaming Recovery:' : '스트리밍 직접 추출:'}{' '}
-                            <span className="font-mono">{exportProgress.currentFile}</span> (
-                            {exportProgress.fileIndex}/{exportProgress.totalFiles})
-                          </span>
-                          <div className="flex items-center gap-3 font-mono tabular-nums text-[11px] text-slate-600 dark:text-slate-300">
-                            <span>
-                              {formatByteSize(exportProgress.bytesWritten)} /{' '}
-                              {formatByteSize(exportProgress.totalBytes)}
-                            </span>
-                            {(exportProgress.retries > 0 || exportProgress.zeroPaddedSectors > 0) && (
-                              <span className="text-amber-600 dark:text-amber-400">
-                                {en
-                                  ? `Retry ${exportProgress.retries} · 0x00 Pad ${exportProgress.zeroPaddedSectors}s`
-                                  : `재시도 ${exportProgress.retries}회 · 0x00 패딩 ${exportProgress.zeroPaddedSectors}s`}
-                              </span>
-                            )}
-                            <button
-                              type="button"
-                              onClick={handleCancelExport}
-                              className="px-2 py-0.5 rounded bg-red-600 hover:bg-red-500 text-white text-[11px] font-bold cursor-pointer"
-                            >
-                              {en ? 'Stop' : '중단'}
-                            </button>
-                          </div>
-                        </div>
-                        <div className="h-1.5 w-full rounded bg-slate-200 dark:bg-slate-800 overflow-hidden">
-                          <div
-                            className="h-full bg-blue-600 transition-all duration-150"
-                            style={{
-                              width: `${
-                                exportProgress.totalBytes > 0
-                                  ? Math.min(100, Math.round((exportProgress.bytesWritten / exportProgress.totalBytes) * 100))
-                                  : 0
-                              }%`
-                            }}
-                          />
-                        </div>
-                      </div>
-                    )}
-
-                    {exportNotice && (
-                      <div
-                        className={`p-2.5 rounded-md border text-xs flex flex-wrap items-center justify-between gap-2 ${
-                          exportNotice.includes('Overwrite Protection') || exportNotice.includes('동일 드라이브')
-                            ? 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300 font-semibold'
-                            : exportNotice.includes('WinPE RAM')
-                            ? 'border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300 font-medium'
-                            : 'border-blue-500/30 bg-blue-500/10 text-blue-700 dark:text-blue-300'
-                        }`}
-                      >
-                        <span className="inline-flex items-center gap-1.5">
-                          {(exportNotice.includes('Overwrite Protection') ||
-                            exportNotice.includes('동일 드라이브') ||
-                            exportNotice.includes('WinPE RAM')) && (
-                            <ShieldAlert className="w-4 h-4 shrink-0" />
-                          )}
-                          <span>{exportNotice}</span>
-                        </span>
-                        <div className="flex flex-wrap items-center gap-2 shrink-0">
-                          {lastDamageAuditText && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                triggerBlobDownload(
-                                  lastDamageAuditText,
-                                  `damage_audit_report_${Date.now()}.txt`,
-                                  'text/plain'
-                                )
-                              }
-                              className="px-2.5 py-1 rounded border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-700 dark:text-amber-300 text-[11px] font-bold cursor-pointer inline-flex items-center gap-1 whitespace-nowrap"
-                            >
-                              <FileText className="w-3 h-3" />
-                              <span>{en ? 'Damage Audit Log (.txt)' : '손상 감사 로그 (.txt)'}</span>
-                            </button>
-                          )}
-                          {patchedImageOutcome && (
-                            <button
-                              type="button"
-                              onClick={() => triggerBlobDownload(patchedImageOutcome.blob, patchedImageOutcome.fileName)}
-                              className="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1 whitespace-nowrap"
-                            >
-                              <Download className="w-3 h-3" />
-                              <span>{en ? 'Download Patched .img' : '수정된 .img 다운로드'}</span>
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    )}
-
-                    {/* Partition-Scoped File Browser Return Banner */}
-                    {savedPartitionWorkbench && resultSummary?.type === 'deleted_files' && (
-                      <div className="p-2.5 rounded-md border border-blue-500/40 bg-blue-500/10 flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <div className="flex items-center gap-2 text-blue-800 dark:text-blue-200 font-semibold">
-                          <HardDrive className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
-                          <span>
-                            {en
-                              ? `Browsing internal files inside ${savedPartitionWorkbench.partitionLabel}`
-                              : `파티션 [${savedPartitionWorkbench.partitionLabel}] 내부 파일 탐색 모드`}
-                          </span>
-                        </div>
-                        <button
-                          type="button"
-                          disabled={isExecuting}
-                          onClick={handleReturnToPartitionWorkbench}
-                          className="px-3 py-1 rounded bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                        >
-                          <ArrowLeft className="w-3.5 h-3.5" />
-                          <span>{en ? 'Back to Partition Workbench' : '파티션 작업대로 돌아가기'}</span>
-                        </button>
-                      </div>
-                    )}
-
-                    {/* Scenario-Specific Top Controls (Lost Partition Workbench / Clone / MFT / Sanitize Patch) */}
-                    {resultSummary?.type === 'lost_partition' && (
-                      <>
-                        {resultSummary.result.encryptedVolumes && resultSummary.result.encryptedVolumes.length > 0 && (
-                          <div className="p-3 rounded-md border border-amber-500/40 bg-amber-500/10 flex flex-wrap items-center justify-between gap-2 text-xs">
-                            <div className="flex items-center gap-2 text-amber-800 dark:text-amber-200 min-w-0">
-                              <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-                              <span className="font-semibold truncate">
-                                {en
-                                  ? `Encrypted partition detected (${resultSummary.result.encryptedVolumes.map(v => v.kind).join(', ')}) — unlock in RAM to inspect internal filesystems.`
-                                  : `암호화된 파티션 감지 (${resultSummary.result.encryptedVolumes.map(v => v.kind).join(', ')}) — 잠금 해제 후 내부 파일시스템($MFT·FAT32·ext4) 탐색 가능`}
-                              </span>
-                            </div>
-                            {resolveBaseMediaTarget() && (
-                              <button
-                                type="button"
-                                onClick={() => setIsUnlockModalOpen(true)}
-                                className="px-3 py-1 rounded bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                              >
-                                <KeyRound className="w-3.5 h-3.5" />
-                                <span>{en ? 'Unlock Encrypted Partition' : '복구 키·암호로 잠금 해제'}</span>
-                              </button>
-                            )}
-                          </div>
-                        )}
-                        <PartitionRecoveryWorkbench
-                          en={en}
-                          uiMode={wizardUiMode}
-                          result={resultSummary.result}
-                        canPatchImage={targetMode === 'file' || isBrowserMountedDrive(currentDrive)}
-                        readOnlyLocked={readOnlyLocked}
-                        onUnlockReadOnly={onToggleReadOnlyLock}
-                        selectedPartitionIds={selectedPartitionIds}
-                        onTogglePartitionId={handleTogglePartitionSelection}
-                        onSelectOptimalNonOverlapping={handleSelectOptimalNonOverlappingPartitions}
-                        onSelectAllPartitions={handleSelectAllPartitions}
-                        patchTargetScheme={patchTargetScheme}
-                        onChangePatchTargetScheme={setPatchTargetScheme}
-                        patchPlan={activePartitionPatchPlan}
-                        backupConfirmed={partitionBackupConfirmed}
-                        diffAckChecked={partitionDiffAckChecked}
-                        onToggleDiffAck={setPartitionDiffAckChecked}
-                        onDownloadBackupSnapshot={handleDownloadPartitionBackupSnapshot}
-                        onApplyVerifiedPatch={handleApplyVerifiedPartitionPatch}
-                        onRollbackPatchedImage={handleRollbackPatchedPartitionTable}
-                        hasSessionRollback={Boolean(lastAppliedPartitionPlan)}
-                        isApplyingPatch={isApplyingPartitionPatch}
-                        onBrowsePartitionFiles={partition => void handleBrowsePartitionFiles(partition)}
-                      />
-                      </>
-                    )}
-
-                    {resultSummary?.type === 'bad_sector_clone' && (
-                      <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] flex flex-wrap items-center justify-between gap-2 text-xs">
-                        <div className="font-mono font-bold tabular-nums">
-                          LBA {resultSummary.result.rangeStartLba.toLocaleString()}~{resultSummary.result.rangeEndLba.toLocaleString()} ·{' '}
-                          {formatByteSize(resultSummary.result.clonedBytesCount)} ({resultSummary.result.plan.intervals.length} intervals)
-                        </div>
-                        <div className="flex items-center gap-2">
-                          {resultSummary.result.clonedSliceBytes && resultSummary.result.clonedSliceBytes.length > 0 && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                triggerBlobDownload(
-                                  resultSummary.result.clonedSliceBytes!,
-                                  `Clone_LBA_${resultSummary.result.rangeStartLba}_${resultSummary.result.rangeEndLba}.img`
-                                )
-                              }
-                              className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white font-bold cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-                            >
-                              <Download className="w-3 h-3" />
-                              <span>{en ? 'Download .img' : '이미지(.img) 저장'}</span>
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              triggerBlobDownload(
-                                resultSummary.result.mapJsonContent,
-                                `Clone_LBA_${resultSummary.result.rangeStartLba}.map.json`,
-                                'application/json'
-                              )
-                            }
-                            className="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white font-bold cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-                          >
-                            <Download className="w-3 h-3" />
-                            <span>{en ? 'Download .map.json' : '도메인 맵(.map.json) 저장'}</span>
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {resultSummary?.type === 'carving' && (
-                      <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
-                        <span className="font-bold text-blue-600 dark:text-blue-400">
-                          {resultSummary.report.signatureName} (.{resultSummary.report.fileExtension}) · {resultSummary.report.confidenceScore}% · Entropy {resultSummary.report.shannonEntropy.toFixed(3)} · Hamming Flips {resultSummary.report.nearMatchBitFlips}
-                        </span>
-                      </div>
-                    )}
-
-                    {resultSummary?.type === 'mft' && (
-                      <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] text-xs font-semibold">
-                        {resultSummary.trace.diagnosticNote}
-                      </div>
-                    )}
-
-                    {resultSummary?.type === 'sanitize' && (
-                      <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
-                        <span className="font-bold">
-                          Sanitized:{' '}
-                          {resultSummary.audit.verify.verifiedClean
-                            ? 'PASS (0% Residual)'
-                            : `Residual ${(
-                                (resultSummary.audit.verify.checkedBytes > 0
-                                  ? resultSummary.audit.verify.residualNonMatchingBytes /
-                                    resultSummary.audit.verify.checkedBytes
-                                  : 0) * 100
-                              ).toFixed(2)}%`}
-                        </span>
-                        <div className="flex flex-wrap items-center gap-2 font-sans">
-                          {(targetMode === 'file' || isBrowserMountedDrive(currentDrive)) && (
-                            <button
-                              type="button"
-                              disabled={readOnlyLocked}
-                              onClick={() => void handleApplySanitizePatchNow()}
-                              className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white font-bold cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-                            >
-                              <Wrench className="w-3 h-3" />
-                              <span>
-                                {readOnlyLocked
-                                  ? en ? 'Locked (Read-Only)' : '읽기 전용 잠금됨'
-                                  : en ? 'Apply Wipe Patch & Verify' : '마운트 이미지에 소거 패치 기록·검증'}
-                              </span>
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() =>
-                              triggerBlobDownload(
-                                resultSummary.audit.certificateJson,
-                                `Sanitize_Audit_LBA${wipeTargetLba}.json`,
-                                'application/json'
-                              )
-                            }
-                            className="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white font-bold cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
-                          >
-                            <Download className="w-3 h-3" />
-                            <span>{en ? 'Audit Certificate (.json)' : '감사 인증서 (.json)'}</span>
-                          </button>
-                        </div>
-                      </div>
-                    )}
-
-                    {/* BitLocker / LUKS Encrypted Container Notice for Deleted Files & Formatted Drive Scans */}
-                    {(resultSummary?.type === 'deleted_files' || resultSummary?.type === 'formatted_drive') &&
-                      resultSummary.encryptedVolumes &&
-                      resultSummary.encryptedVolumes.length > 0 && (
-                        <div className="p-3 rounded-md border border-amber-500/40 bg-amber-500/10 flex flex-wrap items-start justify-between gap-3 text-xs">
-                          <div className="flex items-start gap-2.5 min-w-0 flex-1">
-                            <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                            <div className="space-y-1 min-w-0">
-                              <div className="font-bold text-amber-800 dark:text-amber-300">
-                                {en
-                                  ? `Encrypted Volume Detected (${resultSummary.encryptedVolumes.map(v => v.kind).join(', ')}) — Decryption Key Required`
-                                  : `암호화된 볼륨 시그니처 감지 (${resultSummary.encryptedVolumes.map(v => v.kind).join(', ')}) — 잠금 해제 필요`}
-                              </div>
-                              <p className="text-[11px] text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
-                                {en
-                                  ? 'Encrypted BitLocker or LUKS ciphertext cannot be parsed directly. Unlock the volume in volatile RAM using your BitLocker 48-digit recovery key or LUKS passphrase, then re-scan immediately.'
-                                  : 'BitLocker 또는 LUKS로 암호화된 볼륨은 복구 키(48자리)나 암호로 잠금을 해제한 후 내부 파일시스템($MFT·FAT32·ext4)을 복호화하여 스캔할 수 있습니다.'}
-                              </p>
-                              <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[10px] text-amber-800 dark:text-amber-300 tabular-nums pt-0.5">
-                                {resultSummary.encryptedVolumes.map((ev, i) => (
-                                  <span key={`${ev.kind}-${ev.startLba}-${i}`}>
-                                    [{ev.kind}] LBA {ev.startLba.toLocaleString()}~{ev.endLba.toLocaleString()} ({ev.note})
-                                  </span>
-                                ))}
-                              </div>
-                            </div>
-                          </div>
-                          {resolveBaseMediaTarget() && (
-                            <button
-                              type="button"
-                              onClick={() => setIsUnlockModalOpen(true)}
-                              className="px-3 py-1.5 rounded bg-amber-600 hover:bg-amber-500 text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                            >
-                              <KeyRound className="w-3.5 h-3.5" />
-                              <span>{en ? 'Enter Recovery Key / Passphrase' : '복구 키·암호로 잠금 해제'}</span>
-                            </button>
-                          )}
-                        </div>
-                      )}
+                    <WizardStep4ScenarioBanners
+                      en={en}
+                      isExecuting={isExecuting}
+                      wizardUiMode={wizardUiMode}
+                      resultSummary={resultSummary}
+                      scanContinuationState={scanContinuationState}
+                      loadedScanDocMeta={loadedScanDocMeta}
+                      activeDepthProfile={activeDepthProfile}
+                      onEscalateScanDepth={(depth, overrides) => void handleEscalateScanDepth(depth, overrides)}
+                      isExportingSelection={isExportingSelection}
+                      exportProgress={exportProgress}
+                      onCancelExport={handleCancelExport}
+                      exportNotice={exportNotice}
+                      lastDamageAuditText={lastDamageAuditText}
+                      patchedImageOutcome={patchedImageOutcome}
+                      savedPartitionWorkbench={savedPartitionWorkbench}
+                      onReturnToPartitionWorkbench={handleReturnToPartitionWorkbench}
+                      hasBaseMediaTarget={Boolean(resolveBaseMediaTarget())}
+                      onOpenUnlockModal={() => setIsUnlockModalOpen(true)}
+                      canPatchImage={targetMode === 'file' || isBrowserMountedDrive(currentDrive)}
+                      readOnlyLocked={readOnlyLocked}
+                      onUnlockReadOnly={onToggleReadOnlyLock}
+                      selectedPartitionIds={selectedPartitionIds}
+                      onTogglePartitionSelection={handleTogglePartitionSelection}
+                      onSelectOptimalNonOverlappingPartitions={handleSelectOptimalNonOverlappingPartitions}
+                      onSelectAllPartitions={handleSelectAllPartitions}
+                      patchTargetScheme={patchTargetScheme}
+                      onChangePatchTargetScheme={setPatchTargetScheme}
+                      activePartitionPatchPlan={activePartitionPatchPlan}
+                      partitionBackupConfirmed={partitionBackupConfirmed}
+                      partitionDiffAckChecked={partitionDiffAckChecked}
+                      onToggleDiffAck={setPartitionDiffAckChecked}
+                      onDownloadPartitionBackupSnapshot={handleDownloadPartitionBackupSnapshot}
+                      onApplyVerifiedPartitionPatch={() => void handleApplyVerifiedPartitionPatch()}
+                      onRollbackPatchedPartitionTable={() => void handleRollbackPatchedPartitionTable()}
+                      hasSessionRollback={Boolean(lastAppliedPartitionPlan)}
+                      isApplyingPartitionPatch={isApplyingPartitionPatch}
+                      onBrowsePartitionFiles={partition => void handleBrowsePartitionFiles(partition)}
+                      wipeTargetLba={wipeTargetLba}
+                      onApplySanitizePatchNow={() => void handleApplySanitizePatchNow()}
+                    />
 
                     {/* Step 4 Interactive File Workbench: Simple Explorer View (Default) OR Full Expert Forensic Workbench */}
                     {resultSummary?.type !== 'lost_partition' && gradedArtifacts.length > 0 ? (
@@ -4683,6 +1884,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                           isExportingSelection={isExportingSelection}
                           onSaveSelectedToFolder={() => void handleSaveSelectedToFolder()}
                           onDownloadSelectedZip={() => void handleDownloadSelectedZip()}
+                          onExportCsv={handleExportArtifactCsv}
                           onPreviewArtifact={artifact => void handlePreviewArtifact(artifact)}
                           onDownloadArtifact={artifact => void handleDownloadArtifact(artifact)}
                           previewArtifact={previewArtifact}
@@ -4699,892 +1901,96 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                         />
                       ) : (
                       <div className="space-y-2">
-                        {/* Row 1: Recoverability Triage Presets & Export Controls */}
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <div className="inline-flex items-center p-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-[#090D16] text-xs font-semibold">
-                              <button
-                                type="button"
-                                onClick={() => setTriagePreset('all')}
-                                className={`px-2.5 py-1 rounded cursor-pointer transition-colors whitespace-nowrap tabular-nums ${
-                                  triagePreset === 'all'
-                                    ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
-                                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                                }`}
-                              >
-                                {en ? `All (${gradeSummaryCounts.total})` : `전체 (${gradeSummaryCounts.total})`}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setTriagePreset('safe')}
-                                className={`px-2.5 py-1 rounded cursor-pointer transition-colors whitespace-nowrap tabular-nums ${
-                                  triagePreset === 'safe'
-                                    ? 'bg-emerald-600 text-white shadow-xs'
-                                    : 'text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10'
-                                }`}
-                              >
-                                {en ? `Safe A–B (${gradeSummaryCounts.safeCount})` : `안전 복구 A~B (${gradeSummaryCounts.safeCount})`}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setTriagePreset('partial')}
-                                className={`px-2.5 py-1 rounded cursor-pointer transition-colors whitespace-nowrap tabular-nums ${
-                                  triagePreset === 'partial'
-                                    ? 'bg-amber-600 text-white shadow-xs'
-                                    : 'text-amber-700 dark:text-amber-400 hover:bg-amber-500/10'
-                                }`}
-                              >
-                                {en ? `Incl. Partial A–D (${gradeSummaryCounts.partialCount})` : `부분 손상 포함 A~D (${gradeSummaryCounts.partialCount})`}
-                              </button>
-                            </div>
-
-                            {gradeSummaryCounts.existingCount > 0 && (
-                              <div className="inline-flex items-center p-0.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-[#090D16] text-xs font-semibold">
-                                <button
-                                  type="button"
-                                  onClick={() => setEntryStatusFilter('all')}
-                                  className={`px-2 py-1 rounded cursor-pointer transition-colors whitespace-nowrap tabular-nums ${
-                                    entryStatusFilter === 'all'
-                                      ? 'bg-white dark:bg-slate-800 text-slate-900 dark:text-slate-100 shadow-xs'
-                                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                                  }`}
-                                >
-                                  {en ? `Both (${gradeSummaryCounts.total})` : `모두 (${gradeSummaryCounts.total})`}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setEntryStatusFilter('recovery_target')}
-                                  className={`px-2 py-1 rounded cursor-pointer transition-colors whitespace-nowrap tabular-nums font-mono italic font-bold ${
-                                    entryStatusFilter === 'recovery_target'
-                                      ? 'bg-rose-600 text-white shadow-xs not-italic'
-                                      : 'text-rose-600 dark:text-rose-400 hover:bg-rose-500/10'
-                                  }`}
-                                >
-                                  {en
-                                    ? `Targets (${gradeSummaryCounts.recoveryTargetCount})`
-                                    : `복구대상 (${gradeSummaryCounts.recoveryTargetCount})`}
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setEntryStatusFilter('existing')}
-                                  className={`px-2 py-1 rounded cursor-pointer transition-colors whitespace-nowrap tabular-nums font-sans not-italic ${
-                                    entryStatusFilter === 'existing'
-                                      ? 'bg-emerald-600 text-white shadow-xs font-semibold'
-                                      : 'text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/10 font-normal'
-                                  }`}
-                                >
-                                  {en
-                                    ? `Existing (${gradeSummaryCounts.existingCount})`
-                                    : `현재 폴더 (${gradeSummaryCounts.existingCount})`}
-                                </button>
-                              </div>
-                            )}
-
-                            <button
-                              type="button"
-                              onClick={handleSelectSafeGradeOnly}
-                              className="px-2.5 py-1 rounded border border-emerald-500/40 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold cursor-pointer whitespace-nowrap"
-                            >
-                              {en ? 'Select A–B Only' : '안전 등급(A~B)만 선택'}
-                            </button>
-
-                            {gradeSummaryCounts.recycleCount > 0 && (
-                              <span className="text-[11px] font-mono tabular-nums text-sky-700 dark:text-sky-300">
-                                $Recycle.Bin: {gradeSummaryCounts.recycleCount}
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="flex flex-wrap items-center gap-2">
-                            <label
-                              className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer px-2 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090D16]"
-                              title={en ? 'Recreate directory hierarchy & write recovery_manifest.json + damage_audit_report.txt' : '복원 폴더 계층 유지 및 무결성 매니페스트·손상 감사 로그 포함'}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={preserveFolderStructure}
-                                onChange={e => setPreserveFolderStructure(e.target.checked)}
-                                className="rounded border-slate-300 text-blue-600"
-                              />
-                              <span>{en ? 'Keep Folders' : '폴더 구조 유지'}</span>
-                            </label>
-                            <button
-                              type="button"
-                              disabled={isExportingSelection || filteredArtifacts.length === 0}
-                              onClick={() => void handleSaveSelectedToFolder()}
-                              className="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                            >
-                              <FolderOpen className="w-3.5 h-3.5" />
-                              <span>
-                                {en
-                                  ? `Save to Folder (${selectedArtifactIds.size || filteredArtifacts.length})`
-                                  : `폴더에 직접 복구 (${selectedArtifactIds.size || filteredArtifacts.length})`}
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isExportingSelection || filteredArtifacts.length === 0}
-                              onClick={() => void handleDownloadSelectedZip()}
-                              className="px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
-                            >
-                              <Archive className="w-3.5 h-3.5" />
-                              <span>
-                                {en
-                                  ? `Download ZIP (${selectedArtifactIds.size || filteredArtifacts.length})`
-                                  : `ZIP 저장`}
-                              </span>
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Row 2: Search (Plain/Regex/Glob) + Multi-Facet Filters */}
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setShowFolderTree(prev => !prev)}
-                            title={en ? 'Toggle folder tree' : '폴더 트리 표시/숨기기'}
-                            className={`px-2 py-1.5 rounded border text-xs font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors shrink-0 ${
-                              showFolderTree
-                                ? 'border-blue-500/60 bg-blue-500/10 text-blue-600 dark:text-blue-400'
-                                : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090D16] text-slate-600 dark:text-slate-300'
-                            }`}
-                          >
-                            <FolderTree className="w-3.5 h-3.5" />
-                            <span className="hidden sm:inline">{en ? 'Tree' : '폴더'}</span>
-                          </button>
-
-                          <div className="flex items-center">
-                            <div className="relative min-w-[155px] max-w-[220px]">
-                              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                              <input
-                                type="text"
-                                value={artifactSearchQuery}
-                                onChange={e => setArtifactSearchQuery(e.target.value)}
-                                placeholder={
-                                  searchMode === 'regex'
-                                    ? en
-                                      ? 'Regex or *.ext (e.g. ^img_\\d+)'
-                                      : '정규식 또는 *.ext (예: ^doc_\\d+)'
-                                    : en
-                                    ? 'Search file, path, hint...'
-                                    : '파일명·경로·원인 검색...'
-                                }
-                                className={`w-full pl-8 pr-2 py-1.5 rounded-l border text-xs bg-slate-50 dark:bg-[#090D16] ${
-                                  compiledSearch.error
-                                    ? 'border-red-500 text-red-600 dark:text-red-300'
-                                    : 'border-slate-200 dark:border-slate-700'
-                                }`}
-                              />
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => setSearchMode(prev => (prev === 'plain' ? 'regex' : 'plain'))}
-                              title={en ? 'Toggle Regex / Glob (*.ext) search mode' : '정규식(Regex) / 와일드카드(*.ext) 검색 전환'}
-                              className={`px-2 py-1.5 rounded-r border-y border-r text-[11px] font-mono font-bold cursor-pointer transition-colors ${
-                                searchMode === 'regex'
-                                  ? 'border-blue-500 bg-blue-600 text-white'
-                                  : 'border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                              }`}
-                            >
-                              .*
-                            </button>
-                          </div>
-
-                          <select
-                            value={gradeFilter}
-                            onChange={e => setGradeFilter(e.target.value as 'all' | RecoverabilityGrade)}
-                            className="px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090D16] text-xs font-mono"
-                          >
-                            <option value="all">{en ? 'Grade: All' : '등급: 전체'}</option>
-                            <option value="A">{en ? 'Grade A (90+)' : '등급 A (90+)'}</option>
-                            <option value="B">{en ? 'Grade B (75+)' : '등급 B (75+)'}</option>
-                            <option value="C">{en ? 'Grade C (55+)' : '등급 C (55+)'}</option>
-                            <option value="D">{en ? 'Grade D (30+)' : '등급 D (30+)'}</option>
-                            <option value="F">{en ? 'Grade F (<30)' : '등급 F (<30)'}</option>
-                          </select>
-
-                          <select
-                            value={sourceFilter}
-                            onChange={e =>
-                              setSourceFilter(
-                                e.target.value as 'all' | 'recycle_bin' | 'fs_meta' | 'orphan' | 'carved'
-                              )
-                            }
-                            className="px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090D16] text-xs"
-                          >
-                            <option value="all">{en ? 'Origin: All' : '출현: 전체'}</option>
-                            <option value="recycle_bin">{en ? '$Recycle.Bin ($I/$R)' : '휴지통($I/$R) 복원'}</option>
-                            <option value="fs_meta">{en ? 'FS Metadata' : '파일시스템 메타'}</option>
-                            <option value="orphan">{en ? 'Orphaned Tree' : '고아 디렉토리'}</option>
-                            <option value="carved">{en ? 'Signature Carved' : '비할당 카빙'}</option>
-                          </select>
-
-                          <select
-                            value={sizeFilter}
-                            onChange={e =>
-                              setSizeFilter(
-                                e.target.value as 'all' | 'lt_100k' | '100k_10m' | 'gt_10m' | 'custom'
-                              )
-                            }
-                            className="px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090D16] text-xs"
-                          >
-                            <option value="all">{en ? 'Size: All' : '크기: 전체'}</option>
-                            <option value="lt_100k">&lt; 100 KB</option>
-                            <option value="100k_10m">100 KB ~ 10 MB</option>
-                            <option value="gt_10m">&gt; 10 MB</option>
-                            <option value="custom">{en ? 'Custom KB' : '크기 직접 입력'}</option>
-                          </select>
-
-                          {sizeFilter === 'custom' && (
-                            <div className="inline-flex items-center gap-1 text-[11px] font-mono">
-                              <input
-                                type="number"
-                                min={0}
-                                value={customMinKb}
-                                onChange={e => setCustomMinKb(e.target.value)}
-                                placeholder={en ? 'Min KB' : '최소KB'}
-                                className="w-16 px-1.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090D16] tabular-nums"
-                              />
-                              <span className="text-slate-400">~</span>
-                              <input
-                                type="number"
-                                min={0}
-                                value={customMaxKb}
-                                onChange={e => setCustomMaxKb(e.target.value)}
-                                placeholder={en ? 'Max KB' : '최대KB'}
-                                className="w-16 px-1.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090D16] tabular-nums"
-                              />
-                            </div>
-                          )}
-
-                          <select
-                            value={timeFilter}
-                            onChange={e =>
-                              setTimeFilter(e.target.value as 'all' | 'has_ts' | '24h' | '7d' | '30d')
-                            }
-                            className="px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090D16] text-xs"
-                          >
-                            <option value="all">{en ? 'Timestamp: All' : '삭제/수정 시각: 전체'}</option>
-                            <option value="has_ts">{en ? 'Has Timestamp' : '시각 기록 있음'}</option>
-                            <option value="24h">{en ? 'Last 24h' : '최근 24시간'}</option>
-                            <option value="7d">{en ? 'Last 7 days' : '최근 7일'}</option>
-                            <option value="30d">{en ? 'Last 30 days' : '최근 30일'}</option>
-                          </select>
-
-                          <select
-                            value={artifactCategoryFilter}
-                            onChange={e => setArtifactCategoryFilter(e.target.value)}
-                            className="px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090D16] text-xs"
-                          >
-                            <option value="all">{en ? `Category (${gradedArtifacts.length})` : `분류 전체 (${gradedArtifacts.length})`}</option>
-                            <option value="photos">{en ? 'Photos' : '사진/이미지'}</option>
-                            <option value="docs">{en ? 'Docs' : '문서'}</option>
-                            <option value="archives">{en ? 'Archives' : '압축'}</option>
-                            <option value="videos">{en ? 'Media' : '미디어'}</option>
-                            <option value="system">{en ? 'System/Bin' : '시스템/VBR'}</option>
-                            <option value="other">{en ? 'Other' : '기타'}</option>
-                          </select>
-
-                          <select
-                            value={artifactExtFilter}
-                            onChange={e => setArtifactExtFilter(e.target.value)}
-                            className="px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090D16] text-xs font-mono"
-                          >
-                            <option value="all">{en ? 'Ext: All' : '확장자: 전체'}</option>
-                            {availableExtensions.map(item => (
-                              <option key={item.ext} value={item.ext}>
-                                .{item.ext} ({item.count})
-                              </option>
-                            ))}
-                          </select>
-
-                          <select
-                            value={artifactCollisionFilter}
-                            onChange={e => setArtifactCollisionFilter(e.target.value)}
-                            className="px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090D16] text-xs"
-                          >
-                            <option value="all">{en ? 'Integrity: All' : '충돌: 전체'}</option>
-                            <option value="intact">{en ? 'Intact (Clean)' : '무결 (충돌 없음)'}</option>
-                            <option value="partial_collision">{en ? 'Partial Collision' : '부분 클러스터 충돌'}</option>
-                            <option value="overwritten">{en ? 'Overwritten' : '덮어쓰기됨'}</option>
-                            <option value="bad_sector_overlap">{en ? 'Bad Sector Overlap' : '배드섹터 중첩'}</option>
-                            <option value="carved_unallocated">{en ? 'Carved Raw' : '비할당 카빙'}</option>
-                          </select>
-
-                          <select
-                            value={artifactValidationFilter}
-                            onChange={e => setArtifactValidationFilter(e.target.value)}
-                            className="px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090D16] text-xs"
-                          >
-                            <option value="all">{en ? 'Structure: All' : '구조 검증: 전체'}</option>
-                            <option value="valid">{en ? 'Valid Header+Footer' : '완전 구조 검증'}</option>
-                            <option value="zero_padded">{en ? '0x00 Zero-Padded' : '0x00 패딩 복구'}</option>
-                            <option value="truncated_footer">{en ? 'Truncated Footer' : '푸터 누락(절단)'}</option>
-                            <option value="header_only">{en ? 'Header Only' : '헤더만 확인'}</option>
-                          </select>
-
-                          <label className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090D16] tabular-nums">
-                            <input
-                              type="checkbox"
-                              checked={hideNoiseArtifacts}
-                              onChange={e => setHideNoiseArtifacts(e.target.checked)}
-                              className="rounded border-slate-300 text-blue-600"
-                            />
-                            <span>
-                              {en
-                                ? `Hide Noise (${gradeSummaryCounts.noiseCount})`
-                                : `0B·시스템 노이즈 숨김 (${gradeSummaryCounts.noiseCount})`}
-                            </span>
-                          </label>
-                        </div>
-
-                        {compiledSearch.error && (
-                          <div className="text-[11px] font-mono text-red-600 dark:text-red-400">
-                            {en ? `Regex error: ${compiledSearch.error}` : `정규식 오류: ${compiledSearch.error}`}
-                          </div>
-                        )}
-
-                        {(gradeSummaryCounts.existingCount > 0 || resultSummary?.type === 'deleted_files') && (
-                          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#090D16] text-[11px]">
-                            <span className="text-slate-500 dark:text-slate-400 font-semibold">
-                              {en ? 'Display Legend:' : '파일 구분:'}
-                            </span>
-                            <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-400 font-sans not-italic font-normal">
-                              <FileCheck className="w-3.5 h-3.5 shrink-0" />
-                              <span>
-                                {en
-                                  ? 'Upright Sans · Normal = Existing File in Folder'
-                                  : '정자체(보통) · 에메랄드 = 현재 폴더 존재 파일'}
-                              </span>
-                            </span>
-                            <span className="text-slate-300 dark:text-slate-700">·</span>
-                            <span className="inline-flex items-center gap-1.5 text-rose-600 dark:text-rose-400 font-mono italic font-bold underline decoration-dashed decoration-rose-500/70 underline-offset-2">
-                              <Trash2 className="w-3.5 h-3.5 shrink-0" />
-                              <span>
-                                {en
-                                  ? 'Italic Bold Mono + Dashed = Recovery Target (Deleted)'
-                                  : '기울임·굵은고정폭+점선 · 로즈 = 복구대상 (삭제됨)'}
-                              </span>
-                            </span>
-                            <span className="text-slate-300 dark:text-slate-700">·</span>
-                            <span className="inline-flex items-center gap-1.5 text-amber-700 dark:text-amber-300 font-mono italic font-bold underline decoration-dotted decoration-amber-500/70 underline-offset-2">
-                              <FileSearch className="w-3.5 h-3.5 shrink-0" />
-                              <span>
-                                {en
-                                  ? 'Italic Bold Mono + Dotted = Recovery Target (Carved)'
-                                  : '기울임·굵은고정폭+점선 · 앰버 = 복구대상 (비할당 카빙)'}
-                              </span>
-                            </span>
-                          </div>
-                        )}
+                        <WizardStep4Toolbar
+                          en={en}
+                          triagePreset={triagePreset}
+                          setTriagePreset={setTriagePreset}
+                          entryStatusFilter={entryStatusFilter}
+                          setEntryStatusFilter={setEntryStatusFilter}
+                          gradeSummaryCounts={gradeSummaryCounts}
+                          gradedArtifactsCount={gradedArtifacts.length}
+                          filteredArtifactsCount={filteredArtifacts.length}
+                          selectedArtifactCount={selectedArtifactIds.size}
+                          preserveFolderStructure={preserveFolderStructure}
+                          setPreserveFolderStructure={setPreserveFolderStructure}
+                          isExportingSelection={isExportingSelection}
+                          onSelectSafeGradeOnly={handleSelectSafeGradeOnly}
+                          onSaveSelectedToFolder={() => void handleSaveSelectedToFolder()}
+                          onDownloadSelectedZip={() => void handleDownloadSelectedZip()}
+                          onExportCsv={handleExportArtifactCsv}
+                          onResetFilters={resetAllResultFiltersOnDocLoad}
+                          showFolderTree={showFolderTree}
+                          onToggleFolderTree={() => setShowFolderTree(prev => !prev)}
+                          artifactSearchQuery={artifactSearchQuery}
+                          setArtifactSearchQuery={setArtifactSearchQuery}
+                          searchMode={searchMode}
+                          onToggleSearchMode={() => setSearchMode(prev => (prev === 'plain' ? 'regex' : 'plain'))}
+                          searchError={compiledSearch.error}
+                          gradeFilter={gradeFilter}
+                          setGradeFilter={setGradeFilter}
+                          sourceFilter={sourceFilter}
+                          setSourceFilter={setSourceFilter}
+                          sizeFilter={sizeFilter}
+                          setSizeFilter={setSizeFilter}
+                          customMinKb={customMinKb}
+                          setCustomMinKb={setCustomMinKb}
+                          customMaxKb={customMaxKb}
+                          setCustomMaxKb={setCustomMaxKb}
+                          timeFilter={timeFilter}
+                          setTimeFilter={setTimeFilter}
+                          artifactCategoryFilter={artifactCategoryFilter}
+                          setArtifactCategoryFilter={setArtifactCategoryFilter}
+                          artifactExtFilter={artifactExtFilter}
+                          setArtifactExtFilter={setArtifactExtFilter}
+                          availableExtensions={availableExtensions}
+                          artifactCollisionFilter={artifactCollisionFilter}
+                          setArtifactCollisionFilter={setArtifactCollisionFilter}
+                          artifactValidationFilter={artifactValidationFilter}
+                          setArtifactValidationFilter={setArtifactValidationFilter}
+                          hideNoiseArtifacts={hideNoiseArtifacts}
+                          setHideNoiseArtifacts={setHideNoiseArtifacts}
+                          resultSummary={resultSummary}
+                        />
 
                         {/* Split Grid: Folder Tree (optional) + Artifact Table + Rich Multi-Format Preview Pane */}
                         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
                           {showFolderTree && (
-                            <div
-                              style={{ height: `${workbenchPaneHeightPx}px` }}
-                              className="lg:col-span-3 border border-slate-200 dark:border-slate-800 rounded-md bg-slate-50 dark:bg-[#090D16] flex flex-col min-h-[260px] overflow-hidden"
-                            >
-                              <div className="px-2.5 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-[11px] font-bold text-slate-600 dark:text-slate-300">
-                                <span className="truncate">{en ? 'Directory Tree' : '복원 디렉토리 트리'}</span>
-                                <span className="font-mono tabular-nums text-slate-400">
-                                  {gradedArtifacts.length}
-                                </span>
-                              </div>
-                              <div className="flex-1 overflow-y-auto [scrollbar-gutter:stable] p-1.5 space-y-0.5 text-xs">
-                                <button
-                                  type="button"
-                                  onClick={() => setSelectedFolderPath('__ALL__')}
-                                  className={`w-full text-left px-2 py-1 rounded flex items-center justify-between gap-1.5 cursor-pointer transition-colors ${
-                                    selectedFolderPath === '__ALL__'
-                                      ? 'bg-blue-600 text-white font-semibold'
-                                      : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
-                                  }`}
-                                >
-                                  <span className="inline-flex items-center gap-1.5 truncate">
-                                    <FolderTree className="w-3.5 h-3.5 shrink-0" />
-                                    <span className="truncate">{en ? 'All Folders' : '전체 경로 보기'}</span>
-                                  </span>
-                                  <span className="font-mono tabular-nums text-[10px] opacity-80 shrink-0">
-                                    {gradedArtifacts.length}
-                                  </span>
-                                </button>
-                                {(() => {
-                                  const renderTreeNodes = (node: FolderTreeNode): React.ReactNode => {
-                                    const hasKids = node.children.length > 0;
-                                    const isExpanded = expandedFolders.has(node.path);
-                                    const isSelected = selectedFolderPath === node.path;
-                                    const recCount =
-                                      node.path === '\\' ? node.directRecoveryCount : node.recoveryTargetCount;
-                                    const existCount =
-                                      node.path === '\\' ? node.directExistingCount : node.existingCount;
-                                    const totalHere = node.path === '\\' ? node.directCount : node.totalCount;
-                                    const label =
-                                      node.path === '\\'
-                                        ? en
-                                          ? 'Root (\\)'
-                                          : '루트 (\\)'
-                                        : node.name;
-                                    const hasDeletedHere = recCount > 0;
-                                    const onlyDeletedHere = hasDeletedHere && existCount === 0;
-                                    const onlyExistingHere = !hasDeletedHere && existCount > 0;
-                                    return (
-                                      <div key={node.path}>
-                                        <div
-                                          className={`flex items-center gap-1 px-1.5 py-1 rounded cursor-pointer transition-colors ${
-                                            isSelected
-                                              ? 'bg-blue-600 text-white font-semibold'
-                                              : node.isSpecial
-                                              ? 'text-amber-700 dark:text-amber-300 hover:bg-amber-500/10'
-                                              : onlyDeletedHere
-                                              ? 'text-rose-700 dark:text-rose-300 hover:bg-rose-500/10 font-medium'
-                                              : onlyExistingHere
-                                              ? 'text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/10'
-                                              : 'text-slate-700 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800/70'
-                                          }`}
-                                          style={{ paddingLeft: `${Math.min(node.depth, 4) * 10 + 6}px` }}
-                                          onClick={() => setSelectedFolderPath(node.path)}
-                                        >
-                                          {hasKids ? (
-                                            <button
-                                              type="button"
-                                              onClick={e => {
-                                                e.stopPropagation();
-                                                setExpandedFolders(prev => {
-                                                  const next = new Set(prev);
-                                                  if (next.has(node.path)) next.delete(node.path);
-                                                  else next.add(node.path);
-                                                  return next;
-                                                });
-                                              }}
-                                              className="p-0.5 rounded hover:bg-black/10 dark:hover:bg-white/10 shrink-0 cursor-pointer"
-                                            >
-                                              {isExpanded ? (
-                                                <ChevronDown className="w-3 h-3" />
-                                              ) : (
-                                                <ChevronRight className="w-3 h-3" />
-                                              )}
-                                            </button>
-                                          ) : (
-                                            <span className="w-4 shrink-0" />
-                                          )}
-                                          {isExpanded && hasKids ? (
-                                            <FolderOpen
-                                              className={`w-3.5 h-3.5 shrink-0 ${
-                                                isSelected
-                                                  ? 'text-white'
-                                                  : node.isSpecial
-                                                  ? 'text-amber-500'
-                                                  : onlyDeletedHere
-                                                  ? 'text-rose-500 dark:text-rose-400'
-                                                  : onlyExistingHere
-                                                  ? 'text-emerald-600 dark:text-emerald-400'
-                                                  : 'text-amber-500 dark:text-amber-400'
-                                              }`}
-                                            />
-                                          ) : (
-                                            <Folder
-                                              className={`w-3.5 h-3.5 shrink-0 ${
-                                                isSelected
-                                                  ? 'text-white'
-                                                  : node.isSpecial
-                                                  ? 'text-amber-500'
-                                                  : onlyDeletedHere
-                                                  ? 'text-rose-500 dark:text-rose-400'
-                                                  : onlyExistingHere
-                                                  ? 'text-emerald-600 dark:text-emerald-400'
-                                                  : 'text-amber-500 dark:text-amber-400'
-                                              }`}
-                                            />
-                                          )}
-                                          <span className="truncate flex-1 font-mono text-[11px]">{label}</span>
-                                          <span className="tabular-nums text-[10px] shrink-0">
-                                            {gradeSummaryCounts.existingCount > 0 ? (
-                                              <>
-                                                {recCount > 0 && (
-                                                  <span
-                                                    title={en ? 'Recovery targets' : '복구대상'}
-                                                    className={`font-mono italic font-bold ${
-                                                      isSelected ? 'text-white' : 'text-rose-600 dark:text-rose-400'
-                                                    }`}
-                                                  >
-                                                    {recCount}
-                                                  </span>
-                                                )}
-                                                {recCount > 0 && existCount > 0 && (
-                                                  <span className="opacity-50 mx-0.5">/</span>
-                                                )}
-                                                {existCount > 0 && (
-                                                  <span
-                                                    title={en ? 'Existing files' : '현재 폴더 존재'}
-                                                    className={`font-sans not-italic font-normal ${
-                                                      isSelected
-                                                        ? 'text-emerald-100'
-                                                        : 'text-emerald-700 dark:text-emerald-400'
-                                                    }`}
-                                                  >
-                                                    {existCount}
-                                                  </span>
-                                                )}
-                                              </>
-                                            ) : (
-                                              <span className="font-mono opacity-80">{totalHere}</span>
-                                            )}
-                                            {node.conflictCount > 0 ? (
-                                              <span className="font-mono opacity-80">{` · !${node.conflictCount}`}</span>
-                                            ) : null}
-                                          </span>
-                                        </div>
-                                        {hasKids && isExpanded && (
-                                          <div>{node.children.map(ch => renderTreeNodes(ch))}</div>
-                                        )}
-                                      </div>
-                                    );
-                                  };
-                                  return renderTreeNodes(folderTree);
-                                })()}
-                              </div>
-                            </div>
+                            <WizardStep4FolderTree
+                              en={en}
+                              workbenchPaneHeightPx={workbenchPaneHeightPx}
+                              totalArtifactsCount={gradedArtifacts.length}
+                              existingCount={gradeSummaryCounts.existingCount}
+                              folderTree={folderTree}
+                              selectedFolderPath={selectedFolderPath}
+                              onSelectFolderPath={setSelectedFolderPath}
+                              expandedFolders={expandedFolders}
+                              onToggleExpandFolder={path =>
+                                setExpandedFolders(prev => {
+                                  const next = new Set(prev);
+                                  if (next.has(path)) next.delete(path);
+                                  else next.add(path);
+                                  return next;
+                                })
+                              }
+                            />
                           )}
 
-                          <div
-                            style={{ height: `${workbenchPaneHeightPx}px` }}
-                            className={`${
-                              showFolderTree ? 'lg:col-span-5' : 'lg:col-span-7'
-                            } border border-slate-200 dark:border-slate-800 rounded-md overflow-hidden min-h-[260px] overflow-y-auto [scrollbar-gutter:stable]`}
-                          >
-                            <table className="w-full text-left text-xs font-mono">
-                              <thead className="bg-slate-100 dark:bg-[#0B101D] text-slate-500 sticky top-0 z-10">
-                                <tr>
-                                  <th className="p-2 w-8">
-                                    <input
-                                      type="checkbox"
-                                      checked={
-                                        filteredArtifacts.length > 0 &&
-                                        filteredArtifacts.every(a => selectedArtifactIds.has(a.id))
-                                      }
-                                      onChange={e => {
-                                        const next = new Set(selectedArtifactIds);
-                                        if (e.target.checked) {
-                                          filteredArtifacts.forEach(a => next.add(a.id));
-                                        } else {
-                                          filteredArtifacts.forEach(a => next.delete(a.id));
-                                        }
-                                        setSelectedArtifactIds(next);
-                                      }}
-                                      className="rounded border-slate-300 text-blue-600"
-                                    />
-                                  </th>
-                                  <th
-                                    onClick={() => {
-                                      if (sortField === 'grade') setSortDir(d => (d === 'asc' ? 'desc' : 'asc'));
-                                      else {
-                                        setSortField('grade');
-                                        setSortDir('desc');
-                                      }
-                                    }}
-                                    className="p-2 cursor-pointer select-none hover:text-slate-800 dark:hover:text-slate-200 whitespace-nowrap"
-                                  >
-                                    <span className="inline-flex items-center gap-1">
-                                      <span>{en ? 'Grade' : '등급'}</span>
-                                      <ArrowDownUp className="w-3 h-3 opacity-60" />
-                                    </span>
-                                  </th>
-                                  <th
-                                    onClick={() => {
-                                      if (sortField === 'name') setSortDir(d => (d === 'asc' ? 'desc' : 'asc'));
-                                      else {
-                                        setSortField('name');
-                                        setSortDir('asc');
-                                      }
-                                    }}
-                                    className="p-2 cursor-pointer select-none hover:text-slate-800 dark:hover:text-slate-200"
-                                  >
-                                    <span className="inline-flex items-center gap-1">
-                                      <span>{en ? 'File & Path' : '파일 · 복원 경로'}</span>
-                                      <ArrowDownUp className="w-3 h-3 opacity-60" />
-                                    </span>
-                                  </th>
-                                  <th
-                                    onClick={() => {
-                                      if (sortField === 'size') setSortDir(d => (d === 'asc' ? 'desc' : 'asc'));
-                                      else {
-                                        setSortField('size');
-                                        setSortDir('desc');
-                                      }
-                                    }}
-                                    className="p-2 cursor-pointer select-none hover:text-slate-800 dark:hover:text-slate-200 whitespace-nowrap"
-                                  >
-                                    <span className="inline-flex items-center gap-1">
-                                      <span>{en ? 'Size' : '크기'}</span>
-                                      <ArrowDownUp className="w-3 h-3 opacity-60" />
-                                    </span>
-                                  </th>
-                                  <th
-                                    onClick={() => {
-                                      if (sortField === 'deletedAt') setSortDir(d => (d === 'asc' ? 'desc' : 'asc'));
-                                      else {
-                                        setSortField('deletedAt');
-                                        setSortDir('desc');
-                                      }
-                                    }}
-                                    className="p-2 cursor-pointer select-none hover:text-slate-800 dark:hover:text-slate-200 whitespace-nowrap"
-                                  >
-                                    <span className="inline-flex items-center gap-1">
-                                      <span>{en ? 'Integrity / Time' : '상태 / 시각'}</span>
-                                      <ArrowDownUp className="w-3 h-3 opacity-60" />
-                                    </span>
-                                  </th>
-                                  <th className="p-2 text-right">{en ? 'Actions' : '저장'}</th>
-                                </tr>
-                              </thead>
-                              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                                {filteredArtifacts.length === 0 ? (
-                                  <tr>
-                                    <td colSpan={6} className="p-6 text-center text-slate-500 font-sans">
-                                      {en
-                                        ? 'No artifacts match the active triage preset, folder, or filter criteria.'
-                                        : '선택한 등급·폴더·필터 조건에 일치하는 파일이 없습니다.'}
-                                    </td>
-                                  </tr>
-                                ) : (
-                                  <>
-                                    {filteredArtifacts.slice(0, visibleRowLimit).map(f => {
-                                      const checked = selectedArtifactIds.has(f.id);
-                                      const isPreviewed = previewArtifactId === f.id;
-                                      const colState: ArtifactCollisionState = f.collisionState || 'intact';
-                                      const isExisting = isExistingFolderFile(f);
-                                      const isCarvedTarget =
-                                        !isExisting && (f.entryStatus === 'carved' || colState === 'carved_unallocated');
-                                      const isDeletedTarget = !isExisting && !isCarvedTarget;
-                                      const grade = f.recoverabilityGrade || 'C';
-                                      const score = f.recoverabilityScore ?? f.confidencePct;
-                                      const stateMeta =
-                                        colState === 'bad_sector_overlap'
-                                          ? {
-                                              label: en ? 'Bad Sector' : '배드섹터 중첩',
-                                              cls: `text-red-600 dark:text-red-400 ${
-                                                isExisting ? 'font-sans not-italic font-semibold' : 'font-mono italic font-bold'
-                                              }`
-                                            }
-                                          : colState === 'overwritten'
-                                          ? {
-                                              label: en
-                                                ? `Overwritten (${f.conflictPct ?? 100}%)`
-                                                : `덮어쓰기 (${f.conflictPct ?? 100}%)`,
-                                              cls: 'text-red-600 dark:text-red-400 font-mono italic font-bold'
-                                            }
-                                          : colState === 'partial_collision'
-                                          ? {
-                                              label: en
-                                                ? `Collision (${f.conflictPct ?? 0}%)`
-                                                : `부분 충돌 (${f.conflictPct ?? 0}%)`,
-                                              cls: 'text-amber-700 dark:text-amber-300 font-mono italic font-bold'
-                                            }
-                                          : isCarvedTarget
-                                          ? {
-                                              label: en ? 'Target · Carved' : '복구대상 · 카빙',
-                                              cls: 'text-amber-700 dark:text-amber-300 font-mono italic font-bold'
-                                            }
-                                          : isExisting
-                                          ? {
-                                              label: en ? 'In Folder (Active)' : '현재 폴더 존재',
-                                              cls: 'text-emerald-700 dark:text-emerald-400 font-sans not-italic font-normal'
-                                            }
-                                          : {
-                                              label: en ? 'Target · Recoverable' : '복구대상 · 무결',
-                                              cls: 'text-rose-600 dark:text-rose-400 font-mono italic font-bold'
-                                            };
-
-                                      const rowToneCls = isPreviewed
-                                        ? 'bg-blue-600/10 dark:bg-blue-500/15'
-                                        : isDeletedTarget
-                                        ? 'bg-rose-500/[0.035] dark:bg-rose-500/[0.05] hover:bg-rose-500/[0.08]'
-                                        : isCarvedTarget
-                                        ? 'bg-amber-500/[0.035] dark:bg-amber-500/[0.05] hover:bg-amber-500/[0.08]'
-                                        : 'hover:bg-slate-50 dark:hover:bg-slate-900/50';
-
-                                      const nameToneCls = isExisting
-                                        ? 'font-sans not-italic font-normal text-emerald-700 dark:text-emerald-400'
-                                        : isCarvedTarget
-                                        ? 'font-mono italic font-bold underline decoration-dotted decoration-amber-500/70 underline-offset-2 text-amber-700 dark:text-amber-300'
-                                        : 'font-mono italic font-bold underline decoration-dashed decoration-rose-500/70 underline-offset-2 text-rose-600 dark:text-rose-400';
-
-                                      const sublineToneCls = isExisting
-                                        ? 'font-sans not-italic text-slate-500 dark:text-slate-400'
-                                        : isCarvedTarget
-                                        ? 'font-mono italic text-amber-700/80 dark:text-amber-300/80'
-                                        : 'font-mono italic text-rose-600/80 dark:text-rose-400/80';
-
-                                      const displayTimestamp = f.deletedTimestampIso || f.modifiedTimestampIso;
-
-                                      return (
-                                        <tr
-                                          key={f.id}
-                                          onClick={() => void handlePreviewArtifact(f)}
-                                          className={`cursor-pointer transition-colors ${rowToneCls}`}
-                                        >
-                                          <td className="p-2" onClick={e => e.stopPropagation()}>
-                                            <input
-                                              type="checkbox"
-                                              checked={checked}
-                                              onChange={e => {
-                                                const next = new Set(selectedArtifactIds);
-                                                if (e.target.checked) next.add(f.id);
-                                                else next.delete(f.id);
-                                                setSelectedArtifactIds(next);
-                                              }}
-                                              className="rounded border-slate-300 text-blue-600"
-                                            />
-                                          </td>
-                                          <td className="p-2 whitespace-nowrap">
-                                            <span
-                                              title={f.gradeBreakdown?.reasons.join(' · ')}
-                                              className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono font-bold text-[11px] tabular-nums ${getGradeBadgeClasses(
-                                                grade
-                                              )}`}
-                                            >
-                                              <span>{grade}</span>
-                                              <span className="opacity-75 text-[10px]">{score}</span>
-                                            </span>
-                                          </td>
-                                          <td className="p-2">
-                                            <div className={`flex items-center gap-1.5 max-w-[200px] ${nameToneCls}`}>
-                                              {colState === 'bad_sector_overlap' || colState === 'overwritten' ? (
-                                                <ShieldAlert className="w-3.5 h-3.5 text-red-500 shrink-0" />
-                                              ) : colState === 'partial_collision' ? (
-                                                <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                                              ) : isExisting ? (
-                                                <FileCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
-                                              ) : isCarvedTarget ? (
-                                                <FileSearch className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-                                              ) : (
-                                                <Trash2 className="w-3.5 h-3.5 text-rose-500 dark:text-rose-400 shrink-0" />
-                                              )}
-                                              <span
-                                                className="truncate"
-                                                title={
-                                                  f.originalNameFallback
-                                                    ? en
-                                                      ? `${f.name} (resolved from ${f.originalNameFallback})`
-                                                      : `${f.name} (이전 식별명: ${f.originalNameFallback})`
-                                                    : f.name
-                                                }
-                                              >
-                                                {f.name}
-                                              </span>
-                                            </div>
-                                            <div className={`text-[10px] truncate max-w-[200px] ${sublineToneCls}`}>
-                                              <span
-                                                className={
-                                                  isExisting
-                                                    ? 'font-sans not-italic font-semibold text-emerald-700 dark:text-emerald-400 mr-1'
-                                                    : isCarvedTarget
-                                                    ? 'font-mono italic font-bold text-amber-700 dark:text-amber-300 mr-1'
-                                                    : 'font-mono italic font-bold text-rose-600 dark:text-rose-400 mr-1'
-                                                }
-                                              >
-                                                {isExisting
-                                                  ? en
-                                                    ? '[Existing]'
-                                                    : '[현존]'
-                                                  : isCarvedTarget
-                                                  ? en
-                                                    ? '[Carved]'
-                                                    : '[복구·카빙]'
-                                                  : en
-                                                  ? '[Deleted]'
-                                                  : '[복구·삭제]'}
-                                              </span>
-                                              {f.path}
-                                              {f.recycleBinRecovered
-                                                ? en
-                                                  ? ' · $Recycle.Bin Restored'
-                                                  : ' · 휴지통 복원'
-                                                : f.journalSource
-                                                ? ` · ${f.journalSource}`
-                                                : ''}
-                                              {f.originalNameSource && !f.recycleBinRecovered
-                                                ? en
-                                                  ? ` · Name: ${f.originalNameSource}`
-                                                  : ` · 원본명: ${f.originalNameSource}`
-                                                : ''}
-                                              {f.isFragmented
-                                                ? en
-                                                  ? ` · ${f.fragmentCount || 2} frags`
-                                                  : ` · 단편(${f.fragmentCount || 2})`
-                                                : ''}
-                                              {(f.mergedDuplicateCount ?? 0) > 0
-                                                ? en
-                                                  ? ` · +${f.mergedDuplicateCount} dup`
-                                                  : ` · 중복${f.mergedDuplicateCount}병합`
-                                                : ''}
-                                            </div>
-                                          </td>
-                                          <td className="p-2 tabular-nums whitespace-nowrap">{f.sizeFormatted}</td>
-                                          <td className="p-2 tabular-nums whitespace-nowrap">
-                                            <div className={stateMeta.cls}>{stateMeta.label}</div>
-                                            <div className="text-[10px] text-slate-400">
-                                              {displayTimestamp
-                                                ? displayTimestamp.replace('T', ' ').slice(0, 16)
-                                                : f.validationState === 'valid'
-                                                ? en
-                                                  ? 'Struct Valid'
-                                                  : '구조 검증됨'
-                                                : f.validationState === 'zero_padded'
-                                                ? en
-                                                  ? `0x00 Pad (${f.zeroPaddedSectors ?? 0}s)`
-                                                  : `0x00 패딩 (${f.zeroPaddedSectors ?? 0}섹터)`
-                                                : f.validationState === 'truncated_footer'
-                                                ? en
-                                                  ? 'Truncated EOF'
-                                                  : '푸터 누락'
-                                                : `LBA #${f.startLba.toLocaleString()}`}
-                                            </div>
-                                          </td>
-                                          <td className="p-2 text-right whitespace-nowrap" onClick={e => e.stopPropagation()}>
-                                            <div className="inline-flex items-center gap-1">
-                                              <button
-                                                type="button"
-                                                onClick={() => void handlePreviewArtifact(f)}
-                                                className="p-1 rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-200 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
-                                                title={en ? 'Preview' : '미리보기'}
-                                              >
-                                                <Eye className="w-3 h-3" />
-                                              </button>
-                                              <button
-                                                type="button"
-                                                onClick={() => void handleDownloadArtifact(f)}
-                                                className="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold cursor-pointer inline-flex items-center gap-1"
-                                              >
-                                                <Download className="w-3 h-3" />
-                                                <span>{en ? 'Save' : '저장'}</span>
-                                              </button>
-                                            </div>
-                                          </td>
-                                        </tr>
-                                      );
-                                    })}
-                                    {filteredArtifacts.length > visibleRowLimit && (
-                                      <tr>
-                                        <td colSpan={6} className="p-2.5 text-center bg-slate-50 dark:bg-[#090D16]">
-                                          <button
-                                            type="button"
-                                            onClick={() => setVisibleRowLimit(prev => prev + 200)}
-                                            className="px-3 py-1 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-200/70 dark:hover:bg-slate-800 text-xs font-semibold text-blue-600 dark:text-blue-400 cursor-pointer tabular-nums"
-                                          >
-                                            {en
-                                              ? `Show +200 more (${visibleRowLimit} / ${filteredArtifacts.length.toLocaleString()} shown)`
-                                              : `200개 더 보기 (현재 ${visibleRowLimit} / 전체 ${filteredArtifacts.length.toLocaleString()}건)`}
-                                          </button>
-                                        </td>
-                                      </tr>
-                                    )}
-                                  </>
-                                )}
-                              </tbody>
-                            </table>
-                          </div>
+                          <WizardStep4ArtifactTable
+                            en={en}
+                            showFolderTree={showFolderTree}
+                            workbenchPaneHeightPx={workbenchPaneHeightPx}
+                            filteredArtifacts={filteredArtifacts}
+                            visibleRowLimit={visibleRowLimit}
+                            onShowMoreRows={() => setVisibleRowLimit(prev => prev + 200)}
+                            selectedArtifactIds={selectedArtifactIds}
+                            onChangeSelectedArtifactIds={setSelectedArtifactIds}
+                            previewArtifactId={previewArtifactId}
+                            sortField={sortField}
+                            onSortHeaderClick={handleSortHeaderClick}
+                            onPreviewArtifact={f => void handlePreviewArtifact(f)}
+                            onDownloadArtifact={f => void handleDownloadArtifact(f)}
+                            onResetFilters={resetAllResultFiltersOnDocLoad}
+                          />
 
                           <WizardStep4PreviewPane
                             en={en}
@@ -5619,43 +2025,13 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                       )
                     )}
 
-                    {wizardUiMode === 'expert' || logExpanded ? (
-                      <div className="border border-slate-800 rounded-md bg-slate-900 overflow-hidden">
-                        <div className="px-3 py-1.5 border-b border-slate-800 flex items-center justify-between text-[11px] font-mono text-slate-400">
-                          <span>
-                            {en ? `Execution Log (${executionLog.length} lines)` : `실행 로그 (${executionLog.length}줄)`}
-                          </span>
-                          <button
-                            type="button"
-                            onClick={() => setLogExpanded(prev => !prev)}
-                            className="text-blue-400 hover:text-blue-300 cursor-pointer"
-                          >
-                            {logExpanded ? (en ? 'Compact' : '접기') : (en ? 'Expand Log' : '로그 크게 보기')}
-                          </button>
-                        </div>
-                        <div
-                          className={`p-3 text-slate-300 font-mono text-[11px] overflow-y-auto space-y-0.5 ${
-                            logExpanded ? 'max-h-72' : 'max-h-28'
-                          }`}
-                        >
-                          {executionLog.map((l, i) => (
-                            <div key={i}>{l}</div>
-                          ))}
-                        </div>
-                      </div>
-                    ) : executionLog.length > 0 ? (
-                      <div className="flex justify-end">
-                        <button
-                          type="button"
-                          onClick={() => setLogExpanded(true)}
-                          className="text-[11px] text-slate-500 hover:text-slate-700 dark:hover:text-slate-300 cursor-pointer"
-                        >
-                          {en
-                            ? `Show scan activity log (${executionLog.length})`
-                            : `스캔 작업 기록 펼치기 (${executionLog.length}줄)`}
-                        </button>
-                      </div>
-                    ) : null}
+                    <WizardStep4ExecutionLog
+                      en={en}
+                      wizardUiMode={wizardUiMode}
+                      logExpanded={logExpanded}
+                      onToggleLogExpanded={() => setLogExpanded(prev => !prev)}
+                      executionLog={executionLog}
+                    />
                   </div>
                 )}
               </div>

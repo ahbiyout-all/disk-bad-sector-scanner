@@ -1,7 +1,7 @@
 # Disk Bad Sector Scanner - Project Implementation Roadmap (ROADMAP.md)
 
 - **Application**: Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기)
-- **Current Version**: v4.7.2 (Modular App/Wizard Architecture, Bad-Sector Demo Simulator, 90 Tests & Full Version Parity)
+- **Current Version**: v4.7.4 (Wizard Execution/Export Hooks, CSV Export & Filter Reset UX, 102 Tests & Full Version Parity)
 - **Author**: AhBiYout (GitHub: [AhBiYout-all](https://github.com/AhBiYout-all))
 - **Affiliation**: CISNet (https://www.cisnet.co.kr)
 - **Official Blog**: https://ahbiyoutvibe.blogspot.com/
@@ -34,6 +34,40 @@
   - `npm run lint`: PASS (0 errors)
   - `npm run build`: PASS (0 errors)
   - C++ header/source integrity check: PASS
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None
+
+---
+
+### [TASK-WIZARD-EXEC-35] Wizard Execution/Export Hooks Extraction, CSV Export & Step 4 Polish (v4.7.4)
+- **Description**: `UserRecoveryWizardModal.tsx`의 스캔 실행 파이프라인(`useWizardScanRunner.ts`), 스트리밍 내보내기·`.dsscan.json` 저장/불러오기(`useWizardExportAndDocuments.ts`), Step 4 시나리오별 결과 배너/로그(`WizardStep4ScenarioBanners.tsx`)를 분리하여 단일 파일 **4,453줄 → 2,128줄(-2,325줄, 누적 7,714줄 대비 -72.4%)** 로 축소. 미사용 `buildArtifactCsv`를 Step 4 툴바 및 간편 탐색기 CSV 내보내기 버튼에 연결하고 원클릭 `Reset Filters` UX를 추가. 순수 헬퍼 단위 테스트(`tests/wizardExecutionAndExportHooks.test.ts`) 신설 및 전 계층 **`v4.7.4`**(`2026-12-19`) 동기화 완료.
+- **Priority**: P0
+- **Dependencies**: `[TASK-WIZARD4-DEMO-34]`
+- **Target Files**:
+  - `src/components/UserRecoveryWizardModal.tsx`, `src/hooks/{useWizardScanRunner,useWizardExportAndDocuments}.ts`
+  - `src/components/recoveryWizard/{WizardStep4ScenarioBanners,WizardStep4Toolbar,WizardStep4ArtifactTable}.tsx`, `src/components/SimpleExplorerFileView.tsx`, `src/utils/wizardStep4Export.ts`
+  - `tests/{wizardExecutionAndExportHooks,wizardStep4AndDemoFlow,wizardModularizationAndDemo,winpeEdition,desktopAuditFixes}.test.ts`
+  - `package*.json`, `src-tauri/*`, `src/native/*`, `setup.iss`, `build*.bat`, `scripts/*`, `.github/workflows/tauri-desktop.yml`, `README.md`, `docs/*`
+- **Validation**:
+  - `npm test` (102/102 PASS) & `npm run lint` & `npm run build`: PASS (0 errors)
+  - 14-target CI manifest/native `4.7.4` parity + zero-email hygiene audit: PASS
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None
+
+---
+
+### [TASK-WIZARD4-DEMO-34] Wizard Step 4 Extraction, Demo Bad-Sector Trace/Report Link & v4.7.3 Release Sync
+- **Description**: `UserRecoveryWizardModal.tsx` Step 4를 **5,753줄 → 4,453줄(-1,300줄, 누적 7,714줄 대비 -42.3%)** 로 추가 분할(`WizardStep4ProgressBanner`, `WizardStep4Toolbar`, `WizardStep4FolderTree`, `WizardStep4ArtifactTable`, `src/utils/wizardStep4Export.ts`). 배드섹터 체험 데모 볼륨(`drive-browser-image-demo-bad-sectors-8mb`) 전용 순수 헬퍼(`getPrimaryDemoBadLba`, `describeDemoFaultForLba`, `getDemoFaultSummary`)를 신설해 `BrowserSimulatorStrip`, `LbaFileTracerModal`, `ScanCompletionSummaryModal`, `ReportModal`, `RecoveryWorkbench`, `AppModals`, `App.tsx`에서 원클릭 LBA 역추적 및 진단 보고서 미리보기를 연결. 단위 테스트(`tests/wizardStep4AndDemoFlow.test.ts`) 추가 및 전 계층 **`v4.7.3`**(`2026-12-19`) 동기화 완료.
+- **Priority**: P0
+- **Dependencies**: `[TASK-MODULAR-33]`
+- **Target Files**:
+  - `src/components/UserRecoveryWizardModal.tsx`, `src/components/recoveryWizard/WizardStep4{ProgressBanner,Toolbar,FolderTree,ArtifactTable}.tsx`
+  - `src/utils/{wizardStep4Export,demoScanScenario}.ts`
+  - `src/components/{BrowserSimulatorStrip,LbaFileTracerModal,ScanCompletionSummaryModal,ReportModal,RecoveryWorkbench,AppModals}.tsx`, `src/App.tsx`
+  - `tests/wizardStep4AndDemoFlow.test.ts`, `package*.json`, `src-tauri/*`, `src/native/*`, `setup.iss`, `build*.bat`, `scripts/*`, `.github/workflows/tauri-desktop.yml`, `README.md`, `docs/*`
+- **Validation**:
+  - `npm test` (96/96 PASS) & `npm run lint` & `npm run build`: PASS (0 errors)
+  - 13-target CI manifest/native `4.7.3` parity + zero-email hygiene audit: PASS
 - **Current Status**: `VERIFIED`
 - **Remaining Blockers**: None
 
