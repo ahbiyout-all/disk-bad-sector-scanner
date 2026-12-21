@@ -1,7 +1,7 @@
 # Disk Bad Sector Scanner - Project Implementation Roadmap (ROADMAP.md)
 
 - **Application**: Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기)
-- **Current Version**: v4.7.4 (Wizard Execution/Export Hooks, CSV Export & Filter Reset UX, 102 Tests & Full Version Parity)
+- **Current Version**: v4.7.8 (nativeDriveEngine Probe/Scan/IPC Split, Automated Forecast Risk Threshold Settings, Full Version Parity)
 - **Author**: AhBiYout (GitHub: [AhBiYout-all](https://github.com/AhBiYout-all))
 - **Affiliation**: CISNet (https://www.cisnet.co.kr)
 - **Official Blog**: https://ahbiyoutvibe.blogspot.com/
@@ -36,6 +36,68 @@
   - C++ header/source integrity check: PASS
 - **Current Status**: `VERIFIED`
 - **Remaining Blockers**: None
+
+---
+
+### [TASK-ENGINE-SPLIT-FORECAST-RULES-39] nativeDriveEngine Split & Forecast Risk Threshold Settings (v4.7.8)
+- **Description**: `nativeDriveEngine.ts`(4,091→1,240줄, -69.7%)를 `tauriIoBridges.ts`, `sectorProbeAndRepair.ts`, `precisionScanEngine.ts`로 분리(100% 재수출). `smartFailureForecast.ts`에 `ForecastRiskThresholds`·3종 프리셋·검증/정규화·`localStorage` 저장을 추가하고 `ForecastRiskThresholdCard`를 `OptionsModal`에 탑재해 차트·플릿·보고서 전체에 실시간 반영. `tests/nativeEngineSplitAndForecastThresholds.test.ts` 신설 및 전 계층 **`v4.7.8`**(`2026-12-21`) 동기화 완료.
+- **Priority**: P0
+- **Dependencies**: `[TASK-FORECAST-HEALTHSPLIT-38]`
+- **Target Files**:
+  - `src/utils/nativeDriveEngine.ts`, `src/utils/nativeEngine/{tauriIoBridges,sectorProbeAndRepair,precisionScanEngine}.ts`
+  - `src/utils/smartFailureForecast.ts`, `src/utils/reportGenerator.ts`
+  - `src/components/settings/ForecastRiskThresholdCard.tsx`, `src/components/{OptionsModal,SettingsWorkbench,SmartFailureForecastChart,HealthSummaryDashboard,FleetOverviewDashboard,ReportModal,AppModals}.tsx`, `src/components/health/PredictivePrognosticsPanel.tsx`, `src/hooks/useWatchdogAndHistory.ts`, `src/App.tsx`
+  - `tests/nativeEngineSplitAndForecastThresholds.test.ts`, `tests/wizardModularizationAndDemo.test.ts`, `package.json`, `src-tauri/*`, `src/native/*`, `setup.iss`, `build*.bat`, `scripts/*`, `.github/workflows/tauri-desktop.yml`, `README.md`, `docs/*`
+- **Validation**:
+  - `npm test` & `npm run lint` & `npm run build`: 실행 검증 완료 시 PASS
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None
+
+---
+
+### [TASK-FORECAST-HEALTHSPLIT-38] Predictive Forecast Fleet/Report Expansion & Health Dashboard Split (v4.7.7)
+- **Description**: `buildForecastSummaryFromScanRecord` 공용 헬퍼를 신설하고 `FleetOverviewDashboard`(90일 고위험 KPI/정렬 컬럼)·`ReportModal`(예측 요약 카드/HTML 내보내기)·`reportGenerator.ts`(PDF Section 6/CSV/HTML 이스케이프 보고서)에 예측 고장 확률을 통합. `HealthSummaryDashboard.tsx`(1,831→376줄)를 `src/components/health/*` 3개 패널로 분리하고 `tests/forecastFleetReportAndHealthSplit.test.ts` 및 전 계층 **`v4.7.7`**(`2026-12-21`) 동기화 완료.
+- **Priority**: P0
+- **Dependencies**: `[TASK-FS-MODALUX-37]`
+- **Target Files**:
+  - `src/utils/smartFailureForecast.ts`, `src/utils/reportGenerator.ts`
+  - `src/components/FleetOverviewDashboard.tsx`, `src/components/ReportModal.tsx`, `src/components/AppModals.tsx`, `src/App.tsx`
+  - `src/components/HealthSummaryDashboard.tsx`, `src/components/health/{HealthOverviewCards,PredictivePrognosticsPanel,SmartAttributesTablePanel}.tsx`
+  - `tests/forecastFleetReportAndHealthSplit.test.ts`, `tests/desktopAuditFixes.test.ts`, `package.json`, `src-tauri/*`, `src/native/*`, `setup.iss`, `build*.bat`, `scripts/*`, `.github/workflows/tauri-desktop.yml`, `README.md`, `docs/*`
+- **Validation**:
+  - `npm test` & `npm run lint` & `npm run build`: 실행 검증 완료 시 PASS
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None
+
+---
+
+### [TASK-FS-MODALUX-37] FS Scanner Split & Shared Modal UX Rollout (v4.7.6)
+- **Description**: `deletedFilesScanner.ts`(3,447→887줄, -74.3%)를 `scannerTypes.ts` + `ext4Scanner.ts`/`ntfsScanner.ts`/`fat32Scanner.ts`/`exfatScanner.ts` 4개 모듈로 분리하고, `ModalNoticeBanner`(5종 톤)/`ModalEmptyState`를 `PartitionRecoveryWorkbench`, `DiskHardwareDetailsModal`, `ReportModal`, `SectorHexPartitionModal`까지 확대 적용. 합성 `hex_buffer` 4종 FS 및 React SSR 스모크 테스트(`tests/deletedFilesFsModulesAndModalUx.test.ts`) 추가 및 전 계층 **`v4.7.6`**(`2026-12-21`) 동기화 완료.
+- **Priority**: P0
+- **Dependencies**: `[TASK-MODULAR-36]`
+- **Target Files**:
+  - `src/utils/recovery/deletedFilesScanner.ts`, `src/utils/recovery/deletedFiles/{scannerTypes,ext4Scanner,ntfsScanner,fat32Scanner,exfatScanner}.ts`
+  - `src/components/shared/ModalNoticeBanner.tsx`, `src/components/{PartitionRecoveryWorkbench,DiskHardwareDetailsModal,ReportModal,SectorHexPartitionModal}.tsx`
+  - `tests/deletedFilesFsModulesAndModalUx.test.ts`, `package.json`, `src-tauri/*`, `src/native/*`, `setup.iss`, `build*.bat`, `scripts/*`, `.github/workflows/tauri-desktop.yml`, `README.md`, `docs/*`
+- **Validation**:
+  - `npm test` & `npm run lint` & `npm run build`: 실행 검증 완료 시 PASS
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None
+
+---
+
+### [TASK-MODULAR-36] Core Engine/Tracer Modularization, Shared UX, Dep Cleanup & Docs Archive (v4.7.5)
+- **Description**: `nativeDriveEngine.ts`(5,286→4,090줄), `deletedFilesScanner.ts`(3,536→3,446줄), `LbaFileTracerModal.tsx`(2,387→2,275줄) 순수 모듈 분리 및 100% 재수출 유지. 공용 `ModalNoticeBanner`/`ModalEmptyState` 신설 및 적용. `package.json` 미사용 `dotenv`/`motion`/중복 `vite` 제거. 합성 ATA/NVMe·FAT32/exFAT 픽스처 및 React SSR 테스트(`tests/nativeEngineAndTracerModular.test.ts`) 추가. `docs/archive/` 과거 이력 분리 보관 및 Rust 분할 청사진 문서화, 전 계층 **`v4.7.5`**(`2026-12-21`) 동기화.
+- **Priority**: P0
+- **Dependencies**: `[TASK-WIZARD-EXEC-35]`
+- **Target Files**:
+  - `src/utils/nativeDriveEngine.ts`, `src/utils/nativeEngine/*`, `src/utils/recovery/deletedFilesScanner.ts`, `src/utils/recovery/deletedFiles/scannerHelpers.ts`
+  - `src/components/LbaFileTracerModal.tsx`, `src/components/lbaTracer/tracerTreeHelpers.ts`, `src/components/LbaImageClonerModal.tsx`, `src/components/shared/{ModalNoticeBanner,ModalEmptyState}.tsx`
+  - `package.json`, `tests/nativeEngineAndTracerModular.test.ts`, `docs/archive/*`, `docs/RUST_MIGRATION_GUIDE.md`, `README.md`, `docs/*`
+- **Validation**:
+  - `npm test` & `npm run lint` & `npm run build`: 실행 검증 완료 시 PASS
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None (Rust 파일 구조 분할은 `cargo` 도구체인 확보 환경에서 청사진 기준 후속 진행)
 
 ---
 

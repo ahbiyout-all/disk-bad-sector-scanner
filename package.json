@@ -1,6 +1,6 @@
 {
   "name": "disk-bad-sector-scanner",
-  "version": "4.7.4",
+  "version": "4.7.8",
   "description": "Real-time Disk Bad Sector Surface Scanner & Telemetry Dashboard",
   "author": "AhBiYout (https://github.com/AhBiYout-all)",
   "homepage": "https://github.com/AhBiYout-all/disk-bad-sector-scanner",
@@ -28,13 +28,10 @@
     "@types/d3": "^7.4.3",
     "@vitejs/plugin-react": "^5.0.4",
     "d3": "^7.9.2",
-    "dotenv": "^17.2.3",
     "jspdf": "^4.2.1",
     "lucide-react": "^0.546.0",
-    "motion": "^12.23.24",
     "react": "^19.0.1",
-    "react-dom": "^19.0.1",
-    "vite": "^6.2.3"
+    "react-dom": "^19.0.1"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.12.5",

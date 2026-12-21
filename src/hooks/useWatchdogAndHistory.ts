@@ -21,6 +21,12 @@ import {
   UserSmartAliasRecord
 } from '../utils/smartAttributeCatalog';
 import {
+  ForecastRiskThresholds,
+  loadForecastRiskThresholds,
+  normalizeForecastRiskThresholds,
+  saveForecastRiskThresholds
+} from '../utils/smartFailureForecast';
+import {
   evaluateWatchdogRules,
   loadWatchdogBaselines,
   loadWatchdogEvents,
@@ -103,6 +109,15 @@ export function useWatchdogAndHistory({
   const handleUpdateCustomSmartThresholds = useCallback((nextRules: CustomSmartThresholdRule[]) => {
     setCustomSmartThresholds(nextRules);
     saveCustomSmartThresholds(nextRules);
+  }, []);
+
+  const [forecastRiskThresholds, setForecastRiskThresholds] = useState<ForecastRiskThresholds>(() =>
+    loadForecastRiskThresholds()
+  );
+  const handleUpdateForecastRiskThresholds = useCallback((next: ForecastRiskThresholds) => {
+    const normalized = normalizeForecastRiskThresholds(next);
+    setForecastRiskThresholds(normalized);
+    saveForecastRiskThresholds(normalized);
   }, []);
 
   const [userSmartAliases, setUserSmartAliases] = useState<UserSmartAliasRecord[]>(() =>
@@ -299,6 +314,9 @@ export function useWatchdogAndHistory({
     customSmartThresholds,
     setCustomSmartThresholds,
     handleUpdateCustomSmartThresholds,
+    forecastRiskThresholds,
+    setForecastRiskThresholds,
+    handleUpdateForecastRiskThresholds,
     userSmartAliases,
     setUserSmartAliases,
     handleUpdateUserSmartAliases,

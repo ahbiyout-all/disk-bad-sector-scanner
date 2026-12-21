@@ -60,6 +60,18 @@ import {
   ForensicsExtentHeatmapReport,
   runForensicsExtentHeatmap
 } from '../utils/forensicsDllBridge';
+import {
+  DirTreeNode,
+  buildDirectoryHierarchy,
+  collectExpandableNodeIds,
+  countDirSubtreeFiles,
+  getFileNodeKey,
+  getSeverityCellClasses,
+  getSeverityTextLabel,
+  getSeverityTextTone
+} from './lbaTracer/tracerTreeHelpers';
+import { ModalNoticeBanner } from './shared/ModalNoticeBanner';
+import { ModalEmptyState } from './shared/ModalEmptyState';
 
 interface LbaFileTracerModalProps {
   isOpen: boolean;
@@ -81,133 +93,6 @@ interface LbaFileTracerModalProps {
   onUnlockReadOnly?: () => void;
 }
 
-interface DirTreeNode {
-  id: string;
-  name: string;
-  path: string;
-  children: Map<string, DirTreeNode>;
-  files: Array<{ file: LbaAffectedFileRecord; originalIndex: number }>;
-}
-
-function getFileNodeKey(file: LbaAffectedFileRecord, idx: number): string {
-  return `file-${file.mftRecordNumber ?? idx}-${file.fileName}-${idx}`;
-}
-
-function buildDirectoryHierarchy(files: LbaAffectedFileRecord[]): DirTreeNode {
-  const root: DirTreeNode = {
-    id: 'dir-root',
-    name: '\\ (볼륨 루트)',
-    path: '\\',
-    children: new Map(),
-    files: []
-  };
-
-  files.forEach((file, originalIndex) => {
-    const cleanPath = (file.fullPath || `\\${file.fileName}`).replace(/^\\+/, '');
-    const segments = cleanPath.split('\\').filter(Boolean);
-    const dirSegments = segments.length > 1 ? segments.slice(0, -1) : [];
-
-    let cursor = root;
-    let builtPath = '';
-    for (const seg of dirSegments) {
-      builtPath += `\\${seg}`;
-      let next = cursor.children.get(seg);
-      if (!next) {
-        next = {
-          id: `dir-${builtPath}`,
-          name: seg,
-          path: builtPath,
-          children: new Map(),
-          files: []
-        };
-        cursor.children.set(seg, next);
-      }
-      cursor = next;
-    }
-    cursor.files.push({ file, originalIndex });
-  });
-
-  return root;
-}
-
-function collectExpandableNodeIds(root: DirTreeNode, files: LbaAffectedFileRecord[]): string[] {
-  const ids = ['node-disk', 'node-partition', 'node-lcn', root.id];
-  const walkDir = (node: DirTreeNode) => {
-    ids.push(node.id);
-    for (const child of node.children.values()) {
-      walkDir(child);
-    }
-  };
-  walkDir(root);
-  files.forEach((f, idx) => {
-    ids.push(getFileNodeKey(f, idx));
-  });
-  return ids;
-}
-
-function countDirSubtreeFiles(node: DirTreeNode): number {
-  let total = node.files.length;
-  for (const child of node.children.values()) {
-    total += countDirSubtreeFiles(child);
-  }
-  return total;
-}
-
-function getSeverityCellClasses(severity: HeatmapSeverity): string {
-  switch (severity) {
-    case 'gap':
-      return 'bg-slate-100/80 dark:bg-slate-900/60 border border-dashed border-slate-300 dark:border-slate-700';
-    case 'unscanned':
-      return 'bg-slate-200 dark:bg-slate-800 border border-slate-300/80 dark:border-slate-700';
-    case 'healthy':
-      return 'bg-emerald-500/85 dark:bg-emerald-600/85 border border-emerald-600/40 dark:border-emerald-500/40';
-    case 'low':
-      return 'bg-amber-400 dark:bg-amber-500 border border-amber-500/60';
-    case 'medium':
-      return 'bg-orange-500 dark:bg-orange-500 border border-orange-600/60';
-    case 'high':
-      return 'bg-red-500 dark:bg-red-600 border border-red-600/60';
-    case 'critical':
-      return 'bg-rose-700 dark:bg-rose-600 border border-rose-400';
-  }
-}
-
-function getSeverityTextLabel(severity: HeatmapSeverity): string {
-  switch (severity) {
-    case 'gap':
-      return '비점유 공백';
-    case 'unscanned':
-      return '미스캔';
-    case 'healthy':
-      return '정상 (0%)';
-    case 'low':
-      return '저밀도 / 지연';
-    case 'medium':
-      return '중밀도 / 주의';
-    case 'high':
-      return '고밀도 배드';
-    case 'critical':
-      return '최고밀도 위험';
-  }
-}
-
-function getSeverityTextTone(severity: HeatmapSeverity): string {
-  switch (severity) {
-    case 'gap':
-    case 'unscanned':
-      return 'text-slate-600 dark:text-slate-400';
-    case 'healthy':
-      return 'text-emerald-700 dark:text-emerald-300';
-    case 'low':
-      return 'text-amber-700 dark:text-amber-300';
-    case 'medium':
-      return 'text-orange-700 dark:text-orange-300';
-    case 'high':
-      return 'text-red-700 dark:text-red-300';
-    case 'critical':
-      return 'text-rose-700 dark:text-rose-300';
-  }
-}
 
 export const LbaFileTracerModal: React.FC<LbaFileTracerModalProps> = ({
   isOpen,
@@ -1732,12 +1617,11 @@ export const LbaFileTracerModal: React.FC<LbaFileTracerModalProps> = ({
           )}
 
           {!mediaActive && (
-            <div className="p-3 rounded-lg border border-amber-500/40 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
-              <div className="text-[11px]">
-                실제 디스크의 MBR/GPT, VBR BPB, NTFS $MFT 및 FAT32 클러스터 체인 판독은 Tauri 데스크톱 IPC 또는 마운트된 브라우저 디스크 이미지(.img/OPFS)에서 수행됩니다.
-              </div>
-            </div>
+            <ModalNoticeBanner
+              tone="warning"
+              title="네이티브 또는 마운트 이미지 환경 안내"
+              description="실제 디스크의 MBR/GPT, VBR BPB, NTFS $MFT 및 FAT32 클러스터 체인 판독은 Tauri 데스크톱 IPC 또는 마운트된 브라우저 디스크 이미지(.img/OPFS)에서 수행됩니다."
+            />
           )}
 
           {demoSummary && (
@@ -2259,9 +2143,14 @@ export const LbaFileTracerModal: React.FC<LbaFileTracerModalProps> = ({
 
               {/* Flat Extent Table View */}
               {viewMode === 'table' && traceResult.affectedFiles.length === 0 && (
-                <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-center text-[11px] text-slate-600 dark:text-slate-400">
-                  스캔된 범위에서 매핑된 파일이 없습니다. 상단의 <span className="font-semibold">관계 트리</span> 탭에서 파티션 및 클러스터(LCN) 위치와 주변 섹터 복제 옵션을 확인하세요.
-                </div>
+                <ModalEmptyState
+                  title="매핑된 영향 파일이 없습니다"
+                  description={
+                    <>
+                      스캔된 범위에서 매핑된 파일이 없습니다. 상단의 <span className="font-semibold">관계 트리</span> 탭에서 파티션 및 클러스터(LCN) 위치와 주변 섹터 복제 옵션을 확인하세요.
+                    </>
+                  }
+                />
               )}
 
               {viewMode === 'table' && traceResult.affectedFiles.length > 0 && (

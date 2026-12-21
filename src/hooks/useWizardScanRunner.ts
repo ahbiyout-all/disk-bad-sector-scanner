@@ -543,7 +543,7 @@ export function useWizardScanRunner(opts: UseWizardScanRunnerOptions) {
     const startTime = performance.now();
     const logs: string[] = [];
     const targetDesc = opts.getTargetLabel();
-    const engineVer = opts.fallbackVersion || '4.7.4';
+    const engineVer = opts.fallbackVersion || '4.7.8';
     appendLog(logs, `[Wizard Init] Target: ${targetDesc}`);
     appendLog(
       logs,

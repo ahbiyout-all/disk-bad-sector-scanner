@@ -5,7 +5,7 @@
 - **소속**: [CISNet](https://www.cisnet.co.kr)
 - **공식 기술 블로그**: [ahbiyoutvibe.blogspot.com](https://ahbiyoutvibe.blogspot.com/)
 - **라이선스**: Apache-2.0
-- **버전**: v4.7.4 (복구 마법사 실행·내보내기 훅 분리 · Step 4 CSV/필터 초기화 UX 및 전 계층 버전 동기화 완료)
+- **버전**: v4.7.8 (nativeDriveEngine 프로브/스캔/IPC 3분할 · 예측 고장 확률 자동 위험 임계치 설정 및 전 계층 버전 동기화 완료)
 
 ---
 
@@ -15,8 +15,15 @@ Disk Bad Sector Scanner는 고성능 하드웨어 표면 정밀 진단 시스템
 
 본 문서는 프로젝트 내 모든 핵심 모듈의 역할, 아키텍처, 기존 네이티브 코드 감사 결과(버그 및 개선 사항), 그리고 **순수 창작 DLL들의 동작 원리와 세부 인터페이스**를 상세히 기록합니다.
 
-### 1.1 프론트엔드 모듈화 및 시뮬레이터 구성 (v4.7.2 ~ v4.7.4)
-- **메인 셸 훅 분리 (`src/App.tsx`, 4,380줄 → 1,082줄)**: `useHardwareDrives`, `useWinpeSession`, `useSurfaceScanEngine`, `useWatchdogAndHistory`, `useAppPreferences`, `useRecoveryWizardController`, `useCommandPaletteAndShortcuts`, `useHardwareSafetyEffects`.
+### 1.1 프론트엔드 모듈화 및 시뮬레이터 구성 (v4.7.2 ~ v4.7.8)
+- **메인 셸 훅 분리 (`src/App.tsx`, 4,380줄 → 1,091줄)**: `useHardwareDrives`, `useWinpeSession`, `useSurfaceScanEngine`, `useWatchdogAndHistory`, `useAppPreferences`, `useRecoveryWizardController`, `useCommandPaletteAndShortcuts`, `useHardwareSafetyEffects`.
+- **핵심 엔진·스캐너·트레이서·건강도 대시보드 분할 (v4.7.5 ~ v4.7.8)**:
+  - `src/utils/nativeDriveEngine.ts` (5,286줄 → 1,240줄, -76.5%, 100% 재수출): `src/utils/nativeEngine/{usbVendors,scanBucketsAndMath,identifyAndFeatures,winpeRuntime,tauriIoBridges,sectorProbeAndRepair,precisionScanEngine}.ts`.
+  - `src/utils/recovery/deletedFilesScanner.ts` (3,536줄 → 887줄, 재수출): `src/utils/recovery/deletedFiles/{scannerHelpers,scannerTypes,ext4Scanner,ntfsScanner,fat32Scanner,exfatScanner}.ts`.
+  - `src/components/LbaFileTracerModal.tsx` (2,387줄 → 2,275줄): `src/components/lbaTracer/tracerTreeHelpers.ts` (디렉토리 계층 트리 및 히트맵 심각도 스타일/라벨).
+  - `src/components/HealthSummaryDashboard.tsx` (1,831줄 → 376줄, v4.7.7): `src/components/health/{HealthOverviewCards,PredictivePrognosticsPanel,SmartAttributesTablePanel}.tsx` (개요 카드·Weibull/열가속/예측 고장 확률 차트·S.M.A.R.T. 자가진단 및 48비트 원시 분해 테이블).
+  - `src/utils/smartFailureForecast.ts`, `src/components/settings/ForecastRiskThresholdCard.tsx` & `src/utils/reportGenerator.ts` (v4.7.7 ~ v4.7.8): `ForecastRiskThresholds` 자동 경보 설정(3종 프리셋·검증/정규화·`localStorage` 저장) 및 `buildForecastSummaryFromScanRecord` 기반 차트 보조선·`FleetOverviewDashboard` 90일 고위험 KPI/정렬 컬럼·`ReportModal` 요약 카드·PDF/CSV/HTML 보고서 실시간 연동.
+  - `src/components/shared/{ModalNoticeBanner,ModalEmptyState}.tsx`: 5종 톤(`info`/`warning`/`danger`/`demo`/`success`) 공용 안내 배너 및 빈 상태 컴포넌트(`LbaFileTracerModal`, `LbaImageClonerModal`, `PartitionRecoveryWorkbench`, `DiskHardwareDetailsModal`, `ReportModal`, `SectorHexPartitionModal`, `SmartFailureForecastChart` 적용).
 - **복구 마법사 서브모듈 (`src/components/UserRecoveryWizardModal.tsx`, 7,714줄 → 2,128줄)**:
   - `src/hooks/useWizardWindowLayout.ts`: 모달 창 리사이즈/최대화/로컬 크기 영속화 및 워크벤치 패널 높이 계산.
   - `src/hooks/useWizardScanRunner.ts`: 스캔 실행, 깊이 상향, LBA 범위 파티션 탐색, 파티션 내부 파일 탐색·복귀, 일시정지/중단·로그 버퍼링 및 순수 범위/선택/요약 헬퍼.

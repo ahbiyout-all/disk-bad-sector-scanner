@@ -1,7 +1,7 @@
 # USB 버전 및 장치 클래스별 적응형 표면검사 매트릭스 명세서
 
 - **프로젝트명**: Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기)
-- **버전**: v4.7.4
+- **버전**: v4.7.8
 - **라이선스**: Apache-2.0
 - **연계 모듈**:
   - C++ 네이티브 엔진: `src/native/DiskSentinelEngine.h`, `src/native/DiskSentinelEngine.cpp` (`#26 DS_ProbeUsbTopology`, `#27 DS_ScanLbaBlockWithPolicy`)

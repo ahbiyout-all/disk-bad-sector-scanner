@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AppLocale, DiskDrive } from '../types';
+import { AppLocale, DiskDrive, SavedScanRecord, SmartHistorySnapshot } from '../types';
 import { t } from '../utils/i18n';
 import { downloadFleetCsv, downloadFleetJson } from '../utils/scanDiff';
 import {
@@ -7,6 +7,11 @@ import {
   formatPredictedLifespanSummary,
   summarizeDriveLifespanPrediction
 } from '../utils/predictiveAnalyticsBridge';
+import {
+  buildSmartFailureForecast,
+  ForecastRiskThresholds,
+  SmartFailureForecastResult
+} from '../utils/smartFailureForecast';
 import { detectUsbPortBottleneck, resolveDriveUsbTopology } from '../utils/usbScanMatrix';
 import {
   Activity,
@@ -28,6 +33,9 @@ interface FleetOverviewDashboardProps {
   drives: DiskDrive[];
   selectedDriveId: string;
   locale: AppLocale;
+  smartSnapshots?: SmartHistorySnapshot[];
+  scanRecords?: SavedScanRecord[];
+  forecastRiskThresholds?: Partial<ForecastRiskThresholds>;
   isRescanning?: boolean;
   onRescanDrives: () => Promise<void>;
   onSelectDriveForScan: (driveId: string) => void;
@@ -38,7 +46,7 @@ interface FleetOverviewDashboardProps {
 }
 
 type FleetFilter = 'all' | 'internal' | 'external' | 'alerts';
-type FleetSortKey = 'model' | 'health' | 'rul' | 'temp' | 'poh' | 'capacity' | 'errors';
+type FleetSortKey = 'model' | 'health' | 'rul' | 'forecast' | 'temp' | 'poh' | 'capacity' | 'errors';
 
 function parseAttrRawCount(drive: DiskDrive, id: number): number {
   const attr = drive.smartAttributes.find(a => a.id === id);
@@ -67,7 +75,11 @@ function isDriveDowngraded(drive: DiskDrive): { downgraded: boolean; reason?: st
   return { downgraded: false };
 }
 
-function isDriveAlert(drive: DiskDrive, pred?: DriveLifespanPrediction): boolean {
+function isDriveAlert(
+  drive: DiskDrive,
+  pred?: DriveLifespanPrediction,
+  forecast?: SmartFailureForecastResult
+): boolean {
   const reallocated = parseAttrRawCount(drive, 0x05);
   const pending = parseAttrRawCount(drive, 0xc5);
   const uncorr = parseAttrRawCount(drive, 0xc6);
@@ -76,13 +88,27 @@ function isDriveAlert(drive: DiskDrive, pred?: DriveLifespanPrediction): boolean
   const hot = drive.temperatureC !== null && drive.temperatureC >= 55;
   const linkWarn = isDriveDowngraded(drive).downgraded;
   const highRulRisk = (pred?.riskGradeCode ?? 0) >= 3;
-  return reallocated > 0 || pending > 0 || uncorr > 0 || hasCriticalSmart || lowHealth || hot || linkWarn || highRulRisk;
+  const highForecastRisk = forecast?.riskLevel === 'elevated' || forecast?.riskLevel === 'critical';
+  return (
+    reallocated > 0 ||
+    pending > 0 ||
+    uncorr > 0 ||
+    hasCriticalSmart ||
+    lowHealth ||
+    hot ||
+    linkWarn ||
+    highRulRisk ||
+    highForecastRisk
+  );
 }
 
 export const FleetOverviewDashboard: React.FC<FleetOverviewDashboardProps> = ({
   drives,
   selectedDriveId,
   locale,
+  smartSnapshots = [],
+  scanRecords = [],
+  forecastRiskThresholds,
   isRescanning = false,
   onRescanDrives,
   onSelectDriveForScan,
@@ -116,26 +142,55 @@ export const FleetOverviewDashboard: React.FC<FleetOverviewDashboardProps> = ({
     return map;
   }, [drives]);
 
+  const forecastsById = useMemo(() => {
+    const map = new Map<string, SmartFailureForecastResult>();
+    for (const d of drives) {
+      map.set(
+        d.id,
+        buildSmartFailureForecast({
+          drive: d,
+          smartSnapshots,
+          scanRecords,
+          horizonDays: 90,
+          includeLiveSnapshot: true,
+          riskThresholds: forecastRiskThresholds
+        })
+      );
+    }
+    return map;
+  }, [drives, smartSnapshots, scanRecords, forecastRiskThresholds]);
+
   const summary = useMemo(() => {
     const internalCount = drives.filter(d => !d.isExternal).length;
     const externalCount = drives.filter(d => Boolean(d.isExternal)).length;
-    const alertCount = drives.filter(d => isDriveAlert(d, predictionsById.get(d.id))).length;
+    const alertCount = drives.filter(d =>
+      isDriveAlert(d, predictionsById.get(d.id), forecastsById.get(d.id))
+    ).length;
     const downgradedCount = drives.filter(d => isDriveDowngraded(d).downgraded).length;
+    const highForecastCount = drives.filter(d => {
+      const f = forecastsById.get(d.id);
+      return f?.riskLevel === 'elevated' || f?.riskLevel === 'critical';
+    }).length;
+    const regressionCount = drives.filter(
+      d => forecastsById.get(d.id)?.modelMode === 'hybrid_regression'
+    ).length;
     return {
       total: drives.length,
       internalCount,
       externalCount,
       alertCount,
-      downgradedCount
+      downgradedCount,
+      highForecastCount,
+      regressionCount
     };
-  }, [drives, predictionsById]);
+  }, [drives, predictionsById, forecastsById]);
 
   const filteredDrives = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     const list = drives.filter(d => {
       if (filter === 'internal' && d.isExternal) return false;
       if (filter === 'external' && !d.isExternal) return false;
-      if (filter === 'alerts' && !isDriveAlert(d, predictionsById.get(d.id))) return false;
+      if (filter === 'alerts' && !isDriveAlert(d, predictionsById.get(d.id), forecastsById.get(d.id))) return false;
       if (!q) return true;
       return (
         d.model.toLowerCase().includes(q) ||
@@ -155,6 +210,10 @@ export const FleetOverviewDashboard: React.FC<FleetOverviewDashboardProps> = ({
         const rulA = predictionsById.get(a.id)?.estimatedRulDays ?? Number.MAX_SAFE_INTEGER;
         const rulB = predictionsById.get(b.id)?.estimatedRulDays ?? Number.MAX_SAFE_INTEGER;
         cmp = rulA - rulB;
+      } else if (sortKey === 'forecast') {
+        const fA = forecastsById.get(a.id)?.forecast90dPct ?? -1;
+        const fB = forecastsById.get(b.id)?.forecast90dPct ?? -1;
+        cmp = fB - fA;
       } else if (sortKey === 'temp') {
         cmp = (b.temperatureC ?? -1) - (a.temperatureC ?? -1);
       } else if (sortKey === 'poh') {
@@ -169,7 +228,7 @@ export const FleetOverviewDashboard: React.FC<FleetOverviewDashboardProps> = ({
       return sortAsc ? cmp : -cmp;
     });
     return list;
-  }, [drives, predictionsById, filter, searchQuery, sortKey, sortAsc]);
+  }, [drives, predictionsById, forecastsById, filter, searchQuery, sortKey, sortAsc]);
 
   const toggleSort = (nextKey: FleetSortKey) => {
     if (sortKey === nextKey) {
@@ -300,7 +359,7 @@ export const FleetOverviewDashboard: React.FC<FleetOverviewDashboardProps> = ({
         )}
 
         {/* Single-Elevation Hairline KPI Strip */}
-        <div className="mt-3 grid grid-cols-2 lg:grid-cols-4 border border-slate-200 dark:border-slate-800 rounded-md divide-y lg:divide-y-0 lg:divide-x divide-slate-200 dark:divide-slate-800 bg-slate-50/70 dark:bg-slate-950/60">
+        <div className="mt-3 grid grid-cols-2 lg:grid-cols-5 border border-slate-200 dark:border-slate-800 rounded-md divide-y lg:divide-y-0 lg:divide-x divide-slate-200 dark:divide-slate-800 bg-slate-50/70 dark:bg-slate-950/60">
           <div className="p-3">
             <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
               {t(locale, 'fleet.totalDrives')}
@@ -327,6 +386,21 @@ export const FleetOverviewDashboard: React.FC<FleetOverviewDashboardProps> = ({
               }`}
             >
               {summary.alertCount}
+            </div>
+          </div>
+          <div className="p-3">
+            <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              {locale === 'en' ? '90d High Failure Risk' : '90일 고장 고위험'}
+            </div>
+            <div
+              className={`mt-0.5 text-lg font-mono font-bold tabular-nums flex items-baseline gap-1.5 ${
+                summary.highForecastCount > 0 ? 'text-orange-600 dark:text-orange-400' : 'text-emerald-600 dark:text-emerald-400'
+              }`}
+            >
+              <span>{summary.highForecastCount}</span>
+              <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                ({summary.regressionCount} {locale === 'en' ? 'reg' : '회귀'})
+              </span>
             </div>
           </div>
           <div className="p-3">
@@ -455,6 +529,21 @@ export const FleetOverviewDashboard: React.FC<FleetOverviewDashboardProps> = ({
                       }
                     >
                       <span>{locale === 'en' ? 'Est. Lifespan' : '예상 수명'}</span>
+                      <ArrowUpDown className="w-3 h-3" />
+                    </button>
+                  </th>
+                  <th className="px-3 py-2.5 text-right">
+                    <button
+                      type="button"
+                      onClick={() => toggleSort('forecast')}
+                      className="inline-flex items-center gap-1 font-semibold hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
+                      title={
+                        locale === 'en'
+                          ? 'Predicted 90-day failure probability from historical regression and Weibull baseline'
+                          : '이력 회귀 추세 및 Weibull 기준선 기반 90일 고장 확률 예측'
+                      }
+                    >
+                      <span>{locale === 'en' ? '90d Forecast' : '90일 예측 위험'}</span>
                       <ArrowUpDown className="w-3 h-3" />
                     </button>
                   </th>
@@ -641,6 +730,54 @@ export const FleetOverviewDashboard: React.FC<FleetOverviewDashboardProps> = ({
                                 : locale === 'en'
                                 ? 'No S.M.A.R.T.'
                                 : '센서 미지원'}
+                            </div>
+                          </td>
+                        );
+                      })()}
+                      {(() => {
+                        const fc = forecastsById.get(drive.id);
+                        const prob = fc?.forecast90dPct ?? null;
+                        const colorClass =
+                          prob === null
+                            ? 'text-slate-400'
+                            : fc?.riskLevel === 'critical'
+                            ? 'text-red-600 dark:text-red-400'
+                            : fc?.riskLevel === 'elevated'
+                            ? 'text-orange-600 dark:text-orange-400'
+                            : fc?.riskLevel === 'watch'
+                            ? 'text-amber-600 dark:text-amber-400'
+                            : 'text-emerald-600 dark:text-emerald-400';
+                        const modeLabel =
+                          fc?.modelMode === 'hybrid_regression'
+                            ? locale === 'en'
+                              ? `Reg ${fc.slopePctPerDay !== null ? `${fc.slopePctPerDay >= 0 ? '+' : ''}${fc.slopePctPerDay.toFixed(2)}%/d` : ''}`
+                              : `회귀 ${fc.slopePctPerDay !== null ? `${fc.slopePctPerDay >= 0 ? '+' : ''}${fc.slopePctPerDay.toFixed(2)}%/일` : ''}`
+                            : fc?.modelMode === 'weibull_baseline'
+                            ? 'Weibull'
+                            : locale === 'en'
+                            ? 'No data'
+                            : '데이터 없음';
+                        const tip = fc
+                          ? `${locale === 'en' ? 'Samples' : '스냅샷'}: ${fc.historyPoints.length}${
+                              fc.rSquared !== null ? ` · R²=${fc.rSquared.toFixed(2)}` : ''
+                            }${
+                              fc.daysToCritical50 !== null
+                                ? ` · ${fc.thresholds.criticalPct}% ETA: ${fc.daysToCritical50}d`
+                                : fc.daysToWarning20 !== null
+                                ? ` · ${fc.thresholds.warningPct}% ETA: ${fc.daysToWarning20}d`
+                                : ''
+                            }`
+                          : '';
+                        return (
+                          <td
+                            className="px-3 py-2.5 align-middle text-right font-mono tabular-nums whitespace-nowrap"
+                            title={tip}
+                          >
+                            <div className={`font-bold ${colorClass}`}>
+                              {prob !== null ? `${prob.toFixed(1)}%` : 'N/A'}
+                            </div>
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                              {modeLabel}
                             </div>
                           </td>
                         );

@@ -119,7 +119,11 @@ describe('One-Click Bad-Sector Demo Scan Scenario', () => {
 
   it('wires the demo scan scenario across browserImageMount, nativeDriveEngine, useHardwareDrives, simulator CTAs, and App.tsx', () => {
     const mountSrc = fs.readFileSync(path.join(root, 'src/utils/browserImageMount.ts'), 'utf8');
-    const engineSrc = fs.readFileSync(path.join(root, 'src/utils/nativeDriveEngine.ts'), 'utf8');
+    const engineSrc = [
+      fs.readFileSync(path.join(root, 'src/utils/nativeDriveEngine.ts'), 'utf8'),
+      fs.readFileSync(path.join(root, 'src/utils/nativeEngine/sectorProbeAndRepair.ts'), 'utf8'),
+      fs.readFileSync(path.join(root, 'src/utils/nativeEngine/precisionScanEngine.ts'), 'utf8')
+    ].join('\n');
     const hardwareSrc = fs.readFileSync(path.join(root, 'src/hooks/useHardwareDrives.ts'), 'utf8');
     const stripSrc = fs.readFileSync(path.join(root, 'src/components/BrowserSimulatorStrip.tsx'), 'utf8');
     const emptySrc = fs.readFileSync(path.join(root, 'src/components/EmptyDriveOnboardingCard.tsx'), 'utf8');

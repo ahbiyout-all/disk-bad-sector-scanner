@@ -19,6 +19,7 @@ import {
   Lock
 } from 'lucide-react';
 import { DiskDrive, ParsedPartitionTable, RawSectorRangeResponse, VbrBootInfo } from '../types';
+import { ModalNoticeBanner } from './shared/ModalNoticeBanner';
 import { detectVbrBootInfo } from '../utils/partitionParser';
 import { isTauriDesktopRuntime, queryTauriRawSectorRange } from '../utils/nativeDriveEngine';
 import {
@@ -584,29 +585,21 @@ export const SectorHexPartitionModal: React.FC<SectorHexPartitionModalProps> = (
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-4 sm:p-5 space-y-3 text-xs">
           {(overwriteGuardBlocked || exportNotice) && (
-            <div
-              className={`p-2.5 rounded-lg border flex items-center gap-2 text-xs ${
+            <ModalNoticeBanner
+              tone={
                 overwriteGuardBlocked || exportNotice?.type === 'error'
-                  ? 'border-red-500/40 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300'
+                  ? 'danger'
                   : exportNotice?.type === 'warning'
-                  ? 'border-amber-500/40 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300'
-                  : 'border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
-              }`}
-            >
-              {overwriteGuardBlocked || exportNotice?.type === 'error' ? (
-                <AlertTriangle className="w-4 h-4 shrink-0 text-red-500" />
-              ) : exportNotice?.type === 'warning' ? (
-                <AlertTriangle className="w-4 h-4 shrink-0 text-amber-500" />
-              ) : (
-                <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-500" />
-              )}
-              <span>
-                {overwriteGuardBlocked
+                  ? 'warning'
+                  : 'success'
+              }
+              title={
+                overwriteGuardBlocked
                   ? overwriteGuardReason ||
                     '동일 드라이브 덮어쓰기 보호 장치에 의해 복구 파일 저장이 차단되었습니다.'
-                  : exportNotice?.message}
-              </span>
-            </div>
+                  : exportNotice?.message
+              }
+            />
           )}
           {activeTab === 'hex' && (
             <>

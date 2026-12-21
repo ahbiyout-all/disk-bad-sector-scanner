@@ -25,6 +25,8 @@ import {
   Wrench
 } from 'lucide-react';
 import { RecoveryUiMode } from '../types';
+import { ModalNoticeBanner } from './shared/ModalNoticeBanner';
+import { ModalEmptyState } from './shared/ModalEmptyState';
 import {
   RealPartitionRecoveryResult,
   RecoverabilityGrade,
@@ -230,36 +232,33 @@ export const PartitionRecoveryWorkbench: React.FC<PartitionRecoveryWorkbenchProp
 
         {/* BitLocker / LUKS Encrypted Volume Notice */}
         {result.encryptedVolumes && result.encryptedVolumes.length > 0 && (
-          <div className="p-3 rounded-md border border-amber-500/40 bg-amber-500/10 flex items-start gap-2.5 text-xs">
-            <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-            <div className="space-y-1 min-w-0">
-              <div className="font-bold text-amber-800 dark:text-amber-300">
-                {en
-                  ? `Password-Protected Drive Detected (${result.encryptedVolumes.map(v => v.kind).join(', ')})`
-                  : `암호로 잠긴 드라이브가 감지됨 (${result.encryptedVolumes.map(v => v.kind).join(', ')})`}
-              </div>
-              <p className="text-[11px] text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
-                {en
-                  ? 'Unlock this drive with your recovery key or passphrase above to see files inside.'
-                  : '위 안내의 "복구 키·암호로 잠금 해제" 버튼을 눌러 잠금을 풀면 내부 파일을 열람할 수 있습니다.'}
-              </p>
-            </div>
-          </div>
+          <ModalNoticeBanner
+            tone="warning"
+            icon={<Lock className="w-4 h-4" />}
+            title={
+              en
+                ? `Password-Protected Drive Detected (${result.encryptedVolumes.map(v => v.kind).join(', ')})`
+                : `암호로 잠긴 드라이브가 감지됨 (${result.encryptedVolumes.map(v => v.kind).join(', ')})`
+            }
+            description={
+              en
+                ? 'Unlock this drive with your recovery key or passphrase above to see files inside.'
+                : '위 안내의 "복구 키·암호로 잠금 해제" 버튼을 눌러 잠금을 풀면 내부 파일을 열람할 수 있습니다.'
+            }
+          />
         )}
 
         {/* Windows "This PC" Style Drive Cards Grid */}
         {simpleVisiblePartitions.length === 0 ? (
-          <div className="p-8 rounded-md border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1322] text-center space-y-2">
-            <HardDrive className="w-9 h-9 mx-auto text-slate-300 dark:text-slate-700" />
-            <div className="text-sm font-semibold text-slate-700 dark:text-slate-200">
-              {en ? 'No lost drive candidates found' : '조건에 맞는 드라이브가 없습니다'}
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              {en
+          <ModalEmptyState
+            icon={<HardDrive className="w-8 h-8" />}
+            title={en ? 'No lost drive candidates found' : '조건에 맞는 드라이브가 없습니다'}
+            description={
+              en
                 ? 'Try switching to Expert mode or running a deeper scan in Step 3.'
-                : '전체 보기 전환 또는 3단계에서 정밀 스캔으로 다시 탐색해 보세요.'}
-            </p>
-          </div>
+                : '전체 보기 전환 또는 3단계에서 정밀 스캔으로 다시 탐색해 보세요.'
+            }
+          />
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {simpleVisiblePartitions.map(({ partition: p, id }) => {
@@ -690,28 +689,31 @@ export const PartitionRecoveryWorkbench: React.FC<PartitionRecoveryWorkbenchProp
 
       {/* 1b. BitLocker / LUKS Encrypted Volume Notice */}
       {result.encryptedVolumes && result.encryptedVolumes.length > 0 && (
-        <div className="p-3 rounded-md border border-amber-500/40 bg-amber-500/10 flex items-start gap-2.5 text-xs">
-          <Lock className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-          <div className="space-y-1 min-w-0">
-            <div className="font-bold text-amber-800 dark:text-amber-300">
-              {en
-                ? `Encrypted Volume Signature Detected (${result.encryptedVolumes.map(v => v.kind).join(', ')})`
-                : `암호화된 볼륨 시그니처 감지 (${result.encryptedVolumes.map(v => v.kind).join(', ')})`}
+        <ModalNoticeBanner
+          tone="warning"
+          icon={<Lock className="w-4 h-4" />}
+          title={
+            en
+              ? `Encrypted Volume Signature Detected (${result.encryptedVolumes.map(v => v.kind).join(', ')})`
+              : `암호화된 볼륨 시그니처 감지 (${result.encryptedVolumes.map(v => v.kind).join(', ')})`
+          }
+          description={
+            <div className="space-y-1">
+              <p>
+                {en
+                  ? 'Raw NTFS $MFT or file entries cannot be decoded until decrypted with your BitLocker recovery key (or LUKS passphrase). You can still safely clone raw sectors with ddrescue or inspect partition headers.'
+                  : '암호화된 볼륨은 BitLocker 복구 키 또는 LUKS 암호로 잠금을 해제하기 전까지 $MFT 및 파일 목록을 직접 해독할 수 없습니다. 원본 보존을 위해 ddrescue 클로닝이나 헤더 검사만 수행하세요.'}
+              </p>
+              <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[10px] tabular-nums pt-0.5">
+                {result.encryptedVolumes.map((ev, i) => (
+                  <span key={`${ev.kind}-${ev.startLba}-${i}`}>
+                    [{ev.kind}] LBA {ev.startLba.toLocaleString()}~{ev.endLba.toLocaleString()} ({ev.note})
+                  </span>
+                ))}
+              </div>
             </div>
-            <p className="text-[11px] text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
-              {en
-                ? 'Raw NTFS $MFT or file entries cannot be decoded until decrypted with your BitLocker recovery key (or LUKS passphrase). You can still safely clone raw sectors with ddrescue or inspect partition headers.'
-                : '암호화된 볼륨은 BitLocker 복구 키 또는 LUKS 암호로 잠금을 해제하기 전까지 $MFT 및 파일 목록을 직접 해독할 수 없습니다. 원본 보존을 위해 ddrescue 클로닝이나 헤더 검사만 수행하세요.'}
-            </p>
-            <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[10px] text-amber-800 dark:text-amber-300 tabular-nums pt-0.5">
-              {result.encryptedVolumes.map((ev, i) => (
-                <span key={`${ev.kind}-${ev.startLba}-${i}`}>
-                  [{ev.kind}] LBA {ev.startLba.toLocaleString()}~{ev.endLba.toLocaleString()} ({ev.note})
-                </span>
-              ))}
-            </div>
-          </div>
-        </div>
+          }
+        />
       )}
 
       {/* 2. Proportional Disk LBA Visual Map Bar */}

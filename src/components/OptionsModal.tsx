@@ -55,6 +55,11 @@ import {
   validateThresholdPair
 } from '../utils/smartThresholds';
 import { UserSmartAliasRecord } from '../utils/smartAttributeCatalog';
+import {
+  DEFAULT_FORECAST_RISK_THRESHOLDS,
+  ForecastRiskThresholds
+} from '../utils/smartFailureForecast';
+import { ForecastRiskThresholdCard } from './settings/ForecastRiskThresholdCard';
 
 export type OptionsModalSubTab =
   | 'general'
@@ -83,6 +88,8 @@ export interface OptionsModalProps {
   onToggleAutoRepairMode?: () => void;
   customSmartThresholds?: CustomSmartThresholdRule[];
   onUpdateCustomSmartThresholds?: (rules: CustomSmartThresholdRule[]) => void;
+  forecastRiskThresholds?: ForecastRiskThresholds;
+  onUpdateForecastRiskThresholds?: (next: ForecastRiskThresholds) => void;
   customSmartAliases?: UserSmartAliasRecord[];
   activeDriveSmartAttributes?: DriveSmartAttribute[];
   scanRecords: SavedScanRecord[];
@@ -118,6 +125,8 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
   onToggleAutoRepairMode,
   customSmartThresholds = [],
   onUpdateCustomSmartThresholds,
+  forecastRiskThresholds = DEFAULT_FORECAST_RISK_THRESHOLDS,
+  onUpdateForecastRiskThresholds,
   customSmartAliases = [],
   activeDriveSmartAttributes = [],
   scanRecords,
@@ -1166,6 +1175,14 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                     </div>
                   </div>
                 </div>
+              )}
+
+              {/* Predictive Failure Forecast Automated Risk Thresholds */}
+              {onUpdateForecastRiskThresholds && (
+                <ForecastRiskThresholdCard
+                  thresholds={forecastRiskThresholds}
+                  onChange={onUpdateForecastRiskThresholds}
+                />
               )}
 
               {/* Quick Sensitivity Presets */}

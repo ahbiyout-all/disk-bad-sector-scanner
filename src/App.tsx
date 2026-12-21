@@ -774,6 +774,7 @@ export default function App() {
               scanRecords={watchdogHistory.scanRecords}
               smartSnapshots={watchdogHistory.smartSnapshots}
               customSmartThresholds={watchdogHistory.customSmartThresholds}
+              forecastRiskThresholds={watchdogHistory.forecastRiskThresholds}
               userSmartAliases={watchdogHistory.userSmartAliases}
               onUpdateUserSmartAliases={watchdogHistory.handleUpdateUserSmartAliases}
               onLinkSmartThresholdRule={watchdogHistory.handleLinkSmartThresholdRule}
@@ -808,6 +809,7 @@ export default function App() {
                 scanRecords={watchdogHistory.scanRecords}
                 smartSnapshots={watchdogHistory.smartSnapshots}
                 customSmartThresholds={watchdogHistory.customSmartThresholds}
+                forecastRiskThresholds={watchdogHistory.forecastRiskThresholds}
                 userSmartAliases={watchdogHistory.userSmartAliases}
                 onUpdateUserSmartAliases={watchdogHistory.handleUpdateUserSmartAliases}
                 onLinkSmartThresholdRule={watchdogHistory.handleLinkSmartThresholdRule}
@@ -856,6 +858,9 @@ export default function App() {
                 drives={hardware.drives}
                 selectedDriveId={hardware.selectedDriveId}
                 locale={locale}
+                smartSnapshots={watchdogHistory.smartSnapshots}
+                scanRecords={watchdogHistory.scanRecords}
+                forecastRiskThresholds={watchdogHistory.forecastRiskThresholds}
                 isRescanning={hardware.isRescanningDrives}
                 onRescanDrives={hardware.handleRescanDrives}
                 onSelectDriveForScan={driveId => {
@@ -992,6 +997,8 @@ export default function App() {
                 onToggleAutoRepairMode={scanEngine.handleToggleAutoRepairMode}
                 customSmartThresholds={watchdogHistory.customSmartThresholds}
                 onUpdateCustomSmartThresholds={watchdogHistory.handleUpdateCustomSmartThresholds}
+                forecastRiskThresholds={watchdogHistory.forecastRiskThresholds}
+                onUpdateForecastRiskThresholds={watchdogHistory.handleUpdateForecastRiskThresholds}
                 customSmartAliases={watchdogHistory.userSmartAliases}
                 activeDriveSmartAttributes={hardware.activeDrive?.smartAttributes || []}
                 scanRecords={watchdogHistory.scanRecords}
@@ -1034,6 +1041,9 @@ export default function App() {
           locale={locale}
           drives={hardware.drives}
           selectedDriveId={hardware.selectedDriveId}
+          smartSnapshots={watchdogHistory.smartSnapshots}
+          scanRecords={watchdogHistory.scanRecords}
+          forecastRiskThresholds={watchdogHistory.forecastRiskThresholds}
           activeReportRecord={activeReportRecord}
           onCloseReport={() => setActiveReportRecord(null)}
           completedSummaryRecord={completedSummaryRecord}

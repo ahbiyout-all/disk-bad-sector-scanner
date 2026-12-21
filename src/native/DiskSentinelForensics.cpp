@@ -166,7 +166,7 @@ DSF_API bool DSF_CALL DSF_GetForensicsEngineInfo(DSFEngineInfo* outInfo) {
     memset(outInfo, 0, sizeof(DSFEngineInfo));
 
     dsf_safe_strncpy(outInfo->engineName, "DiskSentinelForensics Pure Creative Engine", sizeof(outInfo->engineName));
-    dsf_safe_strncpy(outInfo->version, "4.7.4", sizeof(outInfo->version));
+    dsf_safe_strncpy(outInfo->version, "4.7.8", sizeof(outInfo->version));
     outInfo->capabilitiesMask =
         DSF_CAP_ZSCORE_TELEMETRY |
         DSF_CAP_EXTENT_HEATMAP |

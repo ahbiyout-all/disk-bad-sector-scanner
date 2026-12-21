@@ -931,7 +931,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   } = useWizardScanRunner({
     isOpen,
     en,
-    fallbackVersion: '4.7.4',
+    fallbackVersion: '4.7.8',
     activeScenario,
     targetMode,
     currentDrive,
@@ -1016,7 +1016,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   } = useWizardExportAndDocuments({
     isOpen,
     en,
-    fallbackVersion: '4.7.4',
+    fallbackVersion: '4.7.8',
     activeScenario,
     setActiveScenario,
     targetMode,

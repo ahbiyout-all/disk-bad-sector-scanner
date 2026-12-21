@@ -19,8 +19,8 @@
 #pragma comment(lib, "user32.lib")
 #pragma comment(lib, "advapi32.lib")
 
-#define APP_VERSION "4.7.4"
-#define NATIVE_CORE_VERSION "4.7.4"
+#define APP_VERSION "4.7.8"
+#define NATIVE_CORE_VERSION "4.7.8"
 
 bool IsRunningAsAdmin() {
     BOOL isAdmin = FALSE;

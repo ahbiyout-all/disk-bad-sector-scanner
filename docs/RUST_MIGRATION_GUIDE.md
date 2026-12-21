@@ -1,6 +1,6 @@
 # Disk Bad Sector Scanner - Rust 마이그레이션 및 네이티브 코어 구축 가이드
 
-- **문서 버전**: v4.7.4 (현재 Rust · Tauri v2 · WinPE Lite 통합 구현 기준)
+- **문서 버전**: v4.7.8 (현재 Rust · Tauri v2 · WinPE Lite 통합 구현 기준)
 - **저작자**: AhBiYout (GitHub: [AhBiYout-all](https://github.com/AhBiYout-all))
 - **소속**: CISNet (http://www.cisnet.co.kr)
 - **라이선스**: Apache-2.0
@@ -37,14 +37,14 @@ Rust는 컴파일 타임에 **메모리 안전성(Memory Safety)**과 **데이�
 
 ```
 src/native/rust/
-├── Cargo.toml             # crate-type = ["cdylib", "rlib"] (v4.7.4)
+├── Cargo.toml             # crate-type = ["cdylib", "rlib"] (v4.7.8)
 └── src/
     ├── lib.rs             # 27대 Win32 Direct I/O · Zero-Copy · USB 정책 C ABI 구현
     ├── recovery_core.rs   # 순수 Rust 삭제/파티션/카빙/LBA추적/클론/소거 코어
     ├── volume_crypto.rs   # BitLocker(-FVE-FS-) · LUKS v1/v2 휘발성 복호화
     ├── smart_db.rs        # S.M.A.R.T. 75+ ID & 모델 정규식 매칭
     ├── speed_eta.rs       # SI 십진법 속도 & 적응형 ETA 트래커
-    └── main.rs            # CLI / Native Messaging 호스트 (`APP_VERSION = "4.7.4"`)
+    └── main.rs            # CLI / Native Messaging 호스트 (`APP_VERSION = "4.7.8"`)
 ```
 
 ### 주요 익스포트/코어 함수군 (`#1` ~ `#27`):
@@ -104,3 +104,18 @@ Rust의 무비용 추상화(Zero-Cost Abstractions), 고성능 동시성(Fearles
 - **기술**: Rust 네이티브 백그라운드 서비스 또는 트레이 프로세스 구축 (RAM 점유율 약 3~5MB 수준).
 - **효과**: 위험 온도(55°C 이상) 도달 또는 `Reallocated / Pending Sector` 증가 즉시 Windows Native Toast 알림 및 경보 발령.
 
+---
+
+## 6. 대형 Rust 모듈 분할 청사진 (Recommended Rust Module-Split Blueprint)
+
+현재 CI/로컬 Windows 환경(`cargo` + MSVC 툴체인 설치 환경)에서 리팩토링을 수행할 때 적용할 권장 모듈 경계입니다. `cargo check` / `cargo test`로 컴파일을 검증하며 한 파일씩 단계적으로 분리합니다.
+
+| 대상 파일 | 현재 규모 | 권장 분리 모듈 구조 |
+| --- | --- | --- |
+| `src-tauri/src/main.rs` | ~12,069줄 | `commands/{drives,smart,surface_scan,recovery,cloner,winpe}.rs`, `win32/{ioctl,volume_guard,elevation}.rs`, `state.rs` |
+| `src/native/rust/src/recovery_core.rs` | ~7,393줄 | `fs/{ntfs,fat32,exfat,ext4}.rs`, `carving.rs`, `collision.rs`, `report.rs`, `tests.rs` |
+| `src/native/rust/src/lib.rs` | ~6,690줄 | `ffi/{exports,structs,errors}.rs`, `probe/{ata,nvme,usb}.rs`, `simd_zero.rs` |
+| `src/native/winpe-lite/src/ui.rs` | ~3,583줄 | `ui/{layout,drive_list,scan_view,recovery_view,dialogs,theme}.rs` |
+
+- **원칙**: 공개 Tauri 커맨드 이름·JSON 스키마·C ABI(`#[repr(C)]`) 시그니처는 변경하지 않고, 기존 파일에서 `pub use`로 재수출해 프론트엔드 브리지(`src/utils/*Bridge.ts`, `nativeDriveEngine.ts`) 무중단 호환성을 유지합니다.
+- **안전 게이트**: 분리 단계마다 `cargo test --workspace`와 Windows `tauri:build` 및 `build-winpe-lite.bat` 실행 검증을 통과해야 합니다.

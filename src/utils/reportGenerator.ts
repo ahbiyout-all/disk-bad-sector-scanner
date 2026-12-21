@@ -1,8 +1,46 @@
-import { DiskDrive, SavedScanRecord, SectorBlock, SpecializedScanMethodId, SurfaceScanPrecisionLevel } from '../types';
+import { DiskDrive, SavedScanRecord, SectorBlock, SmartHistorySnapshot, SpecializedScanMethodId, SurfaceScanPrecisionLevel } from '../types';
 import { SCAN_METHOD_DEFINITIONS, generateMediaSpecificDiagnosis } from './scanProfiles';
 import { PROJECT_INFO } from '../config/projectInfo';
 import { jsPDF } from 'jspdf';
 import { computeBatchWeightedThroughputMbSec } from './nativeDriveEngine';
+import {
+  buildForecastSummaryFromScanRecord,
+  ForecastReportSummary,
+  ForecastRiskThresholds
+} from './smartFailureForecast';
+
+export interface ReportForecastOptions {
+  smartSnapshots?: SmartHistorySnapshot[];
+  scanRecords?: SavedScanRecord[];
+  riskThresholds?: Partial<ForecastRiskThresholds>;
+}
+
+function escapeHtml(raw: unknown): string {
+  return String(raw ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function formatForecastRiskKo(riskLevel: ForecastReportSummary['riskLevel']): string {
+  switch (riskLevel) {
+    case 'critical': return '치명적 위험';
+    case 'elevated': return '고위험 주의';
+    case 'watch': return '추적 관찰';
+    case 'nominal': return '안정';
+    default: return '데이터 대기';
+  }
+}
+
+function formatForecastEta(days: number | null): string {
+  if (days === null) return '해당 없음';
+  if (days <= 0) return '도달함';
+  if (days >= 3650) return '10년+';
+  if (days >= 365) return `약 ${(days / 365).toFixed(1)}년`;
+  return `약 ${Math.round(days)}일`;
+}
 
 export function createScanRecordFromSession(
   drive: DiskDrive,
@@ -152,7 +190,11 @@ export function createScanRecordFromSession(
 /**
  * Enhanced CSV Exporter with complete hardware metadata and UTF-8 BOM
  */
-export function exportCsvReport(record: SavedScanRecord, badBlocks: SectorBlock[] = []) {
+export function exportCsvReport(
+  record: SavedScanRecord,
+  badBlocks: SectorBlock[] = [],
+  forecastOptions?: ReportForecastOptions
+) {
   const csvCell = (value: unknown): string => {
     let text = value === undefined || value === null ? '' : String(value);
     if (!/^===/.test(text) && /^[=+\-@\t\r]/.test(text)) {
@@ -234,8 +276,31 @@ export function exportCsvReport(record: SavedScanRecord, badBlocks: SectorBlock[
     blockRows.push(['-', 'N/A', '-', '-', '-', '배드섹터 없음 (Healthy)', '-', '-', '-', '정상 (OK)']);
   }
 
+  const forecast = buildForecastSummaryFromScanRecord(
+    record,
+    forecastOptions?.smartSnapshots,
+    forecastOptions?.scanRecords,
+    forecastOptions?.riskThresholds
+  );
+  const forecastRows: string[][] = [];
+  if (forecast) {
+    forecastRows.push(['=== 예측 고장 확률 분석 (Predictive Failure Forecast) ===']);
+    forecastRows.push(['예측 모델', forecast.modelMode === 'hybrid_regression' ? 'OLS 회귀 + Weibull 혼합' : 'Weibull 기준선']);
+    forecastRows.push(['위험 등급', formatForecastRiskKo(forecast.riskLevel)]);
+    forecastRows.push(['관측 표본 수 / 기간', `${forecast.historyCount}건 / ${forecast.observationSpanDays.toFixed(1)}일`]);
+    forecastRows.push(['현재 종합 고장 위험 (90일)', forecast.currentProbPct !== null ? `${forecast.currentProbPct.toFixed(2)}%` : 'N/A']);
+    forecastRows.push(['예측 고장 확률 (30일 / 90일 / 365일)', `${forecast.forecast30dPct?.toFixed(2) ?? 'N/A'}% / ${forecast.forecast90dPct?.toFixed(2) ?? 'N/A'}% / ${forecast.forecast365dPct?.toFixed(2) ?? 'N/A'}%`]);
+    forecastRows.push(['회귀 기울기 / R²', forecast.slopePctPerDay !== null ? `${forecast.slopePctPerDay >= 0 ? '+' : ''}${forecast.slopePctPerDay.toFixed(3)}%/일 / ${forecast.rSquared?.toFixed(3) ?? 'N/A'}` : 'N/A (Weibull 기준)']);
+    forecastRows.push([`임계치 도달 예상 (${forecast.thresholds.warningPct}% 주의 / ${forecast.thresholds.criticalPct}% 위험)`, `${formatForecastEta(forecast.daysToWarning20)} / ${formatForecastEta(forecast.daysToCritical50)}`]);
+    if (forecast.primaryDrivers.length > 0) {
+      forecastRows.push(['주요 위험 요인', forecast.primaryDrivers.map(d => `${d.labelKo} (${d.valueText})`).join(', ')]);
+    }
+    forecastRows.push([]);
+  }
+
   const csvContent = '\uFEFF' + [
     ...metadataRows.map(r => r.map(csvCell).join(',')),
+    ...forecastRows.map(r => r.map(csvCell).join(',')),
     ...smartRows.map(r => r.map(csvCell).join(',')),
     ...blockRows.map(r => r.map(csvCell).join(','))
   ].join('\n');
@@ -255,7 +320,11 @@ export function exportCsvReport(record: SavedScanRecord, badBlocks: SectorBlock[
 /**
  * High-Resolution PDF Certificate Generator via HTML5 Canvas & jsPDF
  */
-export async function exportPdfReport(record: SavedScanRecord, badBlocks: SectorBlock[] = []): Promise<void> {
+export async function exportPdfReport(
+  record: SavedScanRecord,
+  badBlocks: SectorBlock[] = [],
+  forecastOptions?: ReportForecastOptions
+): Promise<void> {
   const width = 1240;
   const height = 1754; // A4 aspect ratio @ 150 DPI
   const canvas = document.createElement('canvas');
@@ -561,6 +630,94 @@ export async function exportPdfReport(record: SavedScanRecord, badBlocks: Sector
     ctx.fillText(String(it.val), x + 12, currentY + 48);
   });
 
+  currentY += smartGridH + 30;
+
+  // --- Section 6: Predictive Failure Probability Forecast ---
+  const forecast = buildForecastSummaryFromScanRecord(
+    record,
+    forecastOptions?.smartSnapshots,
+    forecastOptions?.scanRecords,
+    forecastOptions?.riskThresholds
+  );
+  if (forecast && currentY + 185 < height - 95) {
+    ctx.fillStyle = '#1E293B';
+    ctx.font = 'bold 18px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif';
+    ctx.fillText('6. 예측 고장 확률 및 회귀 추세 요약 (Predictive Failure Forecast)', 50, currentY);
+    currentY += 14;
+
+    const cardH = 148;
+    const isHigh = forecast.riskLevel === 'critical' || forecast.riskLevel === 'elevated';
+    ctx.fillStyle = isHigh ? '#FFF7ED' : '#F8FAFC';
+    ctx.beginPath();
+    ctx.roundRect(50, currentY, 1140, cardH, 8);
+    ctx.fill();
+    ctx.strokeStyle = isHigh ? '#FDBA74' : '#CBD5E1';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    ctx.fillStyle = '#334155';
+    ctx.font = 'bold 12px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif';
+    const modeTitle =
+      forecast.modelMode === 'hybrid_regression'
+        ? `모델: OLS 회귀 + Weibull 혼합 (표본 ${forecast.historyCount}건 / 관측 ${forecast.observationSpanDays.toFixed(1)}일)`
+        : `모델: Weibull 조건부 기준선 (단일/초기 관측 ${forecast.historyCount}건)`;
+    ctx.fillText(modeTitle, 70, currentY + 26);
+
+    const badgeColor =
+      forecast.riskLevel === 'critical'
+        ? '#DC2626'
+        : forecast.riskLevel === 'elevated'
+        ? '#EA580C'
+        : forecast.riskLevel === 'watch'
+        ? '#D97706'
+        : '#059669';
+    ctx.fillStyle = badgeColor;
+    ctx.font = 'bold 13px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif';
+    ctx.fillText(`위험 등급: ${formatForecastRiskKo(forecast.riskLevel)}`, 960, currentY + 26);
+
+    const kpis = [
+      { label: '현재 종합 위험 (90일)', val: forecast.currentProbPct !== null ? `${forecast.currentProbPct.toFixed(2)}%` : 'N/A' },
+      { label: '30일 예측', val: forecast.forecast30dPct !== null ? `${forecast.forecast30dPct.toFixed(2)}%` : 'N/A' },
+      { label: '90일 예측', val: forecast.forecast90dPct !== null ? `${forecast.forecast90dPct.toFixed(2)}%` : 'N/A' },
+      { label: '365일 예측', val: forecast.forecast365dPct !== null ? `${forecast.forecast365dPct.toFixed(2)}%` : 'N/A' },
+      {
+        label: `임계치 도달 (${forecast.thresholds.warningPct}% / ${forecast.thresholds.criticalPct}%)`,
+        val: `${formatForecastEta(forecast.daysToWarning20)} / ${formatForecastEta(forecast.daysToCritical50)}`
+      }
+    ];
+    const kw = 208;
+    kpis.forEach((k, idx) => {
+      const kx = 70 + idx * (kw + 15);
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.roundRect(kx, currentY + 42, kw, 62, 6);
+      ctx.fill();
+      ctx.strokeStyle = '#E2E8F0';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = '#64748B';
+      ctx.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif';
+      ctx.fillText(k.label, kx + 10, currentY + 64);
+
+      ctx.fillStyle = '#0F172A';
+      ctx.font = 'bold 14px -apple-system, BlinkMacSystemFont, "Segoe UI", monospace';
+      ctx.fillText(k.val, kx + 10, currentY + 89, kw - 16);
+    });
+
+    ctx.fillStyle = '#475569';
+    ctx.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif';
+    const slopeInfo =
+      forecast.slopePctPerDay !== null
+        ? `기울기: ${forecast.slopePctPerDay >= 0 ? '+' : ''}${forecast.slopePctPerDay.toFixed(3)}%/일 · R²=${forecast.rSquared?.toFixed(3) ?? 'N/A'}`
+        : '기울기: 회귀 추세선 산출 대기 (최소 1시간 간격 스냅샷 2건 필요)';
+    const driverInfo =
+      forecast.primaryDrivers.length > 0
+        ? ` | 주요 인자: ${forecast.primaryDrivers.map(d => `${d.labelKo}(${d.valueText})`).join(', ')}`
+        : '';
+    ctx.fillText(slopeInfo + driverInfo, 70, currentY + 130, 1100);
+  }
+
   // --- Footer Seal & Certificate Notice ---
   const footerY = height - 85;
   ctx.strokeStyle = '#E2E8F0';
@@ -605,6 +762,137 @@ export function exportJsonReport(record: SavedScanRecord) {
   document.body.appendChild(link);
   link.click();
   document.body.removeChild(link);
+}
+
+/**
+ * Generates a standalone printable HTML diagnostic certificate including the
+ * predictive S.M.A.R.T. failure probability forecast summary.
+ */
+export function buildHtmlReportDocument(
+  record: SavedScanRecord,
+  badBlocks: SectorBlock[] = [],
+  forecastOptions?: ReportForecastOptions
+): string {
+  const forecast = buildForecastSummaryFromScanRecord(
+    record,
+    forecastOptions?.smartSnapshots,
+    forecastOptions?.scanRecords,
+    forecastOptions?.riskThresholds
+  );
+  const isHealthy = record.badCount === 0;
+  const forecastSection = forecast
+    ? `<section class="card">
+        <h2>예측 고장 확률 및 회귀 추세 요약 (Predictive Failure Forecast)</h2>
+        <p class="meta">모델: ${
+          forecast.modelMode === 'hybrid_regression'
+            ? `OLS 회귀 + Weibull 혼합 (표본 ${forecast.historyCount}건 / 관측 ${forecast.observationSpanDays.toFixed(1)}일)`
+            : `Weibull 조건부 기준선 (관측 ${forecast.historyCount}건)`
+        } · 위험 등급: <strong>${escapeHtml(formatForecastRiskKo(forecast.riskLevel))}</strong></p>
+        <div class="grid">
+          <div class="kpi"><span>현재 위험 (90일)</span><strong>${forecast.currentProbPct !== null ? `${forecast.currentProbPct.toFixed(2)}%` : 'N/A'}</strong></div>
+          <div class="kpi"><span>30일 예측</span><strong>${forecast.forecast30dPct !== null ? `${forecast.forecast30dPct.toFixed(2)}%` : 'N/A'}</strong></div>
+          <div class="kpi"><span>90일 예측</span><strong>${forecast.forecast90dPct !== null ? `${forecast.forecast90dPct.toFixed(2)}%` : 'N/A'}</strong></div>
+          <div class="kpi"><span>365일 예측</span><strong>${forecast.forecast365dPct !== null ? `${forecast.forecast365dPct.toFixed(2)}%` : 'N/A'}</strong></div>
+          <div class="kpi"><span>임계치 도달 (${escapeHtml(forecast.thresholds.warningPct)}% / ${escapeHtml(forecast.thresholds.criticalPct)}%)</span><strong>${escapeHtml(formatForecastEta(forecast.daysToWarning20))} / ${escapeHtml(formatForecastEta(forecast.daysToCritical50))}</strong></div>
+        </div>
+        <p class="meta">${
+          forecast.slopePctPerDay !== null
+            ? `회귀 기울기: ${forecast.slopePctPerDay >= 0 ? '+' : ''}${forecast.slopePctPerDay.toFixed(3)}%/일 · R²=${forecast.rSquared?.toFixed(3) ?? 'N/A'}`
+            : '회귀 추세선 산출 대기 (최소 1시간 간격 스냅샷 2건 필요)'
+        }${
+          forecast.primaryDrivers.length > 0
+            ? ` · 주요 요인: ${forecast.primaryDrivers.map(d => escapeHtml(`${d.labelKo} (${d.valueText})`)).join(', ')}`
+            : ''
+        }</p>
+      </section>`
+    : '';
+
+  const badRows =
+    badBlocks.length > 0
+      ? badBlocks
+          .slice(0, 100)
+          .map(
+            (b, i) => `<tr><td>${i + 1}</td><td>#${escapeHtml(b.lba.toLocaleString())}</td><td>${escapeHtml(b.status.toUpperCase())}</td><td>${escapeHtml(b.responseTimeMs)} ms</td><td>${escapeHtml(b.errorCode || 'UNC')}</td></tr>`
+          )
+          .join('')
+      : '<tr><td colspan="5">검출된 배드섹터가 없습니다.</td></tr>';
+
+  const smartRows =
+    record.smartSnapshot && record.smartSnapshot.length > 0
+      ? `<section class="card"><h2>S.M.A.R.T. 스냅샷</h2><table><thead><tr><th>ID</th><th>속성명</th><th>현재</th><th>임계치</th><th>Raw</th><th>상태</th></tr></thead><tbody>${record.smartSnapshot
+          .map(
+            s => `<tr><td>${escapeHtml(s.id)}</td><td>${escapeHtml(s.name)}</td><td>${escapeHtml(s.current)}</td><td>${escapeHtml(s.threshold)}</td><td>${escapeHtml(s.raw)}</td><td>${escapeHtml(s.status.toUpperCase())}</td></tr>`
+          )
+          .join('')}</tbody></table></section>`
+      : '';
+
+  return `<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8" />
+<title>Disk Bad Sector Scanner Report - ${escapeHtml(record.driveModel)}</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif; color: #0f172a; margin: 24px; line-height: 1.5; }
+  header { border-bottom: 2px solid #1e3a8a; padding-bottom: 12px; margin-bottom: 18px; }
+  h1 { margin: 0 0 4px; font-size: 20px; }
+  h2 { margin: 0 0 8px; font-size: 14px; color: #1e293b; }
+  .meta { font-size: 12px; color: #475569; margin: 4px 0; }
+  .card { border: 1px solid #cbd5e1; border-radius: 8px; padding: 14px; margin-bottom: 14px; background: #f8fafc; }
+  .status { font-weight: 700; color: ${isHealthy ? '#047857' : '#b91c1c'}; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; margin: 8px 0; }
+  .kpi { background: #fff; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 10px; }
+  .kpi span { display: block; font-size: 11px; color: #64748b; }
+  .kpi strong { font-family: monospace; font-size: 14px; }
+  table { width: 100%; border-collapse: collapse; font-size: 12px; background: #fff; }
+  th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; }
+  th { background: #e2e8f0; }
+  footer { font-size: 11px; color: #64748b; border-top: 1px solid #cbd5e1; padding-top: 10px; margin-top: 18px; }
+</style>
+</head>
+<body>
+  <header>
+    <h1>Disk Bad Sector Scanner 진단 보고서 (${escapeHtml(PROJECT_INFO.version)})</h1>
+    <div class="meta">ID: ${escapeHtml(record.id)} · 일시: ${escapeHtml(record.date)} · 모델: ${escapeHtml(record.driveModel)} · S/N: ${escapeHtml(record.driveSerial)}</div>
+  </header>
+  <section class="card">
+    <h2>판정 요약</h2>
+    <p class="status">${isHealthy ? 'PASS - 배드섹터 0개' : `FAIL - 배드섹터 ${escapeHtml(record.badCount)}개`} · 건강도: ${record.healthScore !== null ? `${escapeHtml(record.healthScore)}%` : 'N/A'}</p>
+    <p class="meta">${escapeHtml(record.recommendation)}</p>
+    <div class="grid">
+      <div class="kpi"><span>정상 (&lt;10ms)</span><strong>${escapeHtml(record.goodCount)}</strong></div>
+      <div class="kpi"><span>일반 (&lt;50ms)</span><strong>${escapeHtml(record.normalCount)}</strong></div>
+      <div class="kpi"><span>지연 (&lt;150ms)</span><strong>${escapeHtml(record.slowCount)}</strong></div>
+      <div class="kpi"><span>위험 (&lt;500ms)</span><strong>${escapeHtml(record.criticalCount)}</strong></div>
+      <div class="kpi"><span>배드섹터</span><strong>${escapeHtml(record.badCount)}</strong></div>
+    </div>
+  </section>
+  ${forecastSection}
+  <section class="card">
+    <h2>검출된 결함 목록</h2>
+    <table><thead><tr><th>No.</th><th>LBA</th><th>상태</th><th>지연</th><th>코드</th></tr></thead><tbody>${badRows}</tbody></table>
+  </section>
+  ${smartRows}
+  <footer>Disk Bad Sector Scanner ${escapeHtml(PROJECT_INFO.version)} · ATA SFF-8035i / NVMe Spec 2.0 · Apache 2.0</footer>
+</body>
+</html>`;
+}
+
+export function exportHtmlReport(
+  record: SavedScanRecord,
+  badBlocks: SectorBlock[] = [],
+  forecastOptions?: ReportForecastOptions
+): void {
+  const html = buildHtmlReportDocument(record, badBlocks, forecastOptions);
+  const blob = new Blob([html], { type: 'text/html;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  const safeSerial = record.driveSerial.replace(/[^a-zA-Z0-9_-]/g, '_');
+  link.setAttribute('download', `DiskSentinel_Diagnostic_Report_${safeSerial}_${Date.now()}.html`);
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(url);
 }
 
 /**

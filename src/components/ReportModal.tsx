@@ -1,21 +1,77 @@
-import React, { useState } from 'react';
-import { SavedScanRecord, SectorBlock } from '../types';
-import { X, Printer, Download, FileSpreadsheet, ShieldAlert, CheckCircle2, HardDrive, Calendar, Check, Activity, ShieldCheck, FileText, Loader2 } from 'lucide-react';
-import { exportCsvReport, exportPdfReport, exportJsonReport, exportOtelMetricsReport } from '../utils/reportGenerator';
+import React, { useMemo, useState } from 'react';
+import { SavedScanRecord, SectorBlock, SmartHistorySnapshot } from '../types';
+import {
+  X,
+  Printer,
+  Download,
+  FileSpreadsheet,
+  ShieldAlert,
+  CheckCircle2,
+  HardDrive,
+  Calendar,
+  Activity,
+  ShieldCheck,
+  FileText,
+  Loader2,
+  TrendingUp,
+  Globe
+} from 'lucide-react';
+import {
+  exportCsvReport,
+  exportHtmlReport,
+  exportPdfReport,
+  exportJsonReport,
+  exportOtelMetricsReport
+} from '../utils/reportGenerator';
+import {
+  buildForecastSummaryFromScanRecord,
+  ForecastRiskThresholds
+} from '../utils/smartFailureForecast';
 import { getDemoFaultSummary } from '../utils/demoScanScenario';
+import { ModalNoticeBanner } from './shared/ModalNoticeBanner';
 
 interface ReportModalProps {
   record: SavedScanRecord;
   badBlocks?: SectorBlock[];
+  smartSnapshots?: SmartHistorySnapshot[];
+  scanRecords?: SavedScanRecord[];
+  forecastRiskThresholds?: Partial<ForecastRiskThresholds>;
   onClose: () => void;
+}
+
+function formatEta(days: number | null): string {
+  if (days === null) return '해당 없음';
+  if (days <= 0) return '도달함';
+  if (days >= 3650) return '10년+';
+  if (days >= 365) return `약 ${(days / 365).toFixed(1)}년`;
+  return `약 ${Math.round(days).toLocaleString()}일`;
 }
 
 export const ReportModal: React.FC<ReportModalProps> = ({
   record,
   badBlocks = [],
+  smartSnapshots = [],
+  scanRecords = [],
+  forecastRiskThresholds,
   onClose
 }) => {
   const [isExportingPdf, setIsExportingPdf] = useState(false);
+
+  const forecastOptions = useMemo(
+    () => ({ smartSnapshots, scanRecords, riskThresholds: forecastRiskThresholds }),
+    [smartSnapshots, scanRecords, forecastRiskThresholds]
+  );
+
+  const forecastSummary = useMemo(
+    () =>
+      buildForecastSummaryFromScanRecord(
+        record,
+        smartSnapshots,
+        scanRecords,
+        forecastRiskThresholds
+      ),
+    [record, smartSnapshots, scanRecords, forecastRiskThresholds]
+  );
 
   const handlePrint = () => {
     window.print();
@@ -24,7 +80,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({
   const handleExportPdf = async () => {
     setIsExportingPdf(true);
     try {
-      await exportPdfReport(record, badBlocks);
+      await exportPdfReport(record, badBlocks, forecastOptions);
     } catch (e) {
       console.error('Failed to export PDF:', e);
     } finally {
@@ -32,8 +88,12 @@ export const ReportModal: React.FC<ReportModalProps> = ({
     }
   };
 
+  const handleExportHtml = () => {
+    exportHtmlReport(record, badBlocks, forecastOptions);
+  };
+
   const handleExportCsv = () => {
-    exportCsvReport(record, badBlocks);
+    exportCsvReport(record, badBlocks, forecastOptions);
   };
 
   const handleExportJson = () => {
@@ -68,6 +128,15 @@ export const ReportModal: React.FC<ReportModalProps> = ({
             >
               {isExportingPdf ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileText className="w-3.5 h-3.5" />}
               <span>{isExportingPdf ? 'PDF 생성 중...' : 'PDF 내보내기'}</span>
+            </button>
+
+            <button
+              onClick={handleExportHtml}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white transition-colors cursor-pointer shadow-xs"
+              title="예측 고장 확률 요약 포함 단일 HTML 진단 보고서 다운로드 (.html)"
+            >
+              <Globe className="w-3.5 h-3.5" />
+              <span>HTML</span>
             </button>
 
             <button
@@ -190,35 +259,38 @@ export const ReportModal: React.FC<ReportModalProps> = ({
           )}
 
           {demoSummary && (
-            <div className="p-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200 text-xs space-y-2">
-              <div className="font-bold text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
-                <ShieldAlert className="w-4 h-4 shrink-0" />
-                <span>시뮬레이션 데모 볼륨 진단 미리보기 ({demoSummary.fileName})</span>
-              </div>
-              <p className="text-[11px] leading-relaxed opacity-90">{demoSummary.disclaimerKo}</p>
-              <div className="overflow-x-auto border border-amber-500/30 rounded bg-white/80 dark:bg-slate-950/60">
-                <table className="w-full text-left text-[11px] font-mono tabular-nums">
-                  <thead className="bg-amber-500/15 text-amber-900 dark:text-amber-200">
-                    <tr>
-                      <th className="px-2.5 py-1">등급</th>
-                      <th className="px-2.5 py-1">LBA 범위</th>
-                      <th className="px-2.5 py-1">시뮬레이션 코드</th>
-                      <th className="px-2.5 py-1 font-sans">설명</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-amber-500/20">
-                    {demoSummary.zones.map(zone => (
-                      <tr key={zone.id}>
-                        <td className="px-2.5 py-1 font-bold uppercase">{zone.status}</td>
-                        <td className="px-2.5 py-1">#{zone.startLba.toLocaleString()}~#{zone.endLba.toLocaleString()}</td>
-                        <td className="px-2.5 py-1">{zone.errorCode}</td>
-                        <td className="px-2.5 py-1 font-sans">{zone.labelKo}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
+            <ModalNoticeBanner
+              tone="demo"
+              icon={<ShieldAlert className="w-4 h-4" />}
+              title={`시뮬레이션 데모 볼륨 진단 미리보기 (${demoSummary.fileName})`}
+              description={
+                <div className="space-y-2 mt-0.5">
+                  <p>{demoSummary.disclaimerKo}</p>
+                  <div className="overflow-x-auto border border-amber-500/30 rounded bg-white/80 dark:bg-slate-950/60">
+                    <table className="w-full text-left text-[11px] font-mono tabular-nums">
+                      <thead className="bg-amber-500/15 text-amber-900 dark:text-amber-200">
+                        <tr>
+                          <th className="px-2.5 py-1">등급</th>
+                          <th className="px-2.5 py-1">LBA 범위</th>
+                          <th className="px-2.5 py-1">시뮬레이션 코드</th>
+                          <th className="px-2.5 py-1 font-sans">설명</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-amber-500/20">
+                        {demoSummary.zones.map(zone => (
+                          <tr key={zone.id}>
+                            <td className="px-2.5 py-1 font-bold uppercase">{zone.status}</td>
+                            <td className="px-2.5 py-1">#{zone.startLba.toLocaleString()}~#{zone.endLba.toLocaleString()}</td>
+                            <td className="px-2.5 py-1">{zone.errorCode}</td>
+                            <td className="px-2.5 py-1 font-sans">{zone.labelKo}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              }
+            />
           )}
 
           {/* Diagnostic Result Banner */}
@@ -295,6 +367,91 @@ export const ReportModal: React.FC<ReportModalProps> = ({
               )}
             </div>
           </div>
+
+          {/* Predictive S.M.A.R.T. Failure Probability Forecast Summary */}
+          {forecastSummary && (
+            <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/70 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-xs font-bold tracking-wider text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                  <TrendingUp className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                  <span>예측 고장 확률 요약 (Predictive Failure Forecast)</span>
+                </h3>
+                <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                  {forecastSummary.modelMode === 'hybrid_regression'
+                    ? `OLS 회귀 + Weibull (${forecastSummary.historyCount}건 · ${forecastSummary.observationSpanDays.toFixed(1)}일)`
+                    : `Weibull 기준선 (${forecastSummary.historyCount}건)`}
+                  {' · '}
+                  <strong
+                    className={
+                      forecastSummary.riskLevel === 'critical'
+                        ? 'text-red-600 dark:text-red-400'
+                        : forecastSummary.riskLevel === 'elevated'
+                        ? 'text-orange-600 dark:text-orange-400'
+                        : forecastSummary.riskLevel === 'watch'
+                        ? 'text-amber-600 dark:text-amber-400'
+                        : 'text-emerald-600 dark:text-emerald-400'
+                    }
+                  >
+                    {forecastSummary.riskLevel === 'critical'
+                      ? '치명적 위험'
+                      : forecastSummary.riskLevel === 'elevated'
+                      ? '고위험 주의'
+                      : forecastSummary.riskLevel === 'watch'
+                      ? '추적 관찰'
+                      : '안정'}
+                  </strong>
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs font-mono tabular-nums">
+                <div className="p-2 rounded bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                  <div className="font-sans text-[10px] text-slate-500">현재 위험 (90일)</div>
+                  <div className="font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                    {forecastSummary.currentProbPct !== null ? `${forecastSummary.currentProbPct.toFixed(2)}%` : 'N/A'}
+                  </div>
+                </div>
+                <div className="p-2 rounded bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                  <div className="font-sans text-[10px] text-slate-500">30일 예측</div>
+                  <div className="font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                    {forecastSummary.forecast30dPct !== null ? `${forecastSummary.forecast30dPct.toFixed(2)}%` : 'N/A'}
+                  </div>
+                </div>
+                <div className="p-2 rounded bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                  <div className="font-sans text-[10px] text-slate-500">90일 예측</div>
+                  <div className="font-bold text-blue-600 dark:text-blue-400 mt-0.5">
+                    {forecastSummary.forecast90dPct !== null ? `${forecastSummary.forecast90dPct.toFixed(2)}%` : 'N/A'}
+                  </div>
+                </div>
+                <div className="p-2 rounded bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                  <div className="font-sans text-[10px] text-slate-500">365일 예측</div>
+                  <div className="font-bold text-slate-900 dark:text-slate-100 mt-0.5">
+                    {forecastSummary.forecast365dPct !== null ? `${forecastSummary.forecast365dPct.toFixed(2)}%` : 'N/A'}
+                  </div>
+                </div>
+                <div className="p-2 rounded bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 col-span-2 sm:col-span-1">
+                  <div className="font-sans text-[10px] text-slate-500">
+                    임계치 도달 ({forecastSummary.thresholds.warningPct}% / {forecastSummary.thresholds.criticalPct}%)
+                  </div>
+                  <div className="font-bold text-[11px] text-slate-900 dark:text-slate-100 mt-0.5">
+                    {formatEta(forecastSummary.daysToWarning20)} / {formatEta(forecastSummary.daysToCritical50)}
+                  </div>
+                </div>
+              </div>
+
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center justify-between gap-2">
+                <span className="font-mono tabular-nums">
+                  {forecastSummary.slopePctPerDay !== null
+                    ? `회귀 기울기: ${forecastSummary.slopePctPerDay >= 0 ? '+' : ''}${forecastSummary.slopePctPerDay.toFixed(3)}%/일 · R²=${forecastSummary.rSquared?.toFixed(3) ?? 'N/A'}`
+                    : '회귀 기울기: 최소 1시간 간격 스냅샷 2건 이상 누적 시 산출'}
+                </span>
+                {forecastSummary.primaryDrivers.length > 0 && (
+                  <span>
+                    주요 요인: {forecastSummary.primaryDrivers.map(d => `${d.labelKo}(${d.valueText})`).join(', ')}
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
 
           {/* Bad Sectors LBA Table */}
           {record.badCount > 0 && (

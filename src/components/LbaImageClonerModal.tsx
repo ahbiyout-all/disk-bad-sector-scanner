@@ -23,6 +23,7 @@ import {
   LbaCloneSessionState,
   PartitionEntryRecord
 } from '../types';
+import { ModalNoticeBanner } from './shared/ModalNoticeBanner';
 import {
   coalesceCloneIntervals,
   createInitialCloneSession,
@@ -1266,15 +1267,11 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
         {/* Body */}
         <div className={`p-4 sm:p-5 space-y-4 text-xs ${isInline ? '' : 'overflow-y-auto'}`}>
           {!mediaActive && (
-            <div className="p-3 rounded-lg border border-amber-500/40 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300 flex items-start gap-2">
-              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-500" />
-              <div>
-                <div className="font-bold">Tauri 데스크톱 IPC 또는 브라우저 이미지 마운트 필요</div>
-                <p className="text-[11px] opacity-90">
-                  물리 디스크 직접 복제는 Tauri 데스크톱 앱에서 실행되며, 웹에서는 OPFS/로컬 디스크 이미지(.img/.dd)를 장착하면 브라우저 ddrescue 복제 및 이미지 다운로드를 즉시 실행할 수 있습니다.
-                </p>
-              </div>
-            </div>
+            <ModalNoticeBanner
+              tone="warning"
+              title="Tauri 데스크톱 IPC 또는 브라우저 이미지 마운트 필요"
+              description="물리 디스크 직접 복제는 Tauri 데스크톱 앱에서 실행되며, 웹에서는 OPFS/로컬 디스크 이미지(.img/.dd)를 장착하면 브라우저 ddrescue 복제 및 이미지 다운로드를 즉시 실행할 수 있습니다."
+            />
           )}
 
           {/* Auto-Detected Resume Checkpoint Banner */}

@@ -763,7 +763,7 @@ pub fn build_winpe_diagnostic_report_text(
 ) -> String {
     let mut lines = Vec::new();
     lines.push("======================================================================".to_string());
-    lines.push("  Disk Bad Sector Scanner v4.7.4 - WinPE Offline Diagnostic Report".to_string());
+    lines.push("  Disk Bad Sector Scanner v4.7.8 - WinPE Offline Diagnostic Report".to_string());
     lines.push("======================================================================".to_string());
     lines.push(format!(
         "Timestamp(Unix): {} | Mode: {} | SystemDrive: {} | Firmware: {}",
@@ -7022,7 +7022,7 @@ pub fn run_headless_batch_verify_json(drive_filter: Option<u32>) -> String {
     }
 
     format!(
-        "{{\n  \"version\": \"4.7.4\",\n  \"winpe\": {},\n  \"driveCount\": {},\n  \"drives\": [\n{}\n  ]\n}}",
+        "{{\n  \"version\": \"4.7.8\",\n  \"winpe\": {},\n  \"driveCount\": {},\n  \"drives\": [\n{}\n  ]\n}}",
         in_pe,
         entries.len(),
         entries.join(",\n")

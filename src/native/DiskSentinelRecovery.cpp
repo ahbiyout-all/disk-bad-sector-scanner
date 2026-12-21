@@ -406,7 +406,7 @@ static bool dsr_parse_mft_internal(
 DSR_API bool DSR_CALL DSR_GetRecoveryEngineInfo(DSREngineInfo* outInfo) {
     if (!outInfo) return false;
     memset(outInfo, 0, sizeof(DSREngineInfo));
-    dsr_safe_strcpy(outInfo->version, "4.7.4", sizeof(outInfo->version));
+    dsr_safe_strcpy(outInfo->version, "4.7.8", sizeof(outInfo->version));
     outInfo->capabilityMask =
         DSR_CAP_CARVE_16SIG |
         DSR_CAP_NTFS_MFT_USA |

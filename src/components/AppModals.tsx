@@ -6,10 +6,12 @@ import {
   RecoveryToolTab,
   RecoveryUiMode,
   SavedScanRecord,
-  SectorBlock
+  SectorBlock,
+  SmartHistorySnapshot
 } from '../types';
 import { PROJECT_INFO, ReleaseInfo } from '../config/projectInfo';
 import type { WizardScenario } from '../utils/scanResultDocument';
+import type { ForecastRiskThresholds } from '../utils/smartFailureForecast';
 import { UserRecoveryWizardModal } from './UserRecoveryWizardModal';
 import { WinpePowerConfirmModal } from './WinpePowerConfirmModal';
 
@@ -27,6 +29,9 @@ export interface AppModalsProps {
   locale: AppLocale;
   drives: DiskDrive[];
   selectedDriveId: string;
+  smartSnapshots?: SmartHistorySnapshot[];
+  scanRecords?: SavedScanRecord[];
+  forecastRiskThresholds?: Partial<ForecastRiskThresholds>;
   activeReportRecord: SavedScanRecord | null;
   onCloseReport: () => void;
   completedSummaryRecord: SavedScanRecord | null;
@@ -68,6 +73,9 @@ export function AppModals({
   locale,
   drives,
   selectedDriveId,
+  smartSnapshots = [],
+  scanRecords = [],
+  forecastRiskThresholds,
   activeReportRecord,
   onCloseReport,
   completedSummaryRecord,
@@ -111,6 +119,9 @@ export function AppModals({
           <ReportModal
             record={activeReportRecord}
             badBlocks={resolveBadBlocksForRecord(activeReportRecord)}
+            smartSnapshots={smartSnapshots}
+            scanRecords={scanRecords}
+            forecastRiskThresholds={forecastRiskThresholds}
             onClose={onCloseReport}
           />
         )}

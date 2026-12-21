@@ -8,6 +8,7 @@ import {
   UserSmartAliasRecord
 } from '../utils/smartAttributeCatalog';
 import { PROJECT_INFO } from '../config/projectInfo';
+import { ModalNoticeBanner } from './shared/ModalNoticeBanner';
 import {
   X,
   Cpu,
@@ -574,12 +575,12 @@ export const DiskHardwareDetailsModal: React.FC<DiskHardwareDetailsModalProps> =
                   </div>
                 </div>
                 {specs.linkProbe?.isLinkDowngraded && (
-                  <div className="mt-3 p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 text-[11px] text-amber-800 dark:text-amber-300 flex items-center gap-2">
-                    <AlertTriangle className="w-4 h-4 shrink-0 text-amber-500" />
-                    <span>
-                      장치 최대 지원 속도({specs.linkProbe.maxSpeedLabel || 'N/A'}) 대비 현재 협상 링크({specs.linkProbe.currentSpeedLabel || 'N/A'})가 다운그레이드되어 실행 중입니다. 슬롯 레인 공유, 케이블 또는 USB 허브 대역폭 병목을 점검하세요.
-                    </span>
-                  </div>
+                  <ModalNoticeBanner
+                    tone="warning"
+                    className="mt-3"
+                    title="인터페이스 링크 속도 저하 감지"
+                    description={`장치 최대 지원 속도(${specs.linkProbe.maxSpeedLabel || 'N/A'}) 대비 현재 협상 링크(${specs.linkProbe.currentSpeedLabel || 'N/A'})가 다운그레이드되어 실행 중입니다. 슬롯 레인 공유, 케이블 또는 USB 허브 대역폭 병목을 점검하세요.`}
+                  />
                 )}
               </div>
 

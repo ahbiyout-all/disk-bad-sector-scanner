@@ -113,7 +113,7 @@ describe('Desktop Audit Fixes — Protocol, IPC Fallbacks, Dialogs & Honest Labe
               return {
                 nativeDllLoaded: false,
                 dllPath: null,
-                version: '4.7.4-rust-core',
+                version: '4.7.8-rust-core',
                 capabilityMask: 0x1ff,
                 selfTestPassed: true,
                 supportedSignatureCount: 24,
@@ -237,10 +237,13 @@ describe('Desktop Audit Fixes — Protocol, IPC Fallbacks, Dialogs & Honest Labe
 
   it('caches NTFS Resident payloads, guards unaligned/>2TiB DiskSpans, separates Win32 error 50/19, and disables Conveyance on NVMe', () => {
     const mainRs = fs.readFileSync(path.join(rootDir, 'src-tauri', 'src', 'main.rs'), 'utf8');
-    const healthDash = fs.readFileSync(
-      path.join(rootDir, 'src', 'components', 'HealthSummaryDashboard.tsx'),
-      'utf8'
-    );
+    const healthDash = [
+      fs.readFileSync(path.join(rootDir, 'src', 'components', 'HealthSummaryDashboard.tsx'), 'utf8'),
+      fs.readFileSync(
+        path.join(rootDir, 'src', 'components', 'health', 'SmartAttributesTablePanel.tsx'),
+        'utf8'
+      )
+    ].join('\n');
 
     // NTFS Resident payload cache & aligned DiskSpans > 2 TiB guard
     assert.match(mainRs, /RUST_DEEP_RECOVER_RESIDENT_CACHE/);
