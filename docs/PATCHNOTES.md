@@ -4,20 +4,38 @@ All notable changes to this project will be documented in this file. This projec
 
 ---
 
+## [v4.8.0] - 2026-12-24
+### Added & Enhanced
+- **`SectorGrid.tsx` 캔버스·휠/팬·미니맵 훅 분리 (`src/hooks/useSectorGridCanvas.ts`, `src/hooks/useSectorGridInteractions.ts`)**:
+  - `src/components/SectorGrid.tsx`(**1,977줄 → 1,513줄**)에서 HiDPI `<canvas>` 크기 계산·프레임 렌더링·좌표 히트 테스트(`useSectorGridCanvas`, 267줄)와 포인터 LBA 기준 비수동 휠 줌·2D 드래그 팬·스텝 제어·미니맵 스크러빙(`useSectorGridInteractions`, 367줄)을 독립 훅으로 추출.
+- **진단 보고서 Wear TTF 수명 예측 및 펌웨어 오류 요약 통합 (`src/utils/reportDiagnosticsSummary.ts`, `src/components/ReportModal.tsx`, `src/utils/reportGenerator.ts`)**:
+  - `buildReportDiagnosticsSummary` 순수 헬퍼를 신설해 저장된 검사 기록·동일 드라이브 S.M.A.R.T. 이력·검출 배드섹터로부터 **마모도 기반 OLS 회귀 수명 예측(Wear TTF)** 과 **펌웨어/표면 오류 코드 집계**를 산출(허위 데이터 미생성).
+  - `ReportModal`, A4 **PDF**(Section 7), 독립 **HTML**(전체 `escapeHtml` XSS 방어), UTF-8 BOM **CSV** 4종 보고서에 Wear TTF KPI(현재 마모도·임계치 도달 예상·기울기·R²) 및 펌웨어 심각도별 건수·상위 오류 코드 목록을 일관 표시.
+- **`App.tsx` 오케스트레이션 전담 훅 분리 (`src/hooks/useDiskScannerController.ts`) & 심층 감사 수정**:
+  - `src/App.tsx`(**1,098줄 → 603줄**, 직접 `useState`/`useEffect`/`useRef` 0건)의 상태·브리지·워크벤치 라우팅·핸들러를 `useDiskScannerController` 훅으로 추출하고 순수 헬퍼(`resolveActiveSessionScanMeta`, `resolveBadBlocksForScanRecord`, `buildCurrentSessionRecord`)를 분리.
+  - 심층 감사 결과 `package-lock.json` 루트 버전(`4.7.4` → `4.8.0`), `projectInfo.ts` `buildDate`(`2026-12-24`), `BadSectorRepairPanel.tsx`·`LbaFileTracerModal.tsx`·`nativeDriveEngine.ts` 미사용 임포트(`TS6133`) 및 문서 내 과거 버전 라벨 불일치를 일괄 교정.
+- **단위·SSR 테스트 확장 (`tests/sectorGridHooksAndReportSummary.test.ts`, `tests/diskScannerController.test.ts`)**:
+  - 보고서 Wear TTF/펌웨어 요약·HTML XSS 이스케이프, `ReportModal`/`SectorGrid` React SSR 스모크, `useDiskScannerController` 순수 헬퍼, `SectorGrid.tsx`/`App.tsx` 라인 상한 및 전 계층 **`v4.8.0`** 동기화·Zero-Email 검증 완료.
+
+---
+
+## [v4.7.9] - 2026-12-22
+### Added & Enhanced
+- **펌웨어 진단 로그 ↔ 표면검사/복구/수복 원클릭 크로스링크 (`src/components/health/FirmwareDiagnosticLogStream.tsx`, `src/utils/sectorGridViewport.ts`, `src/App.tsx`)**:
+  - LBA가 포함된 펌웨어 로그 행에 `Grid`, `Hex`, `Trace`, `Repair` 4종 인스펙터 버튼을 추가해 `SurfaceScanWorkspace`(`focusLbaSignal`), Hex 뷰어, LBA 파일 역추적기, `BadSectorRepairPanel` bounded LBA 범위(`buildRepairRangeForLba`)로 즉시 점프하도록 연동.
+- **`LbaFileTracerModal.tsx` 서브패널 3분할 (`src/components/lbaTracer/*`)**:
+  - `src/components/LbaFileTracerModal.tsx`(**2,276줄 → 1,800줄**)에서 `LbaFileHeatmapPanel.tsx`, `LbaTraceBulkRepairBanner.tsx`, `LbaTraceExtentTable.tsx`를 추출하고 `tests/firmwareCrossLinksAndLbaTracerSplit.test.ts` 및 **`v4.7.9`** 버전 동기화를 적용.
+
+---
+
 ## [v4.7.8] - 2026-12-21
 ### Added & Enhanced
 - **`nativeDriveEngine.ts` 프로브·스캔·IPC 모듈 3분할 (`src/utils/nativeEngine/*`)**:
-  - `src/utils/nativeDriveEngine.ts`(**4,091줄 → 1,240줄, -69.7%**)에서 도메인별 3개 모듈을 분리하고 100% 재수출(re-export)로 기존 호출부·테스트 호환성을 유지:
-    - `tauriIoBridges.ts` (893줄): `getTauriInvokeFn`/`isTauriDesktopRuntime`/`isSystemOrBootDrive`/`getDriveIndexFromId`, Raw 섹터 판독, LBA 벤치마크 샘플, 클론맵/`ddrescue`, 소거/TRIM, 포렌식 엔트로피, USB 토폴로지, 경로 무결성, 트레이/알림/마법사 창 IPC 브리지.
-    - `sectorProbeAndRepair.ts` (481줄): 물리 섹터 프로브, 소프트 제로필 수복, 비트 카빙, 트레이 감시, 병렬 스캔, 꺼내기, 블록 검증 및 엄격한 Erase 안전 가드(`isSafeEraseTarget`).
-    - `precisionScanEngine.ts` (1,677줄): HDD 표면 스캔 배치, 적응형 정밀 서브윈도우 프로빙, 의심 블록 드릴다운, 전체 블록 스위프 및 단건 재검사.
+  - `src/utils/nativeDriveEngine.ts`(**4,091줄 → 1,240줄, -69.7%**)에서 도메인별 3개 모듈(`tauriIoBridges.ts`, `sectorProbeAndRepair.ts`, `precisionScanEngine.ts`)을 분리하고 100% 재수출(re-export)로 기존 호출부·테스트 호환성을 유지.
 - **예측 고장 확률 자동 위험 임계치 설정 (`src/utils/smartFailureForecast.ts`, `src/components/settings/ForecastRiskThresholdCard.tsx`, `src/components/OptionsModal.tsx`)**:
-  - `ForecastRiskThresholds`(관찰/주의/위험 %, 기울기 경보 %/일, 주의/위험 도달 ETA 일수), 3단계 프리셋(`strict`/`balanced`/`relaxed`), 단조 증가 검증(`validateForecastRiskThresholds`/`normalizeForecastRiskThresholds`) 및 `localStorage` 영속화(`loadForecastRiskThresholds`/`saveForecastRiskThresholds`)를 추가.
-  - `OptionsModal` S.M.A.R.T. 임계치 탭에 **`ForecastRiskThresholdCard`** 를 탑재하고, `useWatchdogAndHistory`·`SettingsWorkbench`·`SmartFailureForecastChart`·`PredictivePrognosticsPanel`·`HealthSummaryDashboard`·`FleetOverviewDashboard`·`ReportModal`·`reportGenerator.ts`(PDF/CSV/HTML 동적 임계치 레이블)·`AppModals`·`App.tsx` 전 경로에 실시간 반영.
-- **단위·SSR 테스트 확장 & 전 계층 버전(`v4.7.8`) 동기화**:
-  - `tests/nativeEngineSplitAndForecastThresholds.test.ts` 신설: 임계치 정규화·검증·프리셋 판별, 커스텀 임계치 기반 위험 등급/HTML 보고서 반영 검증, `ForecastRiskThresholdCard`·`SmartFailureForecastChart`·`FleetOverviewDashboard`·`ReportModal` React SSR 스모크 테스트, `nativeDriveEngine.ts < 1,600줄` 모듈화 및 재수출 동일성(identity) 검증.
-  - `tests/wizardModularizationAndDemo.test.ts`의 데모 스캔 배선 검증 경로를 분리된 `sectorProbeAndRepair.ts`/`precisionScanEngine.ts`까지 확장.
-  - 매니페스트, Rust 크레이트, C++ DLL, Win32/C# 런처, TS 브리지, `setup.iss`, `build*.bat`, `scripts/package-*.mjs`, 워크플로(`tauri-desktop.yml`), `README.md` 및 활성 `docs/*`를 **`v4.7.8`**(`2026-12-21`)으로 완전 동기화.
+  - `ForecastRiskThresholds`(관찰/주의/위험 %, 기울기 경보 %/일, 주의/위험 도달 ETA 일수), 3단계 프리셋(`strict`/`balanced`/`relaxed`), 단조 증가 검증/정규화 및 `localStorage` 영속화를 `OptionsModal` S.M.A.R.T. 임계치 탭과 차트·플릿·보고서 전 경로에 반영.
+- **배드섹터 수복/제로필 · 마법사 안전 가이드 · 줌/팬 슬라이더 · 펌웨어 로그 뷰어 · Wear TTF 회귀 차트**:
+  - `BadSectorRepairPanel.tsx`(판독 불가 LBA 범위 제로필/재판독 검증), `WizardSafetyGuidePanel.tsx`(단계별 안전 리매핑/파티션 복구 가이드), `sectorGridViewport.ts`·`SectorGridViewportBar.tsx`(연속 로그 줌/팬 슬라이더 및 서브블록 정밀 스트립), `firmwareDiagnosticLogEngine.ts`·`FirmwareDiagnosticLogStream.tsx`(벤더별 펌웨어 오류 로그 스트림 디코더), `wearRegressionEngine.ts`·`WearRegressionTtfChart.tsx`(마모도 OLS 회귀 TTF 차트) 구축 및 단위/SSR 테스트 검증 완료.
 
 ---
 

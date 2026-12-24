@@ -11,9 +11,6 @@ import {
   ZoomOut,
   Flame, 
   Compass, 
-  Navigation,
-  RotateCcw,
-  Move,
   Binary,
   FileSearch,
   HardDriveDownload,
@@ -23,6 +20,21 @@ import {
   Trash2,
   ListChecks
 } from 'lucide-react';
+import {
+  SubBlockSliceCount,
+  computeMaxZoom,
+  computeMinWindowSize,
+  computeViewportWindow,
+  computeWindowSize as computeViewportWindowSize,
+  findBlockContainingLba,
+  formatZoomFactor,
+} from '../utils/sectorGridViewport';
+import {
+  SectorGridViewportBar,
+  SubBlockPrecisionStrip,
+} from './SectorGridViewportBar';
+import { useSectorGridCanvas } from '../hooks/useSectorGridCanvas';
+import { useSectorGridInteractions } from '../hooks/useSectorGridInteractions';
 
 interface SectorGridProps {
   blocks: SectorBlock[];
@@ -43,6 +55,8 @@ interface SectorGridProps {
   isReprobingBlockId?: number | null;
   effectiveSlowMs?: number;
   effectiveCriticalMs?: number;
+  locale?: 'ko' | 'en';
+  focusLbaSignal?: { lba: number; seq: number } | null;
 }
 
 export type ZoomLevel = number;
@@ -201,6 +215,8 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
   isReprobingBlockId = null,
   effectiveSlowMs = 150,
   effectiveCriticalMs = 500,
+  locale = 'ko',
+  focusLbaSignal = null,
 }) => {
   const [hoveredBlock, setHoveredBlock] = useState<SectorBlock | null>(null);
   const [highlightFilter, setHighlightFilter] = useState<'all' | 'bad' | 'slow'>('all');
@@ -210,28 +226,30 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
   const [isBulkSelectMode, setIsBulkSelectMode] = useState<boolean>(false);
   const [isPanning, setIsPanning] = useState<boolean>(false);
   const [isScrubbingMiniMap, setIsScrubbingMiniMap] = useState<boolean>(false);
+  const [showSubBlockStrip, setShowSubBlockStrip] = useState<boolean>(false);
+  const [subBlockSlices, setSubBlockSlices] = useState<SubBlockSliceCount>(16);
   const lastBulkAnchorIndexRef = useRef<number | null>(null);
   const suppressNextClickRef = useRef<boolean>(false);
 
   const inspectedBlock = hoveredBlock || selectedBlock;
 
-  const minWindowSize = useMemo(() => Math.min(Math.max(1, blocks.length), 80), [blocks.length]);
+  const minWindowSize = useMemo(() => computeMinWindowSize(blocks.length), [blocks.length]);
   const maxZoom = useMemo(
-    () => (blocks.length <= 1000 ? 8 : Math.max(8, Math.ceil(blocks.length / Math.max(1, minWindowSize)))),
+    () => computeMaxZoom(blocks.length, minWindowSize),
     [blocks.length, minWindowSize]
   );
   const inspectZoom = useMemo(
-    () => (blocks.length <= 1000 ? 4 : Math.min(maxZoom, Math.max(4, Math.round(blocks.length / 250)))),
+    () => (blocks.length <= 1000 ? Math.min(maxZoom, 8) : Math.min(maxZoom, Math.max(4, Math.round(blocks.length / 250)))),
     [blocks.length, maxZoom]
   );
   const zoomPresets = useMemo(() => {
     const total = blocks.length;
     if (total <= 1500) {
-      return [1, 2, 4, 8];
+      return Array.from(new Set([1, 2, 4, 8, Math.min(32, maxZoom)].filter((z) => z >= 1 && z <= maxZoom))).sort((a, b) => a - b);
     }
     const raw =
       total <= 8000
-        ? [1, 2, 4, 8, inspectZoom]
+        ? [1, 2, 4, 8, inspectZoom, maxZoom]
         : [1, 4, 16, Math.min(64, maxZoom), inspectZoom];
     return Array.from(new Set(raw.filter((z) => z >= 1 && z <= maxZoom))).sort((a, b) => a - b);
   }, [blocks.length, inspectZoom, maxZoom]);
@@ -468,6 +486,20 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
     }
   }, [activeBlockIndex, followScanHead, zoomLevel, blocks.length]);
 
+  // Jump straight to a target LBA when signaled from FirmwareDiagnosticLogStream or external tools
+  useEffect(() => {
+    if (!focusLbaSignal || blocks.length === 0) return;
+    const found = findBlockContainingLba(blocks, focusLbaSignal.lba);
+    if (!found) return;
+    setFollowScanHead(false);
+    setViewCenterIndex(found.index);
+    setZoomLevel(Math.max(1, Math.min(maxZoom, inspectZoom)));
+    setShowSubBlockStrip(true);
+    if (onSelectBlock) {
+      onSelectBlock(found.block);
+    }
+  }, [focusLbaSignal?.seq]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // When external selectedBlock changes (e.g. from ErrorLogStream), center viewport
   useEffect(() => {
     if (selectedBlock && zoomLevel > 1) {
@@ -479,19 +511,15 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
   }, [selectedBlock, blockIndexById, zoomLevel]);
 
   const computeWindowSize = React.useCallback(
-    (targetZoom: number, total: number) => {
-      if (total <= 0) return 0;
-      if (targetZoom <= 1) return total;
-      if (total <= 1000 && targetZoom >= 8) return Math.min(total, 100);
-      return Math.min(total, Math.max(Math.min(total, minWindowSize), Math.round(total / targetZoom)));
-    },
+    (targetZoom: number, total: number) =>
+      computeViewportWindowSize(total, targetZoom, minWindowSize),
     [minWindowSize]
   );
 
   // Compute active visible window based on zoom level and viewCenterIndex (1:1 direct at 1x)
   const { visibleBlocks, windowStartIdx, windowEndIdx, windowSize } = useMemo(() => {
-    const total = blocks.length;
-    if (total === 0) {
+    const vp = computeViewportWindow(blocks.length, zoomLevel, viewCenterIndex, minWindowSize);
+    if (blocks.length === 0) {
       return {
         visibleBlocks: blocks,
         windowStartIdx: 0,
@@ -503,27 +531,18 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
       return {
         visibleBlocks: blocks,
         windowStartIdx: 0,
-        windowEndIdx: Math.max(0, total - 1),
-        windowSize: total
+        windowEndIdx: Math.max(0, blocks.length - 1),
+        windowSize: blocks.length
       };
     }
 
-    const size = computeWindowSize(zoomLevel, total);
-    let start = Math.max(0, Math.round(viewCenterIndex - size / 2));
-    let end = start + size - 1;
-
-    if (end >= total) {
-      end = total - 1;
-      start = Math.max(0, end - size + 1);
-    }
-
     return {
-      visibleBlocks: blocks.slice(start, end + 1),
-      windowStartIdx: start,
-      windowEndIdx: end,
-      windowSize: size
+      visibleBlocks: blocks.slice(vp.windowStartIdx, vp.windowEndIdx + 1),
+      windowStartIdx: vp.windowStartIdx,
+      windowEndIdx: vp.windowEndIdx,
+      windowSize: vp.windowSize
     };
-  }, [blocks, zoomLevel, viewCenterIndex, computeWindowSize]);
+  }, [blocks, zoomLevel, viewCenterIndex, minWindowSize]);
 
   // Render via HiDPI Canvas whenever visible cell count > 400 (and > 1000 total blocks), preserving classic DOM view for <= 1000 blocks
   const useDirectCanvas =
@@ -541,176 +560,14 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
 
   const gridViewportRef = useRef<HTMLDivElement>(null);
   const domGridRef = useRef<HTMLDivElement>(null);
-  const canvasWrapRef = useRef<HTMLDivElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const [canvasContainerWidth, setCanvasContainerWidth] = useState<number>(920);
 
-  useEffect(() => {
-    if (!useDirectCanvas) return;
-    const el = canvasWrapRef.current;
-    if (!el) return;
-    const updateWidth = () => {
-      const next = Math.floor(el.clientWidth);
-      if (next > 0) setCanvasContainerWidth(next);
-    };
-    updateWidth();
-    if (typeof ResizeObserver !== 'undefined') {
-      const ro = new ResizeObserver(() => updateWidth());
-      ro.observe(el);
-      return () => ro.disconnect();
-    }
-    window.addEventListener('resize', updateWidth);
-    return () => window.removeEventListener('resize', updateWidth);
-  }, [useDirectCanvas]);
-
-  const canvasLayout = useMemo(() => {
-    const n = visibleBlocks.length;
-    const w = Math.max(280, canvasContainerWidth);
-    if (n <= 0) {
-      return { cols: 1, rows: 1, pitch: 8, cellSize: 7, width: w, height: 220 };
-    }
-    const targetHeight = n >= 40000 ? 370 : n >= 15000 ? 330 : n >= 4000 ? 285 : 245;
-    const rawPitch = Math.sqrt((w * targetHeight) / n);
-    const clampedPitch = Math.max(2.0, Math.min(28, rawPitch));
-    const cols = Math.max(10, Math.floor(w / clampedPitch));
-    const pitch = w / cols;
-    const gap = pitch >= 10 ? 1.5 : pitch >= 7 ? 1.2 : pitch >= 4 ? 0.75 : pitch >= 2.6 ? 0.45 : 0.25;
-    const cellSize = Math.max(1.25, pitch - gap);
-    const rows = Math.ceil(n / cols);
-    const height = Math.max(180, Math.ceil(rows * pitch));
-    return { cols, rows, pitch, cellSize, width: w, height };
-  }, [visibleBlocks.length, canvasContainerWidth]);
-
-  // Draw visible window cells onto HiDPI canvas (50,000 cells at 1x, or high-density zoomed slice)
-  useEffect(() => {
-    if (!useDirectCanvas) return;
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d', { alpha: false });
-    if (!ctx) return;
-
-    const rafId = window.requestAnimationFrame(() => {
-      const dpr = Math.min(2, window.devicePixelRatio || 1);
-      const { cols, pitch, cellSize, width, height } = canvasLayout;
-      const targetPixelW = Math.max(1, Math.floor(width * dpr));
-      const targetPixelH = Math.max(1, Math.floor(height * dpr));
-      if (canvas.width !== targetPixelW || canvas.height !== targetPixelH) {
-        canvas.width = targetPixelW;
-        canvas.height = targetPixelH;
-      }
-
-      ctx.save();
-      ctx.scale(dpr, dpr);
-      ctx.fillStyle = '#020617';
-      ctx.fillRect(0, 0, width, height);
-
-      const hasFilter = highlightFilter !== 'all';
-      const totalVisible = visibleBlocks.length;
-
-      for (let i = 0; i < totalVisible; i++) {
-        const blk = visibleBlocks[i];
-        const globalIdx = windowStartIdx + i;
-        const col = i % cols;
-        const row = Math.floor(i / cols);
-        const x = col * pitch;
-        const y = row * pitch;
-        const isQueued = queuedRepairSet.has(blk.id);
-
-        let dimmed = false;
-        if (hasFilter && !isQueued) {
-          if (highlightFilter === 'bad' && blk.status !== 'bad') {
-            dimmed = true;
-          } else if (
-            highlightFilter === 'slow' &&
-            blk.status !== 'slow' &&
-            blk.status !== 'critical' &&
-            blk.status !== 'bad'
-          ) {
-            dimmed = true;
-          }
-        }
-
-        if (globalIdx === activeBlockIndex) {
-          ctx.fillStyle = '#3b82f6';
-        } else if (blk.status === 'good') {
-          ctx.fillStyle = dimmed ? '#063d2d' : '#10b981';
-        } else if (blk.status === 'normal') {
-          ctx.fillStyle = dimmed ? '#2b450c' : '#84cc16';
-        } else if (blk.status === 'slow') {
-          ctx.fillStyle = dimmed ? '#4d3205' : '#f59e0b';
-        } else if (blk.status === 'critical') {
-          ctx.fillStyle = dimmed ? '#522508' : '#f97316';
-        } else if (blk.status === 'bad') {
-          ctx.fillStyle = '#ef4444';
-        } else {
-          ctx.fillStyle = dimmed ? '#0b1120' : '#1e293b';
-        }
-
-        ctx.fillRect(x, y, cellSize, cellSize);
-      }
-
-      // Overlay queued repair markers cleanly within visible window
-      if (queuedRepairBlockIds.length > 0) {
-        ctx.strokeStyle = '#22d3ee';
-        ctx.lineWidth = Math.max(1, Math.min(1.6, cellSize * 0.28));
-        for (let q = 0; q < queuedRepairBlockIds.length; q++) {
-          const qIdx = blockIndexById.get(queuedRepairBlockIds[q]);
-          if (qIdx === undefined || qIdx < windowStartIdx || qIdx > windowEndIdx) continue;
-          const localIdx = qIdx - windowStartIdx;
-          const qCol = localIdx % cols;
-          const qRow = Math.floor(localIdx / cols);
-          ctx.strokeRect(
-            qCol * pitch + 0.25,
-            qRow * pitch + 0.25,
-            Math.max(1, cellSize - 0.5),
-            Math.max(1, cellSize - 0.5)
-          );
-        }
-      }
-
-      // Active scan head emphasis reticle
-      if (activeBlockIndex >= windowStartIdx && activeBlockIndex <= windowEndIdx) {
-        const localActive = activeBlockIndex - windowStartIdx;
-        const aCol = localActive % cols;
-        const aRow = Math.floor(localActive / cols);
-        ctx.strokeStyle = '#93c5fd';
-        ctx.lineWidth = 1.5;
-        ctx.strokeRect(aCol * pitch - 0.5, aRow * pitch - 0.5, cellSize + 1, cellSize + 1);
-      }
-
-      // Selected cell highlight
-      if (selectedBlock) {
-        const sIdx = blockIndexById.get(selectedBlock.id);
-        if (sIdx !== undefined && sIdx >= windowStartIdx && sIdx <= windowEndIdx) {
-          const localSel = sIdx - windowStartIdx;
-          const sCol = localSel % cols;
-          const sRow = Math.floor(localSel / cols);
-          ctx.strokeStyle = '#ffffff';
-          ctx.lineWidth = 1.5;
-          ctx.strokeRect(sCol * pitch - 0.5, sRow * pitch - 0.5, cellSize + 1, cellSize + 1);
-        }
-      }
-
-      // Hovered cell reticle
-      if (hoveredBlock) {
-        const hIdx = blockIndexById.get(hoveredBlock.id);
-        if (hIdx !== undefined && hIdx >= windowStartIdx && hIdx <= windowEndIdx) {
-          const localHover = hIdx - windowStartIdx;
-          const hCol = localHover % cols;
-          const hRow = Math.floor(localHover / cols);
-          ctx.strokeStyle = '#f8fafc';
-          ctx.lineWidth = 1.5;
-          ctx.strokeRect(hCol * pitch - 0.5, hRow * pitch - 0.5, cellSize + 1, cellSize + 1);
-        }
-      }
-
-      ctx.restore();
-    });
-
-    return () => window.cancelAnimationFrame(rafId);
-  }, [
-    useDirectCanvas,
+  const {
+    canvasWrapRef,
+    canvasRef,
     canvasLayout,
+    getBlockIndexFromCanvasEvent,
+  } = useSectorGridCanvas({
+    useDirectCanvas,
     visibleBlocks,
     windowStartIdx,
     windowEndIdx,
@@ -720,338 +577,40 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
     hoveredBlock,
     queuedRepairSet,
     queuedRepairBlockIds,
-    blockIndexById
-  ]);
-
-  useEffect(() => {
-    if (!useDirectCanvas) {
-      const canvas = canvasRef.current;
-      if (canvas) {
-        canvas.width = 0;
-        canvas.height = 0;
-      }
-    }
-    return () => {
-      const canvas = canvasRef.current;
-      if (canvas) {
-        canvas.width = 0;
-        canvas.height = 0;
-      }
-    };
-  }, [useDirectCanvas]);
-
-  const getBlockIndexFromCanvasEvent = React.useCallback(
-    (clientX: number, clientY: number): number | null => {
-      const canvas = canvasRef.current;
-      if (!canvas || visibleBlocks.length === 0) return null;
-      const rect = canvas.getBoundingClientRect();
-      const x = clientX - rect.left;
-      const y = clientY - rect.top;
-      if (x < 0 || y < 0 || x >= rect.width || y >= rect.height) return null;
-      const col = Math.floor(x / canvasLayout.pitch);
-      const row = Math.floor(y / canvasLayout.pitch);
-      if (col < 0 || col >= canvasLayout.cols || row < 0) return null;
-      const localIdx = row * canvasLayout.cols + col;
-      if (localIdx < 0 || localIdx >= visibleBlocks.length) return null;
-      return windowStartIdx + localIdx;
-    },
-    [canvasLayout, visibleBlocks.length, windowStartIdx]
-  );
-
-  // Live ref for non-passive mouse-wheel zoom handler
-  const wheelStateRef = useRef({
-    zoomLevel,
-    maxZoom,
-    blocksLength: blocks.length,
-    visibleLength: visibleBlocks.length,
-    windowStartIdx,
-    windowEndIdx,
-    useDirectCanvas,
-    viewCenterIndex,
-    canvasLayout
+    blockIndexById,
   });
-  wheelStateRef.current = {
-    zoomLevel,
-    maxZoom,
+
+  const {
+    miniMapRef,
+    handleViewportMouseDown,
+    handlePan,
+    handleCenterIndexChange,
+    handleZoomChange,
+    handleZoomStep,
+    handleMiniMapMouseDown,
+  } = useSectorGridInteractions({
+    gridViewportRef,
+    domGridRef,
+    canvasRef,
+    canvasLayout,
+    useDirectCanvas,
     blocksLength: blocks.length,
     visibleLength: visibleBlocks.length,
     windowStartIdx,
     windowEndIdx,
-    useDirectCanvas,
+    windowSize,
+    zoomLevel,
+    maxZoom,
+    inspectZoom,
     viewCenterIndex,
-    canvasLayout
-  };
-
-  // Native non-passive wheel zoom centered on pointer LBA block
-  useEffect(() => {
-    const viewport = gridViewportRef.current;
-    if (!viewport) return;
-
-    const handleNativeWheel = (e: WheelEvent) => {
-      const state = wheelStateRef.current;
-      if (state.blocksLength === 0 || e.deltaY === 0) return;
-
-      // Allow normal page scroll downward when already zoomed out to 1x overview
-      if (e.deltaY > 0 && state.zoomLevel <= 1) return;
-
-      e.preventDefault();
-
-      // Determine anchor block index directly under cursor
-      let anchorIdx: number | null = null;
-      if (state.useDirectCanvas && canvasRef.current) {
-        const rect = canvasRef.current.getBoundingClientRect();
-        const cx = Math.max(0, Math.min(rect.width - 1, e.clientX - rect.left));
-        const cy = Math.max(0, Math.min(rect.height - 1, e.clientY - rect.top));
-        const col = Math.min(
-          state.canvasLayout.cols - 1,
-          Math.max(0, Math.floor(cx / state.canvasLayout.pitch))
-        );
-        const row = Math.max(0, Math.floor(cy / state.canvasLayout.pitch));
-        const localIdx = Math.min(
-          Math.max(0, state.visibleLength - 1),
-          Math.max(0, row * state.canvasLayout.cols + col)
-        );
-        anchorIdx = state.windowStartIdx + localIdx;
-      } else {
-        const targetEl = (e.target as HTMLElement | null)?.closest?.('[data-block-index]') as
-          | HTMLElement
-          | null;
-        if (targetEl?.dataset.blockIndex) {
-          const parsed = Number(targetEl.dataset.blockIndex);
-          if (Number.isFinite(parsed)) {
-            anchorIdx = Math.max(0, Math.min(state.blocksLength - 1, parsed));
-          }
-        }
-        if (anchorIdx === null) {
-          const rect = viewport.getBoundingClientRect();
-          const ry = Math.max(0, Math.min(1, (e.clientY - rect.top) / Math.max(1, rect.height)));
-          anchorIdx = Math.round(
-            state.windowStartIdx + ry * Math.max(0, state.windowEndIdx - state.windowStartIdx)
-          );
-        }
-      }
-
-      if (anchorIdx === null) {
-        anchorIdx = Math.round(state.viewCenterIndex);
-      }
-
-      const factor = Math.abs(e.deltaY) >= 80 ? 1.55 : 1.3;
-      let nextZoom = state.zoomLevel;
-      if (e.deltaY < 0) {
-        nextZoom =
-          state.zoomLevel <= 1
-            ? Math.min(state.maxZoom, Math.max(1.6, Number((1 * factor).toFixed(2))))
-            : Math.min(state.maxZoom, Number((state.zoomLevel * factor).toFixed(2)));
-        if (nextZoom >= state.maxZoom * 0.94) nextZoom = state.maxZoom;
-      } else {
-        nextZoom = Number((state.zoomLevel / factor).toFixed(2));
-        if (nextZoom <= 1.15) nextZoom = 1;
-      }
-
-      if (nextZoom === state.zoomLevel) return;
-
-      const oldWindowSize = Math.max(1, state.windowEndIdx - state.windowStartIdx + 1);
-      const fractionInWindow = Math.max(
-        0,
-        Math.min(1, (anchorIdx - state.windowStartIdx) / oldWindowSize)
-      );
-      const newWindowSize = computeWindowSize(nextZoom, state.blocksLength);
-
-      setZoomLevel(nextZoom);
-      setFollowScanHead(false);
-
-      if (nextZoom <= 1) {
-        setViewCenterIndex(Math.floor(state.blocksLength / 2));
-      } else {
-        const newStart = anchorIdx - fractionInWindow * newWindowSize;
-        const minCenter = Math.floor(newWindowSize / 2);
-        const maxCenter = Math.max(minCenter, state.blocksLength - Math.ceil(newWindowSize / 2));
-        const clampedCenter = Math.max(
-          minCenter,
-          Math.min(maxCenter, Math.round(newStart + newWindowSize / 2))
-        );
-        setViewCenterIndex(clampedCenter);
-      }
-    };
-
-    viewport.addEventListener('wheel', handleNativeWheel, { passive: false });
-    return () => {
-      viewport.removeEventListener('wheel', handleNativeWheel);
-    };
-  }, [computeWindowSize]);
-
-
-  // 2D Drag-to-Pan across zoomed canvas or DOM grid
-  const panListenersRef = useRef<{
-    move: (ev: MouseEvent) => void;
-    up: () => void;
-  } | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (panListenersRef.current) {
-        window.removeEventListener('mousemove', panListenersRef.current.move);
-        window.removeEventListener('mouseup', panListenersRef.current.up);
-        window.removeEventListener('blur', panListenersRef.current.up);
-        panListenersRef.current = null;
-      }
-    };
-  }, []);
-
-  const handleViewportMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
-    suppressNextClickRef.current = false;
-    if (e.button !== 0 || zoomLevel <= 1 || blocks.length === 0) return;
-    if (e.target instanceof HTMLElement && e.target.closest('button')) return;
-
-    let cols = canvasLayout.cols;
-    let pitch = canvasLayout.pitch;
-    if (!useDirectCanvas && domGridRef.current) {
-      const computedCols = window
-        .getComputedStyle(domGridRef.current)
-        .gridTemplateColumns.trim()
-        .split(/\s+/).length;
-      cols = Math.max(1, computedCols || 12);
-      pitch = Math.max(14, domGridRef.current.clientWidth / cols);
-    }
-
-    const startX = e.clientX;
-    const startY = e.clientY;
-    const startCenter = viewCenterIndex;
-    const winSize = Math.max(1, windowSize);
-    const total = blocks.length;
-    let didDrag = false;
-
-    const onMove = (ev: MouseEvent) => {
-      const dx = ev.clientX - startX;
-      const dy = ev.clientY - startY;
-      if (!didDrag && Math.hypot(dx, dy) > 5) {
-        didDrag = true;
-        setIsPanning(true);
-        setFollowScanHead(false);
-      }
-      if (didDrag) {
-        const deltaBlocks = Math.round((-dy / pitch) * cols - dx / pitch);
-        const minCenter = Math.floor(winSize / 2);
-        const maxCenter = Math.max(minCenter, total - Math.ceil(winSize / 2));
-        const nextCenter = Math.max(minCenter, Math.min(maxCenter, startCenter + deltaBlocks));
-        setViewCenterIndex(nextCenter);
-      }
-    };
-
-    const onUp = () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-      window.removeEventListener('blur', onUp);
-      panListenersRef.current = null;
-      if (didDrag) {
-        suppressNextClickRef.current = true;
-        window.setTimeout(() => {
-          suppressNextClickRef.current = false;
-        }, 0);
-      }
-      setIsPanning(false);
-    };
-
-    if (panListenersRef.current) {
-      window.removeEventListener('mousemove', panListenersRef.current.move);
-      window.removeEventListener('mouseup', panListenersRef.current.up);
-      window.removeEventListener('blur', panListenersRef.current.up);
-    }
-    panListenersRef.current = { move: onMove, up: onUp };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-    window.addEventListener('blur', onUp);
-  };
-
-  // Panning handlers
-  const handlePan = (direction: 'left' | 'right') => {
-    setFollowScanHead(false);
-    const shift = Math.max(20, Math.round(windowSize / 3));
-    setViewCenterIndex(prev => {
-      const minCenter = Math.floor(windowSize / 2);
-      const maxCenter = Math.max(minCenter, blocks.length - Math.ceil(windowSize / 2));
-      const next = direction === 'left' ? prev - shift : prev + shift;
-      return Math.max(minCenter, Math.min(maxCenter, next));
-    });
-  };
-
-  const handleZoomChange = (newZoom: ZoomLevel) => {
-    const clamped = Math.max(1, Math.min(maxZoom, newZoom));
-    setZoomLevel(clamped);
-    if (clamped <= 1) {
-      setFollowScanHead(false);
-      setViewCenterIndex(Math.floor(blocks.length / 2));
-    }
-  };
-
-  const handleZoomStep = (direction: 'in' | 'out') => {
-    if (blocks.length === 0) return;
-    if (direction === 'in') {
-      const next = zoomLevel <= 1 ? Math.min(maxZoom, 2) : Math.min(maxZoom, Number((zoomLevel * 1.6).toFixed(1)));
-      handleZoomChange(next >= maxZoom * 0.94 ? maxZoom : next);
-    } else {
-      const next = Number((zoomLevel / 1.6).toFixed(1));
-      handleZoomChange(next <= 1.2 ? 1 : next);
-    }
-  };
-
-  // Mini-map click & horizontal drag scrub handler
-  const miniMapRef = useRef<HTMLDivElement>(null);
-  const miniMapListenersRef = useRef<{
-    move: (ev: MouseEvent) => void;
-    up: () => void;
-  } | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (miniMapListenersRef.current) {
-        window.removeEventListener('mousemove', miniMapListenersRef.current.move);
-        window.removeEventListener('mouseup', miniMapListenersRef.current.up);
-        miniMapListenersRef.current = null;
-      }
-    };
-  }, []);
-
-  const scrubMiniMapAtClientX = React.useCallback(
-    (clientX: number) => {
-      if (!miniMapRef.current || blocks.length === 0) return;
-      const rect = miniMapRef.current.getBoundingClientRect();
-      const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
-      const targetIndex = Math.round(ratio * (blocks.length - 1));
-      setViewCenterIndex(targetIndex);
-      setFollowScanHead(false);
-      if (zoomLevel <= 1) {
-        setZoomLevel(inspectZoom);
-      }
-    },
-    [blocks.length, inspectZoom, zoomLevel]
-  );
-
-  const handleMiniMapMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
-    if (e.button !== 0 || blocks.length === 0) return;
-    e.preventDefault();
-    scrubMiniMapAtClientX(e.clientX);
-    setIsScrubbingMiniMap(true);
-
-    const onMove = (ev: MouseEvent) => {
-      scrubMiniMapAtClientX(ev.clientX);
-    };
-
-    const onUp = () => {
-      window.removeEventListener('mousemove', onMove);
-      window.removeEventListener('mouseup', onUp);
-      miniMapListenersRef.current = null;
-      setIsScrubbingMiniMap(false);
-    };
-
-    if (miniMapListenersRef.current) {
-      window.removeEventListener('mousemove', miniMapListenersRef.current.move);
-      window.removeEventListener('mouseup', miniMapListenersRef.current.up);
-    }
-    miniMapListenersRef.current = { move: onMove, up: onUp };
-    window.addEventListener('mousemove', onMove);
-    window.addEventListener('mouseup', onUp);
-  };
+    computeWindowSize,
+    setZoomLevel,
+    setViewCenterIndex,
+    setFollowScanHead,
+    setIsPanning,
+    setIsScrubbingMiniMap,
+    suppressNextClickRef,
+  });
 
   // Bad sectors contained in the current zoomed viewport
   const visibleBadCount = useMemo(() => {
@@ -1079,7 +638,7 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
                   ? 'bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border-blue-500/30' 
                   : 'bg-slate-100 dark:bg-slate-800 text-slate-500 border-slate-300 dark:border-slate-700'
               }`}>
-                {zoomLevel <= 1 ? '전체 보기 (1x)' : `줌 ${Number.isInteger(zoomLevel) ? zoomLevel : zoomLevel.toFixed(1)}x 확대`}
+                {zoomLevel <= 1 ? (locale === 'en' ? 'Full (1x)' : '전체 보기 (1x)') : `${locale === 'en' ? 'Zoom' : '줌'} ${formatZoomFactor(zoomLevel)}`}
               </span>
             </h2>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 tabular-nums">
@@ -1326,6 +885,7 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
                     setZoomLevel(inspectZoom);
                     if (cluster.badBlocksList[0] && onSelectBlock) {
                       onSelectBlock(cluster.badBlocksList[0]);
+                      setShowSubBlockStrip(true);
                     }
                   }}
                   className={`shrink-0 px-2.5 py-0.5 rounded text-[11px] font-mono tabular-nums transition-all flex items-center gap-1.5 cursor-pointer border ${
@@ -1427,78 +987,28 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
         </div>
       </div>
 
-      {/* 4. Zoom Panning Control Ribbon (Visible when Zoom > 1x) */}
-      {zoomLevel > 1 && (
-        <div className="mb-2 p-2 rounded-lg bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200 dark:border-blue-900/60 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2 text-xs">
-          <div className="flex items-center gap-2 flex-wrap text-slate-800 dark:text-slate-200 font-mono">
-            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-blue-600 text-white">
-              {Number.isInteger(zoomLevel) ? zoomLevel : zoomLevel.toFixed(1)}X ZOOM
-            </span>
-            <span className="text-[11px]">
-              셀 #{(windowStartIdx + 1).toLocaleString()} ~ #{(windowEndIdx + 1).toLocaleString()} (총 {visibleBlocks.length.toLocaleString()}개)
-            </span>
-            <span className="hidden md:inline-flex items-center gap-1 text-[10px] text-blue-600 dark:text-blue-300 font-sans">
-              <Move className="w-3 h-3" />
-              드래그로 이동 · 휠로 확대/축소
-            </span>
-            {visibleBadCount > 0 ? (
-              <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-red-100 dark:bg-red-950 text-red-600 dark:text-red-400 border border-red-500/30">
-                ⚠️ 배드섹터 {visibleBadCount}개 포함
-              </span>
-            ) : (
-              <span className="px-1.5 py-0.2 rounded text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-600 dark:text-emerald-400">
-                ✓ 배드섹터 없음
-              </span>
-            )}
-          </div>
-
-          <div className="flex items-center gap-1.5 self-end sm:self-center">
-            {/* Follow scan head toggle */}
-            <button
-              onClick={() => setFollowScanHead(!followScanHead)}
-              className={`px-2 py-1 rounded text-[11px] font-mono transition-colors flex items-center gap-1 cursor-pointer border ${
-                followScanHead
-                  ? 'bg-cyan-600 text-white border-cyan-500 font-semibold shadow-xs'
-                  : 'bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300 border-slate-300 dark:border-slate-700 hover:bg-slate-100'
-              }`}
-              title="검사 진행 헤드를 따라 줌 뷰포트가 실시간으로 자동 이동합니다"
-            >
-              <Navigation className={`w-3 h-3 ${followScanHead ? 'animate-spin' : ''}`} />
-              <span>헤드 추적 {followScanHead ? 'ON' : 'OFF'}</span>
-            </button>
-
-            {/* Pan Left */}
-            <button
-              onClick={() => handlePan('left')}
-              disabled={windowStartIdx === 0}
-              className="p-1 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 text-slate-700 dark:text-slate-300 disabled:opacity-30 cursor-pointer"
-              title="이전 LBA 블록 영역으로 이동"
-            >
-              <ChevronLeft className="w-3.5 h-3.5" />
-            </button>
-
-            {/* Pan Right */}
-            <button
-              onClick={() => handlePan('right')}
-              disabled={windowEndIdx >= blocks.length - 1}
-              className="p-1 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 text-slate-700 dark:text-slate-300 disabled:opacity-30 cursor-pointer"
-              title="다음 LBA 블록 영역으로 이동"
-            >
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
-
-            {/* Reset to 1x */}
-            <button
-              onClick={() => handleZoomChange(1)}
-              className="px-2 py-1 rounded bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-100 text-slate-700 dark:text-slate-300 text-[11px] font-medium flex items-center gap-1 cursor-pointer"
-              title="전체 디스크 뷰(1x)로 복귀"
-            >
-              <RotateCcw className="w-3 h-3" />
-              <span>전체 뷰</span>
-            </button>
-          </div>
-        </div>
-      )}
+      {/* 4. Continuous Zoom & Pan Slider Controls (Sub-Block Precision Ready) */}
+      <SectorGridViewportBar
+        totalBlocks={blocks.length}
+        zoomLevel={zoomLevel}
+        maxZoom={maxZoom}
+        viewCenterIndex={viewCenterIndex}
+        windowStartIdx={windowStartIdx}
+        windowEndIdx={windowEndIdx}
+        windowSize={windowSize}
+        visibleCount={visibleBlocks.length}
+        visibleBadCount={visibleBadCount}
+        followScanHead={followScanHead}
+        hasSelectedOrInspectedBlock={Boolean(inspectedBlock && inspectedBlock.status !== 'unscanned')}
+        showSubBlockStrip={showSubBlockStrip}
+        locale={locale}
+        onZoomChange={handleZoomChange}
+        onZoomStep={handleZoomStep}
+        onCenterIndexChange={handleCenterIndexChange}
+        onPan={handlePan}
+        onToggleFollowScanHead={() => setFollowScanHead(prev => !prev)}
+        onToggleSubBlockStrip={() => setShowSubBlockStrip(prev => !prev)}
+      />
 
       {/* 5. Grid Canvas / Dynamic Zoom Visualizer */}
       <div
@@ -1982,6 +1492,21 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
           </div>
         )}
       </div>
+
+      {/* 7. Sub-Block LBA Precision Inspector Strip */}
+      {showSubBlockStrip && (selectedBlock || inspectedBlock) && (selectedBlock || inspectedBlock)!.status !== 'unscanned' && (
+        <SubBlockPrecisionStrip
+          block={(selectedBlock || inspectedBlock)!}
+          sliceCount={subBlockSlices}
+          locale={locale}
+          onChangeSliceCount={setSubBlockSlices}
+          onClose={() => setShowSubBlockStrip(false)}
+          onOpenHexInspector={onOpenHexInspector}
+          onTraceLbaFile={onTraceLbaFile}
+          onCloneLbaRange={onCloneLbaRange}
+          onOpenRemapForBlock={onOpenRemapForBlock}
+        />
+      )}
     </div>
   );
 });

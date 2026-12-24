@@ -162,19 +162,19 @@ describe('useWizardExportAndDocuments Pure Helpers & CSV Wiring', () => {
       ['3']
     );
 
-    assert.equal(resolveWizardEngineLabel(null, '4.7.8'), 'Web Parity Engine (4.7.8)');
+    assert.equal(resolveWizardEngineLabel(null, '4.8.0'), 'Web Parity Engine (4.8.0)');
     assert.equal(
       resolveWizardEngineLabel({
         nativeDllLoaded: true,
         dllPath: 'C:\\DiskSentinelDeepRecover.dll',
-        version: '4.7.8',
+        version: '4.8.0',
         capabilityMask: 0x1ff,
         selfTestPassed: true,
         supportedSignatureCount: 24,
         selfTestCrc32: 0xcbf43926,
         backendMode: 'native-deep-recover-dll'
       }),
-      'DiskSentinelDeepRecover.dll v4.7.8'
+      'DiskSentinelDeepRecover.dll v4.8.0'
     );
 
     const snapshot = buildScanDocumentTargetSnapshot({

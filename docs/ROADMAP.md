@@ -1,7 +1,7 @@
 # Disk Bad Sector Scanner - Project Implementation Roadmap (ROADMAP.md)
 
 - **Application**: Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기)
-- **Current Version**: v4.7.8 (nativeDriveEngine Probe/Scan/IPC Split, Automated Forecast Risk Threshold Settings, Full Version Parity)
+- **Current Version**: v4.8.0 (SectorGrid Hooks, Report Wear TTF & Firmware Error Summary, App Controller Split, Self-Audit Parity)
 - **Author**: AhBiYout (GitHub: [AhBiYout-all](https://github.com/AhBiYout-all))
 - **Affiliation**: CISNet (https://www.cisnet.co.kr)
 - **Official Blog**: https://ahbiyoutvibe.blogspot.com/
@@ -39,17 +39,48 @@
 
 ---
 
-### [TASK-ENGINE-SPLIT-FORECAST-RULES-39] nativeDriveEngine Split & Forecast Risk Threshold Settings (v4.7.8)
-- **Description**: `nativeDriveEngine.ts`(4,091→1,240줄, -69.7%)를 `tauriIoBridges.ts`, `sectorProbeAndRepair.ts`, `precisionScanEngine.ts`로 분리(100% 재수출). `smartFailureForecast.ts`에 `ForecastRiskThresholds`·3종 프리셋·검증/정규화·`localStorage` 저장을 추가하고 `ForecastRiskThresholdCard`를 `OptionsModal`에 탑재해 차트·플릿·보고서 전체에 실시간 반영. `tests/nativeEngineSplitAndForecastThresholds.test.ts` 신설 및 전 계층 **`v4.7.8`**(`2026-12-21`) 동기화 완료.
+### [TASK-GRID-REPORT-CONTROLLER-AUDIT-41] SectorGrid Hooks, Report Wear TTF/Firmware Summary, App Controller Split & Deep Audit (v4.8.0)
+- **Description**: `SectorGrid.tsx`(1,977→1,513줄)의 HiDPI 캔버스/휠 줌/2D 팬/미니맵 로직을 `useSectorGridCanvas.ts`·`useSectorGridInteractions.ts`로 추출하고, `reportDiagnosticsSummary.ts`를 신설해 `ReportModal`·PDF(Section 7)·HTML(`escapeHtml` 방어)·CSV 보고서에 Wear TTF 회귀 수명 예측과 펌웨어/표면 오류 요약을 통합. `App.tsx`(1,098→603줄)의 상태/오케스트레이션을 `useDiskScannerController.ts`로 분리하고 `package-lock.json`/`buildDate`/미사용 임포트(`TS6133`)/문서 정합성 심층 감사를 완료.
+- **Priority**: P0
+- **Dependencies**: `[TASK-FIRMWARE-CROSSLINK-TRACER-40]`
+- **Target Files**:
+  - `src/hooks/useSectorGridCanvas.ts`, `src/hooks/useSectorGridInteractions.ts`, `src/components/SectorGrid.tsx`
+  - `src/utils/reportDiagnosticsSummary.ts`, `src/utils/reportGenerator.ts`, `src/components/ReportModal.tsx`
+  - `src/hooks/useDiskScannerController.ts`, `src/App.tsx`, `src/config/projectInfo.ts`, `package-lock.json`
+  - `tests/sectorGridHooksAndReportSummary.test.ts`, `tests/diskScannerController.test.ts`, `tests/appCleanupAndSimulator.test.ts`, `tests/driveVerdict.test.ts`
+- **Validation**:
+  - `npm test` & `npm run lint` & `npm run build`: PASS
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None
+
+---
+
+### [TASK-FIRMWARE-CROSSLINK-TRACER-40] Firmware Log Cross-Links & LbaFileTracerModal Subpanel Split (v4.7.9)
+- **Description**: `FirmwareDiagnosticLogStream`에 `Grid`/`Hex`/`Trace`/`Repair` 크로스링크 버튼을 추가하고 `findBlockContainingLba`·`buildRepairRangeForLba`로 표면검사 지도 및 `BadSectorRepairPanel`에 직접 연결. `LbaFileTracerModal.tsx`(2,276→1,800줄)를 `LbaFileHeatmapPanel`, `LbaTraceBulkRepairBanner`, `LbaTraceExtentTable`로 분리하고 `tests/firmwareCrossLinksAndLbaTracerSplit.test.ts` 및 **`v4.7.9`** 동기화 완료.
+- **Priority**: P0
+- **Dependencies**: `[TASK-ENGINE-SPLIT-FORECAST-RULES-39]`
+- **Target Files**:
+  - `src/components/health/FirmwareDiagnosticLogStream.tsx`, `src/utils/sectorGridViewport.ts`, `src/components/SectorGrid.tsx`, `src/App.tsx`
+  - `src/components/LbaFileTracerModal.tsx`, `src/components/lbaTracer/{LbaFileHeatmapPanel,LbaTraceBulkRepairBanner,LbaTraceExtentTable}.tsx`
+  - `tests/firmwareCrossLinksAndLbaTracerSplit.test.ts`
+- **Validation**:
+  - `npm test` & `npm run lint` & `npm run build`: PASS
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None
+
+---
+
+### [TASK-ENGINE-SPLIT-FORECAST-RULES-39] nativeDriveEngine Split & Forecast/Repair/Zoom/Firmware/Wear Suite (v4.7.8)
+- **Description**: `nativeDriveEngine.ts`(4,091→1,240줄, -69.7%)를 `tauriIoBridges.ts`, `sectorProbeAndRepair.ts`, `precisionScanEngine.ts`로 분리(100% 재수출). `ForecastRiskThresholdCard` 자동 위험 임계치 설정, `BadSectorRepairPanel` 배드섹터 제로필 수복 도구, `WizardSafetyGuidePanel` 안전 가이드, `SectorGridViewportBar` 로그 줌/팬 슬라이더·서브블록 스트립, `FirmwareDiagnosticLogStream` 뷰어 및 `WearRegressionTtfChart` OLS 회귀 차트를 구축하고 **`v4.7.8`**(`2026-12-21`) 동기화 완료.
 - **Priority**: P0
 - **Dependencies**: `[TASK-FORECAST-HEALTHSPLIT-38]`
 - **Target Files**:
   - `src/utils/nativeDriveEngine.ts`, `src/utils/nativeEngine/{tauriIoBridges,sectorProbeAndRepair,precisionScanEngine}.ts`
-  - `src/utils/smartFailureForecast.ts`, `src/utils/reportGenerator.ts`
-  - `src/components/settings/ForecastRiskThresholdCard.tsx`, `src/components/{OptionsModal,SettingsWorkbench,SmartFailureForecastChart,HealthSummaryDashboard,FleetOverviewDashboard,ReportModal,AppModals}.tsx`, `src/components/health/PredictivePrognosticsPanel.tsx`, `src/hooks/useWatchdogAndHistory.ts`, `src/App.tsx`
-  - `tests/nativeEngineSplitAndForecastThresholds.test.ts`, `tests/wizardModularizationAndDemo.test.ts`, `package.json`, `src-tauri/*`, `src/native/*`, `setup.iss`, `build*.bat`, `scripts/*`, `.github/workflows/tauri-desktop.yml`, `README.md`, `docs/*`
+  - `src/utils/{smartFailureForecast,sectorGridViewport,firmwareDiagnosticLogEngine,wearRegressionEngine}.ts`, `src/components/{BadSectorRepairPanel,SectorGridViewportBar,OptionsModal,ReportModal}.tsx`
+  - `src/components/health/{FirmwareDiagnosticLogStream,WearRegressionTtfChart,PredictivePrognosticsPanel}.tsx`, `src/components/recoveryWizard/WizardSafetyGuidePanel.tsx`
+  - `tests/{nativeEngineSplitAndForecastThresholds,sectorGridViewport,firmwareDiagnosticLogStream,wearRegressionTtf}.test.ts`
 - **Validation**:
-  - `npm test` & `npm run lint` & `npm run build`: 실행 검증 완료 시 PASS
+  - `npm test` & `npm run lint` & `npm run build`: PASS
 - **Current Status**: `VERIFIED`
 - **Remaining Blockers**: None
 

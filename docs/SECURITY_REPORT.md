@@ -88,7 +88,13 @@ This document specifies the protocols used to ensure that no confidential data, 
 - **v4.7.8 Deep Audit: Forecast Threshold Clamping, Retained Erase/WinPE Guards & Full Cross-Layer Parity**:
   - `src/utils/smartFailureForecast.ts` (`normalizeForecastRiskThresholds`, `validateForecastRiskThresholds`) strictly clamps persisted and user-entered forecast thresholds and guarantees monotonic probability ordering (`watch < warning < critical`) and ETA ordering (`criticalEtaDays <= warningEtaDays`), ignoring corrupted `localStorage` entries cleanly.
   - Extracted `tauriIoBridges.ts`, `sectorProbeAndRepair.ts`, and `precisionScanEngine.ts` from `nativeDriveEngine.ts` (4,091→1,240 lines) verbatim with 100% re-export identity, keeping `isSystemOrBootDrive` WinPE `X:` isolation, `isSafeEraseTarget`, and demo fault guards untouched.
-  - Synchronized all live manifests, Rust crates, C++ DLLs, launchers, TS bridges, packaging/CI scripts, `README.md`, and active `docs/*` at **`v4.7.8`** (`2026-12-21`) with zero exposed personal emails or credentials.
+  - Added bounded zero-fill confirmation/read-only lock gates in `BadSectorRepairPanel.tsx` and step-by-step safety playbooks in `WizardSafetyGuidePanel.tsx`, synchronized at **`v4.7.8`** (`2026-12-21`).
+- **v4.7.9 Deep Audit: Bounded Diagnostic Cross-Links & Tracer Subpanel Separation**:
+  - `buildRepairRangeForLba` clamps target repair spans strictly to physical `totalSectors` bounds and preserves read-only lock checks when routing from `FirmwareDiagnosticLogStream` to `BadSectorRepairPanel`.
+  - Split `LbaFileTracerModal.tsx` into `LbaFileHeatmapPanel`, `LbaTraceBulkRepairBanner`, and `LbaTraceExtentTable` with zero relaxation of system-drive zero-fill protections, synchronized at **`v4.7.9`** (`2026-12-22`).
+- **v4.8.0 Deep Audit: Report Diagnostics Escaping, Hook Separation & Manifest Hygiene**:
+  - `src/utils/reportDiagnosticsSummary.ts` (`buildReportDiagnosticsSummary`) computes Wear TTF OLS regression and firmware error aggregations strictly from recorded telemetry and bad-block data without synthetic fabrication, and `src/utils/reportGenerator.ts` escapes every interpolated Wear TTF/firmware label, code, and summary via `escapeHtml` before writing standalone HTML certificates.
+  - Extracted `useSectorGridCanvas`, `useSectorGridInteractions`, and `useDiskScannerController` cleanly with event-listener teardown (`wheel`, `mousemove`, `mouseup`, `blur`, `cancelAnimationFrame`), aligned `package-lock.json` (`4.8.0`) & `PROJECT_INFO.buildDate` (`2026-12-24`), removed stale `TS6133` unused imports, and verified zero personal emails across all manifests, sources, workflows, and `docs/*` at **`v4.8.0`**.
 
 5. **Security Scan Checklist**:
    - [x] No personal API keys or OAuth tokens in code.

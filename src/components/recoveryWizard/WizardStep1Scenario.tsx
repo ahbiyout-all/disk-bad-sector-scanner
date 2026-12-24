@@ -9,10 +9,12 @@ import {
   RotateCcw,
   Sparkles,
   Trash2,
-  Upload
+  Upload,
+  Wrench
 } from 'lucide-react';
 import type { RecoveryToolTab, RecoveryUiMode } from '../../types';
 import type { WizardScenario } from '../../utils/scanResultDocument';
+import { WizardSafetyGuidePanel } from './WizardSafetyGuidePanel';
 
 export interface WizardStep1ScenarioProps {
   en: boolean;
@@ -22,6 +24,9 @@ export interface WizardStep1ScenarioProps {
   onSwitchUiMode: (mode: RecoveryUiMode) => void;
   onOpenScanDocument: () => void;
   onOpenWorkbenchTool?: (tool: RecoveryToolTab) => void;
+  badSectorRanges?: ReadonlyArray<{ startLba: number; endLba: number }>;
+  readOnlyLocked?: boolean;
+  onUnlockReadOnly?: () => void;
 }
 
 export const WizardStep1Scenario: React.FC<WizardStep1ScenarioProps> = ({
@@ -31,7 +36,10 @@ export const WizardStep1Scenario: React.FC<WizardStep1ScenarioProps> = ({
   onSelectScenario,
   onSwitchUiMode,
   onOpenScanDocument,
-  onOpenWorkbenchTool
+  onOpenWorkbenchTool,
+  badSectorRanges = [],
+  readOnlyLocked = true,
+  onUnlockReadOnly
 }) => {
   const everydayScenarioCards: Array<{
     id: WizardScenario;
@@ -120,6 +128,16 @@ export const WizardStep1Scenario: React.FC<WizardStep1ScenarioProps> = ({
         : '스캔에서 발견된 배드섹터 LBA에 어떤 파일과 폴더가 걸쳐 있는지 $MFT/FAT32 메타데이터로 역추적합니다.',
       icon: FileSearch,
       color: 'text-sky-600'
+    },
+    {
+      tool: 'repair',
+      title: en ? 'Bad Sector Repair & Zero-Fill' : '배드섹터 수복 · 제로필',
+      meta: en ? 'Verify · 0x00 / 0xFF · 2-Pass Realloc' : '읽기 검증 · 0x00/0xFF 제로필 · 2패스 재할당',
+      desc: en
+        ? 'Queue unreadable LBA ranges, verify read errors safely, and run confirmed zero-fill passes with audit export.'
+        : '읽기 불가 LBA 구간을 대기열로 묶어 안전 검증하거나 확인 절차를 거쳐 제로필·재할당 수복을 수행합니다.',
+      icon: Wrench,
+      color: 'text-rose-500'
     }
   ];
 
@@ -195,16 +213,16 @@ export const WizardStep1Scenario: React.FC<WizardStep1ScenarioProps> = ({
                 : '자주 쓰는 일반 복구 기능 (삭제 파일 · 포맷 · 파티션)'
               : en
               ? 'Guided Recovery Workflows & Forensic Workbench Launchers'
-              : '기본 복구 시나리오 및 순수 포렌식 워크벤치 (4종)'}
+              : '기본 복구 시나리오 및 순수 포렌식 워크벤치 (5종)'}
           </h3>
           <p className="text-[11px] text-slate-500 dark:text-slate-400">
             {wizardUiMode === 'easy'
               ? en
                 ? 'Showing the 3 most common file and partition recovery workflows. Switch to Expert Tools for low-level forensic inspection.'
-                : '일반 사용자가 가장 자주 사용하는 3가지 복구 기능만 모았습니다. Hex·클로닝·카빙·추적은 전문가 모드에서 실행하세요.'
+                : '일반 사용자가 가장 자주 사용하는 3가지 복구 기능만 모았습니다. Hex·클로닝·카빙·추적·배드섹터 수복은 전문가 모드에서 실행하세요.'
               : en
-              ? 'Run guided recovery below or jump directly into the 4 pure forensic tools in the main Recovery Workbench. Maintenance tools (SMART Remap, Sanitize, Archive Check) live in Hardware & Watchdog.'
-              : '아래 3가지 마법사 복구를 실행하거나, 중복 화면 없이 메인 워크벤치의 순수 포렌식 도구 4종(Hex & GPT·ddrescue·카빙·파일 추적)으로 바로 이동할 수 있습니다.'}
+              ? 'Run guided recovery below or jump directly into the 5 forensic & repair tools in the main Recovery Workbench. Maintenance tools (SMART Remap, Sanitize, Archive Check) live in Hardware & Watchdog.'
+              : '아래 3가지 마법사 복구를 실행하거나, 메인 워크벤치의 전문가 도구 5종(Hex & GPT·ddrescue·카빙·파일 추적·배드섹터 수복)으로 바로 이동할 수 있습니다.'}
           </p>
         </div>
 
@@ -275,8 +293,8 @@ export const WizardStep1Scenario: React.FC<WizardStep1ScenarioProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="text-[11px] font-bold text-slate-700 dark:text-slate-200">
                 {en
-                  ? 'Pure Recovery & Forensic Workbench Tools (4 Direct Launchers)'
-                  : '순수 복구 · 포렌식 워크벤치 도구 바로 열기 (4종)'}
+                  ? 'Pure Recovery & Forensic Workbench Tools (5 Direct Launchers)'
+                  : '순수 복구 · 포렌식 워크벤치 도구 바로 열기 (5종)'}
               </div>
               <span className="text-[11px] text-slate-500 dark:text-slate-400">
                 {en
@@ -326,6 +344,17 @@ export const WizardStep1Scenario: React.FC<WizardStep1ScenarioProps> = ({
           </div>
         </div>
       )}
+
+      <WizardSafetyGuidePanel
+        en={en}
+        initialTrack={badSectorRanges.length > 0 ? 'sector_remap' : 'partition_recovery'}
+        allowTrackSwitch={true}
+        defaultExpanded={badSectorRanges.length > 0 || activeScenario === 'lost_partition'}
+        badSectorRanges={badSectorRanges}
+        readOnlyLocked={readOnlyLocked}
+        onUnlockReadOnly={onUnlockReadOnly}
+        onOpenWorkbenchTool={onOpenWorkbenchTool}
+      />
     </div>
   );
 };

@@ -1,19 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, Suspense } from 'react';
-import {
-  MainAppTab,
-  RecoveryToolTab,
-  SavedScanRecord,
-  SectorBlock,
-  SpecializedScanMethodId,
-  HardwareToolTab,
-  SettingsPanelTab
-} from './types';
-import { soundManager } from './utils/audio';
-import { createScanRecordFromSession } from './utils/reportGenerator';
-import { saveCustomSmartThresholds } from './utils/smartThresholds';
-import { saveUserSmartAliases } from './utils/smartAttributeCatalog';
-import type { OptionsModalSubTab } from './components/OptionsModal';
-import type { ExternalDeviceModalTab } from './components/ExternalDeviceModal';
+import React, { Suspense } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { Navbar } from './components/Navbar';
 import { ErrorLogsView } from './components/ErrorLogsView';
@@ -28,16 +13,8 @@ import { AppFooter } from './components/AppFooter';
 import { EmptyDriveOnboardingCard } from './components/EmptyDriveOnboardingCard';
 import { BrowserSimulatorStrip } from './components/BrowserSimulatorStrip';
 import { SurfaceScanWorkspace } from './components/SurfaceScanWorkspace';
-import type { GuidedGoalId } from './components/GuidedGoalCards';
-
-import { useAppPreferences } from './hooks/useAppPreferences';
-import { useHardwareDrives } from './hooks/useHardwareDrives';
-import { useWinpeSession } from './hooks/useWinpeSession';
-import { useSurfaceScanEngine } from './hooks/useSurfaceScanEngine';
-import { useWatchdogAndHistory } from './hooks/useWatchdogAndHistory';
-import { useRecoveryWizardController } from './hooks/useRecoveryWizardController';
-import { useCommandPaletteAndShortcuts } from './hooks/useCommandPaletteAndShortcuts';
-import { useHardwareSafetyEffects } from './hooks/useHardwareSafetyEffects';
+import { isBrowserMountedDrive } from './utils/browserImageMount';
+import { useDiskScannerController } from './hooks/useDiskScannerController';
 
 const FleetOverviewDashboard = React.lazy(() =>
   import('./components/FleetOverviewDashboard').then(m => ({ default: m.FleetOverviewDashboard }))
@@ -52,428 +29,19 @@ const SettingsWorkbench = React.lazy(() =>
   import('./components/SettingsWorkbench').then(m => ({ default: m.SettingsWorkbench }))
 );
 
-import { getDefaultMethodForDrive } from './utils/scanProfiles';
-import { invokeTauriNativeNotification } from './utils/nativeDriveEngine';
-import { safeStorage } from './utils/safeStorage';
-import { DiskSentinelMigrationBundle, mergeScanRecords } from './utils/dataMigration';
-import { DriveVerdictActionId } from './utils/driveVerdict';
-import { isBrowserMountedDrive } from './utils/browserImageMount';
-import { saveRecoveryUiMode } from './utils/recoveryUiMode';
-
 export default function App() {
-  const prefs = useAppPreferences();
-  const { locale, isDarkMode } = prefs;
-  const en = locale === 'en';
-
-  // Navigation & Workbench UI State
-  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(
-    () => safeStorage.getItem('disk_scanner_sidebar_collapsed') === 'true'
-  );
-  useEffect(() => {
-    safeStorage.setItem('disk_scanner_sidebar_collapsed', String(sidebarCollapsed));
-  }, [sidebarCollapsed]);
-  const [mobileSidebarOpen, setMobileSidebarOpen] = useState<boolean>(false);
-  const [smartLogRefreshSignal, setSmartLogRefreshSignal] = useState<number>(0);
-
-  const [activeTab, setActiveTab] = useState<MainAppTab>('scan');
-  const [surfaceScanSubTab, setSurfaceScanSubTab] = useState<
-    'map' | 'graph' | 'analytics' | 'hardware' | 'config'
-  >('map');
-  const [activeRecoveryTool, setActiveRecoveryTool] = useState<RecoveryToolTab>('hex');
-  const [activeHardwareTool, setActiveHardwareTool] = useState<HardwareToolTab>('specs');
-  const [activeSettingsPanel, setActiveSettingsPanel] = useState<SettingsPanelTab>('options');
-  const [externalModalTab, setExternalModalTab] = useState<ExternalDeviceModalTab>('connected');
-
-  const [activeReportRecord, setActiveReportRecord] = useState<SavedScanRecord | null>(null);
-  const [exportTargetRecord, setExportTargetRecord] = useState<SavedScanRecord | null>(null);
-  const [completedSummaryRecord, setCompletedSummaryRecord] = useState<SavedScanRecord | null>(null);
-
-  const [bitCarvingTargetLba, setBitCarvingTargetLba] = useState<number>(0);
-  const [hexInspectorTargetLba, setHexInspectorTargetLba] = useState<number>(0);
-  const [lbaClonerRange, setLbaClonerRange] = useState<{ startLba: number; endLba: number } | null>(null);
-  const [fileTracerTargetLba, setFileTracerTargetLba] = useState<number>(0);
-  const [optionsModalInitialTab, setOptionsModalInitialTab] = useState<OptionsModalSubTab>('general');
-  const [smartRemapTargetLba, setSmartRemapTargetLba] = useState<number | null>(null);
-
-  const setSelectedMethodIdBridgeRef = useRef<(id: SpecializedScanMethodId) => void>(() => {});
-  const onScanCompletedBridgeRef = useRef<(rec: SavedScanRecord) => void>(() => {});
-
-  // 1. Hardware & Browser Image Mount Hook
-  const hardware = useHardwareDrives({
-    dispatchNotification: prefs.dispatchNotification,
-    onDriveAutoSelected: drive => {
-      setSelectedMethodIdBridgeRef.current(getDefaultMethodForDrive(drive));
-    },
-    onSmartLogRefreshNeeded: () => {
-      setSmartLogRefreshSignal(prev => prev + 1);
-    }
-  });
-
-  // 2. Surface Scan Engine & Task Orchestration Hook
-  const scanEngine = useSurfaceScanEngine({
-    drives: hardware.drives,
-    setDrives: hardware.setDrives,
-    drivesRef: hardware.drivesRef,
-    activeDrive: hardware.activeDrive,
-    activeDriveRef: hardware.activeDriveRef,
-    usbPolicyOverrides: hardware.usbPolicyOverrides,
-    activeTab,
-    surfaceScanSubTab,
-    setSurfaceScanSubTab,
-    setDetectedPartitions: hardware.setDetectedPartitions,
-    dispatchNotification: prefs.dispatchNotification,
-    onRescanDrives: hardware.handleRescanDrives,
-    onScanCompleted: record => onScanCompletedBridgeRef.current(record)
-  });
-
-  setSelectedMethodIdBridgeRef.current = scanEngine.setSelectedMethodId;
-
-  // 3. WinPE Offline Recovery Session Hook
-  const winpe = useWinpeSession({
-    runtimeEnv: hardware.runtimeEnv,
-    setRuntimeEnv: hardware.setRuntimeEnv,
-    activeDrive: hardware.activeDrive,
-    locale,
-    isScanning: scanEngine.scanStatus === 'scanning'
-  });
-
-  const openSettingsPanel = useCallback(
-    (panel: SettingsPanelTab, optionsSubTab?: OptionsModalSubTab) => {
-      if (panel === 'options' && optionsSubTab) {
-        setOptionsModalInitialTab(optionsSubTab);
-      }
-      setActiveSettingsPanel(panel);
-      setActiveTab('settings');
-    },
-    []
-  );
-
-  // 4. Scan History, SMART Thresholds, Watchdog & GitHub Updates Hook
-  const watchdogHistory = useWatchdogAndHistory({
-    drives: hardware.drives,
-    drivesRef: hardware.drivesRef,
-    tasksRef: scanEngine.tasksRef,
-    createAndEnqueueTask: scanEngine.createAndEnqueueTask,
-    dispatchNotification: prefs.dispatchNotification,
-    setErrorLogs: scanEngine.setErrorLogs,
-    onOpenSmartThresholdsSettings: () => openSettingsPanel('options', 'smart_thresholds')
-  });
-
-  onScanCompletedBridgeRef.current = (newRecord: SavedScanRecord) => {
-    watchdogHistory.setScanRecords(prev => [newRecord, ...prev].slice(0, 200));
-    setCompletedSummaryRecord(newRecord);
-  };
-
-  // 5. Data Recovery Wizard & Standalone Window Controller Hook
-  const handleOpenRecoveryWorkbenchFromStorage = useCallback((tool: RecoveryToolTab) => {
-    setActiveRecoveryTool(tool);
-    setActiveTab('recovery');
-  }, []);
-
-  const wizardCtrl = useRecoveryWizardController({
-    locale,
-    selectedDriveId: hardware.selectedDriveId,
-    blocks: scanEngine.blocks,
-    scanRecords: watchdogHistory.scanRecords,
-    onOpenRecoveryWorkbenchTool: handleOpenRecoveryWorkbenchFromStorage
-  });
-
-  // 6. Thermal Overheat Warning & Tauri System Tray Sync
-  useHardwareSafetyEffects({
-    currentTemp: scanEngine.currentTemp,
-    activeBlockIndex: scanEngine.activeBlockIndex,
-    currentLba: scanEngine.currentLba,
-    setErrorLogs: scanEngine.setErrorLogs,
-    dispatchNotification: prefs.dispatchNotification,
-    isNativeRuntime: hardware.isNativeRuntime,
-    isWinPE: Boolean(hardware.runtimeEnv?.isWinPE),
-    drivesCount: hardware.drives.length,
-    activeDrive: hardware.activeDrive,
-    calculatedHealth: scanEngine.calculatedHealth,
-    badCount: scanEngine.badCount,
-    minimizeToTray: prefs.minimizeToTray,
-    scanStatus: scanEngine.scanStatus
-  });
-
-  const openRecoveryTool = useCallback(
-    (
-      tool: RecoveryToolTab,
-      opts?: { targetLba?: number; range?: { startLba: number; endLba: number } | null }
-    ) => {
-      if (tool === 'hex' && typeof opts?.targetLba === 'number') setHexInspectorTargetLba(opts.targetLba);
-      if (tool === 'carving' && typeof opts?.targetLba === 'number') setBitCarvingTargetLba(opts.targetLba);
-      if (tool === 'tracer' && typeof opts?.targetLba === 'number') setFileTracerTargetLba(opts.targetLba);
-      if (tool === 'cloner' && opts && 'range' in opts) setLbaClonerRange(opts.range ?? null);
-      wizardCtrl.setRecoveryUiMode('expert');
-      saveRecoveryUiMode('expert');
-      setActiveRecoveryTool(tool);
-      setActiveTab('recovery');
-    },
-    [wizardCtrl]
-  );
-
-  const openHardwareTool = useCallback(
-    (
-      tool: HardwareToolTab,
-      extTabOrOpts?:
-        | ExternalDeviceModalTab
-        | { extTab?: ExternalDeviceModalTab; targetLba?: number }
-    ) => {
-      const extTab = typeof extTabOrOpts === 'string' ? extTabOrOpts : extTabOrOpts?.extTab;
-      if (tool === 'usb' && extTab) setExternalModalTab(extTab);
-      if (tool === 'remap') {
-        const tLba =
-          typeof extTabOrOpts === 'object' && extTabOrOpts !== null ? extTabOrOpts.targetLba : undefined;
-        setSmartRemapTargetLba(typeof tLba === 'number' ? tLba : null);
-      }
-      setActiveHardwareTool(tool);
-      setActiveTab('tools');
-    },
-    []
-  );
-
-  const openExternalDeviceModal = useCallback((tab: ExternalDeviceModalTab = 'connected') => {
-    setExternalModalTab(tab);
-    setActiveHardwareTool('usb');
-    setActiveTab('tools');
-  }, []);
-
-  const handleApplyUsbMatrixPolicy = useCallback(
-    (driveId: string, profileKey: string | null, recommendedMethodId?: SpecializedScanMethodId) => {
-      hardware.setUsbPolicyOverrides(prev => {
-        const next = { ...prev };
-        if (profileKey === null) delete next[driveId];
-        else next[driveId] = profileKey;
-        return next;
-      });
-      if (recommendedMethodId && hardware.activeDrive?.id === driveId) {
-        scanEngine.setSelectedMethodId(recommendedMethodId);
-      }
-    },
-    [hardware, scanEngine]
-  );
-
-  const handleDriveChange = useCallback(
-    (driveId: string) => {
-      hardware.setSelectedDriveId(driveId);
-      const nextDrive = hardware.drives.find(d => d.id === driveId) || hardware.drives[0];
-      scanEngine.syncTaskForDriveChange(driveId, nextDrive);
-    },
-    [hardware, scanEngine]
-  );
-
-  const handleImportMigration = useCallback(
-    (bundle: DiskSentinelMigrationBundle, strategy: 'merge' | 'replace') => {
-      prefs.setIsDarkMode(bundle.settings.isDarkMode);
-      prefs.setIsMuted(bundle.settings.isMuted);
-      soundManager.setMuted(bundle.settings.isMuted);
-      soundManager.setVolume(bundle.settings.volumePercent / 100);
-      scanEngine.setScanSpeedMultiplier(bundle.settings.scanSpeedMultiplier);
-      scanEngine.setIsAutoRepairMode(bundle.settings.isAutoRepairMode);
-
-      if (bundle.settings.notificationsAllowed) {
-        if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
-          void Notification.requestPermission().then(perm => {
-            prefs.setNotificationPermission(perm);
-            prefs.setNotificationsEnabled(perm === 'granted');
-          });
-        } else {
-          prefs.setNotificationsEnabled(
-            typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted'
-          );
-        }
-      } else {
-        prefs.setNotificationsEnabled(false);
-      }
-
-      watchdogHistory.setScanRecords(prev => mergeScanRecords(prev, bundle.scanRecords, strategy));
-      if (Array.isArray(bundle.settings.customSmartThresholds)) {
-        watchdogHistory.setCustomSmartThresholds(bundle.settings.customSmartThresholds);
-        saveCustomSmartThresholds(bundle.settings.customSmartThresholds);
-      }
-      if (Array.isArray(bundle.settings.customSmartAliases)) {
-        watchdogHistory.setUserSmartAliases(bundle.settings.customSmartAliases);
-        saveUserSmartAliases(bundle.settings.customSmartAliases);
-      }
-    },
-    [prefs, scanEngine, watchdogHistory]
-  );
-
-  const handleOpenCurrentReport = useCallback(() => {
-    if (!hardware.activeDrive) return;
-    const effMode = scanEngine.activeTask ? scanEngine.activeTask.scanMode : scanEngine.scanMode;
-    const effMethod = scanEngine.activeTask ? scanEngine.activeTask.methodId : scanEngine.selectedMethodId;
-    const effPrecision =
-      scanEngine.activeTask?.precisionOptions?.precisionLevel ??
-      scanEngine.surfacePrecisionOptions.precisionLevel;
-    const effRange = scanEngine.activeTask
-      ? { startBlock: scanEngine.activeTask.startBlock, endBlock: scanEngine.activeTask.endBlock }
-      : undefined;
-    setActiveReportRecord(
-      createScanRecordFromSession(
-        hardware.activeDrive,
-        effMode,
-        scanEngine.blocks,
-        scanEngine.elapsedSeconds,
-        effMethod,
-        effPrecision,
-        effRange
-      )
-    );
-  }, [hardware.activeDrive, scanEngine]);
-
-  const handleOpenExportModal = useCallback(
-    (record?: SavedScanRecord) => {
-      if (record) {
-        setExportTargetRecord(record);
-        return;
-      }
-      if (!hardware.activeDrive) return;
-      const effMode = scanEngine.activeTask ? scanEngine.activeTask.scanMode : scanEngine.scanMode;
-      const effMethod = scanEngine.activeTask ? scanEngine.activeTask.methodId : scanEngine.selectedMethodId;
-      const effPrecision =
-        scanEngine.activeTask?.precisionOptions?.precisionLevel ??
-        scanEngine.surfacePrecisionOptions.precisionLevel;
-      const effRange = scanEngine.activeTask
-        ? { startBlock: scanEngine.activeTask.startBlock, endBlock: scanEngine.activeTask.endBlock }
-        : undefined;
-      setExportTargetRecord(
-        createScanRecordFromSession(
-          hardware.activeDrive,
-          effMode,
-          scanEngine.blocks,
-          scanEngine.elapsedSeconds,
-          effMethod,
-          effPrecision,
-          effRange
-        )
-      );
-    },
-    [hardware.activeDrive, scanEngine]
-  );
-
-  const handleVerdictAction = useCallback(
-    (actionId: DriveVerdictActionId) => {
-      switch (actionId) {
-        case 'start_quick_scan':
-          scanEngine.setScanMode('quick');
-          scanEngine.createAndEnqueueTask(true, undefined, { overrideScanMode: 'quick' });
-          break;
-        case 'start_full_scan':
-          scanEngine.setScanMode('full');
-          scanEngine.createAndEnqueueTask(true, undefined, { overrideScanMode: 'full' });
-          break;
-        case 'pause_scan':
-          scanEngine.handlePauseScan();
-          break;
-        case 'resume_scan':
-          scanEngine.handleResumeScan();
-          break;
-        case 'open_recovery_wizard':
-          wizardCtrl.handleOpenRecoveryWizard();
-          break;
-        case 'open_remap':
-          openHardwareTool('remap');
-          break;
-        case 'open_report':
-          handleOpenCurrentReport();
-          break;
-        case 'open_health':
-          setActiveTab('health');
-          break;
-      }
-    },
-    [scanEngine, handleOpenCurrentReport, wizardCtrl, openHardwareTool]
-  );
-
-  const handleSelectGuidedGoal = useCallback(
-    (goal: GuidedGoalId) => {
-      switch (goal) {
-        case 'quick_health':
-          setActiveTab('health');
-          break;
-        case 'full_scan':
-          scanEngine.setScanMode('full');
-          setSurfaceScanSubTab('map');
-          scanEngine.createAndEnqueueTask(true, undefined, { overrideScanMode: 'full' });
-          break;
-        case 'recover_files':
-          wizardCtrl.handleOpenRecoveryWizard({ presetScenario: 'deleted_files', uiMode: 'easy' });
-          break;
-        case 'archive_partition':
-          openHardwareTool('integrity');
-          break;
-      }
-    },
-    [scanEngine, wizardCtrl, openHardwareTool]
-  );
-
-  const handleLaunchBadSectorDemoScan = useCallback(async () => {
-    const mounted = await hardware.handleMountBadSectorDemoDrive();
-    if (!mounted) return;
-    hardware.activeDriveRef.current = mounted;
-    setActiveTab('scan');
-    setSurfaceScanSubTab('map');
-    scanEngine.setScanMode('full');
-    scanEngine.createAndEnqueueTask(true, undefined, { overrideDriveId: mounted.id, overrideScanMode: 'full' });
-  }, [hardware, scanEngine]);
-
-  // 6. Keyboard Shortcuts & Command Palette Hook
-  const handleExportCurrent = useCallback(() => handleOpenExportModal(), [handleOpenExportModal]);
-  const palette = useCommandPaletteAndShortcuts({
+  const ctrl = useDiskScannerController();
+  const {
+    prefs,
     locale,
     isDarkMode,
-    onToggleDarkMode: prefs.handleToggleDarkMode,
-    onChangeLocale: prefs.handleChangeLocale,
-    activeDrive: hardware.activeDrive,
-    activeDriveRef: hardware.activeDriveRef,
-    drives: hardware.drives,
-    selectedBlock: scanEngine.selectedBlock,
-    latestBadLba: scanEngine.latestBadLba,
-    scanStatus: scanEngine.scanStatus,
-    handleStartScan: scanEngine.handleStartScan,
-    handlePauseScan: scanEngine.handlePauseScan,
-    handleResumeScan: scanEngine.handleResumeScan,
-    handleResetScan: scanEngine.handleResetScan,
-    onRescanDrives: hardware.handleRescanDrives,
-    onSelectDrive: handleDriveChange,
-    setActiveTab,
-    openRecoveryTool,
-    openHardwareTool,
-    openSettingsPanel,
-    openExternalDeviceModal,
-    handleOpenRecoveryWizard: wizardCtrl.handleOpenRecoveryWizard,
-    handleOpenCurrentReport,
-    handleOpenExportModal: handleExportCurrent,
-    isRecoveryWizardOpen: wizardCtrl.isRecoveryWizardOpen,
-    isRecoveryWizardStandalone: wizardCtrl.isRecoveryWizardStandalone
-  });
-
-  const resolveBadBlocksForRecord = useCallback(
-    (record: SavedScanRecord): SectorBlock[] => {
-      const liveBad = scanEngine.blocks.filter(b => b.status === 'bad');
-      if (hardware.activeDriveRef.current?.id === record.driveId) {
-        if (record.badCount === 0) return [];
-        if (liveBad.length === record.badCount) return liveBad;
-      }
-      return record.badLbaList.map((lba, idx) => ({
-        id: idx,
-        lba,
-        endLba: lba + 127,
-        status: 'bad' as const,
-        responseTimeMs: -1,
-        errorCode: 'UNC (Recorded Bad LBA)'
-      }));
-    },
-    [scanEngine.blocks, hardware.activeDriveRef]
-  );
-
-  const handleToggleSidebarCollapse = useCallback(() => setSidebarCollapsed(p => !p), []);
-  const handleOpenMobileSidebar = useCallback(() => setMobileSidebarOpen(true), []);
-  const handleCloseMobileSidebar = useCallback(() => setMobileSidebarOpen(false), []);
-  const handleOpenWatchdogTool = useCallback(() => openHardwareTool('watchdog'), [openHardwareTool]);
-  const handleOpenUpdateModal = useCallback(() => watchdogHistory.setIsUpdateModalOpen(true), [watchdogHistory]);
-  const handleDismissAlertBanner = useCallback(() => scanEngine.setAlertBannerVisible(false), [scanEngine]);
+    hardware,
+    winpe,
+    scanEngine,
+    watchdogHistory,
+    wizardCtrl,
+    palette
+  } = ctrl;
 
   if (wizardCtrl.isRecoveryWizardStandalone) {
     return (
@@ -496,17 +64,7 @@ export default function App() {
           onToggleReadOnlyLock={wizardCtrl.handleToggleRecoveryReadOnlyLock}
           presetScenario={wizardCtrl.standaloneWizardInitialScenario}
           launchNonce={wizardCtrl.standaloneWizardLaunchNonce}
-          onOpenWorkbenchTool={tool => {
-            try {
-              safeStorage.setItem(
-                'disk_scanner_open_workbench_tool',
-                JSON.stringify({ tool, savedAt: Date.now() })
-              );
-            } catch {
-              // ignore
-            }
-            wizardCtrl.handleCloseStandaloneWizardWindow();
-          }}
+          onOpenWorkbenchTool={ctrl.handlePersistStandaloneWorkbenchTool}
         />
       </div>
     );
@@ -515,12 +73,12 @@ export default function App() {
   return (
     <div className="min-h-screen bg-[#F8FAFC] dark:bg-[#090D16] text-slate-900 dark:text-slate-100 flex font-sans transition-colors duration-150">
       <Sidebar
-        activeTab={activeTab}
-        onSelectTab={setActiveTab}
-        collapsed={sidebarCollapsed}
-        onToggleCollapse={handleToggleSidebarCollapse}
-        mobileOpen={mobileSidebarOpen}
-        onCloseMobile={handleCloseMobileSidebar}
+        activeTab={ctrl.activeTab}
+        onSelectTab={ctrl.setActiveTab}
+        collapsed={ctrl.sidebarCollapsed}
+        onToggleCollapse={ctrl.handleToggleSidebarCollapse}
+        mobileOpen={ctrl.mobileSidebarOpen}
+        onCloseMobile={ctrl.handleCloseMobileSidebar}
         locale={locale}
         drivesCount={hardware.drives.length}
         badCount={scanEngine.badCount}
@@ -538,17 +96,17 @@ export default function App() {
         watchdogAlertCount={watchdogHistory.watchdogEvents.length}
         hasUpdate={watchdogHistory.hasUpdate}
         latestVersion={watchdogHistory.updateRelease?.version}
-        onOpenWatchdog={handleOpenWatchdogTool}
-        onOpenUpdateModal={handleOpenUpdateModal}
+        onOpenWatchdog={ctrl.handleOpenWatchdogTool}
+        onOpenUpdateModal={ctrl.handleOpenUpdateModal}
       />
 
       <div className="flex-1 min-w-0 flex flex-col">
         <Navbar
           drives={hardware.drives}
           selectedDriveId={hardware.selectedDriveId}
-          onSelectDrive={handleDriveChange}
-          activeTab={activeTab}
-          onToggleMobileMenu={handleOpenMobileSidebar}
+          onSelectDrive={ctrl.handleDriveChange}
+          activeTab={ctrl.activeTab}
+          onToggleMobileMenu={ctrl.handleOpenMobileSidebar}
           isDarkMode={isDarkMode}
           onToggleDarkMode={prefs.handleToggleDarkMode}
           isMuted={prefs.isMuted}
@@ -560,8 +118,8 @@ export default function App() {
           currentHealthScore={scanEngine.calculatedHealth}
           onRescanDrives={hardware.handleRescanDrives}
           isRescanning={hardware.isRescanningDrives}
-          onExportResults={handleExportCurrent}
-          onOpenReport={handleOpenCurrentReport}
+          onExportResults={ctrl.handleExportCurrent}
+          onOpenReport={ctrl.handleOpenCurrentReport}
           locale={locale}
           onChangeLocale={prefs.handleChangeLocale}
           onMountLocalImage={hardware.handleTriggerLocalImagePicker}
@@ -576,9 +134,7 @@ export default function App() {
             onChange={e => {
               const file = e.target.files?.[0];
               e.target.value = '';
-              if (file) {
-                void hardware.handleMountLocalImageFile(file);
-              }
+              if (file) void hardware.handleMountLocalImageFile(file);
             }}
           />
 
@@ -586,8 +142,8 @@ export default function App() {
             badCount={scanEngine.badCount}
             latestBadLba={scanEngine.latestBadLba}
             visible={scanEngine.alertBannerVisible}
-            onOpenReport={handleOpenCurrentReport}
-            onDismiss={handleDismissAlertBanner}
+            onOpenReport={ctrl.handleOpenCurrentReport}
+            onDismiss={ctrl.handleDismissAlertBanner}
             notificationPermission={prefs.notificationPermission}
             onRequestNotification={prefs.handleRequestNotification}
           />
@@ -610,38 +166,39 @@ export default function App() {
             />
           )}
 
-          {hardware.isBrowserSimulatorMode && hardware.activeDrive && activeTab === 'scan' && (
+          {hardware.isBrowserSimulatorMode && hardware.activeDrive && ctrl.activeTab === 'scan' && (
             <BrowserSimulatorStrip
               locale={locale}
               activeDrive={hardware.activeDrive}
               isMountingImage={hardware.isMountingImage}
               onTriggerLocalImagePicker={hardware.handleTriggerLocalImagePicker}
               onMountSampleDrive={() => void hardware.handleMountOpfsDiagnosticDrive()}
-              onRunBadSectorDemo={() => void handleLaunchBadSectorDemoScan()}
+              onRunBadSectorDemo={() => void ctrl.handleLaunchBadSectorDemoScan()}
               onExportActiveBrowserImage={() => void hardware.handleExportActiveBrowserImage()}
-              onTraceDemoBadLba={lba => openRecoveryTool('tracer', { targetLba: lba })}
-              onPreviewDemoReport={handleOpenCurrentReport}
+              onTraceDemoBadLba={lba => ctrl.openRecoveryTool('tracer', { targetLba: lba })}
+              onPreviewDemoReport={ctrl.handleOpenCurrentReport}
             />
           )}
 
-          {!['history', 'fleet', 'recovery', 'tools', 'settings'].includes(activeTab) && !hardware.activeDrive && (
-            <EmptyDriveOnboardingCard
-              locale={locale}
-              isInitialProbing={hardware.isInitialProbing}
-              isMountingImage={hardware.isMountingImage}
-              bridgeDiagnostics={hardware.bridgeDiagnostics}
-              runtimeEnv={hardware.runtimeEnv}
-              scanRecordsCount={watchdogHistory.scanRecords.length}
-              onMountOpfsDiagnosticDrive={() => void hardware.handleMountOpfsDiagnosticDrive()}
-              onRunBadSectorDemo={() => void handleLaunchBadSectorDemoScan()}
-              onTriggerLocalImagePicker={hardware.handleTriggerLocalImagePicker}
-              onOpenRecoveryWizard={() => wizardCtrl.handleOpenRecoveryWizard()}
-              onRecheckNative={() => void hardware.checkNativeEngineConnection(true)}
-              onOpenHistory={() => setActiveTab('history')}
-            />
-          )}
+          {!['history', 'fleet', 'recovery', 'tools', 'settings'].includes(ctrl.activeTab) &&
+            !hardware.activeDrive && (
+              <EmptyDriveOnboardingCard
+                locale={locale}
+                isInitialProbing={hardware.isInitialProbing}
+                isMountingImage={hardware.isMountingImage}
+                bridgeDiagnostics={hardware.bridgeDiagnostics}
+                runtimeEnv={hardware.runtimeEnv}
+                scanRecordsCount={watchdogHistory.scanRecords.length}
+                onMountOpfsDiagnosticDrive={() => void hardware.handleMountOpfsDiagnosticDrive()}
+                onRunBadSectorDemo={() => void ctrl.handleLaunchBadSectorDemoScan()}
+                onTriggerLocalImagePicker={hardware.handleTriggerLocalImagePicker}
+                onOpenRecoveryWizard={() => wizardCtrl.handleOpenRecoveryWizard()}
+                onRecheckNative={() => void hardware.checkNativeEngineConnection(true)}
+                onOpenHistory={() => ctrl.setActiveTab('history')}
+              />
+            )}
 
-          {activeTab === 'scan' && hardware.activeDrive && (
+          {ctrl.activeTab === 'scan' && hardware.activeDrive && (
             <SurfaceScanWorkspace
               locale={locale}
               activeDrive={hardware.activeDrive}
@@ -650,7 +207,7 @@ export default function App() {
               calculatedHealth={scanEngine.calculatedHealth}
               temperatureC={scanEngine.currentTemp}
               lifespanSummary={scanEngine.activeDriveLifespan}
-              onVerdictAction={handleVerdictAction}
+              onVerdictAction={ctrl.handleVerdictAction}
               scanMode={scanEngine.scanMode}
               onChangeScanMode={scanEngine.setScanMode}
               scanSpeedMultiplier={scanEngine.scanSpeedMultiplier}
@@ -660,19 +217,20 @@ export default function App() {
               onResumeScan={scanEngine.handleResumeScan}
               onStopScan={scanEngine.handleStopScan}
               onResetScan={scanEngine.handleResetScan}
-              onOpenReport={handleOpenCurrentReport}
-              onExportResults={handleExportCurrent}
+              onOpenReport={ctrl.handleOpenCurrentReport}
+              onExportResults={ctrl.handleExportCurrent}
               activeUsbPolicy={scanEngine.activeUsbPolicy}
               activeTask={scanEngine.activeTask}
               resumableCheckpoint={scanEngine.resumableCheckpoint}
               onResumeFromCheckpoint={scanEngine.handleResumeFromCheckpoint}
               onDiscardCheckpoint={scanEngine.handleDiscardCheckpoint}
-              surfaceScanSubTab={surfaceScanSubTab}
-              onChangeSurfaceScanSubTab={setSurfaceScanSubTab}
+              surfaceScanSubTab={ctrl.surfaceScanSubTab}
+              onChangeSurfaceScanSubTab={ctrl.setSurfaceScanSubTab}
               blocks={scanEngine.blocks}
               activeBlockIndex={scanEngine.activeBlockIndex}
               selectedBlock={scanEngine.selectedBlock}
               onSelectBlock={scanEngine.setSelectedBlock}
+              focusLbaSignal={ctrl.focusLbaSignal}
               queuedRepairBlockIds={scanEngine.queuedRepairBlockIds}
               onToggleQueueBlock={scanEngine.handleToggleRepairQueueBlock}
               onBulkSelectRepairBlocks={scanEngine.handleBulkSelectRepairBlocks}
@@ -686,13 +244,7 @@ export default function App() {
               goodCount={scanEngine.goodCount}
               normalCount={scanEngine.normalCount}
               tasks={scanEngine.tasks}
-              onSelectTask={taskId => {
-                const found = scanEngine.tasks.find(t => t.id === taskId);
-                scanEngine.setActiveTaskId(taskId);
-                if (found && found.driveId !== hardware.selectedDriveId) {
-                  hardware.setSelectedDriveId(found.driveId);
-                }
-              }}
+              onSelectTask={ctrl.handleSelectTask}
               onPauseTask={scanEngine.handlePauseTask}
               onResumeTask={scanEngine.handleResumeTask}
               onStopTask={scanEngine.handleStopTask}
@@ -734,125 +286,97 @@ export default function App() {
               onDegradationWarning={scanEngine.handleDegradationWarning}
               onStartQuickTaskFromConfig={() => {
                 scanEngine.createAndEnqueueTask(true);
-                setSurfaceScanSubTab('map');
+                ctrl.setSurfaceScanSubTab('map');
               }}
-              onOpenRecoveryTool={openRecoveryTool}
-              onOpenHardwareTool={openHardwareTool}
-              onOpenUsbMatrix={() => openExternalDeviceModal('matrix')}
-              onOpenGuide={() => openSettingsPanel('guide')}
-              onSwitchMainTab={setActiveTab}
-              onSelectGuidedGoal={handleSelectGuidedGoal}
+              onOpenRecoveryTool={ctrl.openRecoveryTool}
+              onOpenHardwareTool={ctrl.openHardwareTool}
+              onOpenUsbMatrix={() => ctrl.openExternalDeviceModal('matrix')}
+              onOpenGuide={() => ctrl.openSettingsPanel('guide')}
+              onSwitchMainTab={ctrl.setActiveTab}
+              onSelectGuidedGoal={ctrl.handleSelectGuidedGoal}
             />
           )}
 
-          {activeTab === 'logs' && hardware.activeDrive && (
+          {ctrl.activeTab === 'logs' && hardware.activeDrive && (
             <ErrorLogsView
               logs={scanEngine.errorLogs}
               blocks={scanEngine.blocks}
               badCount={scanEngine.badCount}
               latestBadLba={scanEngine.latestBadLba}
               onClearLogs={() => scanEngine.setErrorLogs([])}
-              onSelectLbaOnMap={lba => {
-                const found = scanEngine.blocks.find(b => b.lba === lba);
-                if (found) scanEngine.setSelectedBlock(found);
-                setSurfaceScanSubTab('map');
-                setActiveTab('scan');
-              }}
-              onOpenRecoveryTool={openRecoveryTool}
-              onOpenHardwareTool={openHardwareTool}
+              onSelectLbaOnMap={ctrl.handleSelectLbaOnErrorLog}
+              onOpenRecoveryTool={ctrl.openRecoveryTool}
+              onOpenHardwareTool={ctrl.openHardwareTool}
             />
           )}
 
-          {activeTab === 'health' && hardware.activeDrive && (
-            <HealthSummaryDashboard
-              drive={hardware.activeDrive}
-              telemetry={scanEngine.telemetry}
-              calculatedHealth={scanEngine.calculatedHealth}
-              blocks={scanEngine.blocks}
-              activeMethodId={scanEngine.selectedMethodId}
-              scanMode={scanEngine.scanMode}
-              scanRecords={watchdogHistory.scanRecords}
-              smartSnapshots={watchdogHistory.smartSnapshots}
-              customSmartThresholds={watchdogHistory.customSmartThresholds}
-              forecastRiskThresholds={watchdogHistory.forecastRiskThresholds}
-              userSmartAliases={watchdogHistory.userSmartAliases}
-              onUpdateUserSmartAliases={watchdogHistory.handleUpdateUserSmartAliases}
-              onLinkSmartThresholdRule={watchdogHistory.handleLinkSmartThresholdRule}
-              onRecordSmartSnapshot={watchdogHistory.handleRecordSmartSnapshot}
-              onOpenThresholdSettings={() => openSettingsPanel('options', 'smart_thresholds')}
-              onSelectBlock={b => {
-                scanEngine.setSelectedBlock(b);
-                setSurfaceScanSubTab('map');
-                setActiveTab('scan');
-              }}
-              onStartScan={() => {
-                setSurfaceScanSubTab('map');
-                setActiveTab('scan');
-                scanEngine.handleStartScan();
-              }}
-              onRefreshSmart={() => {
-                void hardware.handleRescanDrives();
-              }}
-              onOpenVendorModal={() => openHardwareTool('vendor')}
-              onOpenRemapModal={() => openHardwareTool('remap')}
-              onOpenHardwareDetails={() => openHardwareTool('specs')}
-              viewMode="health_only"
-            />
-          )}
+          {(ctrl.activeTab === 'health' || ctrl.activeTab === 'smart') &&
+            hardware.activeDrive &&
+            (() => {
+              const commonHealthProps = {
+                drive: hardware.activeDrive,
+                telemetry: scanEngine.telemetry,
+                calculatedHealth: scanEngine.calculatedHealth,
+                scanRecords: watchdogHistory.scanRecords,
+                smartSnapshots: watchdogHistory.smartSnapshots,
+                customSmartThresholds: watchdogHistory.customSmartThresholds,
+                forecastRiskThresholds: watchdogHistory.forecastRiskThresholds,
+                userSmartAliases: watchdogHistory.userSmartAliases,
+                onUpdateUserSmartAliases: watchdogHistory.handleUpdateUserSmartAliases,
+                onLinkSmartThresholdRule: watchdogHistory.handleLinkSmartThresholdRule,
+                onRecordSmartSnapshot: watchdogHistory.handleRecordSmartSnapshot,
+                onOpenThresholdSettings: () => ctrl.openSettingsPanel('options', 'smart_thresholds'),
+                onStartScan: ctrl.handleStartScanFromHealth,
+                onOpenVendorModal: () => ctrl.openHardwareTool('vendor'),
+                onOpenRemapModal: () => ctrl.openHardwareTool('remap'),
+                onOpenHardwareDetails: () => ctrl.openHardwareTool('specs'),
+                locale
+              };
+              if (ctrl.activeTab === 'health') {
+                return (
+                  <HealthSummaryDashboard
+                    {...commonHealthProps}
+                    blocks={scanEngine.blocks}
+                    activeMethodId={scanEngine.selectedMethodId}
+                    scanMode={scanEngine.scanMode}
+                    onSelectBlock={ctrl.handleSelectBlockFromHealth}
+                    onRefreshSmart={() => void hardware.handleRescanDrives()}
+                    viewMode="health_only"
+                  />
+                );
+              }
+              return (
+                <div className="space-y-3">
+                  <HealthSummaryDashboard
+                    {...commonHealthProps}
+                    onRefreshSmart={ctrl.handleRefreshSmartWithLogs}
+                    onOpenFeaturesModal={() => ctrl.openHardwareTool('features')}
+                    viewMode="smart_only"
+                    isTauriRuntime={hardware.isNativeRuntime}
+                    smartSelfTestState={hardware.smartSelfTestByDrive[hardware.activeDrive.id] || null}
+                    onRunSmartSelfTest={type => void hardware.handleRunSmartSelfTest(type)}
+                    onPollSmartSelfTest={() => void hardware.handlePollSmartSelfTest(hardware.activeDrive?.id)}
+                    smartLogRefreshSignal={ctrl.smartLogRefreshSignal}
+                    onInspectLbaInGrid={ctrl.handleInspectLbaInGrid}
+                    onOpenHexInspector={lba => ctrl.openRecoveryTool('hex', { targetLba: lba })}
+                    onTraceLbaFile={lba => ctrl.openRecoveryTool('tracer', { targetLba: lba })}
+                    onOpenRepairRange={range => ctrl.openRecoveryTool('repair', { range })}
+                  />
+                </div>
+              );
+            })()}
 
-          {activeTab === 'smart' && hardware.activeDrive && (
-            <div className="space-y-3">
-              <HealthSummaryDashboard
-                drive={hardware.activeDrive}
-                telemetry={scanEngine.telemetry}
-                calculatedHealth={scanEngine.calculatedHealth}
-                scanRecords={watchdogHistory.scanRecords}
-                smartSnapshots={watchdogHistory.smartSnapshots}
-                customSmartThresholds={watchdogHistory.customSmartThresholds}
-                forecastRiskThresholds={watchdogHistory.forecastRiskThresholds}
-                userSmartAliases={watchdogHistory.userSmartAliases}
-                onUpdateUserSmartAliases={watchdogHistory.handleUpdateUserSmartAliases}
-                onLinkSmartThresholdRule={watchdogHistory.handleLinkSmartThresholdRule}
-                onRecordSmartSnapshot={watchdogHistory.handleRecordSmartSnapshot}
-                onOpenThresholdSettings={() => openSettingsPanel('options', 'smart_thresholds')}
-                onStartScan={() => {
-                  setSurfaceScanSubTab('map');
-                  setActiveTab('scan');
-                  scanEngine.handleStartScan();
-                }}
-                onRefreshSmart={() => {
-                  void hardware.handleRescanDrives();
-                  setSmartLogRefreshSignal(prev => prev + 1);
-                }}
-                onOpenVendorModal={() => openHardwareTool('vendor')}
-                onOpenRemapModal={() => openHardwareTool('remap')}
-                onOpenHardwareDetails={() => openHardwareTool('specs')}
-                onOpenFeaturesModal={() => openHardwareTool('features')}
-                viewMode="smart_only"
-                isTauriRuntime={hardware.isNativeRuntime}
-                smartSelfTestState={hardware.smartSelfTestByDrive[hardware.activeDrive.id] || null}
-                onRunSmartSelfTest={type => void hardware.handleRunSmartSelfTest(type)}
-                onPollSmartSelfTest={() => void hardware.handlePollSmartSelfTest(hardware.activeDrive?.id)}
-                smartLogRefreshSignal={smartLogRefreshSignal}
-              />
-            </div>
-          )}
-
-          {activeTab === 'history' && (
+          {ctrl.activeTab === 'history' && (
             <HistoryAndComparison
               records={watchdogHistory.scanRecords}
-              onDeleteRecord={id => {
-                watchdogHistory.setScanRecords(prev => prev.filter(r => r.id !== id));
-              }}
-              onClearAll={() => {
-                watchdogHistory.setScanRecords([]);
-              }}
-              onViewRecordReport={record => setActiveReportRecord(record)}
-              onExportRecord={record => handleOpenExportModal(record)}
+              onDeleteRecord={id => watchdogHistory.setScanRecords(prev => prev.filter(r => r.id !== id))}
+              onClearAll={() => watchdogHistory.setScanRecords([])}
+              onViewRecordReport={record => ctrl.setActiveReportRecord(record)}
+              onExportRecord={record => ctrl.handleOpenExportModal(record)}
             />
           )}
 
-          {activeTab === 'fleet' && (
+          {ctrl.activeTab === 'fleet' && (
             <Suspense fallback={null}>
               <FleetOverviewDashboard
                 drives={hardware.drives}
@@ -864,43 +388,34 @@ export default function App() {
                 isRescanning={hardware.isRescanningDrives}
                 onRescanDrives={hardware.handleRescanDrives}
                 onSelectDriveForScan={driveId => {
-                  handleDriveChange(driveId);
-                  setSurfaceScanSubTab('map');
-                  setActiveTab('scan');
+                  ctrl.handleDriveChange(driveId);
+                  ctrl.setSurfaceScanSubTab('map');
+                  ctrl.setActiveTab('scan');
                 }}
                 onOpenHardwareDetails={driveId => {
-                  handleDriveChange(driveId);
-                  openHardwareTool('specs');
+                  ctrl.handleDriveChange(driveId);
+                  ctrl.openHardwareTool('specs');
                 }}
                 onOpenUsbMatrix={driveId => {
-                  handleDriveChange(driveId);
-                  openExternalDeviceModal('matrix');
+                  ctrl.handleDriveChange(driveId);
+                  ctrl.openExternalDeviceModal('matrix');
                 }}
-                onBatchQuickAudit={driveIds => {
-                  driveIds.forEach(dId => {
-                    scanEngine.createAndEnqueueTask(true, 'verify', {
-                      overrideDriveId: dId,
-                      overrideScanMode: 'quick'
-                    });
-                  });
-                  setSurfaceScanSubTab('map');
-                  setActiveTab('scan');
-                }}
-                onOpenParallelScan={() => openHardwareTool('parallel')}
+                onBatchQuickAudit={ctrl.handleBatchQuickAudit}
+                onOpenParallelScan={() => ctrl.openHardwareTool('parallel')}
               />
             </Suspense>
           )}
 
-          {activeTab === 'recovery' && (
+          {ctrl.activeTab === 'recovery' && (
             <Suspense fallback={null}>
               <RecoveryWorkbench
-                activeTool={activeRecoveryTool}
-                onSelectTool={setActiveRecoveryTool}
+                activeTool={ctrl.activeRecoveryTool}
+                onSelectTool={ctrl.setActiveRecoveryTool}
                 uiMode={wizardCtrl.recoveryUiMode}
                 onChangeUiMode={wizardCtrl.handleChangeRecoveryUiMode}
                 readOnlyLocked={wizardCtrl.recoveryReadOnlyLock}
                 onToggleReadOnlyLock={wizardCtrl.handleToggleRecoveryReadOnlyLock}
-                onOpenHardwareMaintenanceTool={tool => openHardwareTool(tool)}
+                onOpenHardwareMaintenanceTool={tool => ctrl.openHardwareTool(tool)}
                 activeDrive={hardware.activeDrive}
                 drives={hardware.drives}
                 scanningDriveIds={scanEngine.tasks.filter(t => t.status === 'running').map(t => t.driveId)}
@@ -908,28 +423,28 @@ export default function App() {
                 errorLogs={scanEngine.errorLogs}
                 scanRecords={watchdogHistory.scanRecords}
                 locale={locale}
-                hexInspectorTargetLba={hexInspectorTargetLba}
-                bitCarvingTargetLba={bitCarvingTargetLba}
-                fileTracerTargetLba={fileTracerTargetLba}
-                lbaClonerRange={lbaClonerRange}
+                hexInspectorTargetLba={ctrl.hexInspectorTargetLba}
+                bitCarvingTargetLba={ctrl.bitCarvingTargetLba}
+                fileTracerTargetLba={ctrl.fileTracerTargetLba}
+                lbaClonerRange={ctrl.lbaClonerRange}
                 onRepairSectors={scanEngine.handleRepairSectors}
-                onOpenHexInspector={lba => openRecoveryTool('hex', { targetLba: lba })}
-                onOpenLbaCloner={range => openRecoveryTool('cloner', { range })}
+                onOpenHexInspector={lba => ctrl.openRecoveryTool('hex', { targetLba: lba })}
+                onOpenLbaCloner={range => ctrl.openRecoveryTool('cloner', { range })}
                 onRescanDrives={hardware.handleRescanDrives}
                 isRescanning={hardware.isRescanningDrives}
                 onOpenRecoveryWizard={options => wizardCtrl.handleOpenRecoveryWizard(options)}
                 onMountOpfsDiagnosticDrive={hardware.handleMountOpfsDiagnosticDrive}
                 onMountLocalImage={hardware.handleTriggerLocalImagePicker}
-                onOpenReportPreview={handleOpenCurrentReport}
+                onOpenReportPreview={ctrl.handleOpenCurrentReport}
               />
             </Suspense>
           )}
 
-          {activeTab === 'tools' && (
+          {ctrl.activeTab === 'tools' && (
             <Suspense fallback={null}>
               <HardwareToolsWorkbench
-                activeTool={activeHardwareTool}
-                onSelectTool={setActiveHardwareTool}
+                activeTool={ctrl.activeHardwareTool}
+                onSelectTool={ctrl.setActiveHardwareTool}
                 drives={hardware.drives}
                 activeDrive={hardware.activeDrive}
                 selectedDriveId={hardware.selectedDriveId}
@@ -940,12 +455,12 @@ export default function App() {
                 locale={locale}
                 highestTemp={scanEngine.currentTemp}
                 hasBadSector={scanEngine.badCount > 0}
-                externalTab={externalModalTab}
+                externalTab={ctrl.externalModalTab}
                 usbPolicyOverrides={hardware.usbPolicyOverrides}
                 watchdogRules={watchdogHistory.watchdogRules}
                 watchdogEvents={watchdogHistory.watchdogEvents}
                 userSmartAliases={watchdogHistory.userSmartAliases}
-                smartRemapTargetLba={smartRemapTargetLba}
+                smartRemapTargetLba={ctrl.smartRemapTargetLba}
                 queuedRepairBlockIds={scanEngine.queuedRepairBlockIds}
                 readOnlyLocked={wizardCtrl.recoveryReadOnlyLock}
                 onToggleReadOnlyLock={wizardCtrl.handleToggleRecoveryReadOnlyLock}
@@ -955,33 +470,33 @@ export default function App() {
                 onNotifyIntegrityAlert={(title, body, severity) =>
                   prefs.dispatchNotification(title, body, severity)
                 }
-                onSelectDrive={handleDriveChange}
+                onSelectDrive={ctrl.handleDriveChange}
                 onEjectDrive={hardware.handleEjectDrive}
                 onRescanDrives={hardware.handleRescanDrives}
                 isRescanning={hardware.isRescanningDrives}
-                onApplyUsbMatrixPolicy={handleApplyUsbMatrixPolicy}
+                onApplyUsbMatrixPolicy={ctrl.handleApplyUsbMatrixPolicy}
                 onBenchmarkComplete={hardware.handleBenchmarkComplete}
                 onTriggerNotification={prefs.dispatchNotification}
                 onUpdateWatchdogRules={watchdogHistory.handleUpdateWatchdogRules}
                 onClearWatchdogEvents={watchdogHistory.handleClearWatchdogEvents}
                 onRunWatchdogNow={watchdogHistory.runWatchdogEvaluation}
-                onOpenHexInspector={(lba = 0) => openRecoveryTool('hex', { targetLba: lba })}
-                onOpenLbaCloner={range => openRecoveryTool('cloner', { range })}
-                onOpenFileTracer={lba => openRecoveryTool('tracer', { targetLba: lba })}
-                onOpenRemapModal={() => openHardwareTool('remap')}
-                onOpenSanitizeTrim={() => openHardwareTool('sanitize')}
+                onOpenHexInspector={(lba = 0) => ctrl.openRecoveryTool('hex', { targetLba: lba })}
+                onOpenLbaCloner={range => ctrl.openRecoveryTool('cloner', { range })}
+                onOpenFileTracer={lba => ctrl.openRecoveryTool('tracer', { targetLba: lba })}
+                onOpenRemapModal={() => ctrl.openHardwareTool('remap')}
+                onOpenSanitizeTrim={() => ctrl.openHardwareTool('sanitize')}
                 onMountOpfsDiagnosticDrive={hardware.handleMountOpfsDiagnosticDrive}
                 onMountLocalImage={hardware.handleTriggerLocalImagePicker}
               />
             </Suspense>
           )}
 
-          {activeTab === 'settings' && (
+          {ctrl.activeTab === 'settings' && (
             <Suspense fallback={null}>
               <SettingsWorkbench
-                activePanel={activeSettingsPanel}
-                onSelectPanel={setActiveSettingsPanel}
-                optionsInitialSubTab={optionsModalInitialTab}
+                activePanel={ctrl.activeSettingsPanel}
+                onSelectPanel={ctrl.setActiveSettingsPanel}
+                optionsInitialSubTab={ctrl.optionsModalInitialTab}
                 locale={locale}
                 isDarkMode={isDarkMode}
                 onToggleDarkMode={prefs.handleToggleDarkMode}
@@ -1002,24 +517,16 @@ export default function App() {
                 customSmartAliases={watchdogHistory.userSmartAliases}
                 activeDriveSmartAttributes={hardware.activeDrive?.smartAttributes || []}
                 scanRecords={watchdogHistory.scanRecords}
-                onImportMigration={handleImportMigration}
+                onImportMigration={ctrl.handleImportMigration}
                 onChangeLocale={prefs.handleChangeLocale}
                 minimizeToTray={prefs.minimizeToTray}
                 onToggleMinimizeToTray={() => prefs.setMinimizeToTray(p => !p)}
                 nativeOsNotificationsEnabled={prefs.nativeOsNotificationsEnabled}
                 onToggleNativeOsNotifications={() => prefs.setNativeOsNotificationsEnabled(p => !p)}
-                onTestNativeOsNotification={() => {
-                  void invokeTauriNativeNotification(
-                    'Disk Bad Sector Scanner Test Alert',
-                    en
-                      ? 'Native OS Watchdog notification channel is active.'
-                      : '네이티브 OS 워치독 알림 채널이 정상 작동 중입니다.',
-                    'info'
-                  );
-                }}
-                onOpenVendorDiagnostics={() => openHardwareTool('vendor')}
-                onOpenSupportedCatalog={() => openHardwareTool('catalog')}
-                onOpenUpdateModal={handleOpenUpdateModal}
+                onTestNativeOsNotification={ctrl.handleTestNativeOsNotification}
+                onOpenVendorDiagnostics={() => ctrl.openHardwareTool('vendor')}
+                onOpenSupportedCatalog={() => ctrl.openHardwareTool('catalog')}
+                onOpenUpdateModal={ctrl.handleOpenUpdateModal}
               />
             </Suspense>
           )}
@@ -1030,10 +537,10 @@ export default function App() {
           onUpdateDrives={hardware.setDrives}
           isScanning={scanEngine.scanStatus === 'scanning'}
           isActive={
-            (activeTab === 'tools' && activeHardwareTool === 'watchdog') ||
-            activeTab === 'health' ||
-            activeTab === 'smart' ||
-            activeTab === 'fleet'
+            (ctrl.activeTab === 'tools' && ctrl.activeHardwareTool === 'watchdog') ||
+            ctrl.activeTab === 'health' ||
+            ctrl.activeTab === 'smart' ||
+            ctrl.activeTab === 'fleet'
           }
         />
 
@@ -1044,16 +551,16 @@ export default function App() {
           smartSnapshots={watchdogHistory.smartSnapshots}
           scanRecords={watchdogHistory.scanRecords}
           forecastRiskThresholds={watchdogHistory.forecastRiskThresholds}
-          activeReportRecord={activeReportRecord}
-          onCloseReport={() => setActiveReportRecord(null)}
-          completedSummaryRecord={completedSummaryRecord}
-          onCloseCompletedSummary={() => setCompletedSummaryRecord(null)}
-          onOpenReportFromSummary={rec => setActiveReportRecord(rec)}
-          onOpenRemapFromSummary={() => openHardwareTool('remap')}
-          onTraceBadLbaFromSummary={lba => openRecoveryTool('tracer', { targetLba: lba })}
-          exportTargetRecord={exportTargetRecord}
-          onCloseExport={() => setExportTargetRecord(null)}
-          resolveBadBlocksForRecord={resolveBadBlocksForRecord}
+          activeReportRecord={ctrl.activeReportRecord}
+          onCloseReport={() => ctrl.setActiveReportRecord(null)}
+          completedSummaryRecord={ctrl.completedSummaryRecord}
+          onCloseCompletedSummary={() => ctrl.setCompletedSummaryRecord(null)}
+          onOpenReportFromSummary={rec => ctrl.setActiveReportRecord(rec)}
+          onOpenRemapFromSummary={() => ctrl.openHardwareTool('remap')}
+          onTraceBadLbaFromSummary={lba => ctrl.openRecoveryTool('tracer', { targetLba: lba })}
+          exportTargetRecord={ctrl.exportTargetRecord}
+          onCloseExport={() => ctrl.setExportTargetRecord(null)}
+          resolveBadBlocksForRecord={ctrl.resolveBadBlocksForRecord}
           isUpdateModalOpen={watchdogHistory.isUpdateModalOpen}
           updateRelease={watchdogHistory.updateRelease}
           updateSource={watchdogHistory.updateSource}
@@ -1075,7 +582,7 @@ export default function App() {
           wizardLaunchNonce={wizardCtrl.wizardLaunchNonce}
           onOpenRecoveryWorkbenchFromWizard={tool => {
             wizardCtrl.setIsRecoveryWizardOpen(false);
-            openRecoveryTool(tool);
+            ctrl.openRecoveryTool(tool);
           }}
           winpePowerAction={winpe.winpePowerModalAction}
           winpeBusy={winpe.winpeBusy}
@@ -1088,7 +595,7 @@ export default function App() {
           locale={locale}
           isBrowserSimulatorMode={hardware.isBrowserSimulatorMode}
           onCheckUpdates={() => void watchdogHistory.checkUpdates(true)}
-          onOpenAbout={() => openSettingsPanel('about')}
+          onOpenAbout={() => ctrl.openSettingsPanel('about')}
         />
       </div>
     </div>

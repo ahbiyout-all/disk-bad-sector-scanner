@@ -931,7 +931,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   } = useWizardScanRunner({
     isOpen,
     en,
-    fallbackVersion: '4.7.8',
+    fallbackVersion: '4.8.0',
     activeScenario,
     targetMode,
     currentDrive,
@@ -1016,7 +1016,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   } = useWizardExportAndDocuments({
     isOpen,
     en,
-    fallbackVersion: '4.7.8',
+    fallbackVersion: '4.8.0',
     activeScenario,
     setActiveScenario,
     targetMode,
@@ -1671,6 +1671,9 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                 }}
                 onOpenScanDocument={() => scanDocInputRef.current?.click()}
                 onOpenWorkbenchTool={onOpenWorkbenchTool}
+                badSectorRanges={badSectorRanges}
+                readOnlyLocked={readOnlyLocked}
+                onUnlockReadOnly={onToggleReadOnlyLock}
               />
             )}
 
@@ -1739,6 +1742,10 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                   setActiveScenario('deleted_files');
                   setStep(1);
                 }}
+                badSectorRanges={badSectorRanges}
+                readOnlyLocked={readOnlyLocked}
+                onUnlockReadOnly={onToggleReadOnlyLock}
+                onOpenWorkbenchTool={onOpenWorkbenchTool}
               />
             )}
 
@@ -1834,6 +1841,8 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                       onBrowsePartitionFiles={partition => void handleBrowsePartitionFiles(partition)}
                       wipeTargetLba={wipeTargetLba}
                       onApplySanitizePatchNow={() => void handleApplySanitizePatchNow()}
+                      badSectorRanges={badSectorRanges}
+                      onOpenWorkbenchTool={onOpenWorkbenchTool}
                     />
 
                     {/* Step 4 Interactive File Workbench: Simple Explorer View (Default) OR Full Expert Forensic Workbench */}

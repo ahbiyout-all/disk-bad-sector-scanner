@@ -83,6 +83,7 @@ export interface SurfaceScanWorkspaceProps {
   activeBlockIndex: number;
   selectedBlock: SectorBlock | null;
   onSelectBlock: (block: SectorBlock | null) => void;
+  focusLbaSignal?: { lba: number; seq: number } | null;
   queuedRepairBlockIds: number[];
   onToggleQueueBlock: (blockId: number) => void;
   onBulkSelectRepairBlocks: (blockIds: number[], mode: 'add' | 'replace' | 'remove') => void;
@@ -179,6 +180,7 @@ export const SurfaceScanWorkspace: React.FC<SurfaceScanWorkspaceProps> = React.m
   activeBlockIndex,
   selectedBlock,
   onSelectBlock,
+  focusLbaSignal = null,
   queuedRepairBlockIds,
   onToggleQueueBlock,
   onBulkSelectRepairBlocks,
@@ -517,6 +519,8 @@ export const SurfaceScanWorkspace: React.FC<SurfaceScanWorkspaceProps> = React.m
             isReprobingBlockId={isReprobingBlockId}
             effectiveSlowMs={effectiveLatencyThresholds.slowMs}
             effectiveCriticalMs={effectiveLatencyThresholds.criticalMs}
+            locale={locale}
+            focusLbaSignal={focusLbaSignal}
           />
         </div>
       )}

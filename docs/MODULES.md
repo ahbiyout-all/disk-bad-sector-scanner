@@ -5,7 +5,7 @@
 - **소속**: [CISNet](https://www.cisnet.co.kr)
 - **공식 기술 블로그**: [ahbiyoutvibe.blogspot.com](https://ahbiyoutvibe.blogspot.com/)
 - **라이선스**: Apache-2.0
-- **버전**: v4.7.8 (nativeDriveEngine 프로브/스캔/IPC 3분할 · 예측 고장 확률 자동 위험 임계치 설정 및 전 계층 버전 동기화 완료)
+- **버전**: v4.8.0 (SectorGrid 캔버스/상호작용 훅 분리 · 보고서 Wear TTF/펌웨어 오류 요약 · App 컨트롤러 훅 추출 & 심층 감사 완료)
 
 ---
 
@@ -15,14 +15,16 @@ Disk Bad Sector Scanner는 고성능 하드웨어 표면 정밀 진단 시스템
 
 본 문서는 프로젝트 내 모든 핵심 모듈의 역할, 아키텍처, 기존 네이티브 코드 감사 결과(버그 및 개선 사항), 그리고 **순수 창작 DLL들의 동작 원리와 세부 인터페이스**를 상세히 기록합니다.
 
-### 1.1 프론트엔드 모듈화 및 시뮬레이터 구성 (v4.7.2 ~ v4.7.8)
-- **메인 셸 훅 분리 (`src/App.tsx`, 4,380줄 → 1,091줄)**: `useHardwareDrives`, `useWinpeSession`, `useSurfaceScanEngine`, `useWatchdogAndHistory`, `useAppPreferences`, `useRecoveryWizardController`, `useCommandPaletteAndShortcuts`, `useHardwareSafetyEffects`.
-- **핵심 엔진·스캐너·트레이서·건강도 대시보드 분할 (v4.7.5 ~ v4.7.8)**:
+### 1.1 프론트엔드 모듈화 및 시뮬레이터 구성 (v4.7.2 ~ v4.8.0)
+- **메인 셸 오케스트레이션 훅 분리 (`src/App.tsx`, 4,380줄 → 603줄)**: `src/hooks/useDiskScannerController.ts` 중앙 컨트롤러 훅(`resolveActiveSessionScanMeta`, `resolveBadBlocksForScanRecord`, `buildCurrentSessionRecord`)을 중심으로 `useHardwareDrives`, `useWinpeSession`, `useSurfaceScanEngine`, `useWatchdogAndHistory`, `useAppPreferences`, `useRecoveryWizardController`, `useCommandPaletteAndShortcuts`, `useHardwareSafetyEffects`를 통합 조합.
+- **표면 LBA 지도 · 훅 · 수복 · 트레이서 · 건강도/보고서 분할 (v4.7.5 ~ v4.8.0)**:
+  - `src/components/SectorGrid.tsx` (1,977줄 → 1,513줄, v4.8.0): `src/hooks/useSectorGridCanvas.ts`(HiDPI 렌더링·레이아웃·좌표 히트테스트), `src/hooks/useSectorGridInteractions.ts`(커서 LBA 휠 확대·2D 드래그 팬·미니맵 스크럽), `src/utils/sectorGridViewport.ts`(연속 로그 줌/팬 수학 및 `findBlockContainingLba`/`buildRepairRangeForLba`), `src/components/SectorGridViewportBar.tsx`(줌/팬 슬라이더 및 서브블록 정밀 스트립).
   - `src/utils/nativeDriveEngine.ts` (5,286줄 → 1,240줄, -76.5%, 100% 재수출): `src/utils/nativeEngine/{usbVendors,scanBucketsAndMath,identifyAndFeatures,winpeRuntime,tauriIoBridges,sectorProbeAndRepair,precisionScanEngine}.ts`.
   - `src/utils/recovery/deletedFilesScanner.ts` (3,536줄 → 887줄, 재수출): `src/utils/recovery/deletedFiles/{scannerHelpers,scannerTypes,ext4Scanner,ntfsScanner,fat32Scanner,exfatScanner}.ts`.
-  - `src/components/LbaFileTracerModal.tsx` (2,387줄 → 2,275줄): `src/components/lbaTracer/tracerTreeHelpers.ts` (디렉토리 계층 트리 및 히트맵 심각도 스타일/라벨).
-  - `src/components/HealthSummaryDashboard.tsx` (1,831줄 → 376줄, v4.7.7): `src/components/health/{HealthOverviewCards,PredictivePrognosticsPanel,SmartAttributesTablePanel}.tsx` (개요 카드·Weibull/열가속/예측 고장 확률 차트·S.M.A.R.T. 자가진단 및 48비트 원시 분해 테이블).
-  - `src/utils/smartFailureForecast.ts`, `src/components/settings/ForecastRiskThresholdCard.tsx` & `src/utils/reportGenerator.ts` (v4.7.7 ~ v4.7.8): `ForecastRiskThresholds` 자동 경보 설정(3종 프리셋·검증/정규화·`localStorage` 저장) 및 `buildForecastSummaryFromScanRecord` 기반 차트 보조선·`FleetOverviewDashboard` 90일 고위험 KPI/정렬 컬럼·`ReportModal` 요약 카드·PDF/CSV/HTML 보고서 실시간 연동.
+  - `src/components/LbaFileTracerModal.tsx` (2,387줄 → 1,800줄, v4.7.9): `src/components/lbaTracer/{tracerTreeHelpers.ts,LbaFileHeatmapPanel.tsx,LbaTraceBulkRepairBanner.tsx,LbaTraceExtentTable.tsx}`.
+  - `src/components/BadSectorRepairPanel.tsx` & `src/components/recoveryWizard/WizardSafetyGuidePanel.tsx`: 판독 불가 LBA 범위 제로필/재판독 검증 수복 도구 및 복구 마법사 단계별 안전 리매핑/파티션 복구 가이드.
+  - `src/components/HealthSummaryDashboard.tsx` & `src/components/health/*`: `HealthOverviewCards.tsx`, `PredictivePrognosticsPanel.tsx`, `SmartAttributesTablePanel.tsx`, `FirmwareDiagnosticLogStream.tsx`(벤더별 오류 로그 스트림 + Grid/Hex/Trace/Repair 크로스링크), `WearRegressionTtfChart.tsx`(마모도 OLS 회귀 TTF 예측 차트), `src/utils/{firmwareDiagnosticLogEngine,wearRegressionEngine}.ts`.
+  - `src/utils/smartFailureForecast.ts`, `src/utils/reportDiagnosticsSummary.ts`, `src/components/settings/ForecastRiskThresholdCard.tsx` & `src/utils/reportGenerator.ts` (v4.7.7 ~ v4.8.0): `ForecastRiskThresholds` 자동 경보 설정, `buildForecastSummaryFromScanRecord` 예측 고장 확률, `buildReportDiagnosticsSummary` 마모 수명 예측(Wear TTF) + 펌웨어 오류 요약을 `FleetOverviewDashboard`, `ReportModal`, A4 PDF(Section 6~7), 독립 HTML(`escapeHtml` XSS 방어), UTF-8 BOM CSV에 실시간 연동.
   - `src/components/shared/{ModalNoticeBanner,ModalEmptyState}.tsx`: 5종 톤(`info`/`warning`/`danger`/`demo`/`success`) 공용 안내 배너 및 빈 상태 컴포넌트(`LbaFileTracerModal`, `LbaImageClonerModal`, `PartitionRecoveryWorkbench`, `DiskHardwareDetailsModal`, `ReportModal`, `SectorHexPartitionModal`, `SmartFailureForecastChart` 적용).
 - **복구 마법사 서브모듈 (`src/components/UserRecoveryWizardModal.tsx`, 7,714줄 → 2,128줄)**:
   - `src/hooks/useWizardWindowLayout.ts`: 모달 창 리사이즈/최대화/로컬 크기 영속화 및 워크벤치 패널 높이 계산.

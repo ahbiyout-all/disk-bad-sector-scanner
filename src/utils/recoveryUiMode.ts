@@ -16,7 +16,8 @@ export const EXPERT_WORKBENCH_CORE_TOOLS: ReadonlyArray<RecoveryToolTab> = [
   'hex',
   'cloner',
   'carving',
-  'tracer'
+  'tracer',
+  'repair'
 ];
 
 export const HARDWARE_MAINTENANCE_TOOLS: ReadonlyArray<HardwareToolTab> = [

@@ -31,8 +31,9 @@ import {
 } from '../../utils/realRecoveryEngine';
 import type { PartitionPatchPlan } from '../../utils/partitionEnhancements';
 import type { WizardResultSummary } from '../../utils/scanResultDocument';
-import type { RecoveryUiMode } from '../../types';
+import type { RecoveryToolTab, RecoveryUiMode } from '../../types';
 import { PartitionRecoveryWorkbench } from '../PartitionRecoveryWorkbench';
+import { WizardSafetyGuidePanel } from './WizardSafetyGuidePanel';
 import type { LoadedScanDocMetadata, WizardExportProgressState } from '../../hooks/useWizardExportAndDocuments';
 import type { SavedPartitionWorkbenchState } from '../../hooks/useWizardScanRunner';
 
@@ -78,6 +79,9 @@ export interface WizardStep4ScenarioBannersProps {
   // Sanitize
   wipeTargetLba: number;
   onApplySanitizePatchNow: () => void;
+  // Safety Playbook links
+  badSectorRanges?: ReadonlyArray<{ startLba: number; endLba: number }>;
+  onOpenWorkbenchTool?: (tool: RecoveryToolTab) => void;
 }
 
 export const WizardStep4ScenarioBanners: React.FC<WizardStep4ScenarioBannersProps> = ({
@@ -119,7 +123,9 @@ export const WizardStep4ScenarioBanners: React.FC<WizardStep4ScenarioBannersProp
   isApplyingPartitionPatch,
   onBrowsePartitionFiles,
   wipeTargetLba,
-  onApplySanitizePatchNow
+  onApplySanitizePatchNow,
+  badSectorRanges = [],
+  onOpenWorkbenchTool
 }) => {
   return (
     <>
@@ -358,6 +364,43 @@ export const WizardStep4ScenarioBanners: React.FC<WizardStep4ScenarioBannersProp
               )}
             </div>
           )}
+          {(() => {
+            const chosen = resultSummary.result.partitions.filter((p, idx) =>
+              selectedPartitionIds.has(p.id || `part-${p.startLba}-${p.scheme}-${idx + 1}`)
+            );
+            let selectedHasOverlap = false;
+            for (let i = 0; i < chosen.length && !selectedHasOverlap; i++) {
+              for (let j = i + 1; j < chosen.length; j++) {
+                if (chosen[i].startLba <= chosen[j].endLba && chosen[j].startLba <= chosen[i].endLba) {
+                  selectedHasOverlap = true;
+                  break;
+                }
+              }
+            }
+            return (
+              <WizardSafetyGuidePanel
+                en={en}
+                initialTrack="partition_recovery"
+                allowTrackSwitch={true}
+                defaultExpanded={selectedHasOverlap || !partitionBackupConfirmed}
+                badSectorRanges={badSectorRanges}
+                readOnlyLocked={readOnlyLocked}
+                onUnlockReadOnly={onUnlockReadOnly}
+                onOpenWorkbenchTool={onOpenWorkbenchTool}
+                onDownloadPartitionBackupSnapshot={onDownloadPartitionBackupSnapshot}
+                partitionState={{
+                  canPatchImage,
+                  hasScannedPartitions: true,
+                  candidateCount: resultSummary.result.partitions.length,
+                  selectedCount: selectedPartitionIds.size,
+                  hasOverlapConflict: selectedHasOverlap,
+                  backupConfirmed: partitionBackupConfirmed,
+                  diffAckChecked: partitionDiffAckChecked,
+                  hasSessionRollback
+                }}
+              />
+            );
+          })()}
           <PartitionRecoveryWorkbench
             en={en}
             uiMode={wizardUiMode}

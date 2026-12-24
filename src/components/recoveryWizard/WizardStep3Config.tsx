@@ -37,6 +37,8 @@ import {
   DeletedFilePreset,
   DeletedFilePresetId
 } from '../../utils/wizardDeletedPresets';
+import { RecoveryToolTab } from '../../types';
+import { WizardSafetyGuidePanel } from './WizardSafetyGuidePanel';
 
 export interface WizardStep3ConfigProps {
   en: boolean;
@@ -77,6 +79,10 @@ export interface WizardStep3ConfigProps {
   partitionIncludeMultiFs: boolean;
   setPartitionIncludeMultiFs: (value: boolean) => void;
   onBackToStep1: () => void;
+  badSectorRanges?: ReadonlyArray<{ startLba: number; endLba: number }>;
+  readOnlyLocked?: boolean;
+  onUnlockReadOnly?: () => void;
+  onOpenWorkbenchTool?: (tool: RecoveryToolTab) => void;
 }
 
 const PRESET_ICON_MAP: Record<DeletedFilePresetId, React.ComponentType<{ className?: string }>> = {
@@ -126,7 +132,11 @@ export const WizardStep3Config: React.FC<WizardStep3ConfigProps> = ({
   setPartitionIncludeBackupGpt,
   partitionIncludeMultiFs,
   setPartitionIncludeMultiFs,
-  onBackToStep1
+  onBackToStep1,
+  badSectorRanges = [],
+  readOnlyLocked = true,
+  onUnlockReadOnly,
+  onOpenWorkbenchTool
 }) => {
   const baseDepthProfile = resolveBaseScanDepthProfile(scanDepth);
 
@@ -1045,7 +1055,41 @@ export const WizardStep3Config: React.FC<WizardStep3ConfigProps> = ({
               </div>
             </label>
           </div>
+
+          <WizardSafetyGuidePanel
+            en={en}
+            initialTrack="partition_recovery"
+            allowTrackSwitch={true}
+            defaultExpanded={true}
+            badSectorRanges={badSectorRanges}
+            readOnlyLocked={readOnlyLocked}
+            onUnlockReadOnly={onUnlockReadOnly}
+            onOpenWorkbenchTool={onOpenWorkbenchTool}
+            partitionState={{
+              canPatchImage: false,
+              hasScannedPartitions: false,
+              candidateCount: 0,
+              selectedCount: 0,
+              hasOverlapConflict: false,
+              backupConfirmed: false,
+              diffAckChecked: false,
+              hasSessionRollback: false
+            }}
+          />
         </div>
+      )}
+
+      {activeScenario !== 'lost_partition' && badSectorRanges.length > 0 && (
+        <WizardSafetyGuidePanel
+          en={en}
+          initialTrack="sector_remap"
+          allowTrackSwitch={true}
+          defaultExpanded={false}
+          badSectorRanges={badSectorRanges}
+          readOnlyLocked={readOnlyLocked}
+          onUnlockReadOnly={onUnlockReadOnly}
+          onOpenWorkbenchTool={onOpenWorkbenchTool}
+        />
       )}
 
       {!isEverydayWizardScenario(activeScenario) && (

@@ -456,7 +456,7 @@ export async function queryForensicsEngineStatus(): Promise<ForensicsEngineStatu
     engineSource: 'ts-parity',
     loadedPath: null,
     engineName: 'DiskSentinelForensics TypeScript Parity',
-    version: '4.7.8',
+    version: '4.8.0',
     capabilitiesMask: 0b11111,
     crc32SelfTestValue: crc,
     crc32SelfTestPassed: crc === 0xcbf43926

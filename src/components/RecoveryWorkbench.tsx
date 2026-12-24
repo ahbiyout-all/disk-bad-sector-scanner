@@ -51,6 +51,8 @@ import { SectorHexPartitionModal } from './SectorHexPartitionModal';
 import { BitCarvingRecoveryModal } from './BitCarvingRecoveryModal';
 import { LbaFileTracerModal } from './LbaFileTracerModal';
 import { LbaImageClonerModal } from './LbaImageClonerModal';
+import { BadSectorRepairPanel } from './BadSectorRepairPanel';
+import { collectUnreadableRangesFromSources } from '../utils/badSectorRepairEngine';
 import {
   getDriveIndexFromId,
   isTauriDesktopRuntime,
@@ -299,6 +301,49 @@ const RECOVERY_SCENARIO_GUIDES_JSON: Record<RecoveryToolTab, RecoveryScenarioGui
         descriptionEn: 'Review successfully cloned sector stats and `.map` domain report.',
         actionHintKo: '복제 완료 리포트를 확인하고 이미지를 활용하세요.',
         actionHintEn: 'Check completion report and utilize the image.'
+      }
+    ]
+  },
+  repair: {
+    scenarioId: 'repair',
+    nameKo: '배드섹터 수복 · 섹터 제로필',
+    nameEn: 'Bad Sector Repair & Zero-Fill',
+    steps: [
+      {
+        step: 1,
+        titleKo: '중요 데이터 선행 클로닝',
+        titleEn: 'Clone Critical Data First',
+        descriptionKo: '제로필 쓰기는 해당 LBA 데이터를 영구 삭제합니다. 중요 파일은 먼저 ddrescue 클로너로 백업하세요.',
+        descriptionEn: 'Zero-filling permanently erases targeted LBA bytes. Clone important data first with ddrescue.',
+        actionHintKo: '대기열 행의 클론 아이콘으로 백업하거나 읽기 검증만 모드를 선택하세요.',
+        actionHintEn: 'Use the clone action on any row or run Verify Only mode first.'
+      },
+      {
+        step: 2,
+        titleKo: '읽기 불가 LBA 구간 대기열 구성',
+        titleEn: 'Queue Unreadable LBA Ranges',
+        descriptionKo: '표면 검사·오류 로그에서 감지된 배드섹터를 자동 불러오거나 수동으로 시작/종료 LBA를 추가합니다.',
+        descriptionEn: 'Auto-import bad ranges from scans/logs or manually enter Start/End LBA intervals.',
+        actionHintKo: '자동 마법사 실행 또는 진단 불러오기 버튼을 클릭하세요.',
+        actionHintEn: 'Click Auto Wizard Execution or Auto-Import.'
+      },
+      {
+        step: 3,
+        titleKo: '패턴 제로필 및 재할당 유도',
+        titleEn: 'Run Zero-Fill & Reallocation',
+        descriptionKo: '읽기 전용 잠금을 해제하고 0x00, 0xFF 또는 2패스(0xFF→0x00) 덮어쓰기로 펌웨어 섹터 재할당을 유도합니다.',
+        descriptionEn: 'Unlock Read-Only mode and write 0x00, 0xFF, or 2-pass patterns to trigger firmware reallocation.',
+        actionHintKo: '확인 문구 ZERO-FILL 입력 후 수복을 실행하세요.',
+        actionHintEn: 'Type ZERO-FILL confirmation and run repair.'
+      },
+      {
+        step: 4,
+        titleKo: '재판독 검증 및 감사 리포트 저장',
+        titleEn: 'Verify Read-Back & Export Log',
+        descriptionKo: '수복 완료 섹터의 재판독 검증 결과를 확인하고 CSV/JSON 감사 리포트를 보관합니다.',
+        descriptionEn: 'Confirm post-write read-back results and export the CSV/JSON audit report.',
+        actionHintKo: '실패가 남으면 물리 매체 손상이므로 드라이브를 교체하세요.',
+        actionHintEn: 'Replace the drive if sectors remain unreadable after zero-fill.'
       }
     ]
   }
@@ -723,6 +768,35 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
             : `1단계 완료: LBA ${sLba.toLocaleString()}~${eLba.toLocaleString()} 복제 범위 및 ddrescue 플랜(${plan.intervals.length}개 구간) 설정됨. 2단계로 이동합니다.`
         );
         setCurrentStep(2);
+        return;
+      }
+
+      if (activeTool === 'repair') {
+        const detected = collectUnreadableRangesFromSources({
+          drive: activeDrive,
+          blocks,
+          errorLogs,
+          scanRecords,
+          includeCritical: false
+        });
+        if (detected.length === 0) {
+          setAutoRunStatus('info');
+          setAutoRunMessage(
+            en
+              ? 'Step 1 complete: No unreadable bad LBA ranges detected yet. Run a surface scan or add a manual LBA range below.'
+              : '1단계 완료: 현재 감지된 읽기 불가 배드섹터 구간이 없습니다. 표면 검사를 실행하거나 아래에서 LBA 범위를 직접 입력하세요.'
+          );
+          setCurrentStep(2);
+          return;
+        }
+        const totalBadSectors = detected.reduce((acc, r) => acc + r.sectorCount, 0);
+        setAutoRunStatus('success');
+        setAutoRunMessage(
+          en
+            ? `Step 1 complete: Found ${detected.length} unreadable LBA range(s) (${totalBadSectors.toLocaleString()} sectors). Review and clone critical files before zero-filling.`
+            : `1단계 완료: 읽기 불가 LBA 구간 ${detected.length}개(${totalBadSectors.toLocaleString()} 섹터)가 확인되었습니다. 제로필 전 중요 파일을 먼저 백업하세요.`
+        );
+        setCurrentStep(2);
       }
     } catch (err: any) {
       setAutoRunStatus('warning');
@@ -731,6 +805,11 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
       setIsAutoRunning(false);
     }
   };
+
+  const badRangeBadgeCount = useMemo(() => {
+    const count = blocks.filter(b => b.status === 'bad').length;
+    return count > 0 ? String(count) : undefined;
+  }, [blocks]);
 
   const expertCoreTools: {
     id: RecoveryToolTab;
@@ -757,6 +836,12 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
       id: 'tracer',
       label: en ? 'File Tracer' : '파일 추적',
       icon: <FileSearch className="w-3.5 h-3.5 shrink-0" />
+    },
+    {
+      id: 'repair',
+      label: en ? 'Sector Repair' : '배드섹터 수복 · 제로필',
+      icon: <Wrench className="w-3.5 h-3.5 shrink-0" />,
+      badge: badRangeBadgeCount
     }
   ];
 
@@ -1106,12 +1191,12 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
               <div className="space-y-0.5">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
                   <Wrench className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-                  <span>{en ? 'Expert Forensic Tools' : '저수준 전문가 도구 (4종)'}</span>
+                  <span>{en ? 'Expert Forensic Tools' : '저수준 전문가 도구 (5종)'}</span>
                 </div>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
                   {en
-                    ? 'Hex & GPT · ddrescue Cloning · Bit Carving · File Tracer'
-                    : 'Hex & GPT · ddrescue 클로닝 · 비트 카빙 · 파일 추적'}
+                    ? 'Hex & GPT · ddrescue · Bit Carving · File Tracer · Sector Repair'
+                    : 'Hex & GPT · ddrescue 클로닝 · 비트 카빙 · 파일 추적 · 배드섹터 수복'}
                 </p>
               </div>
               <div className="flex items-center">
@@ -1129,7 +1214,7 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
         </div>
       ) : (
         <>
-          {/* Expert Tools Sub-Tab Bar (4 Core Forensic & Recovery Tools) */}
+          {/* Expert Tools Sub-Tab Bar (5 Core Forensic & Recovery Tools) */}
           <div className="bg-white dark:bg-[#0F172A] border border-slate-200 dark:border-slate-800 rounded-md px-3 flex items-center justify-between gap-3 overflow-x-auto scrollbar-thin">
             <nav aria-label="Expert Recovery Tools" className="flex items-center gap-1">
               <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 pr-1.5 whitespace-nowrap shrink-0">
@@ -1571,6 +1656,24 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
               onBeforeRecoveryAction={label => verifyRecoveryActionSafety(label)}
               readOnlyLocked={readOnlyLocked}
               onUnlockReadOnly={onToggleReadOnlyLock}
+            />
+          )}
+
+          {activeTool === 'repair' && (
+            <BadSectorRepairPanel
+              drive={activeDrive}
+              blocks={blocks}
+              errorLogs={errorLogs}
+              scanRecords={scanRecords}
+              locale={locale}
+              readOnlyLocked={readOnlyLocked}
+              onUnlockReadOnly={onToggleReadOnlyLock}
+              isScanning={scanningDriveIdSet.has(activeDrive.id)}
+              initialRange={lbaClonerRange}
+              onRepairSectors={onRepairSectors}
+              onOpenHexInspector={onOpenHexInspector}
+              onOpenLbaCloner={onOpenLbaCloner}
+              onBeforeRecoveryAction={label => verifyRecoveryActionSafety(label)}
             />
           )}
         </div>

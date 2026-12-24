@@ -6,7 +6,7 @@
 - **소속**: [CISNet](https://www.cisnet.co.kr)
 - **공식 기술 블로그**: [ahbiyoutvibe.blogspot.com](https://ahbiyoutvibe.blogspot.com/)
 - **라이선스**: Apache-2.0 (100% 독립 창작 알고리즘 및 소스 코드)
-- **엔진 버전**: v4.7.8 (ABI v1)
+- **엔진 버전**: v4.8.0 (ABI v1)
 - **대상 플랫폼**: Windows 10/11 x64·ARM64 (`DiskSentinelRecovery.dll`), Tauri v2 Rust `LoadLibraryW` 동적 로드 및 POSIX/Linux 크로스 플랫폼 C ABI 호환
 
 ---
@@ -86,7 +86,7 @@ Penta-DLL 분업 체계 내 고유 역할:
 
 ```cpp
 extern "C" {
-  // 1. 엔진 버전(4.7.8), 기능 비트마스크(0x0F), 16-Signature 개수 및 CRC32/Xoshiro256** 자가 검증
+  // 1. 엔진 버전(4.8.0), 기능 비트마스크(0x0F), 16-Signature 개수 및 CRC32/Xoshiro256** 자가 검증
   DSR_API bool DSR_CALL DSR_GetRecoveryEngineInfo(DSREngineInfo* outInfo);
 
   // 2. 16+ 포맷 파일 카빙, EOF 트레일러 확인, Hamming 1~2bit 헤더 복원, 엔트로피/CRC32 산출

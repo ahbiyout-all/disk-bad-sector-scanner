@@ -249,9 +249,10 @@ test('Performance & Decluttering Architecture: memoization and progressive discl
   assert.match(workspaceSrc, /DriveActionVerdictCard/);
   assert.match(workspaceSrc, /React\.memo/);
   assert.match(verdictCardSrc, /React\.memo/);
+  const ctrlSrc = fs.readFileSync(path.join(root, 'src/hooks/useDiskScannerController.ts'), 'utf8');
   assert.match(appSrc, /SurfaceScanWorkspace/);
   assert.match(appSrc, /WinpeOperationalStrip/);
   assert.match(appSrc, /EmptyDriveOnboardingCard/);
-  assert.match(appSrc, /useHardwareSafetyEffects/);
+  assert.match(ctrlSrc, /useHardwareSafetyEffects/);
   assert.match(safetyEffectsSrc, /lastTraySyncRef/);
 });

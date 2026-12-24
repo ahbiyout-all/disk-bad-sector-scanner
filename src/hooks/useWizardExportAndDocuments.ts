@@ -92,7 +92,7 @@ export function resolveExportTargetArtifacts(
 
 export function resolveWizardEngineLabel(
   deepRecoverStatus: DeepRecoverDllStatus | null,
-  fallbackVersion = '4.7.8'
+  fallbackVersion = '4.8.0'
 ): string {
   return deepRecoverStatus?.nativeDllLoaded
     ? `DiskSentinelDeepRecover.dll v${deepRecoverStatus.version}`

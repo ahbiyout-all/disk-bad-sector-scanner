@@ -4,6 +4,7 @@ import { DiskDrive, SavedScanRecord, SmartHistorySnapshot } from '../../types';
 import { ThermalWearReport, WeibullRulReport } from '../../utils/predictiveAnalyticsBridge';
 import { ForecastRiskThresholds } from '../../utils/smartFailureForecast';
 import { SmartFailureForecastChart } from '../SmartFailureForecastChart';
+import { WearRegressionTtfChart } from './WearRegressionTtfChart';
 
 interface PredictivePrognosticsPanelProps {
   drive: DiskDrive;
@@ -14,6 +15,7 @@ interface PredictivePrognosticsPanelProps {
   riskThresholds?: Partial<ForecastRiskThresholds>;
   onRecordSmartSnapshot?: (drive: DiskDrive) => void;
   onStartScan?: () => void;
+  locale?: 'ko' | 'en';
 }
 
 export const PredictivePrognosticsPanel: React.FC<PredictivePrognosticsPanelProps> = ({
@@ -24,7 +26,8 @@ export const PredictivePrognosticsPanel: React.FC<PredictivePrognosticsPanelProp
   thermalWearReport,
   riskThresholds,
   onRecordSmartSnapshot,
-  onStartScan
+  onStartScan,
+  locale = 'ko'
 }) => {
   return (
     <>
@@ -215,6 +218,14 @@ export const PredictivePrognosticsPanel: React.FC<PredictivePrognosticsPanelProp
         riskThresholds={riskThresholds}
         onRecordSmartSnapshot={onRecordSmartSnapshot}
         onStartScan={onStartScan}
+      />
+
+      <WearRegressionTtfChart
+        drive={drive}
+        smartSnapshots={smartSnapshots}
+        thermalWearReport={thermalWearReport}
+        onRecordSmartSnapshot={onRecordSmartSnapshot}
+        locale={locale}
       />
     </>
   );

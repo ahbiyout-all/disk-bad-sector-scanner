@@ -1,9 +1,17 @@
 # Disk Bad Sector Scanner - Developer Work Log (작업 로그)
 
-### 2026-12-21 (v4.7.8 nativeDriveEngine 프로브/스캔/IPC 3분할 · OptionsModal 예측 위험 임계치 설정 · 단위/SSR 테스트 & 전 계층 버전 동기화)
+### 2026-12-24 (v4.8.0 SectorGrid 훅 분리 · 보고서 Wear TTF/펌웨어 오류 요약 통합 · App 컨트롤러 훅 추출 · 심층 감사 수정)
+- **`SectorGrid.tsx` 캔버스·상호작용 훅 분리**: `SectorGrid.tsx`(1,977→1,513줄)에서 HiDPI 렌더링·레이아웃·히트테스트(`src/hooks/useSectorGridCanvas.ts`)와 포인터 LBA 휠 줌·2D 드래그 팬·미니맵 스크럽(`src/hooks/useSectorGridInteractions.ts`)을 분리.
+- **보고서 Wear TTF & 펌웨어 오류 요약 통합**: `src/utils/reportDiagnosticsSummary.ts` 신설 및 `ReportModal.tsx`·`reportGenerator.ts`(PDF Section 7/HTML/CSV) 연동, HTML `escapeHtml` 적용.
+- **`App.tsx` 오케스트레이션 분리 & 심층 감사 수정**: `src/hooks/useDiskScannerController.ts` 추출로 `App.tsx`(1,098→603줄)를 순수 선언 셸로 슬림화하고 `package-lock.json`(`4.8.0`), `projectInfo.ts` 날짜(`2026-12-24`), `BadSectorRepairPanel`/`LbaFileTracerModal`/`nativeDriveEngine` 미사용 임포트(`TS6133`) 및 문서 내 버전 기록 불일치를 수정. `tests/sectorGridHooksAndReportSummary.test.ts` 및 `tests/diskScannerController.test.ts` 신설.
+
+### 2026-12-22 (v4.7.9 펌웨어 로그 크로스링크 · LbaFileTracerModal 3개 서브패널 분리 & 버전 동기화)
+- **펌웨어 진단 로그 인스펙터 크로스링크**: `FirmwareDiagnosticLogStream`에 `Grid`/`Hex`/`Trace`/`Repair` 4종 점프 버튼과 `findBlockContainingLba`/`buildRepairRangeForLba` 유틸을 추가해 `SurfaceScanWorkspace` 및 `RecoveryWorkbench`와 직접 연동.
+- **`LbaFileTracerModal.tsx` 서브패널 분리**: `LbaFileTracerModal.tsx`(2,276→1,800줄)에서 `lbaTracer/{LbaFileHeatmapPanel,LbaTraceBulkRepairBanner,LbaTraceExtentTable}.tsx` 추출 및 `tests/firmwareCrossLinksAndLbaTracerSplit.test.ts` 신설.
+
+### 2026-12-21 (v4.7.8 nativeDriveEngine 3분할 · 예측 위험 임계치 · 수복/가이드/줌·팬/펌웨어 로그/Wear TTF & 버전 동기화)
 - **`nativeDriveEngine.ts` 모듈 3분할**: `nativeDriveEngine.ts`(4,091→1,240줄, -69.7%)를 `tauriIoBridges.ts`(893줄), `sectorProbeAndRepair.ts`(481줄), `precisionScanEngine.ts`(1,677줄)로 분리하고 100% 재수출(re-export) 유지.
-- **예측 고장 확률 자동 위험 임계치 설정**: `smartFailureForecast.ts`에 `ForecastRiskThresholds`, 3종 프리셋, 엄격 검증/정규화 및 영속화를 추가하고 `ForecastRiskThresholdCard.tsx`를 `OptionsModal`에 탑재해 차트·플릿·보고서(PDF/CSV/HTML) 전체에 실시간 반영.
-- **테스트 & 전 계층 `v4.7.8` 동기화**: `tests/nativeEngineSplitAndForecastThresholds.test.ts` 신설, `tests/wizardModularizationAndDemo.test.ts` 경로 갱신 및 매니페스트/네이티브/DLL/브리지/스크립트/CI/`README.md`/활성 `docs/*` **`v4.7.8`** 완전 동기화.
+- **예측 위험 임계치 · 수복/안전 가이드 · 줌/팬 · 펌웨어 로그 · Wear TTF**: `ForecastRiskThresholdCard` 예측 임계치 설정, `BadSectorRepairPanel` LBA 제로필 수복 도구, `WizardSafetyGuidePanel` 단계별 가이드, `SectorGridViewportBar` 로그 스케일 줌/팬 및 서브블록 스트립, `FirmwareDiagnosticLogStream` 뷰어, `WearRegressionTtfChart` OLS 회귀 수명 예측 차트 구축.
 
 ### 2026-12-21 (v4.7.7 예측 고장 확률 플릿·보고서 확장 · HealthSummaryDashboard 3분할 · HTML 보고서 XSS 방어 & 전 계층 버전 동기화)
 - **예측 고장 확률 전면 연동**: `buildForecastSummaryFromScanRecord` 공용 헬퍼 신설, `FleetOverviewDashboard` `90일 고장 고위험` KPI/정렬 컬럼 추가, `ReportModal` 예측 요약 카드 & 독립 HTML 내보내기 추가, `reportGenerator.ts` PDF(Section 6)/CSV/HTML 예측 섹션 통합.

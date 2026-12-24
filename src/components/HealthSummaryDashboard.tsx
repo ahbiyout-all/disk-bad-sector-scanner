@@ -8,6 +8,7 @@ import {
   SmartSelfTestState,
   SmartSelfTestType,
   SavedScanRecord,
+  SmartExtendedLogsResponse,
   SmartHistorySnapshot,
   SmartThresholdComparison
 } from '../types';
@@ -33,6 +34,7 @@ import { SmartExtendedLogsPanel } from './SmartExtendedLogsPanel';
 import { HealthOverviewCards } from './health/HealthOverviewCards';
 import { PredictivePrognosticsPanel } from './health/PredictivePrognosticsPanel';
 import { SmartAttributesTablePanel } from './health/SmartAttributesTablePanel';
+import { FirmwareDiagnosticLogStream } from './health/FirmwareDiagnosticLogStream';
 import {
   computeWeibullRul,
   evaluateThermalWearStress,
@@ -81,6 +83,11 @@ interface HealthSummaryDashboardProps {
     criticalThreshold: number | null;
     openSettings?: boolean;
   }) => void;
+  locale?: 'ko' | 'en';
+  onInspectLbaInGrid?: (lba: number) => void;
+  onOpenHexInspector?: (lba: number) => void;
+  onTraceLbaFile?: (lba: number) => void;
+  onOpenRepairRange?: (range: { startLba: number; endLba: number }) => void;
 }
 
 export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
@@ -111,8 +118,14 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
   onOpenThresholdSettings,
   userSmartAliases,
   onUpdateUserSmartAliases,
-  onLinkSmartThresholdRule
+  onLinkSmartThresholdRule,
+  locale = 'ko',
+  onInspectLbaInGrid,
+  onOpenHexInspector,
+  onTraceLbaFile,
+  onOpenRepairRange
 }) => {
+  const [nativeExtendedLogs, setNativeExtendedLogs] = useState<SmartExtendedLogsResponse | null>(null);
   const [localAliases, setLocalAliases] = useState<UserSmartAliasRecord[]>(() =>
     loadUserSmartAliases()
   );
@@ -228,6 +241,7 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
             riskThresholds={forecastRiskThresholds}
             onRecordSmartSnapshot={onRecordSmartSnapshot}
             onStartScan={onStartScan}
+            locale={locale}
           />
 
           <TemperatureLineChart
@@ -371,6 +385,20 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
             drive={drive}
             isTauriRuntime={isTauriRuntime}
             refreshSignal={smartLogRefreshSignal}
+            onLogsLoaded={setNativeExtendedLogs}
+          />
+
+          <FirmwareDiagnosticLogStream
+            drive={drive}
+            nativeLogs={nativeExtendedLogs}
+            smartSnapshots={smartSnapshots}
+            isTauriRuntime={isTauriRuntime}
+            locale={locale}
+            onRefresh={onRefreshSmart}
+            onInspectLbaInGrid={onInspectLbaInGrid}
+            onOpenHexInspector={onOpenHexInspector}
+            onTraceLbaFile={onTraceLbaFile}
+            onOpenRepairRange={onOpenRepairRange}
           />
         </>
       )}

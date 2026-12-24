@@ -10,30 +10,15 @@
 import {
   DiskDrive,
   DriveSmartAttribute,
-  SpecializedScanMethodId,
   DiskHardwareSpecs,
   DiskVolumePartition,
-  SurfaceTestType,
-  ResponseBucketCounts,
-  SectorState,
   SmartSelfTestType,
   SmartSelfTestState,
-  DriveFeatureStatus,
-  DriveIdentifyField,
-  DriveIdentifySnapshot,
-  SmartExtendedLogsResponse,
-  RawSectorRangeResponse,
-  UsbSurfaceScanPolicy,
   UsbTopologyMetadata,
-  DriveBusLinkProbe,
-  IntegrityProbeResult,
-  SectorBlock,
-  SurfacePrecisionOptions,
-  SurfaceScanPrecisionLevel
+  DriveBusLinkProbe
 } from '../types';
-import { SCAN_METHOD_DEFINITIONS } from './scanProfiles';
 import { detectVendor, getVendorProfile } from './vendorDiagnostics';
-import { parseRawUsbTopologyToMetadata, resolveUsbSurfaceScanPolicy } from './usbScanMatrix';
+import { parseRawUsbTopologyToMetadata } from './usbScanMatrix';
 import { parsePartitionTableFromRawBytes } from './partitionParser';
 import { loadUserSmartAliases, resolveSmartAttributeInfo } from './smartAttributeCatalog';
 import {
@@ -41,11 +26,8 @@ import {
   getMountedBrowserImageEntry,
   isBrowserMountedDrive,
   loadPersistedOpfsImages,
-  readMountedBrowserImageRange,
-  unmountBrowserImageDrive,
-  writeMountedBrowserImageRange
+  readMountedBrowserImageRange
 } from './browserImageMount';
-import { evaluateDemoSectorFault, isBadSectorDemoDriveId } from './demoScanScenario';
 import { KNOWN_USB_STORAGE_VENDORS } from './nativeEngine/usbVendors';
 import {
   BYTES_PER_DECIMAL_MB,
@@ -57,7 +39,6 @@ import {
   classifyLatencyWithThresholds,
   classifyResponseBucket,
   computeBatchWeightedThroughputMbSec,
-  computeBufferCrc32Hex,
   computeThroughputMbSec,
   createEmptyResponseBuckets,
   estimateSurfaceCoverageMetrics,

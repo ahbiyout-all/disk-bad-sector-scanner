@@ -6,17 +6,20 @@ import path from 'node:path';
 const root = process.cwd();
 
 describe('App Refactor, Guided Goals & Clean Browser Simulator', () => {
-  it('reduces App.tsx bloat substantially by composing dedicated hardware, WinPE, scan, and watchdog hooks', () => {
+  it('reduces App.tsx bloat substantially by composing dedicated hardware, WinPE, scan, and watchdog hooks via useDiskScannerController', () => {
     const appSrc = fs.readFileSync(path.join(root, 'src/App.tsx'), 'utf8');
+    const ctrlSrc = fs.readFileSync(path.join(root, 'src/hooks/useDiskScannerController.ts'), 'utf8');
     const lineCount = appSrc.split(/\r?\n/).length;
 
-    assert.ok(lineCount < 1100, `Expected slimmed App.tsx under 1100 lines, got ${lineCount}`);
-    assert.match(appSrc, /useHardwareDrives/);
-    assert.match(appSrc, /useWinpeSession/);
-    assert.match(appSrc, /useSurfaceScanEngine/);
-    assert.match(appSrc, /useWatchdogAndHistory/);
+    assert.ok(lineCount < 650, `Expected slimmed App.tsx under 650 lines, got ${lineCount}`);
+    assert.match(appSrc, /useDiskScannerController/);
+    assert.match(ctrlSrc, /useHardwareDrives/);
+    assert.match(ctrlSrc, /useWinpeSession/);
+    assert.match(ctrlSrc, /useSurfaceScanEngine/);
+    assert.match(ctrlSrc, /useWatchdogAndHistory/);
 
     for (const hookFile of [
+      'src/hooks/useDiskScannerController.ts',
       'src/hooks/useHardwareDrives.ts',
       'src/hooks/useWinpeSession.ts',
       'src/hooks/useSurfaceScanEngine.ts',

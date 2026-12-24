@@ -11,7 +11,7 @@ use std::env;
 
 use disksentinel_core::recovery_core::run_headless_batch_verify_json;
 
-const APP_VERSION: &str = "4.7.8";
+const APP_VERSION: &str = "4.8.0";
 
 fn attach_parent_console_if_cli() {
     #[cfg(windows)]

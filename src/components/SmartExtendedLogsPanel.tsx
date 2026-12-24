@@ -15,12 +15,14 @@ interface SmartExtendedLogsPanelProps {
   drive: DiskDrive;
   isTauriRuntime?: boolean;
   refreshSignal?: number;
+  onLogsLoaded?: (logs: SmartExtendedLogsResponse) => void;
 }
 
 export const SmartExtendedLogsPanel: React.FC<SmartExtendedLogsPanelProps> = ({
   drive,
   isTauriRuntime = false,
-  refreshSignal = 0
+  refreshSignal = 0,
+  onLogsLoaded
 }) => {
   const [activeLogTab, setActiveLogTab] = useState<'selftest' | 'error'>('selftest');
   const [logs, setLogs] = useState<SmartExtendedLogsResponse | null>(null);
@@ -29,6 +31,8 @@ export const SmartExtendedLogsPanel: React.FC<SmartExtendedLogsPanelProps> = ({
   driveRef.current = drive;
   const activeDriveIdRef = useRef<string>(drive.id);
   activeDriveIdRef.current = drive.id;
+  const onLogsLoadedRef = useRef(onLogsLoaded);
+  onLogsLoadedRef.current = onLogsLoaded;
   const isMountedRef = useRef<boolean>(true);
   const reqIdRef = useRef<number>(0);
 
@@ -55,6 +59,7 @@ export const SmartExtendedLogsPanel: React.FC<SmartExtendedLogsPanelProps> = ({
         return;
       }
       setLogs(res);
+      onLogsLoadedRef.current?.(res);
     } finally {
       if (
         isMountedRef.current &&

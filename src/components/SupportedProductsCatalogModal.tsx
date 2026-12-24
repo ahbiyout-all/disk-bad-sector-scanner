@@ -1,8 +1,7 @@
 import React, { useState } from 'react';
 import { 
   SUPPORTED_VENDOR_CATALOG, 
-  filterSupportedCatalog, 
-  SupportedProductSeries 
+  filterSupportedCatalog
 } from '../utils/supportedProductsData';
 import { StorageVendor, getVendorProfile } from '../utils/vendorDiagnostics';
 import { 
@@ -13,14 +12,11 @@ import {
   Usb, 
   ShieldCheck, 
   Zap, 
-  Wrench, 
   Sparkles, 
-  Sliders, 
   CheckCircle2, 
   ExternalLink,
   Layers,
   Activity,
-  Download,
   Info,
   Filter
 } from 'lucide-react';
@@ -41,7 +37,6 @@ export const SupportedProductsCatalogModal: React.FC<SupportedProductsCatalogMod
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
   const [selectedVendor, setSelectedVendor] = useState<string>('ALL');
-  const [selectedProductDetails, setSelectedProductDetails] = useState<SupportedProductSeries | null>(null);
 
   if (!isOpen) return null;
 

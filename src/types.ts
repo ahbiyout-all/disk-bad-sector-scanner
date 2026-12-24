@@ -15,7 +15,8 @@ export type RecoveryToolTab =
   | 'hex'
   | 'cloner'
   | 'carving'
-  | 'tracer';
+  | 'tracer'
+  | 'repair';
 
 export type RecoveryUiMode = 'easy' | 'expert';
 

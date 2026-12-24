@@ -8,6 +8,7 @@ import {
   ForecastReportSummary,
   ForecastRiskThresholds
 } from './smartFailureForecast';
+import { buildReportDiagnosticsSummary } from './reportDiagnosticsSummary';
 
 export interface ReportForecastOptions {
   smartSnapshots?: SmartHistorySnapshot[];
@@ -298,9 +299,28 @@ export function exportCsvReport(
     forecastRows.push([]);
   }
 
+  const diagnostics = buildReportDiagnosticsSummary(record, badBlocks, forecastOptions?.smartSnapshots);
+  const diagnosticsRows: string[][] = [
+    ['=== 마모도 수명 예측 (Wear TTF) 및 펌웨어 오류 요약 ==='],
+    ['Wear TTF 상태', diagnostics.wear.riskTierLabelKo],
+    ['Wear TTF 지표', diagnostics.wear.metricLabelKo],
+    ['현재 마모도', diagnostics.wear.currentWearPct !== null ? `${diagnostics.wear.currentWearPct.toFixed(2)}%` : 'N/A'],
+    [`예상 임계치 도달 (${diagnostics.wear.thresholdPct}%)`, diagnostics.wear.supported ? diagnostics.wear.projectedTtfLabelKo : (diagnostics.wear.reasonKo || '산출 불가')],
+    ['회귀 기울기 / R²', diagnostics.wear.slopePerDay !== null ? `${diagnostics.wear.slopePerDay >= 0 ? '+' : ''}${diagnostics.wear.slopePerDay.toFixed(4)}%/일 / ${diagnostics.wear.rSquared?.toFixed(3) ?? 'N/A'}` : 'N/A'],
+    ['펌웨어 로그 집계', `총 ${diagnostics.firmware.counts.total}건 (치명 ${diagnostics.firmware.counts.critical} / 오류 ${diagnostics.firmware.counts.error} / 주의 ${diagnostics.firmware.counts.warning} / 정보 ${diagnostics.firmware.counts.info} / LBA 매핑 ${diagnostics.firmware.counts.withLbaCount})`],
+  ];
+  if (diagnostics.firmware.topIssues.length > 0) {
+    diagnosticsRows.push([
+      '주요 펌웨어 오류 코드',
+      diagnostics.firmware.topIssues.map(i => `${i.code}(${i.count}건): ${i.summary}`).join(' | ')
+    ]);
+  }
+  diagnosticsRows.push([]);
+
   const csvContent = '\uFEFF' + [
     ...metadataRows.map(r => r.map(csvCell).join(',')),
     ...forecastRows.map(r => r.map(csvCell).join(',')),
+    ...diagnosticsRows.map(r => r.map(csvCell).join(',')),
     ...smartRows.map(r => r.map(csvCell).join(',')),
     ...blockRows.map(r => r.map(csvCell).join(','))
   ].join('\n');
@@ -716,6 +736,124 @@ export async function exportPdfReport(
         ? ` | 주요 인자: ${forecast.primaryDrivers.map(d => `${d.labelKo}(${d.valueText})`).join(', ')}`
         : '';
     ctx.fillText(slopeInfo + driverInfo, 70, currentY + 130, 1100);
+    currentY += cardH + 26;
+  }
+
+  // --- Section 7: Wear-Level TTF Regression & Firmware Error Summary ---
+  const diagnostics = buildReportDiagnosticsSummary(record, badBlocks, forecastOptions?.smartSnapshots);
+  if (currentY + 185 < height - 92) {
+    ctx.fillStyle = '#1E293B';
+    ctx.font = 'bold 18px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif';
+    ctx.fillText('7. 마모도 수명 예측(Wear TTF) 및 펌웨어 오류 요약', 50, currentY);
+    currentY += 14;
+
+    const panelW = 558;
+    const panelH = 152;
+
+    // Left panel: Wear TTF
+    ctx.fillStyle = '#F8FAFC';
+    ctx.beginPath();
+    ctx.roundRect(50, currentY, panelW, panelH, 8);
+    ctx.fill();
+    ctx.strokeStyle = '#CBD5E1';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    ctx.fillStyle = '#0E7490';
+    ctx.font = 'bold 13px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif';
+    ctx.fillText(`Wear TTF 회귀 예측 (${diagnostics.wear.riskTierLabelKo})`, 68, currentY + 26);
+
+    if (diagnostics.wear.supported) {
+      const wearKpis = [
+        { label: '현재 마모도', val: diagnostics.wear.currentWearPct !== null ? `${diagnostics.wear.currentWearPct.toFixed(1)}%` : 'N/A' },
+        { label: `예상 도달 (${diagnostics.wear.thresholdPct}%)`, val: diagnostics.wear.projectedTtfLabelKo },
+        { label: '기울기 (%/일)', val: diagnostics.wear.slopePerDay !== null ? `${diagnostics.wear.slopePerDay >= 0 ? '+' : ''}${diagnostics.wear.slopePerDay.toFixed(3)}` : '기준선' },
+      ];
+      wearKpis.forEach((wk, i) => {
+        const kx = 68 + i * 176;
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.roundRect(kx, currentY + 42, 166, 62, 6);
+        ctx.fill();
+        ctx.strokeStyle = '#E2E8F0';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        ctx.fillStyle = '#64748B';
+        ctx.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif';
+        ctx.fillText(wk.label, kx + 10, currentY + 64);
+
+        ctx.fillStyle = '#0F172A';
+        ctx.font = 'bold 14px -apple-system, BlinkMacSystemFont, "Segoe UI", monospace';
+        ctx.fillText(wk.val, kx + 10, currentY + 88, 146);
+      });
+
+      ctx.fillStyle = '#475569';
+      ctx.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif';
+      const metaWear = `지표: ${diagnostics.wear.metricLabelKo} | 표본 ${diagnostics.wear.sampleCount}건${
+        diagnostics.wear.rSquared !== null ? ` · R²=${diagnostics.wear.rSquared.toFixed(3)}` : ''
+      }${diagnostics.wear.projectedFailureDateIso ? ` · 목표일 ${diagnostics.wear.projectedFailureDateIso.slice(0, 10)}` : ''}`;
+      ctx.fillText(metaWear, 68, currentY + 130, panelW - 36);
+    } else {
+      ctx.fillStyle = '#475569';
+      ctx.font = '12px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif';
+      ctx.fillText(diagnostics.wear.reasonKo || '마모도 기반 OLS 회귀 속성이 기록에 없습니다.', 68, currentY + 76, panelW - 36);
+    }
+
+    // Right panel: Firmware Error Summary
+    const rightX = 50 + panelW + 24;
+    ctx.fillStyle = '#F8FAFC';
+    ctx.beginPath();
+    ctx.roundRect(rightX, currentY, panelW, panelH, 8);
+    ctx.fill();
+    ctx.strokeStyle = '#CBD5E1';
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    ctx.fillStyle = '#B45309';
+    ctx.font = 'bold 13px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif';
+    ctx.fillText(`펌웨어 오류 요약 (총 ${diagnostics.firmware.counts.total}건 · 코드 ${diagnostics.firmware.counts.uniqueCodes}종)`, rightX + 18, currentY + 26);
+
+    const fwCounts = [
+      { label: '치명', val: String(diagnostics.firmware.counts.critical), color: diagnostics.firmware.counts.critical > 0 ? '#DC2626' : '#0F172A' },
+      { label: '오류', val: String(diagnostics.firmware.counts.error), color: diagnostics.firmware.counts.error > 0 ? '#EA580C' : '#0F172A' },
+      { label: '주의', val: String(diagnostics.firmware.counts.warning), color: diagnostics.firmware.counts.warning > 0 ? '#D97706' : '#0F172A' },
+      { label: 'LBA 매핑', val: String(diagnostics.firmware.counts.withLbaCount), color: '#0F172A' },
+    ];
+    fwCounts.forEach((fc, i) => {
+      const kx = rightX + 18 + i * 133;
+      ctx.fillStyle = '#FFFFFF';
+      ctx.beginPath();
+      ctx.roundRect(kx, currentY + 42, 123, 52, 6);
+      ctx.fill();
+      ctx.strokeStyle = '#E2E8F0';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      ctx.fillStyle = '#64748B';
+      ctx.font = '10px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif';
+      ctx.fillText(fc.label, kx + 10, currentY + 60);
+
+      ctx.fillStyle = fc.color;
+      ctx.font = 'bold 15px -apple-system, BlinkMacSystemFont, "Segoe UI", monospace';
+      ctx.fillText(fc.val, kx + 10, currentY + 82, 103);
+    });
+
+    ctx.fillStyle = '#475569';
+    ctx.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif';
+    if (diagnostics.firmware.topIssues.length > 0) {
+      const topText = diagnostics.firmware.topIssues
+        .slice(0, 2)
+        .map(it => `[${it.code}] ${it.summary} (${it.count}건)`)
+        .join(' / ');
+      ctx.fillText(`주요 오류: ${topText}`, rightX + 18, currentY + 124, panelW - 36);
+    } else if (diagnostics.firmware.surfaceErrorCodes.length > 0) {
+      const surfText = diagnostics.firmware.surfaceErrorCodes.map(c => `${c.code}(${c.count})`).join(', ');
+      ctx.fillText(`표면 오류 코드: ${surfText}`, rightX + 18, currentY + 124, panelW - 36);
+    } else {
+      ctx.fillStyle = '#059669';
+      ctx.fillText('검출된 펌웨어 경고/오류 항목이 없습니다.', rightX + 18, currentY + 124, panelW - 36);
+    }
   }
 
   // --- Footer Seal & Certificate Notice ---
@@ -807,6 +945,48 @@ export function buildHtmlReportDocument(
       </section>`
     : '';
 
+  const diagnostics = buildReportDiagnosticsSummary(record, badBlocks, forecastOptions?.smartSnapshots);
+  const wearSection = `<section class="card">
+    <h2>마모도 기반 수명 예측 (Wear TTF) 및 펌웨어 오류 요약</h2>
+    <div class="split">
+      <div>
+        <p class="meta"><strong>Wear TTF</strong> · 상태: <strong>${escapeHtml(diagnostics.wear.riskTierLabelKo)}</strong> · 지표: ${escapeHtml(diagnostics.wear.metricLabelKo)}</p>
+        ${
+          diagnostics.wear.supported
+            ? `<div class="grid">
+                <div class="kpi"><span>현재 마모도</span><strong>${diagnostics.wear.currentWearPct !== null ? `${diagnostics.wear.currentWearPct.toFixed(1)}%` : 'N/A'}</strong></div>
+                <div class="kpi"><span>예상 도달 (${escapeHtml(diagnostics.wear.thresholdPct)}%)</span><strong>${escapeHtml(diagnostics.wear.projectedTtfLabelKo)}</strong></div>
+                <div class="kpi"><span>회귀 기울기</span><strong>${diagnostics.wear.slopePerDay !== null ? `${diagnostics.wear.slopePerDay >= 0 ? '+' : ''}${diagnostics.wear.slopePerDay.toFixed(3)}%/d` : '기준선'}</strong></div>
+              </div>
+              <p class="meta">표본 ${escapeHtml(diagnostics.wear.sampleCount)}건${diagnostics.wear.rSquared !== null ? ` · R²=${escapeHtml(diagnostics.wear.rSquared.toFixed(3))}` : ''}${diagnostics.wear.projectedFailureDateIso ? ` · 목표일 ${escapeHtml(diagnostics.wear.projectedFailureDateIso.slice(0, 10))}` : ''}</p>`
+            : `<p class="meta">${escapeHtml(diagnostics.wear.reasonKo || '마모도 기반 OLS 회귀 산출을 위한 S.M.A.R.T. 마모 속성이 없습니다.')}</p>`
+        }
+      </div>
+      <div>
+        <p class="meta"><strong>펌웨어 오류 요약</strong> · 총 ${escapeHtml(diagnostics.firmware.counts.total)}건 · 코드 ${escapeHtml(diagnostics.firmware.counts.uniqueCodes)}종</p>
+        <div class="grid">
+          <div class="kpi"><span>치명</span><strong>${escapeHtml(diagnostics.firmware.counts.critical)}</strong></div>
+          <div class="kpi"><span>오류</span><strong>${escapeHtml(diagnostics.firmware.counts.error)}</strong></div>
+          <div class="kpi"><span>주의</span><strong>${escapeHtml(diagnostics.firmware.counts.warning)}</strong></div>
+          <div class="kpi"><span>LBA 매핑</span><strong>${escapeHtml(diagnostics.firmware.counts.withLbaCount)}</strong></div>
+        </div>
+        ${
+          diagnostics.firmware.topIssues.length > 0
+            ? `<ul class="issue-list">${diagnostics.firmware.topIssues
+                .slice(0, 4)
+                .map(
+                  it =>
+                    `<li><code>${escapeHtml(it.code)}</code> ${escapeHtml(it.summary)} (${escapeHtml(it.count)}건${it.sampleLba !== null ? ` · #${escapeHtml(it.sampleLba.toLocaleString())}` : ''})</li>`
+                )
+                .join('')}</ul>`
+            : diagnostics.firmware.surfaceErrorCodes.length > 0
+            ? `<p class="meta">표면 오류 코드: ${diagnostics.firmware.surfaceErrorCodes.map(c => escapeHtml(`${c.code}(${c.count})`)).join(', ')}</p>`
+            : '<p class="meta">검출된 펌웨어 경고/오류 항목이 없습니다.</p>'
+        }
+      </div>
+    </div>
+  </section>`;
+
   const badRows =
     badBlocks.length > 0
       ? badBlocks
@@ -843,6 +1023,9 @@ export function buildHtmlReportDocument(
   .kpi { background: #fff; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 10px; }
   .kpi span { display: block; font-size: 11px; color: #64748b; }
   .kpi strong { font-family: monospace; font-size: 14px; }
+  .split { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+  .issue-list { margin: 8px 0 0; padding-left: 18px; font-size: 12px; color: #334155; }
+  .issue-list li { margin: 2px 0; }
   table { width: 100%; border-collapse: collapse; font-size: 12px; background: #fff; }
   th, td { border: 1px solid #cbd5e1; padding: 6px 8px; text-align: left; }
   th { background: #e2e8f0; }
@@ -867,6 +1050,7 @@ export function buildHtmlReportDocument(
     </div>
   </section>
   ${forecastSection}
+  ${wearSection}
   <section class="card">
     <h2>검출된 결함 목록</h2>
     <table><thead><tr><th>No.</th><th>LBA</th><th>상태</th><th>지연</th><th>코드</th></tr></thead><tbody>${badRows}</tbody></table>

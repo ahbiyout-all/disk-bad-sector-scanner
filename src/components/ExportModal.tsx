@@ -7,13 +7,9 @@ import {
   Printer, 
   Download, 
   Activity, 
-  HardDrive, 
-  CheckCircle2, 
-  AlertTriangle, 
-  ShieldAlert, 
-  Loader2, 
+  HardDrive,
+  Loader2,
   Share2,
-  ExternalLink,
   ShieldCheck,
   Check
 } from 'lucide-react';
@@ -93,8 +89,6 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const handlePrint = () => {
     window.print();
   };
-
-  const isHealthy = record.badCount === 0;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/80 backdrop-blur-xs overflow-y-auto animate-in fade-in duration-150">
