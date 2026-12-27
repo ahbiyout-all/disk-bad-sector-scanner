@@ -307,12 +307,14 @@ export const SupportedProductsCatalogModal: React.FC<SupportedProductsCatalogMod
             <span>하드웨어 레벨 커스텀 마이크로코드 및 ATA / NVMe Pass-Through 인터페이스 완벽 지원</span>
           </div>
 
-          <button
-            onClick={onClose}
-            className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-white font-semibold text-xs rounded-lg transition-colors cursor-pointer"
-          >
-            닫기
-          </button>
+          {!isInline && (
+            <button
+              onClick={onClose}
+              className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-white font-semibold text-xs rounded-lg transition-colors cursor-pointer"
+            >
+              닫기
+            </button>
+          )}
         </div>
 
       </div>

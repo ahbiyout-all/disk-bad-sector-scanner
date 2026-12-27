@@ -7,7 +7,9 @@ import {
   BAD_SECTOR_DEMO_FAULT_ZONES,
   BAD_SECTOR_DEMO_FILE_NAME,
   evaluateDemoSectorFault,
-  isBadSectorDemoDriveId
+  isBadSectorDemoDriveId,
+  markDemoSectorRangeRepaired,
+  resetDemoRepairedRanges
 } from '../src/utils/demoScanScenario';
 
 const root = process.cwd();
@@ -137,5 +139,28 @@ describe('One-Click Bad-Sector Demo Scan Scenario', () => {
     assert.match(stripSrc, /Demo Bad Sectors/);
     assert.match(emptySrc, /onRunBadSectorDemo/);
     assert.match(appSrc, /handleLaunchBadSectorDemoScan/);
+  });
+
+  it('tracks repaired demo LBA ranges so subsequent verify/rescan skips repaired sub-ranges and resets cleanly', () => {
+    resetDemoRepairedRanges();
+    assert.equal(evaluateDemoSectorFault(BAD_SECTOR_DEMO_DRIVE_ID, 10800, 10900)?.status, 'bad');
+
+    // Non-demo drives are ignored
+    markDemoSectorRangeRepaired('drive-tauri-physical-0', 10752, 11263);
+    assert.equal(evaluateDemoSectorFault(BAD_SECTOR_DEMO_DRIVE_ID, 10800, 10900)?.status, 'bad');
+
+    // Repair a sub-range inside bad zone #1 (10752..11263)
+    markDemoSectorRangeRepaired(BAD_SECTOR_DEMO_DRIVE_ID, 10800, 10900);
+    assert.equal(evaluateDemoSectorFault(BAD_SECTOR_DEMO_DRIVE_ID, 10800, 10900), null);
+    assert.equal(evaluateDemoSectorFault(BAD_SECTOR_DEMO_DRIVE_ID, 10901, 10950)?.status, 'bad');
+    assert.equal(evaluateDemoSectorFault(BAD_SECTOR_DEMO_DRIVE_ID, 10752, 11263)?.status, 'bad');
+
+    // Repair the entire cluster
+    markDemoSectorRangeRepaired(BAD_SECTOR_DEMO_DRIVE_ID, 10752, 11263);
+    assert.equal(evaluateDemoSectorFault(BAD_SECTOR_DEMO_DRIVE_ID, 10752, 11263), null);
+
+    // Reset restores deterministic demo fault zone
+    resetDemoRepairedRanges();
+    assert.equal(evaluateDemoSectorFault(BAD_SECTOR_DEMO_DRIVE_ID, 10800, 10900)?.status, 'bad');
   });
 });

@@ -501,15 +501,19 @@ async function scanSignatureCarvingRealImpl(
               : `Offset 0x${absOff.toString(16).toUpperCase()} (LBA #${lba})`,
             offsetBytes: absOff,
             startLba: lba,
-            confidencePct: match.footerVerified ? Math.max(92, report.confidenceScore) : Math.max(70, report.confidenceScore),
+            confidencePct: match.footerVerified
+              ? Math.max(92, report?.confidenceScore ?? 0)
+              : Math.max(70, report?.confidenceScore ?? 0),
             status: match.footerVerified ? 'Recovered (EOF Verified)' : 'Carved (Header Match)',
             sourceMethod: embeddedMatch
               ? `${match.sigName} Signature Carving (${embeddedMatch.sourceLabel})`
               : `${match.sigName} Signature Carving`,
             originalNameSource: embeddedMatch?.sourceLabel,
             originalNameFallback: embeddedMatch ? syntheticName : undefined,
-            shannonEntropy: report.shannonEntropy,
-            crc32Hex: `0x${report.crc32.toString(16).toUpperCase().padStart(8, '0')}`,
+            shannonEntropy: report?.shannonEntropy ?? 0,
+            crc32Hex: report
+              ? `0x${report.crc32.toString(16).toUpperCase().padStart(8, '0')}`
+              : '0x00000000',
             footerVerified: match.footerVerified,
             validationState: validation.state,
             validationNote: validation.note,

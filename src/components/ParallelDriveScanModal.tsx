@@ -67,10 +67,13 @@ export const ParallelDriveScanModal: React.FC<ParallelDriveScanModalProps> = ({
   const [cliOutPath, setCliOutPath] = useState<string>('C:\\DiskSentinel\\reports\\fleet_audit.json');
   const [cliFailOnBad, setCliFailOnBad] = useState<boolean>(true);
   const [copiedSnippet, setCopiedSnippet] = useState<'cli' | 'schtasks' | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
   const abortedRef = useRef<boolean>(false);
   const isMountedRef = useRef<boolean>(true);
   const isOpenRef = useRef<boolean>(isOpen);
   isOpenRef.current = isOpen;
+  const scanRunIdRef = useRef<number>(0);
+  const elapsedTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const parallelTrackerRef = useRef<AdaptiveScanTracker>(new AdaptiveScanTracker({ windowMs: 3000 }));
 
@@ -79,6 +82,11 @@ export const ParallelDriveScanModal: React.FC<ParallelDriveScanModalProps> = ({
     return () => {
       isMountedRef.current = false;
       abortedRef.current = true;
+      scanRunIdRef.current += 1;
+      if (elapsedTimerRef.current) {
+        clearInterval(elapsedTimerRef.current);
+        elapsedTimerRef.current = null;
+      }
       if (copyTimeoutRef.current) {
         clearTimeout(copyTimeoutRef.current);
         copyTimeoutRef.current = null;
@@ -89,7 +97,13 @@ export const ParallelDriveScanModal: React.FC<ParallelDriveScanModalProps> = ({
   useEffect(() => {
     if (!isOpen) {
       abortedRef.current = true;
+      scanRunIdRef.current += 1;
+      if (elapsedTimerRef.current) {
+        clearInterval(elapsedTimerRef.current);
+        elapsedTimerRef.current = null;
+      }
       setIsScanning(false);
+      setScanError(null);
     }
   }, [isOpen]);
 
@@ -105,8 +119,8 @@ export const ParallelDriveScanModal: React.FC<ParallelDriveScanModalProps> = ({
         return Number.isFinite(n) && n > 0 ? n : 0;
       };
       const reallocatedOrMediaErrors =
-        (d.hardwareSpecs?.nvmeMediaErrors ?? 0) > 0
-          ? Number(d.hardwareSpecs?.nvmeMediaErrors ?? 0)
+        (d.hardwareSpecs?.mediaErrors ?? 0) > 0
+          ? Number(d.hardwareSpecs?.mediaErrors ?? 0)
           : parseSmartInt(reallocAttr?.raw);
       const pendingSectors = parseSmartInt(pendingAttr?.raw);
       const temp = d.temperatureC ?? d.hardwareSpecs?.currentTempC ?? null;
@@ -139,7 +153,7 @@ export const ParallelDriveScanModal: React.FC<ParallelDriveScanModalProps> = ({
         mountPoint: d.mountPoint || '-',
         healthScore: health,
         temperatureC: temp,
-        powerOnHours: d.powerOnHours ?? d.hardwareSpecs?.powerOnHoursReal ?? null,
+        powerOnHours: d.powerOnHours ?? d.hardwareSpecs?.powerOnHours ?? null,
         reallocatedOrMediaErrors,
         pendingSectors,
         trimSupported: d.hardwareSpecs?.trimSupported ?? null,
@@ -218,9 +232,11 @@ export const ParallelDriveScanModal: React.FC<ParallelDriveScanModalProps> = ({
   };
 
   const handleStartParallelScan = async () => {
-    if (selectedDriveIds.length === 0) return;
+    if (selectedDriveIds.length === 0 || isScanning) return;
 
+    const runId = ++scanRunIdRef.current;
     abortedRef.current = false;
+    setScanError(null);
     setIsScanning(true);
     setSummaries(null);
     setElapsedSeconds(0);
@@ -243,9 +259,14 @@ export const ParallelDriveScanModal: React.FC<ParallelDriveScanModalProps> = ({
     setDriveThroughput(initialSpeed);
     setDriveEtaSeconds(initialEta);
 
+    if (elapsedTimerRef.current) {
+      clearInterval(elapsedTimerRef.current);
+    }
     const timer = setInterval(() => {
+      if (!isMountedRef.current || scanRunIdRef.current !== runId) return;
       setElapsedSeconds(s => s + 1);
     }, 1000);
+    elapsedTimerRef.current = timer;
 
     const targets: DSMultiDriveScanTarget[] = selectedDriveIds.map((id, idx) => {
       const drive = drives.find(d => d.id === id);
@@ -272,27 +293,38 @@ export const ParallelDriveScanModal: React.FC<ParallelDriveScanModalProps> = ({
     const driveScannedBytesMap: Record<string, number> = {};
     const driveProgressMap: Record<string, number> = {};
     const driveSpeedMap: Record<string, number> = {};
-    let lastSampleTs = performance.now();
+    const scanStartTs = performance.now();
+    const driveLastSampleTsMap: Record<string, number> = {};
 
     try {
       const results = await DS_ScanMultipleDrivesParallel(
         targets,
         (driveId, progress, badFound, metrics) => {
-          if (abortedRef.current || !isMountedRef.current || !isOpenRef.current) return;
+          if (
+            abortedRef.current ||
+            !isMountedRef.current ||
+            !isOpenRef.current ||
+            scanRunIdRef.current !== runId
+          ) {
+            return;
+          }
           setDriveProgress(prev => ({ ...prev, [driveId]: progress }));
           setDriveBadCount(prev => ({ ...prev, [driveId]: badFound }));
           driveProgressMap[driveId] = progress;
 
           const now = performance.now();
           const prevBytes = driveScannedBytesMap[driveId] ?? 0;
+          const prevDriveTs = driveLastSampleTsMap[driveId] ?? scanStartTs;
           if (typeof metrics?.scannedBytes === 'number' && metrics.scannedBytes > prevBytes) {
             parallelTrackerRef.current.recordIoSample(
               metrics.scannedBytes - prevBytes,
-              Math.max(1, now - lastSampleTs)
+              Math.max(1, now - prevDriveTs)
             );
             driveScannedBytesMap[driveId] = metrics.scannedBytes;
+            driveLastSampleTsMap[driveId] = now;
+          } else if (!(driveId in driveLastSampleTsMap)) {
+            driveLastSampleTsMap[driveId] = now;
           }
-          lastSampleTs = now;
 
           if (typeof metrics?.throughputMbSec === 'number' && metrics.throughputMbSec > 0) {
             driveSpeedMap[driveId] = metrics.throughputMbSec;
@@ -322,7 +354,12 @@ export const ParallelDriveScanModal: React.FC<ParallelDriveScanModalProps> = ({
         },
         drives
       );
-      if (!abortedRef.current && isMountedRef.current && isOpenRef.current) {
+      if (
+        !abortedRef.current &&
+        isMountedRef.current &&
+        isOpenRef.current &&
+        scanRunIdRef.current === runId
+      ) {
         const completedThroughput = results
           .filter(s => s.isCompleted && typeof s.throughputMbSec === 'number')
           .reduce((acc, s) => acc + (s.throughputMbSec ?? 0), 0);
@@ -333,10 +370,16 @@ export const ParallelDriveScanModal: React.FC<ParallelDriveScanModalProps> = ({
         setSummaries(results);
       }
     } catch (e) {
-      console.error('Parallel scan error:', e);
+      if (isMountedRef.current && isOpenRef.current && scanRunIdRef.current === runId) {
+        const msg = e instanceof Error ? e.message : String(e);
+        setScanError(`병렬 다중 드라이브 스캔 실행 오류: ${msg}`);
+      }
     } finally {
-      clearInterval(timer);
-      if (isMountedRef.current) {
+      if (elapsedTimerRef.current === timer) {
+        clearInterval(timer);
+        elapsedTimerRef.current = null;
+      }
+      if (isMountedRef.current && scanRunIdRef.current === runId) {
         setIsScanning(false);
       }
     }
@@ -344,6 +387,11 @@ export const ParallelDriveScanModal: React.FC<ParallelDriveScanModalProps> = ({
 
   const handleAbort = () => {
     abortedRef.current = true;
+    scanRunIdRef.current += 1;
+    if (elapsedTimerRef.current) {
+      clearInterval(elapsedTimerRef.current);
+      elapsedTimerRef.current = null;
+    }
     setIsScanning(false);
   };
 
@@ -593,6 +641,13 @@ export const ParallelDriveScanModal: React.FC<ParallelDriveScanModalProps> = ({
             </div>
           )}
 
+          {scanError && (
+            <div className="px-3.5 py-2.5 rounded-lg border border-red-500/40 bg-red-50/70 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300 flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-red-500 shrink-0" />
+              <span>{scanError}</span>
+            </div>
+          )}
+
           {/* Drive List & Progress Matrix */}
           <div className="space-y-2.5">
             {drives.map((drive) => {
@@ -617,9 +672,10 @@ export const ParallelDriveScanModal: React.FC<ParallelDriveScanModalProps> = ({
                       <input
                         type="checkbox"
                         checked={isSelected}
-                        onChange={() => {}}
+                        onClick={e => e.stopPropagation()}
+                        onChange={() => toggleSelectDrive(drive.id)}
                         disabled={isScanning}
-                        className="w-4 h-4 text-orange-600 rounded border-slate-300 focus:ring-orange-500"
+                        className="w-4 h-4 text-orange-600 rounded border-slate-300 focus:ring-orange-500 cursor-pointer"
                       />
                       <HardDrive className={`w-4 h-4 ${isSelected ? 'text-orange-500' : 'text-slate-400'}`} />
                       <div>
@@ -1085,13 +1141,15 @@ export const ParallelDriveScanModal: React.FC<ParallelDriveScanModalProps> = ({
                 {selectedDriveIds.length}대 드라이브 일괄 동시 검사 시작
               </button>
             ))}
-            <button
-              onClick={onClose}
-              disabled={isScanning}
-              className="px-3.5 py-2 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-lg text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
-            >
-              닫기
-            </button>
+            {!isInline && (
+              <button
+                onClick={onClose}
+                disabled={isScanning}
+                className="px-3.5 py-2 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded-lg text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer"
+              >
+                닫기
+              </button>
+            )}
           </div>
         </div>
 

@@ -180,6 +180,7 @@ export function useSectorGridInteractions({
     move: (ev: MouseEvent) => void;
     up: () => void;
   } | null>(null);
+  const suppressClickTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     return () => {
@@ -188,6 +189,10 @@ export function useSectorGridInteractions({
         window.removeEventListener('mouseup', panListenersRef.current.up);
         window.removeEventListener('blur', panListenersRef.current.up);
         panListenersRef.current = null;
+      }
+      if (suppressClickTimerRef.current !== null) {
+        window.clearTimeout(suppressClickTimerRef.current);
+        suppressClickTimerRef.current = null;
       }
     };
   }, []);
@@ -239,7 +244,11 @@ export function useSectorGridInteractions({
       panListenersRef.current = null;
       if (didDrag) {
         suppressNextClickRef.current = true;
-        window.setTimeout(() => {
+        if (suppressClickTimerRef.current !== null) {
+          window.clearTimeout(suppressClickTimerRef.current);
+        }
+        suppressClickTimerRef.current = window.setTimeout(() => {
+          suppressClickTimerRef.current = null;
           suppressNextClickRef.current = false;
         }, 0);
       }
@@ -309,6 +318,7 @@ export function useSectorGridInteractions({
       if (miniMapListenersRef.current) {
         window.removeEventListener('mousemove', miniMapListenersRef.current.move);
         window.removeEventListener('mouseup', miniMapListenersRef.current.up);
+        window.removeEventListener('blur', miniMapListenersRef.current.up);
         miniMapListenersRef.current = null;
       }
     };
@@ -342,6 +352,7 @@ export function useSectorGridInteractions({
     const onUp = () => {
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      window.removeEventListener('blur', onUp);
       miniMapListenersRef.current = null;
       setIsScrubbingMiniMap(false);
     };
@@ -349,10 +360,12 @@ export function useSectorGridInteractions({
     if (miniMapListenersRef.current) {
       window.removeEventListener('mousemove', miniMapListenersRef.current.move);
       window.removeEventListener('mouseup', miniMapListenersRef.current.up);
+      window.removeEventListener('blur', miniMapListenersRef.current.up);
     }
     miniMapListenersRef.current = { move: onMove, up: onUp };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+    window.addEventListener('blur', onUp);
   };
 
   return {

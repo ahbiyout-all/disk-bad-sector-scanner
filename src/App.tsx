@@ -1,4 +1,4 @@
-import React, { Suspense } from 'react';
+import React, { Suspense, useMemo } from 'react';
 import { Sidebar } from './components/Sidebar';
 import { Navbar } from './components/Navbar';
 import { ErrorLogsView } from './components/ErrorLogsView';
@@ -42,6 +42,16 @@ export default function App() {
     wizardCtrl,
     palette
   } = ctrl;
+
+  const scanningDriveIds = useMemo(
+    () => scanEngine.tasks.filter(t => t.status === 'running').map(t => t.driveId),
+    [scanEngine.tasks]
+  );
+
+  const badLbaHistory = useMemo(
+    () => watchdogHistory.scanRecords.flatMap(r => r.badLbaList || []),
+    [watchdogHistory.scanRecords]
+  );
 
   if (wizardCtrl.isRecoveryWizardStandalone) {
     return (
@@ -418,7 +428,7 @@ export default function App() {
                 onOpenHardwareMaintenanceTool={tool => ctrl.openHardwareTool(tool)}
                 activeDrive={hardware.activeDrive}
                 drives={hardware.drives}
-                scanningDriveIds={scanEngine.tasks.filter(t => t.status === 'running').map(t => t.driveId)}
+                scanningDriveIds={scanningDriveIds}
                 blocks={scanEngine.blocks}
                 errorLogs={scanEngine.errorLogs}
                 scanRecords={watchdogHistory.scanRecords}
@@ -427,6 +437,7 @@ export default function App() {
                 bitCarvingTargetLba={ctrl.bitCarvingTargetLba}
                 fileTracerTargetLba={ctrl.fileTracerTargetLba}
                 lbaClonerRange={ctrl.lbaClonerRange}
+                repairTargetRange={ctrl.repairTargetRange}
                 onRepairSectors={scanEngine.handleRepairSectors}
                 onOpenHexInspector={lba => ctrl.openRecoveryTool('hex', { targetLba: lba })}
                 onOpenLbaCloner={range => ctrl.openRecoveryTool('cloner', { range })}
@@ -451,7 +462,7 @@ export default function App() {
                 telemetry={scanEngine.telemetry}
                 blocks={scanEngine.blocks}
                 errorLogs={scanEngine.errorLogs}
-                badLbaHistory={watchdogHistory.scanRecords.flatMap(r => r.badLbaList || [])}
+                badLbaHistory={badLbaHistory}
                 locale={locale}
                 highestTemp={scanEngine.currentTemp}
                 hasBadSector={scanEngine.badCount > 0}
@@ -586,7 +597,7 @@ export default function App() {
           }}
           winpePowerAction={winpe.winpePowerModalAction}
           winpeBusy={winpe.winpeBusy}
-          isScanning={scanEngine.tasks.some(t => t.status === 'scanning')}
+          isScanning={scanEngine.tasks.some(t => t.status === 'running')}
           onCancelWinpePower={() => winpe.setWinpePowerModalAction(null)}
           onConfirmWinpePower={() => void winpe.handleConfirmWinpePower()}
         />

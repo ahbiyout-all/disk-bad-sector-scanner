@@ -961,6 +961,77 @@ export interface FakeCapacityGuardReport {
 }
 
 // ---------------------------------------------------------------------------
+// Sudden USB Flash Drive Write-Protection / Read-Only Lock Diagnosis & Repair
+// ---------------------------------------------------------------------------
+export type UsbWriteLockCause =
+  | 'NORMAL_WRITABLE'
+  | 'SOFTWARE_DISK_READONLY'
+  | 'WINDOWS_REGISTRY_POLICY'
+  | 'MIXED_SOFTWARE_LOCKS'
+  | 'FILESYSTEM_DIRTY_OR_VOLUME_LOCK'
+  | 'HARDWARE_CONTROLLER_EOL_LOCK'
+  | 'SIMULATION_UNAVAILABLE';
+
+export type UsbWriteLockLayerId =
+  | 'disk_attribute_readonly'
+  | 'windows_registry_policy'
+  | 'kernel_ioctl_writable'
+  | 'filesystem_dirty_bit'
+  | 'controller_nand_eol';
+
+export interface UsbWriteLockLayerStatus {
+  id: UsbWriteLockLayerId;
+  label: string;
+  status: 'OK' | 'LOCKED' | 'WARN' | 'UNKNOWN';
+  detail: string;
+  autoFixable: boolean;
+}
+
+export type UsbWriteLockRemediationAction =
+  | 'clear_disk_readonly'
+  | 'clear_registry_policy'
+  | 'rescan_disk_properties'
+  | 'clear_all_software_locks';
+
+export interface UsbWriteLockDiagnosisReport {
+  driveId: string;
+  driveIndex: number | null;
+  driveModel: string;
+  volumeLetters: string[];
+  isSystemDrive: boolean;
+  isDiskOffline: boolean;
+  isDiskReadOnly: boolean;
+  registryWriteProtectValue: number | null;
+  kernelIsWritable: boolean | null;
+  kernelWin32ErrorCode: number | null;
+  dirtyVolumes: string[];
+  cause: UsbWriteLockCause;
+  canAutoRemediate: boolean;
+  summary: string;
+  recommendation: string;
+  layers: UsbWriteLockLayerStatus[];
+  executedAt: number;
+}
+
+export interface UsbWriteLockRemediationResult {
+  success: boolean;
+  action: UsbWriteLockRemediationAction;
+  message: string;
+  stillWriteProtected: boolean | null;
+  updatedDiagnosis?: UsbWriteLockDiagnosisReport | null;
+}
+
+export interface UsbWriteLockRecoveryCommand {
+  id: string;
+  platform: 'Windows' | 'Linux';
+  title: string;
+  description: string;
+  command: string;
+  requiresAdmin: boolean;
+  blockedForSystemDrive?: boolean;
+}
+
+// ---------------------------------------------------------------------------
 // Real PCIe / SATA Link Speed & Controller Identification Probe
 // ---------------------------------------------------------------------------
 export interface DriveBusLinkProbe {

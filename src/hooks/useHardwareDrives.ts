@@ -236,7 +236,7 @@ export function useHardwareDrives({
     setIsMountingImage(true);
     try {
       const mounted = await createAndMountOpfsDiagnosticDrive();
-      const updated = await checkNativeEngineConnection();
+      const updated = await checkNativeEngineConnection(true);
       setSelectedDriveId(mounted.id);
       onDriveAutoSelectedRef.current?.(mounted);
       soundManager.playSuccess();
@@ -256,7 +256,7 @@ export function useHardwareDrives({
     setIsMountingImage(true);
     try {
       const mounted = await createAndMountBadSectorDemoDrive();
-      const updated = await checkNativeEngineConnection();
+      const updated = await checkNativeEngineConnection(true);
       drivesRef.current = updated;
       setSelectedDriveId(mounted.id);
       onDriveAutoSelectedRef.current?.(mounted);
@@ -281,7 +281,7 @@ export function useHardwareDrives({
         sectorSize: 512,
         persistToOpfs: file.size <= 32 * 1024 * 1024
       });
-      await checkNativeEngineConnection();
+      await checkNativeEngineConnection(true);
       setSelectedDriveId(mounted.id);
       onDriveAutoSelectedRef.current?.(mounted);
       soundManager.playSuccess();
@@ -342,13 +342,11 @@ export function useHardwareDrives({
       if (ejectDriveId === 'drive-browser-image-opfs-diagnostic-8mb') {
         userUnmountedDiagnosticRef.current = true;
       }
-      setDrives(prev => {
-        const remaining = prev.filter(d => d.id !== ejectDriveId);
-        if (selectedDriveIdRef.current === ejectDriveId) {
-          setSelectedDriveId(remaining[0]?.id ?? '');
-        }
-        return remaining;
-      });
+      const remaining = drivesRef.current.filter(d => d.id !== ejectDriveId);
+      setDrives(remaining);
+      if (selectedDriveIdRef.current === ejectDriveId) {
+        setSelectedDriveId(remaining[0]?.id ?? '');
+      }
       return { success: true, message: res.message };
     },
     []
@@ -400,15 +398,21 @@ export function useHardwareDrives({
         if (!d.id.startsWith('drive-tauri-physical-')) return d;
         const idx = parseInt(d.id.replace('drive-tauri-physical-', ''), 10);
         const hit = readings.find(r => r.driveIndex === idx);
-        if (!hit || hit.temperatureC === null || hit.temperatureC === d.temperatureC) return d;
+        if (
+          !hit ||
+          hit.temperatureC === null ||
+          (hit.temperatureC === d.temperatureC &&
+            (!d.hardwareSpecs || d.hardwareSpecs.currentTempC === hit.temperatureC))
+        ) {
+          return d;
+        }
         mutated = true;
         return {
           ...d,
           temperatureC: hit.temperatureC,
-          hardwareSpecs:
-            d.hardwareSpecs && d.hardwareSpecs.currentTempC == null
-              ? { ...d.hardwareSpecs, currentTempC: hit.temperatureC }
-              : d.hardwareSpecs
+          hardwareSpecs: d.hardwareSpecs
+            ? { ...d.hardwareSpecs, currentTempC: hit.temperatureC }
+            : d.hardwareSpecs
         };
       });
       return mutated ? next : prev;
@@ -441,23 +445,34 @@ export function useHardwareDrives({
   // S.M.A.R.T. Self-Test Runner & Polling
   const smartSelfTestByDriveRef = useRef(smartSelfTestByDrive);
   smartSelfTestByDriveRef.current = smartSelfTestByDrive;
+  const smartSelfTestPollInFlightRef = useRef<Set<string>>(new Set());
 
   const handlePollSmartSelfTest = useCallback(async (targetDriveId?: string) => {
     const driveIdToPoll = targetDriveId || activeDriveRef.current?.id;
     if (!driveIdToPoll || !driveIdToPoll.startsWith('drive-tauri-physical-')) return;
+    if (smartSelfTestPollInFlightRef.current.has(driveIdToPoll)) return;
     const driveIndex = parseInt(driveIdToPoll.replace('drive-tauri-physical-', ''), 10);
+    if (!Number.isFinite(driveIndex) || driveIndex < 0) return;
+
     const prevEntry = smartSelfTestByDriveRef.current[driveIdToPoll];
     const existingType = prevEntry?.testType || null;
-    const status = await queryTauriSmartSelfTestStatus(driveIndex, driveIdToPoll, existingType);
-    setSmartSelfTestByDrive(prev => ({
-      ...prev,
-      [driveIdToPoll]: status
-    }));
-    if (
-      prevEntry?.status === 'running' &&
-      (status.status === 'completed' || status.status === 'aborted')
-    ) {
-      onSmartLogRefreshNeededRef.current?.();
+    smartSelfTestPollInFlightRef.current.add(driveIdToPoll);
+    try {
+      const status = await queryTauriSmartSelfTestStatus(driveIndex, driveIdToPoll, existingType);
+      setSmartSelfTestByDrive(prev => ({
+        ...prev,
+        [driveIdToPoll]: status
+      }));
+      if (
+        prevEntry?.status === 'running' &&
+        (status.status === 'completed' || status.status === 'aborted')
+      ) {
+        onSmartLogRefreshNeededRef.current?.();
+      }
+    } catch (err) {
+      console.error('S.M.A.R.T. self-test poll failed:', err);
+    } finally {
+      smartSelfTestPollInFlightRef.current.delete(driveIdToPoll);
     }
   }, []);
 
@@ -466,31 +481,51 @@ export function useHardwareDrives({
       const target = activeDriveRef.current;
       if (!target || !target.id.startsWith('drive-tauri-physical-')) return;
       const driveIndex = parseInt(target.id.replace('drive-tauri-physical-', ''), 10);
-      const res = await queryTauriRunSmartSelfTest(driveIndex, testType);
+      if (!Number.isFinite(driveIndex) || driveIndex < 0) return;
 
-      setSmartSelfTestByDrive(prev => ({
-        ...prev,
-        [target.id]: {
-          driveId: target.id,
-          supported: res.supported,
-          status: !res.supported
-            ? 'unsupported'
-            : testType === 'abort'
-            ? 'aborted'
-            : res.accepted
-            ? 'running'
-            : 'idle',
-          testType: testType === 'abort' ? null : testType,
-          progressPct: testType === 'abort' ? 0 : 5,
-          executionCode: res.executionCode ?? null,
-          statusText: res.statusText,
-          startedAt: Date.now(),
-          lastUpdatedAt: Date.now()
+      try {
+        const res = await queryTauriRunSmartSelfTest(driveIndex, testType);
+
+        setSmartSelfTestByDrive(prev => ({
+          ...prev,
+          [target.id]: {
+            driveId: target.id,
+            supported: res.supported,
+            status: !res.supported
+              ? 'unsupported'
+              : testType === 'abort'
+              ? 'aborted'
+              : res.accepted
+              ? 'running'
+              : 'idle',
+            testType: testType === 'abort' ? null : testType,
+            progressPct: testType === 'abort' ? 0 : 5,
+            executionCode: res.executionCode ?? null,
+            statusText: res.statusText,
+            startedAt: Date.now(),
+            lastUpdatedAt: Date.now()
+          }
+        }));
+
+        if (res.accepted && testType !== 'abort') {
+          void handlePollSmartSelfTest(target.id);
         }
-      }));
-
-      if (res.accepted && testType !== 'abort') {
-        void handlePollSmartSelfTest(target.id);
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        setSmartSelfTestByDrive(prev => ({
+          ...prev,
+          [target.id]: {
+            driveId: target.id,
+            supported: true,
+            status: 'idle',
+            testType: null,
+            progressPct: 0,
+            executionCode: null,
+            statusText: `자가진단 요청 실패: ${message}`,
+            startedAt: prev[target.id]?.startedAt ?? null,
+            lastUpdatedAt: Date.now()
+          }
+        }));
       }
     },
     [handlePollSmartSelfTest]

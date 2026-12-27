@@ -159,115 +159,122 @@ export const DiskBenchmarkProfilerModal: React.FC<DiskBenchmarkProfilerModalProp
     const totalLba = Math.max(2048, driveSnapshot.totalSectors || 2048);
     const collected: BenchmarkSamplePoint[] = [];
 
-    for (let idx = 0; idx < sampleCount; idx++) {
-      if (isStale()) break;
-
-      const ratio = sampleCount === 1 ? 0 : idx / (sampleCount - 1);
-      const startLba = Math.min(totalLba - 2048, Math.floor(ratio * (totalLba - 2048)));
-      const positionPct = Number((ratio * 100).toFixed(1));
-
-      let readMbSec = 0;
-      let random4kIops: number | null = null;
-      let avgLatencyMs = 0;
-      let p99LatencyMs = 0;
-      let statusCode = 0;
-
-      if (preset === 'sequential_zone' || preset === 'combined') {
-        const seqBlockBytes = driveSnapshot.type === 'NVMe' ? 2097152 : 1048576;
-        const seq = await queryTauriLbaBenchmarkSample(driveSnapshot, startLba, seqBlockBytes, 0, 4);
+    try {
+      for (let idx = 0; idx < sampleCount; idx++) {
         if (isStale()) break;
-        if (!seq.supported) {
-          setErrorMessage(
-            seq.reason ||
-              'Tauri 데스크톱 관리자 권한 환경에서만 물리 디스크 LBA 구간 벤치마크를 실행할 수 있습니다.'
-          );
-          break;
+
+        const ratio = idx / Math.max(1, sampleCount - 1);
+        const startLba = Math.min(totalLba - 2048, Math.floor(ratio * (totalLba - 2048)));
+        const positionPct = Number((ratio * 100).toFixed(1));
+
+        let readMbSec = 0;
+        let random4kIops: number | null = null;
+        let avgLatencyMs = 0;
+        let p99LatencyMs = 0;
+        let statusCode = 0;
+
+        if (preset === 'sequential_zone' || preset === 'combined') {
+          const seqBlockBytes = driveSnapshot.type === 'NVMe' ? 2097152 : 1048576;
+          const seq = await queryTauriLbaBenchmarkSample(driveSnapshot, startLba, seqBlockBytes, 0, 4);
+          if (isStale()) break;
+          if (!seq.supported) {
+            setErrorMessage(
+              seq.reason ||
+                'Tauri 데스크톱 관리자 권한 환경에서만 물리 디스크 LBA 구간 벤치마크를 실행할 수 있습니다.'
+            );
+            break;
+          }
+          readMbSec = Number(seq.throughputMbSec.toFixed(1));
+          avgLatencyMs = Number(seq.avgLatencyMs.toFixed(2));
+          p99LatencyMs = Number(seq.p99LatencyMs.toFixed(2));
+          statusCode = seq.statusCode;
         }
-        readMbSec = Number(seq.throughputMbSec.toFixed(1));
-        avgLatencyMs = Number(seq.avgLatencyMs.toFixed(2));
-        p99LatencyMs = Number(seq.p99LatencyMs.toFixed(2));
-        statusCode = seq.statusCode;
+
+        if ((preset === 'random_4k' || preset === 'combined') && !isStale()) {
+          const rnd = await queryTauriLbaBenchmarkSample(driveSnapshot, startLba, 4096, 1, 24);
+          if (isStale()) break;
+          if (!rnd.supported) {
+            setErrorMessage(
+              rnd.reason ||
+                'Tauri 데스크톱 관리자 권한 환경에서만 4KB 랜덤 IOPS 프로브를 실행할 수 있습니다.'
+            );
+            break;
+          }
+          random4kIops = Math.round(rnd.iops);
+          if (preset === 'random_4k') {
+            readMbSec = Number(rnd.throughputMbSec.toFixed(2));
+            avgLatencyMs = Number(rnd.avgLatencyMs.toFixed(2));
+            p99LatencyMs = Number(rnd.p99LatencyMs.toFixed(2));
+            statusCode = rnd.statusCode;
+          } else {
+            p99LatencyMs = Number(Math.max(p99LatencyMs, rnd.p99LatencyMs).toFixed(2));
+          }
+        }
+
+        if (isStale()) break;
+
+        const point: BenchmarkSamplePoint = {
+          zoneIndex: idx,
+          positionPct,
+          startLba,
+          readMbSec,
+          random4kIops,
+          avgLatencyMs,
+          p99LatencyMs,
+          statusCode
+        };
+
+        collected.push(point);
+        setSamples([...collected]);
       }
 
-      if ((preset === 'random_4k' || preset === 'combined') && !isStale()) {
-        const rnd = await queryTauriLbaBenchmarkSample(driveSnapshot, startLba, 4096, 1, 24);
-        if (isStale()) break;
-        if (!rnd.supported) {
-          setErrorMessage(
-            rnd.reason ||
-              'Tauri 데스크톱 관리자 권한 환경에서만 4KB 랜덤 IOPS 프로브를 실행할 수 있습니다.'
-          );
-          break;
-        }
-        random4kIops = Math.round(rnd.iops);
-        if (preset === 'random_4k') {
-          readMbSec = Number(rnd.throughputMbSec.toFixed(2));
-          avgLatencyMs = Number(rnd.avgLatencyMs.toFixed(2));
-          p99LatencyMs = Number(rnd.p99LatencyMs.toFixed(2));
-          statusCode = rnd.statusCode;
-        } else {
-          p99LatencyMs = Number(Math.max(p99LatencyMs, rnd.p99LatencyMs).toFixed(2));
+      if (collected.length > 0 && !isStale()) {
+        const speeds = collected.map(s => s.readMbSec);
+        const iopsVals = collected
+          .map(s => s.random4kIops)
+          .filter((v): v is number => v !== null && v > 0);
+        const avgLat = collected.reduce((a, b) => a + b.avgLatencyMs, 0) / collected.length;
+        const maxP99 = Math.max(...collected.map(s => s.p99LatencyMs));
+        const avgMb = Number((speeds.reduce((a, b) => a + b, 0) / speeds.length).toFixed(1));
+        const avgIopsVal =
+          iopsVals.length > 0
+            ? Math.round(iopsVals.reduce((a, b) => a + b, 0) / iopsVals.length)
+            : null;
+
+        const summary: BenchmarkRunResult = {
+          driveId: driveSnapshot.id,
+          driveModel: driveSnapshot.model,
+          preset,
+          completedAt: Date.now(),
+          sampleCount: collected.length,
+          minMbSec: Number(Math.min(...speeds).toFixed(1)),
+          avgMbSec: avgMb,
+          maxMbSec: Number(Math.max(...speeds).toFixed(1)),
+          avgRandom4kIops: avgIopsVal,
+          avgLatencyMs: Number(avgLat.toFixed(2)),
+          p99LatencyMs: Number(maxP99.toFixed(2)),
+          samples: collected
+        };
+        setLastCompleted(summary);
+        saveBenchmarkResult(summary);
+
+        if (onBenchmarkComplete) {
+          onBenchmarkComplete(driveSnapshot.id, {
+            measuredSequentialReadMbSec: preset === 'random_4k' ? driveSnapshot.hardwareSpecs?.measuredSequentialReadMbSec ?? null : avgMb,
+            measuredRandom4kReadIops: avgIopsVal ?? driveSnapshot.hardwareSpecs?.measuredRandom4kReadIops ?? null,
+            measuredKernelLatencyUs: Math.round(avgLat * 1000),
+            probeTimestamp: summary.completedAt
+          });
         }
       }
-
-      if (isStale()) break;
-
-      const point: BenchmarkSamplePoint = {
-        zoneIndex: idx,
-        positionPct,
-        startLba,
-        readMbSec,
-        random4kIops,
-        avgLatencyMs,
-        p99LatencyMs,
-        statusCode
-      };
-
-      collected.push(point);
-      setSamples([...collected]);
-    }
-
-    if (isMountedRef.current && runIdRef.current === myRunId) {
-      setIsRunning(false);
-    }
-
-    if (collected.length > 0 && !isStale()) {
-      const speeds = collected.map(s => s.readMbSec);
-      const iopsVals = collected
-        .map(s => s.random4kIops)
-        .filter((v): v is number => v !== null && v > 0);
-      const avgLat = collected.reduce((a, b) => a + b.avgLatencyMs, 0) / collected.length;
-      const maxP99 = Math.max(...collected.map(s => s.p99LatencyMs));
-      const avgMb = Number((speeds.reduce((a, b) => a + b, 0) / speeds.length).toFixed(1));
-      const avgIopsVal =
-        iopsVals.length > 0
-          ? Math.round(iopsVals.reduce((a, b) => a + b, 0) / iopsVals.length)
-          : null;
-
-      const summary: BenchmarkRunResult = {
-        driveId: driveSnapshot.id,
-        driveModel: driveSnapshot.model,
-        preset,
-        completedAt: Date.now(),
-        sampleCount: collected.length,
-        minMbSec: Number(Math.min(...speeds).toFixed(1)),
-        avgMbSec: avgMb,
-        maxMbSec: Number(Math.max(...speeds).toFixed(1)),
-        avgRandom4kIops: avgIopsVal,
-        avgLatencyMs: Number(avgLat.toFixed(2)),
-        p99LatencyMs: Number(maxP99.toFixed(2)),
-        samples: collected
-      };
-      setLastCompleted(summary);
-      saveBenchmarkResult(summary);
-
-      if (onBenchmarkComplete) {
-        onBenchmarkComplete(driveSnapshot.id, {
-          measuredSequentialReadMbSec: preset === 'random_4k' ? driveSnapshot.hardwareSpecs?.measuredSequentialReadMbSec ?? null : avgMb,
-          measuredRandom4kReadIops: avgIopsVal ?? driveSnapshot.hardwareSpecs?.measuredRandom4kReadIops ?? null,
-          measuredKernelLatencyUs: Math.round(avgLat * 1000),
-          probeTimestamp: summary.completedAt
-        });
+    } catch (err) {
+      if (!isStale()) {
+        const message = err instanceof Error ? err.message : String(err);
+        setErrorMessage(`벤치마크 실행 중 오류가 발생했습니다: ${message}`);
+      }
+    } finally {
+      if (isMountedRef.current && runIdRef.current === myRunId) {
+        setIsRunning(false);
       }
     }
   };
@@ -670,13 +677,15 @@ export const DiskBenchmarkProfilerModal: React.FC<DiskBenchmarkProfilerModalProp
           <span className="text-[11px] text-slate-500 dark:text-slate-400">
             HDD/NVMe 플래터 외곽~내곽 존(Zone) 대역폭 저하 및 SLC 캐시 포화 구간 프로파일링
           </span>
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 dark:bg-slate-200 dark:hover:bg-slate-100 text-white dark:text-slate-900 font-bold cursor-pointer"
-          >
-            닫기
-          </button>
+          {!isInline && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 dark:bg-slate-200 dark:hover:bg-slate-100 text-white dark:text-slate-900 font-bold cursor-pointer"
+            >
+              닫기
+            </button>
+          )}
         </div>
       </div>
     </div>

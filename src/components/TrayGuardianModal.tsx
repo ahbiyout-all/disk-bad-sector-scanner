@@ -141,22 +141,33 @@ export const TrayGuardianModal: React.FC<TrayGuardianModalProps> = ({
     if (!isOpen || !isDaemonActive) return;
 
     let mounted = true;
+    let inFlight = false;
     DS_ConfigureTrayGuardian(pollInterval, tempThreshold, alertPending);
 
     const runPoll = async () => {
-      const res = await DS_RunNativeTrayGuardianPoll(drivesRef.current, hasBadSector);
-      if (mounted) {
-        setStatus(res);
-        setLastCheckTime(new Date().toLocaleTimeString('ko-KR'));
-        if (res.criticalAlertTriggered && soundAlert && res.lastAlertMessage !== prevAlertMessageRef.current) {
-          soundManager.playWarningTone();
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const res = await DS_RunNativeTrayGuardianPoll(drivesRef.current, hasBadSector);
+        if (mounted) {
+          setStatus(res);
+          setLastCheckTime(new Date().toLocaleTimeString('ko-KR'));
+          if (res.criticalAlertTriggered && soundAlert && res.lastAlertMessage !== prevAlertMessageRef.current) {
+            soundManager.playWarningTone();
+          }
+          prevAlertMessageRef.current = res.lastAlertMessage;
         }
-        prevAlertMessageRef.current = res.lastAlertMessage;
+      } catch (err) {
+        console.warn('Tray guardian poll failed:', err);
+      } finally {
+        inFlight = false;
       }
     };
 
-    runPoll();
-    const intervalId = setInterval(runPoll, pollInterval * 1000);
+    void runPoll();
+    const intervalId = setInterval(() => {
+      void runPoll();
+    }, pollInterval * 1000);
 
     return () => {
       mounted = false;
@@ -751,12 +762,14 @@ export const TrayGuardianModal: React.FC<TrayGuardianModalProps> = ({
             {isDaemonActive ? '가디언 데몬 일시 정지' : '가디언 데몬 시작'}
           </button>
 
-          <button
-            onClick={onClose}
-            className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-slate-800 hover:bg-slate-700 dark:bg-slate-200 dark:hover:bg-slate-100 text-white dark:text-slate-900 transition-colors cursor-pointer"
-          >
-            확인 및 닫기
-          </button>
+          {!isInline && (
+            <button
+              onClick={onClose}
+              className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-slate-800 hover:bg-slate-700 dark:bg-slate-200 dark:hover:bg-slate-100 text-white dark:text-slate-900 transition-colors cursor-pointer"
+            >
+              확인 및 닫기
+            </button>
+          )}
         </div>
 
       </div>

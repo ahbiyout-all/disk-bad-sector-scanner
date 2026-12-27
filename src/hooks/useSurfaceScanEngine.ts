@@ -404,9 +404,31 @@ export function useSurfaceScanEngine({
       if (activeDriveRef.current?.id === driveId) {
         setIdleBlocks(prev => patchBlocks(prev));
         setQueuedRepairBlockIds(prev => prev.filter(id => !repairedIdSet.has(id)));
+        setSelectedBlock(prev =>
+          prev && repairedIdSet.has(prev.id)
+            ? {
+                ...prev,
+                status: 'good',
+                responseTimeMs: latencyByBlockId?.[prev.id] ?? (prev.responseTimeMs > 0 ? prev.responseTimeMs : 0),
+                errorCode: undefined
+              }
+            : prev
+        );
       }
       setTasks(prev =>
-        prev.map(t => (t.driveId === driveId ? { ...t, blocks: patchBlocks(t.blocks) } : t))
+        prev.map(t => {
+          if (t.driveId !== driveId) return t;
+          const nextBlocks = patchBlocks(t.blocks);
+          const nextBuckets = createEmptyResponseBuckets();
+          for (let i = 0; i < nextBlocks.length; i++) {
+            const nb = nextBlocks[i];
+            if (nb.status !== 'unscanned') {
+              const bk = classifyResponseBucket(nb.status, nb.responseTimeMs);
+              nextBuckets[bk] = nextBuckets[bk] + 1;
+            }
+          }
+          return { ...t, blocks: nextBlocks, buckets: nextBuckets };
+        })
       );
 
       const driveTask = tasksRef.current.find(t => t.driveId === driveId);
@@ -752,6 +774,13 @@ export function useSurfaceScanEngine({
   const scanLoopRef = useRef<NodeJS.Timeout | null>(null);
   const timerLoopRef = useRef<NodeJS.Timeout | null>(null);
   const inFlightDrivesRef = useRef<Set<string>>(new Set());
+  const isMountedRef = useRef<boolean>(true);
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
   const onScanCompletedRef = useRef(onScanCompleted);
   onScanCompletedRef.current = onScanCompleted;
 
@@ -826,8 +855,14 @@ export function useSurfaceScanEngine({
         badTotal > 0 ? 'critical' : 'info'
       );
 
-      const finalDrives = await rescanAllDrives(drivesRef.current);
-      if (isCancelled) return;
+      let finalDrives: DiskDrive[];
+      try {
+        finalDrives = await rescanAllDrives(drivesRef.current);
+      } catch (err) {
+        console.warn('rescanAllDrives failed during task finalization:', err);
+        finalDrives = drivesRef.current;
+      }
+      if (!isMountedRef.current) return;
       setDrives(finalDrives);
       const finalDrive =
         finalDrives.find(d => d.id === finishedTask.driveId) ||
@@ -1262,6 +1297,43 @@ export function useSurfaceScanEngine({
                 })
               );
             }
+          } catch (err: unknown) {
+            if (!isCancelled && isMountedRef.current && !abortedTaskIdsRef.current.has(task.id)) {
+              const errMsg = err instanceof Error ? err.message : String(err);
+              const errLog: ErrorLogItem = {
+                id: `scan-err-${Date.now()}-${batchStartStep}`,
+                timestamp: new Date().toLocaleTimeString('ko-KR', { hour12: false }),
+                blockIndex: batchSteps[0]?.blockIndex ?? task.currentBlockIndex,
+                lba: batchBlocks[0]?.lba ?? task.currentLba,
+                status: 'bad',
+                latencyMs: -1,
+                errorCode: 'SCAN_BATCH_ERROR',
+                description: `표면 검사 배치 오류로 작업을 일시 정지했습니다: ${errMsg}`,
+                methodContext: `${task.testType.toUpperCase()} Precision Engine`
+              };
+              setErrorLogs(prev => [errLog, ...prev.slice(0, 199)]);
+              scanTrackersRef.current.get(task.id)?.setPaused(true);
+              soundManager.playWarningTone();
+              dispatchNotification(
+                '표면 검사 오류 — 일시 정지됨',
+                `${task.driveModel}: ${errMsg}`,
+                'critical'
+              );
+              setTasks(prev =>
+                prev.map(t => {
+                  if (t.id !== task.id || t.status !== 'running') return t;
+                  const paused = { ...t, status: 'paused' as const };
+                  if (paused.completedSteps > 0) {
+                    const cp = buildCheckpointFromTask(paused);
+                    saveScanCheckpoint(cp);
+                    if (activeDriveRef.current?.id === paused.driveId) {
+                      setResumableCheckpoint(cp);
+                    }
+                  }
+                  return paused;
+                })
+              );
+            }
           } finally {
             inFlightDrivesRef.current.delete(task.driveId);
           }
@@ -1413,19 +1485,23 @@ export function useSurfaceScanEngine({
   const handleReprobeBlockPrecision = useCallback(
     async (block: SectorBlock) => {
       if (!activeDrive || isReprobingBlockId !== null) return;
+      const reqDrive = activeDrive;
+      const reqDriveId = activeDrive.id;
+      const reqTaskId = activeTask?.id ?? null;
+      const reqMethodId = activeTask?.methodId || selectedMethodId;
+      const reqTestType = activeTask?.testType || selectedTestType;
+      const reqUsbPolicy = activeUsbPolicy;
       setIsReprobingBlockId(block.id);
       try {
-        const currentMethod = activeTask?.methodId || selectedMethodId;
-        const currentTestType = activeTask?.testType || selectedTestType;
         const result = await reprobeSingleBlockPrecision(
-          activeDrive,
-          currentMethod,
+          reqDrive,
+          reqMethodId,
           block,
           blocksRef.current.length,
-          currentTestType,
-          activeUsbPolicy
+          reqTestType,
+          reqUsbPolicy
         );
-        if (!result) return;
+        if (!result || !isMountedRef.current) return;
 
         const patched: SectorBlock = {
           ...block,
@@ -1449,10 +1525,10 @@ export function useSurfaceScanEngine({
           timestamp: Date.now()
         };
 
-        if (activeTask) {
+        if (reqTaskId) {
           setTasks(prev =>
             prev.map(t => {
-              if (t.id !== activeTask.id) return t;
+              if (t.id !== reqTaskId) return t;
               const nextBlocks = t.blocks.map(b => (b.id === block.id ? patched : b));
               const nextBuckets = createEmptyResponseBuckets();
               let nextSubProbes = 0;
@@ -1470,7 +1546,7 @@ export function useSurfaceScanEngine({
                   nextSectorsScanned +=
                     nb.sectorsSwept ??
                     Math.min(
-                      resolveMediaScanChunkSectors(activeDrive, activeTask?.methodId, activeUsbPolicy),
+                      resolveMediaScanChunkSectors(reqDrive, reqMethodId, reqUsbPolicy),
                       Math.max(1, nb.endLba - nb.lba + 1)
                     );
                   if (nb.anomalyVerdict === 'confirmed') nextConfirmed++;
@@ -1494,9 +1570,11 @@ export function useSurfaceScanEngine({
               };
             })
           );
-        } else {
+        } else if (activeDriveRef.current?.id === reqDriveId) {
           setIdleBlocks(prev => prev.map(b => (b.id === block.id ? patched : b)));
         }
+
+        if (activeDriveRef.current?.id !== reqDriveId) return;
         setSelectedBlock(patched);
 
         const timestampStr = new Date().toLocaleTimeString('ko-KR', { hour12: false });
@@ -1525,11 +1603,31 @@ export function useSurfaceScanEngine({
           },
           ...prev.slice(0, 199)
         ]);
+      } catch (err: unknown) {
+        if (isMountedRef.current && activeDriveRef.current?.id === reqDriveId) {
+          const errMsg = err instanceof Error ? err.message : String(err);
+          setErrorLogs(prev => [
+            {
+              id: `drill-err-${Date.now()}-${block.id}`,
+              timestamp: new Date().toLocaleTimeString('ko-KR', { hour12: false }),
+              blockIndex: block.id,
+              lba: block.lba,
+              status: 'bad',
+              latencyMs: -1,
+              errorCode: 'DRILL_ERROR',
+              description: `블록 #${block.id} 정밀 드릴다운 재검사 실패: ${errMsg}`,
+              methodContext: 'On-Demand Precision Drilldown'
+            },
+            ...prev.slice(0, 199)
+          ]);
+        }
       } finally {
-        setIsReprobingBlockId(null);
+        if (isMountedRef.current) {
+          setIsReprobingBlockId(null);
+        }
       }
     },
-    [activeDrive, activeTask, selectedMethodId, selectedTestType, activeUsbPolicy, isReprobingBlockId]
+    [activeDrive, activeDriveRef, activeTask, selectedMethodId, selectedTestType, activeUsbPolicy, isReprobingBlockId]
   );
 
   const handlePauseTask = useCallback(

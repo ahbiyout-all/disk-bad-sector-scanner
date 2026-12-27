@@ -15,6 +15,7 @@ import type {
   SectorBlock
 } from '../types';
 import {
+  flushMountedBrowserImageToOpfs,
   getMountedBrowserImageEntry,
   isBrowserMountedDrive,
   readMountedBrowserImageRange,
@@ -23,7 +24,8 @@ import {
 import {
   BAD_SECTOR_DEMO_FAULT_ZONES,
   evaluateDemoSectorFault,
-  isBadSectorDemoDriveId
+  isBadSectorDemoDriveId,
+  markDemoSectorRangeRepaired
 } from './demoScanScenario';
 import {
   getDriveIndexFromId,
@@ -741,6 +743,7 @@ export async function executeBadSectorRangeRepair(
     };
   }
 
+  try {
   for (let rIdx = 0; rIdx < ranges.length; rIdx++) {
     const srcRange = ranges[rIdx];
     if (callbacks.signal?.aborted) {
@@ -892,7 +895,12 @@ export async function executeBadSectorRangeRepair(
             if (isBrowserImg && entry) {
               const payload = new Uint8Array(byteLen);
               if (fillByte !== 0) payload.fill(fillByte);
-              const wr = await writeMountedBrowserImageRange(drive.id, chunk.startLba * sectorSize, payload);
+              const wr = await writeMountedBrowserImageRange(
+                drive.id,
+                chunk.startLba * sectorSize,
+                payload,
+                { deferOpfsFlush: true }
+              );
               if (wr.ok && wr.bytesWritten > 0) {
                 chunkBytes += wr.bytesWritten;
                 passOk = true;
@@ -950,6 +958,9 @@ export async function executeBadSectorRangeRepair(
           lastDetail = en
             ? `Pattern 0x${finalByte.toString(16).toUpperCase().padStart(2, '0')} written${options.verifyAfterWrite ? ' & verified' : ''}`
             : `0x${finalByte.toString(16).toUpperCase().padStart(2, '0')} 기록${options.verifyAfterWrite ? ' 및 재판독 검증 완료' : ' 완료'}`;
+          if (isDemo) {
+            markDemoSectorRangeRepaired(drive.id, chunk.startLba, chunk.endLba);
+          }
           const matched = matchBlocksForInterval(blocks, chunk.startLba, chunk.endLba);
           for (const bid of matched) {
             repairedBlockSet.add(bid);
@@ -1058,6 +1069,11 @@ export async function executeBadSectorRangeRepair(
         });
       }
       break;
+    }
+  }
+  } finally {
+    if (isBrowserImg && entry && options.mode !== 'verify_only') {
+      await flushMountedBrowserImageToOpfs(drive.id);
     }
   }
 

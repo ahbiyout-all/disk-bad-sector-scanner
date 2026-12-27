@@ -145,6 +145,25 @@ export const SectorHexPartitionModal: React.FC<SectorHexPartitionModalProps> = (
           return;
         }
         setHexResponse(res);
+      } catch (err) {
+        if (
+          !isMountedRef.current ||
+          !isOpenRef.current ||
+          activeDriveIdRef.current !== targetDriveId ||
+          hexReqIdRef.current !== reqId
+        ) {
+          return;
+        }
+        const errMsg = err instanceof Error ? err.message : String(err);
+        setHexResponse({
+          supported: false,
+          driveIndex: 0,
+          startLba: safeLba,
+          sectorCount: span,
+          sectorSize: drive.hardwareSpecs?.logicalSectorSize || 512,
+          bytes: [],
+          reason: `LBA ${safeLba} 섹터 읽기 실패: ${errMsg}`
+        });
       } finally {
         if (
           isMountedRef.current &&
@@ -1165,13 +1184,15 @@ export const SectorHexPartitionModal: React.FC<SectorHexPartitionModalProps> = (
                 : '비파괴 읽기 전용(Read-Only) Win32 Direct PhysicalDrive IOCTL 검사기'}
             </span>
           </span>
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 dark:bg-slate-200 dark:hover:bg-slate-100 text-white dark:text-slate-900 font-bold cursor-pointer"
-          >
-            닫기
-          </button>
+          {!isInline && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 dark:bg-slate-200 dark:hover:bg-slate-100 text-white dark:text-slate-900 font-bold cursor-pointer"
+            >
+              닫기
+            </button>
+          )}
         </div>
       </div>
     </div>

@@ -95,6 +95,10 @@ This document specifies the protocols used to ensure that no confidential data, 
 - **v4.8.0 Deep Audit: Report Diagnostics Escaping, Hook Separation & Manifest Hygiene**:
   - `src/utils/reportDiagnosticsSummary.ts` (`buildReportDiagnosticsSummary`) computes Wear TTF OLS regression and firmware error aggregations strictly from recorded telemetry and bad-block data without synthetic fabrication, and `src/utils/reportGenerator.ts` escapes every interpolated Wear TTF/firmware label, code, and summary via `escapeHtml` before writing standalone HTML certificates.
   - Extracted `useSectorGridCanvas`, `useSectorGridInteractions`, and `useDiskScannerController` cleanly with event-listener teardown (`wheel`, `mousemove`, `mouseup`, `blur`, `cancelAnimationFrame`), aligned `package-lock.json` (`4.8.0`) & `PROJECT_INFO.buildDate` (`2026-12-24`), removed stale `TS6133` unused imports, and verified zero personal emails across all manifests, sources, workflows, and `docs/*` at **`v4.8.0`**.
+- **v4.8.1 Deep Audit: USB Write-Lock OS-Drive Guards, Error-Path Fail-Safe Recovery & Full Cross-Layer Parity**:
+  - `src/utils/usbWriteLockManager.ts` blocks write-lock remediation actions against system/boot drives while exposing clear 5-layer diagnostics and manual recovery commands inside `UsbWriteLockPanel.tsx`.
+  - Hardened failure handling across `useSurfaceScanEngine`, `LbaImageClonerModal`, `ReportModal`, `useWizardExportAndDocuments`, `useWizardScanRunner`, `HistoryAndComparison`, `DiskHardwareDetailsModal`, `identifyAndFeatures`, and `useSectorGridInteractions` (preventing silent partial writes, stale async state clobbering, infinite scan retry loops, and leaked timers).
+  - Updated stale active spec version labels in `docs/MODULES.md`, synchronized all CI-verified manifests, native crates, C++ DLLs, launchers, TS bridges, scripts, workflows, tests, `README.md`, and active `docs/*` to **`v4.8.1`** (`2026-12-27`), and verified zero exposed personal emails or credentials.
 
 5. **Security Scan Checklist**:
    - [x] No personal API keys or OAuth tokens in code.

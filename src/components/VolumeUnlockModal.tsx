@@ -87,43 +87,87 @@ export const VolumeUnlockModal: React.FC<VolumeUnlockModalProps> = ({
 
   const bekInputRef = useRef<HTMLInputElement | null>(null);
   const luksKeyInputRef = useRef<HTMLInputElement | null>(null);
+  const isMountedRef = useRef<boolean>(true);
+  const isOpenRef = useRef<boolean>(isOpen);
+  isOpenRef.current = isOpen;
+  const inspectReqIdRef = useRef<number>(0);
+  const unlockReqIdRef = useRef<number>(0);
+  const blBekBytesRef = useRef<Uint8Array | null>(null);
+  const luksKeyfileBytesRef = useRef<Uint8Array | null>(null);
+
+  const wipeAllInputSecrets = () => {
+    setBlRecoveryKey('');
+    setBlPassphrase('');
+    setLuksPassphrase('');
+    if (blBekBytesRef.current) {
+      blBekBytesRef.current.fill(0);
+      blBekBytesRef.current = null;
+    }
+    if (luksKeyfileBytesRef.current) {
+      luksKeyfileBytesRef.current.fill(0);
+      luksKeyfileBytesRef.current = null;
+    }
+    setBlBekBytes(null);
+    setBlBekFileName('');
+    setLuksKeyfileBytes(null);
+    setLuksKeyfileName('');
+    setShowSecretText(false);
+  };
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      inspectReqIdRef.current += 1;
+      unlockReqIdRef.current += 1;
+      if (blBekBytesRef.current) {
+        blBekBytesRef.current.fill(0);
+        blBekBytesRef.current = null;
+      }
+      if (luksKeyfileBytesRef.current) {
+        luksKeyfileBytesRef.current.fill(0);
+        luksKeyfileBytesRef.current = null;
+      }
+    };
+  }, []);
 
   const runInspect = async () => {
+    const reqId = ++inspectReqIdRef.current;
     if (!mediaTarget) {
       setCandidates([]);
+      setIsInspecting(false);
       return;
     }
     setIsInspecting(true);
     setInspectError(null);
     try {
       const list = await inspectEncryptedVolumesOnTarget(mediaTarget);
+      if (!isMountedRef.current || !isOpenRef.current || inspectReqIdRef.current !== reqId) return;
       setCandidates(list);
       setSelectedIdx(0);
     } catch (err: any) {
+      if (!isMountedRef.current || !isOpenRef.current || inspectReqIdRef.current !== reqId) return;
       setInspectError(err?.message || String(err));
     } finally {
-      setIsInspecting(false);
+      if (isMountedRef.current && inspectReqIdRef.current === reqId) {
+        setIsInspecting(false);
+      }
     }
   };
 
   useEffect(() => {
+    inspectReqIdRef.current += 1;
+    unlockReqIdRef.current += 1;
+    wipeAllInputSecrets();
     if (isOpen) {
       setUnlockError(null);
       setUnlockStatus('');
       setUnlockPct(0);
+      setIsUnlocking(false);
       void runInspect();
     } else {
-      // Wipe UI input secrets when closing modal
-      setBlRecoveryKey('');
-      setBlPassphrase('');
-      setLuksPassphrase('');
-      if (blBekBytes) blBekBytes.fill(0);
-      if (luksKeyfileBytes) luksKeyfileBytes.fill(0);
-      setBlBekBytes(null);
-      setBlBekFileName('');
-      setLuksKeyfileBytes(null);
-      setLuksKeyfileName('');
-      setShowSecretText(false);
+      setIsInspecting(false);
+      setIsUnlocking(false);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen, targetLabel]);
@@ -150,20 +194,41 @@ export const VolumeUnlockModal: React.FC<VolumeUnlockModalProps> = ({
     kind: 'bek' | 'luks'
   ) => {
     if (!file) return;
-    const buf = new Uint8Array(await file.arrayBuffer());
-    if (kind === 'bek') {
-      if (blBekBytes) blBekBytes.fill(0);
-      setBlBekBytes(buf);
-      setBlBekFileName(`${file.name} (${formatByteSize(buf.length)})`);
-    } else {
-      if (luksKeyfileBytes) luksKeyfileBytes.fill(0);
-      setLuksKeyfileBytes(buf);
-      setLuksKeyfileName(`${file.name} (${formatByteSize(buf.length)})`);
+    try {
+      const buf = new Uint8Array(await file.arrayBuffer());
+      if (!isMountedRef.current || !isOpenRef.current) {
+        buf.fill(0);
+        return;
+      }
+      if (kind === 'bek') {
+        if (blBekBytesRef.current) blBekBytesRef.current.fill(0);
+        blBekBytesRef.current = buf;
+        setBlBekBytes(buf);
+        setBlBekFileName(`${file.name} (${formatByteSize(buf.length)})`);
+      } else {
+        if (luksKeyfileBytesRef.current) luksKeyfileBytesRef.current.fill(0);
+        luksKeyfileBytesRef.current = buf;
+        setLuksKeyfileBytes(buf);
+        setLuksKeyfileName(`${file.name} (${formatByteSize(buf.length)})`);
+      }
+      setUnlockError(null);
+    } catch (err: any) {
+      if (isMountedRef.current && isOpenRef.current) {
+        setUnlockError(
+          en
+            ? `Failed to read key file: ${err?.message || String(err)}`
+            : `키 파일 읽기 실패: ${err?.message || String(err)}`
+        );
+      }
     }
   };
 
   const handleUnlockSelected = async () => {
     if (!mediaTarget || !selectedCandidate || isUnlocking) return;
+    const reqId = ++unlockReqIdRef.current;
+    const isStale = () =>
+      !isMountedRef.current || !isOpenRef.current || unlockReqIdRef.current !== reqId;
+
     setIsUnlocking(true);
     setUnlockError(null);
     setUnlockPct(2);
@@ -184,6 +249,7 @@ export const VolumeUnlockModal: React.FC<VolumeUnlockModalProps> = ({
           passphrase: blAuthMode === 'passphrase' ? blPassphrase : undefined,
           bekKeyBytes: blAuthMode === 'bek_file' && blBekBytes ? blBekBytes : undefined,
           onProgress: (pct, msg) => {
+            if (isStale()) return;
             setUnlockPct(pct);
             setUnlockStatus(msg);
           }
@@ -196,19 +262,27 @@ export const VolumeUnlockModal: React.FC<VolumeUnlockModalProps> = ({
           passphrase: luksAuthMode === 'passphrase' ? luksPassphrase : undefined,
           keyfileBytes: luksAuthMode === 'keyfile' && luksKeyfileBytes ? luksKeyfileBytes : undefined,
           onProgress: (pct, msg) => {
+            if (isStale()) return;
             setUnlockPct(pct);
             setUnlockStatus(msg);
           }
         });
       }
 
+      if (isStale()) return;
       onVolumeUnlocked(overlay);
       // Scrub passphrase inputs after successful unlock
       setBlRecoveryKey('');
       setBlPassphrase('');
       setLuksPassphrase('');
-      if (blBekBytes) blBekBytes.fill(0);
-      if (luksKeyfileBytes) luksKeyfileBytes.fill(0);
+      if (blBekBytesRef.current) {
+        blBekBytesRef.current.fill(0);
+        blBekBytesRef.current = null;
+      }
+      if (luksKeyfileBytesRef.current) {
+        luksKeyfileBytesRef.current.fill(0);
+        luksKeyfileBytesRef.current = null;
+      }
       setBlBekBytes(null);
       setLuksKeyfileBytes(null);
       setUnlockPct(100);
@@ -218,10 +292,13 @@ export const VolumeUnlockModal: React.FC<VolumeUnlockModalProps> = ({
           : `복호화 잠금 해제 완료 (${overlay.cipherSummary}) — 이제 일반 드라이브처럼 스캔·복구할 수 있습니다.`
       );
     } catch (err: any) {
+      if (isStale()) return;
       setUnlockError(err?.message || String(err));
       setUnlockPct(0);
     } finally {
-      setIsUnlocking(false);
+      if (isMountedRef.current && unlockReqIdRef.current === reqId) {
+        setIsUnlocking(false);
+      }
     }
   };
 

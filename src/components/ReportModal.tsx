@@ -59,6 +59,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({
   onClose
 }) => {
   const [isExportingPdf, setIsExportingPdf] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
 
   const forecastOptions = useMemo(
     () => ({ smartSnapshots, scanRecords, riskThresholds: forecastRiskThresholds }),
@@ -86,30 +87,42 @@ export const ReportModal: React.FC<ReportModalProps> = ({
   };
 
   const handleExportPdf = async () => {
+    setExportError(null);
     setIsExportingPdf(true);
     try {
       await exportPdfReport(record, badBlocks, forecastOptions);
-    } catch (e) {
-      console.error('Failed to export PDF:', e);
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setExportError(`PDF 보고서 내보내기 실패: ${msg}`);
     } finally {
       setIsExportingPdf(false);
     }
   };
 
+  const runSyncExport = (label: string, fn: () => void) => {
+    setExportError(null);
+    try {
+      fn();
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setExportError(`${label} 보고서 내보내기 실패: ${msg}`);
+    }
+  };
+
   const handleExportHtml = () => {
-    exportHtmlReport(record, badBlocks, forecastOptions);
+    runSyncExport('HTML', () => exportHtmlReport(record, badBlocks, forecastOptions));
   };
 
   const handleExportCsv = () => {
-    exportCsvReport(record, badBlocks, forecastOptions);
+    runSyncExport('CSV', () => exportCsvReport(record, badBlocks, forecastOptions));
   };
 
   const handleExportJson = () => {
-    exportJsonReport(record);
+    runSyncExport('JSON', () => exportJsonReport(record));
   };
 
   const handleExportOtel = () => {
-    exportOtelMetricsReport(record);
+    runSyncExport('OTel', () => exportOtelMetricsReport(record));
   };
 
   const isHealthy = record.badCount === 0;
@@ -192,6 +205,25 @@ export const ReportModal: React.FC<ReportModalProps> = ({
             </button>
           </div>
         </div>
+
+        {exportError && (
+          <div className="px-3.5 pt-2.5 print:hidden">
+            <ModalNoticeBanner
+              tone="danger"
+              title="보고서 내보내기 오류"
+              description={exportError}
+              action={
+                <button
+                  type="button"
+                  onClick={() => setExportError(null)}
+                  className="px-2 py-1 rounded text-[11px] font-semibold bg-rose-100 hover:bg-rose-200 dark:bg-rose-900/50 dark:hover:bg-rose-900 text-rose-800 dark:text-rose-200 cursor-pointer"
+                >
+                  닫기
+                </button>
+              }
+            />
+          </div>
+        )}
 
         {/* Scrollable Printable Report Body */}
         <div className="print-modal-scroll p-4 sm:p-6 overflow-y-auto space-y-4 text-slate-900 dark:text-slate-100 print:text-black print:p-0">

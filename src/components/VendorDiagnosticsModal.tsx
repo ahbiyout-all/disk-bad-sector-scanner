@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { DiskDrive, ScanTelemetry } from '../types';
 import { 
   detectVendor, 
@@ -76,6 +76,10 @@ export const VendorDiagnosticsModal: React.FC<VendorDiagnosticsModalProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<'actions' | 'profile' | 'comparison' | 'all_vendors'>('actions');
   const [selectedBrowseVendor, setSelectedBrowseVendor] = useState<StorageVendor>(detectVendor(activeDrive));
+
+  useEffect(() => {
+    setSelectedBrowseVendor(detectVendor(activeDrive));
+  }, [activeDrive.id]);
 
   if (!isOpen) return null;
 
@@ -198,7 +202,7 @@ export const VendorDiagnosticsModal: React.FC<VendorDiagnosticsModalProps> = ({
             }`}
           >
             <Sparkles className="w-3.5 h-3.5 text-blue-500" />
-            전제 제조사 DB 탐색
+            전체 제조사 DB 탐색
           </button>
         </div>
 
@@ -573,12 +577,14 @@ export const VendorDiagnosticsModal: React.FC<VendorDiagnosticsModalProps> = ({
               </button>
             )}
           </div>
-          <button
-            onClick={onClose}
-            className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-white font-semibold text-xs rounded transition-colors cursor-pointer"
-          >
-            닫기
-          </button>
+          {!isInline && (
+            <button
+              onClick={onClose}
+              className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-white font-semibold text-xs rounded transition-colors cursor-pointer"
+            >
+              닫기
+            </button>
+          )}
         </div>
 
       </div>

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import {
   DiskDrive,
   FakeCapacityGuardReport,
@@ -16,6 +16,7 @@ import {
   runFakeCapacityGuardScan
 } from '../utils/usbScanMatrix';
 import { formatScanDuration } from '../utils/scanSpeedAndEta';
+import { UsbWriteLockPanel } from './UsbWriteLockPanel';
 import {
   X,
   Usb,
@@ -36,7 +37,7 @@ import {
   SlidersHorizontal
 } from 'lucide-react';
 
-export type ExternalDeviceModalTab = 'connected' | 'probe32' | 'usb2guide' | 'matrix';
+export type ExternalDeviceModalTab = 'connected' | 'probe32' | 'usb2guide' | 'matrix' | 'writelock';
 
 interface ExternalDeviceModalProps {
   isOpen: boolean;
@@ -71,6 +72,28 @@ export const ExternalDeviceModal: React.FC<ExternalDeviceModalProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<ExternalDeviceModalTab>(initialTab);
   const [ejectFeedback, setEjectFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const showFeedback = useCallback(
+    (type: 'success' | 'error', message: string, durationMs = 3500) => {
+      if (feedbackTimerRef.current) {
+        clearTimeout(feedbackTimerRef.current);
+      }
+      setEjectFeedback({ type, message });
+      feedbackTimerRef.current = setTimeout(() => {
+        feedbackTimerRef.current = null;
+        setEjectFeedback(null);
+      }, durationMs);
+    },
+    []
+  );
+  useEffect(() => {
+    return () => {
+      if (feedbackTimerRef.current) {
+        clearTimeout(feedbackTimerRef.current);
+        feedbackTimerRef.current = null;
+      }
+    };
+  }, []);
   const [ejectingDriveId, setEjectingDriveId] = useState<string | null>(null);
   const [isRescanning, setIsRescanning] = useState<boolean>(false);
   const [recognitionDiag, setRecognitionDiag] = useState<StorageRecognitionDiagnostics | null>(null);
@@ -165,12 +188,11 @@ export const ExternalDeviceModal: React.FC<ExternalDeviceModalProps> = ({
     try {
       const result = await onEjectDrive(drive.id);
       if (result && typeof result === 'object') {
-        setEjectFeedback({
-          type: result.success ? 'success' : 'error',
-          message: result.message
-        });
+        showFeedback(result.success ? 'success' : 'error', result.message, 5000);
       }
-      setTimeout(() => setEjectFeedback(null), 5000);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      showFeedback('error', `안전 분리 실패: ${message}`, 5000);
     } finally {
       setEjectingDriveId(null);
     }
@@ -186,11 +208,11 @@ export const ExternalDeviceModal: React.FC<ExternalDeviceModalProps> = ({
         Array.isArray(updated) && updated.length > 0 ? updated : drives
       ).catch(() => null);
       if (diag) setRecognitionDiag(diag);
-      setEjectFeedback({
-        type: 'success',
-        message: '32개 네이티브 물리 드라이브 슬롯(PhysicalDrive0~31) 및 USB 토폴로지 재탐색 완료'
-      });
-      setTimeout(() => setEjectFeedback(null), 3500);
+      showFeedback(
+        'success',
+        '32개 네이티브 물리 드라이브 슬롯(PhysicalDrive0~31) 및 USB 토폴로지 재탐색 완료',
+        3500
+      );
     } finally {
       setIsRescanning(false);
     }
@@ -205,6 +227,9 @@ export const ExternalDeviceModal: React.FC<ExternalDeviceModalProps> = ({
         allowDestructiveWrite: tier === 'tier2_prng_roundtrip' ? guardTier2Confirm : false
       });
       setGuardReport(report);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      showFeedback('error', `가짜 용량 검사 실패: ${message}`, 5000);
     } finally {
       setIsRunningGuard(false);
     }
@@ -281,6 +306,18 @@ export const ExternalDeviceModal: React.FC<ExternalDeviceModalProps> = ({
           >
             <SlidersHorizontal className="w-3.5 h-3.5 text-cyan-500" />
             USB 스캔 매트릭스 &amp; 위조 용량 가드
+          </button>
+
+          <button
+            onClick={() => setActiveTab('writelock')}
+            className={`pb-2 px-3 border-b-2 transition-colors flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+              activeTab === 'writelock'
+                ? 'border-amber-500 text-amber-600 dark:text-amber-400 font-bold'
+                : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
+            }`}
+          >
+            <Lock className="w-3.5 h-3.5 text-amber-500" />
+            쓰기 잠금 진단/해제
           </button>
 
           <button
@@ -718,11 +755,11 @@ export const ExternalDeviceModal: React.FC<ExternalDeviceModalProps> = ({
                                 onClick={() => {
                                   if (selectedDrive && onApplyUsbMatrixPolicy) {
                                     onApplyUsbMatrixPolicy(selectedDrive.id, row.profileKey, row.methodId);
-                                    setEjectFeedback({
-                                      type: 'success',
-                                      message: `[${selectedDrive.model}]에 '${row.profileName}' 정책(${row.chunkKb}KB, ${row.slowThresholdMs}/${row.criticalThresholdMs}ms)을 적용했습니다.`
-                                    });
-                                    setTimeout(() => setEjectFeedback(null), 3500);
+                                    showFeedback(
+                                      'success',
+                                      `[${selectedDrive.model}]에 '${row.profileName}' 정책(${row.chunkKb}KB, ${row.slowThresholdMs}/${row.criticalThresholdMs}ms)을 적용했습니다.`,
+                                      3500
+                                    );
                                   }
                                 }}
                                 disabled={!selectedDrive || !onApplyUsbMatrixPolicy}
@@ -885,6 +922,17 @@ export const ExternalDeviceModal: React.FC<ExternalDeviceModalProps> = ({
             </div>
           )}
 
+          {/* Tab: Sudden USB Write-Protection / Read-Only Lock Diagnosis & Remediation */}
+          {activeTab === 'writelock' && (
+            <UsbWriteLockPanel
+              drives={drives}
+              selectedDrive={selectedDrive}
+              onSelectDrive={onSelectDrive}
+              onRescanDrives={onRescanDrives}
+              onFeedback={showFeedback}
+            />
+          )}
+
           {/* Tab 3: 32 PhysicalDrive Exhaustive Channel Discovery & Volume Mapping */}
           {activeTab === 'probe32' && (
             <div className="space-y-4">
@@ -1027,11 +1075,11 @@ export const ExternalDeviceModal: React.FC<ExternalDeviceModalProps> = ({
                               <button
                                 onClick={() => {
                                   onSelectDrive(drive.id);
-                                  setEjectFeedback({
-                                    type: 'success',
-                                    message: `[${drive.mountPoint || path}] 검사 대상으로 전환되었습니다.`
-                                  });
-                                  setTimeout(() => setEjectFeedback(null), 3000);
+                                  showFeedback(
+                                    'success',
+                                    `[${drive.mountPoint || path}] 검사 대상으로 전환되었습니다.`,
+                                    3000
+                                  );
                                 }}
                                 className="px-3 py-1.5 rounded-lg bg-slate-900 dark:bg-slate-100 hover:bg-blue-600 dark:hover:bg-blue-500 text-white dark:text-slate-900 hover:text-white dark:hover:text-white font-bold text-xs transition-colors cursor-pointer"
                               >
@@ -1182,12 +1230,14 @@ export const ExternalDeviceModal: React.FC<ExternalDeviceModalProps> = ({
           <span className="text-[11px] text-slate-400 font-mono">
             USB 1.1 ~ USB4 Adaptive Matrix &amp; Fake-Capacity Flash Guard
           </span>
-          <button
-            onClick={onClose}
-            className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-white font-medium text-xs rounded transition-colors cursor-pointer"
-          >
-            닫기
-          </button>
+          {!isInline && (
+            <button
+              onClick={onClose}
+              className="px-4 py-1.5 bg-slate-800 hover:bg-slate-700 text-white font-medium text-xs rounded transition-colors cursor-pointer"
+            >
+              닫기
+            </button>
+          )}
         </div>
       </div>
     </div>

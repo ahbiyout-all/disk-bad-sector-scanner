@@ -96,7 +96,13 @@ export function useCommandPaletteAndShortcuts({
     const handleDesktopKeyDown = (e: KeyboardEvent) => {
       if (isRecoveryWizardOpen || isRecoveryWizardStandalone) return;
       const target = e.target as HTMLElement;
-      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
         return;
       }
       if (e.key === 'F1') {

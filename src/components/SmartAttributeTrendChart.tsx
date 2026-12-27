@@ -40,6 +40,10 @@ interface SmartAttributeTrendChartProps {
   onRecordSmartSnapshot?: (drive: DiskDrive) => void;
 }
 
+const EMPTY_SMART_SNAPSHOTS: SmartHistorySnapshot[] = [];
+const EMPTY_CUSTOM_THRESHOLDS: CustomSmartThresholdRule[] = [];
+const EMPTY_USER_ALIASES: UserSmartAliasRecord[] = [];
+
 type ValueMode = 'raw' | 'normalized';
 type RangeFilter = 'all' | '30d' | '7d' | '10';
 
@@ -302,9 +306,9 @@ function renderMarkerShape(
 export const SmartAttributeTrendChart: React.FC<SmartAttributeTrendChartProps> = ({
   drive,
   scanRecords,
-  smartSnapshots = [],
-  customSmartThresholds = [],
-  userSmartAliases = [],
+  smartSnapshots = EMPTY_SMART_SNAPSHOTS,
+  customSmartThresholds = EMPTY_CUSTOM_THRESHOLDS,
+  userSmartAliases = EMPTY_USER_ALIASES,
   onStartScan,
   onRecordSmartSnapshot
 }) => {
@@ -552,7 +556,7 @@ export const SmartAttributeTrendChart: React.FC<SmartAttributeTrendChartProps> =
   useEffect(() => {
     const reqId = ++trendReqIdRef.current;
     const reqDriveId = drive.id;
-    setNativeProjections({});
+    setNativeProjections(prev => (Object.keys(prev).length === 0 ? prev : {}));
 
     if (!isTauriDesktopRuntime()) {
       return;

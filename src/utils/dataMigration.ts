@@ -2,6 +2,10 @@ import { CustomSmartThresholdRule, DriveSmartAttribute, SavedScanRecord } from '
 import { PROJECT_INFO } from '../config/projectInfo';
 import { normalizeCustomSmartThresholdRules } from './smartThresholds';
 import { normalizeUserSmartAliases, UserSmartAliasRecord } from './smartAttributeCatalog';
+import {
+  ForecastRiskThresholds,
+  normalizeForecastRiskThresholds
+} from './smartFailureForecast';
 
 export interface MigrationUserSettings {
   isDarkMode: boolean;
@@ -13,6 +17,7 @@ export interface MigrationUserSettings {
   isAutoRepairMode: boolean;
   customSmartThresholds?: CustomSmartThresholdRule[];
   customSmartAliases?: UserSmartAliasRecord[];
+  forecastRiskThresholds?: ForecastRiskThresholds;
 }
 
 export interface DiskSentinelMigrationBundle {
@@ -61,6 +66,13 @@ export function buildMigrationBundle(
         ? {
             customSmartAliases: normalizeUserSmartAliases(
               settings.customSmartAliases
+            )
+          }
+        : {}),
+      ...(settings.forecastRiskThresholds && typeof settings.forecastRiskThresholds === 'object'
+        ? {
+            forecastRiskThresholds: normalizeForecastRiskThresholds(
+              settings.forecastRiskThresholds
             )
           }
         : {})
@@ -276,6 +288,15 @@ export function parseAndValidateMigrationJson(rawText: string): MigrationValidat
           ? {
               customSmartAliases: normalizeUserSmartAliases(
                 rawSettings.customSmartAliases
+              )
+            }
+          : {}),
+        ...(rawSettings.forecastRiskThresholds &&
+        typeof rawSettings.forecastRiskThresholds === 'object' &&
+        !Array.isArray(rawSettings.forecastRiskThresholds)
+          ? {
+              forecastRiskThresholds: normalizeForecastRiskThresholds(
+                rawSettings.forecastRiskThresholds as Partial<ForecastRiskThresholds>
               )
             }
           : {})

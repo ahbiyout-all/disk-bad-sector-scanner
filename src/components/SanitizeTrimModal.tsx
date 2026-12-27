@@ -102,6 +102,16 @@ export const SanitizeTrimModal: React.FC<SanitizeTrimModalProps> = ({
       } else {
         setSelectedVolume('');
       }
+    } catch (err) {
+      if (
+        isMountedRef.current &&
+        isOpenRef.current &&
+        activeDriveIdRef.current === reqDriveId &&
+        capReqIdRef.current === reqId
+      ) {
+        const message = err instanceof Error ? err.message : String(err);
+        setFeedback({ ok: false, message: `장치 Sanitize/TRIM 기능 조회 실패: ${message}` });
+      }
     } finally {
       if (
         isMountedRef.current &&
@@ -154,6 +164,11 @@ export const SanitizeTrimModal: React.FC<SanitizeTrimModalProps> = ({
         return;
       }
       setFeedback({ ok: res.success, message: res.message });
+    } catch (err) {
+      if (isMountedRef.current && isOpenRef.current && activeDriveIdRef.current === reqDriveId) {
+        const message = err instanceof Error ? err.message : String(err);
+        setFeedback({ ok: false, message: `TRIM 실행 실패: ${message}` });
+      }
     } finally {
       if (isMountedRef.current) {
         setExecuting(null);
@@ -179,6 +194,11 @@ export const SanitizeTrimModal: React.FC<SanitizeTrimModalProps> = ({
         setSerialInput('');
         await loadCapabilities();
         await onRefreshHardware?.();
+      }
+    } catch (err) {
+      if (isMountedRef.current && isOpenRef.current && activeDriveIdRef.current === reqDriveId) {
+        const message = err instanceof Error ? err.message : String(err);
+        setFeedback({ ok: false, message: `보안 삭제 실행 실패: ${message}` });
       }
     } finally {
       if (isMountedRef.current) {
@@ -221,6 +241,11 @@ export const SanitizeTrimModal: React.FC<SanitizeTrimModalProps> = ({
         return;
       }
       setWipeVerifyResult(ver);
+    } catch (err) {
+      if (isMountedRef.current && isOpenRef.current && activeDriveIdRef.current === reqDriveId) {
+        const message = err instanceof Error ? err.message : String(err);
+        setFeedback({ ok: false, message: `소거 패턴 생성·검증 실패: ${message}` });
+      }
     } finally {
       if (isMountedRef.current) setWipeBusy(false);
     }
@@ -246,6 +271,11 @@ export const SanitizeTrimModal: React.FC<SanitizeTrimModalProps> = ({
         return;
       }
       setWipeVerifyResult(ver);
+    } catch (err) {
+      if (isMountedRef.current && isOpenRef.current && activeDriveIdRef.current === reqDriveId) {
+        const message = err instanceof Error ? err.message : String(err);
+        setFeedback({ ok: false, message: `변조 검증 시뮬레이션 실패: ${message}` });
+      }
     } finally {
       if (isMountedRef.current) setWipeBusy(false);
     }
@@ -281,6 +311,11 @@ export const SanitizeTrimModal: React.FC<SanitizeTrimModalProps> = ({
         return;
       }
       setWipeVerifyResult(ver);
+    } catch (err) {
+      if (isMountedRef.current && isOpenRef.current && activeDriveIdRef.current === reqDriveId) {
+        const message = err instanceof Error ? err.message : String(err);
+        setFeedback({ ok: false, message: `LBA 소거 상태 검증 실패: ${message}` });
+      }
     } finally {
       if (isMountedRef.current) setWipeBusy(false);
     }
@@ -751,14 +786,16 @@ export const SanitizeTrimModal: React.FC<SanitizeTrimModalProps> = ({
           <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
             OS Boot-Drive Hardware Guard &amp; 2-Step Serial Verification
           </span>
-          <button
-            type="button"
-            disabled={executing !== null}
-            onClick={onClose}
-            className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer disabled:opacity-40"
-          >
-            닫기
-          </button>
+          {!isInline && (
+            <button
+              type="button"
+              disabled={executing !== null}
+              onClick={onClose}
+              className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer disabled:opacity-40"
+            >
+              닫기
+            </button>
+          )}
         </div>
       </div>
     </div>

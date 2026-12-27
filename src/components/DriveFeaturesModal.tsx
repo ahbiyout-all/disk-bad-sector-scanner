@@ -641,13 +641,15 @@ export const DriveFeaturesModal: React.FC<DriveFeaturesModalProps> = ({
                 보안 삭제 / TRIM 센터...
               </button>
             )}
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer"
-            >
-              닫기
-            </button>
+            {!isInline && (
+              <button
+                type="button"
+                onClick={onClose}
+                className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer"
+              >
+                닫기
+              </button>
+            )}
           </div>
         </div>
       </div>

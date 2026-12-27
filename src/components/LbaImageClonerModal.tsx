@@ -850,30 +850,6 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
         });
       }
 
-      // Hydrate pre-existing finished intervals from the mounted image when resuming without OPFS/in-memory bytes
-      if (resumeExisting && !reusedExistingBuffer && existingFinished.length > 0) {
-        for (const iv of existingFinished) {
-          let cursor = iv.startLba;
-          let rem = iv.sectorCount;
-          while (rem > 0) {
-            if (!isMountedRef.current || !isOpenRef.current || cloneStopRequestedRef.current) {
-              break;
-            }
-            const take = Math.min(Math.max(128, effChunkSectors), rem);
-            const chunkBytes = await readMountedBrowserImageRange(drive.id, cursor * sectorSize, take * sectorSize);
-            const destOffset = (cursor - baseSession.rangeStartLba) * sectorSize;
-            if (chunkBytes.length > 0 && destOffset >= 0 && destOffset + chunkBytes.length <= imageBuf.length) {
-              imageBuf.set(chunkBytes, destOffset);
-            }
-            cursor += take;
-            rem -= take;
-          }
-          if (cloneStopRequestedRef.current || !isMountedRef.current || !isOpenRef.current) {
-            break;
-          }
-        }
-      }
-
       const pendingWork: Array<{ startLba: number; sectorCount: number }> = workingIntervals
         .filter(iv => iv.status !== 'finished' && iv.status !== 'bad_sector')
         .map(iv => ({ startLba: iv.startLba, sectorCount: iv.sectorCount }));
@@ -883,236 +859,301 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
       }
 
       let cursorStopLba = baseSession.rangeStartLba;
-      for (let segIdx = 0; segIdx < pendingWork.length; segIdx++) {
-        const seg = pendingWork[segIdx];
-        let cursor = seg.startLba;
-        let rem = seg.sectorCount;
-        cursorStopLba = cursor;
-        while (rem > 0) {
-          if (!isMountedRef.current || !isOpenRef.current || cloneStopRequestedRef.current) {
+      let activeSegIdx = 0;
+      let activeSegCursor = pendingWork[0]?.startLba ?? baseSession.rangeStartLba;
+      let activeSegRem = pendingWork[0]?.sectorCount ?? 0;
+      let cloneError: unknown = null;
+
+      try {
+        // Hydrate pre-existing finished intervals from the mounted image when resuming without OPFS/in-memory bytes
+        if (resumeExisting && !reusedExistingBuffer && existingFinished.length > 0) {
+          for (const iv of existingFinished) {
+            let cursor = iv.startLba;
+            let rem = iv.sectorCount;
+            while (rem > 0) {
+              if (!isMountedRef.current || !isOpenRef.current || cloneStopRequestedRef.current) {
+                break;
+              }
+              const take = Math.min(Math.max(128, effChunkSectors), rem);
+              const chunkBytes = await readMountedBrowserImageRange(drive.id, cursor * sectorSize, take * sectorSize);
+              const destOffset = (cursor - baseSession.rangeStartLba) * sectorSize;
+              if (chunkBytes.length > 0 && destOffset >= 0 && destOffset + chunkBytes.length <= imageBuf.length) {
+                imageBuf.set(chunkBytes, destOffset);
+              }
+              cursor += take;
+              rem -= take;
+            }
+            if (cloneStopRequestedRef.current || !isMountedRef.current || !isOpenRef.current) {
+              break;
+            }
+          }
+        }
+
+        for (let segIdx = 0; segIdx < pendingWork.length; segIdx++) {
+          const seg = pendingWork[segIdx];
+          let cursor = seg.startLba;
+          let rem = seg.sectorCount;
+          activeSegIdx = segIdx;
+          activeSegCursor = cursor;
+          activeSegRem = rem;
+          cursorStopLba = cursor;
+          while (rem > 0) {
+            if (!isMountedRef.current || !isOpenRef.current || cloneStopRequestedRef.current) {
+              break;
+            }
+            const take = Math.min(effChunkSectors, rem);
+            const byteOffset = cursor * sectorSize;
+            const byteLen = take * sectorSize;
+            const readT0 = performance.now();
+            const chunkBytes = await readMountedBrowserImageRange(drive.id, byteOffset, byteLen);
+            const readMs = Math.max(0.05, performance.now() - readT0);
+            clonerTrackerRef.current.recordIoSample(
+              chunkBytes.length > 0 ? chunkBytes.length : byteLen,
+              readMs
+            );
+            const destOffset = (cursor - baseSession.rangeStartLba) * sectorSize;
+            if (chunkBytes.length > 0 && destOffset >= 0 && destOffset + chunkBytes.length <= imageBuf.length) {
+              imageBuf.set(chunkBytes, destOffset);
+              finishedSectors += take;
+              nextIntervals.push({
+                startLba: cursor,
+                sectorCount: take,
+                status: 'finished',
+                attempts: 1
+              });
+            } else {
+              badSectors += take;
+              nextIntervals.push({
+                startLba: cursor,
+                sectorCount: take,
+                status: 'bad_sector',
+                attempts: effMaxRetries
+              });
+            }
+            cursor += take;
+            rem -= take;
+            activeSegCursor = cursor;
+            activeSegRem = rem;
+            cursorStopLba = cursor;
+
+            const elapsedMs = Math.max(1, Date.now() - startedAt);
+            const bytesWritten = finishedSectors * sectorSize;
+            const doneUnits = finishedSectors + badSectors;
+            const trackerSnap = clonerTrackerRef.current.updateProgress({
+              percent: (doneUnits / Math.max(1, totalCloneSectors)) * 100,
+              completedUnits: doneUnits,
+              totalUnits: totalCloneSectors,
+              scannedBytes: bytesWritten,
+              totalTargetBytes: totalBytes,
+              stageKey: 'ddrescue_copying',
+              byteLinearStage: true
+            });
+            const throughputMbSec =
+              trackerSnap.speedMbSec > 0
+                ? trackerSnap.speedMbSec
+                : bytesWritten / 1_000_000 / (elapsedMs / 1000);
+            const remainingCurrentSeg =
+              rem > 0 ? [{ startLba: cursor, sectorCount: rem, status: 'non_tried' as const, attempts: 0 }] : [];
+            const remainingOtherSegs = pendingWork.slice(segIdx + 1).map(p => ({
+              startLba: p.startLba,
+              sectorCount: p.sectorCount,
+              status: 'non_tried' as const,
+              attempts: 0
+            }));
+            const snapshotIntervals = coalesceCloneIntervals([
+              ...nextIntervals,
+              ...remainingCurrentSeg,
+              ...remainingOtherSegs
+            ]);
+
+            const snap: DdrescueBackendStatus = {
+              isRunning: true,
+              phase: 'copying',
+              driveIndex: 0,
+              driveModel: drive.model,
+              driveSerial: drive.serialNumber,
+              sectorSize,
+              rangeStartLba: baseSession.rangeStartLba,
+              rangeEndLba: baseSession.rangeEndLba,
+              totalSectors: totalCloneSectors,
+              outputPath: baseSession.outputPath,
+              mapPath: baseSession.mapPath,
+              chunkSectors: effChunkSectors,
+              maxRetries: effMaxRetries,
+              zeroFillBad: effZeroFillBad,
+              currentLba: cursor,
+              finishedSectors,
+              nonTriedSectors: Math.max(0, totalCloneSectors - finishedSectors - badSectors),
+              nonTrimmedSectors: 0,
+              nonScrapedSectors: 0,
+              badSectors,
+              pass1AttemptedSectors: finishedSectors + badSectors,
+              pass1RescuedSectors: finishedSectors,
+              pass2RescuedSectors: 0,
+              pass2AttemptedSectors: 0,
+              pass3AttemptedSectors: 0,
+              pass3RescuedSectors: 0,
+              rescuedOnRetrySectors: 0,
+              totalRetryAttempts: 0,
+              bytesWritten,
+              elapsedMs,
+              throughputMbSec,
+              etaSeconds: trackerSnap.etaSeconds,
+              intervals: snapshotIntervals,
+              recentEvents: []
+            };
+            syncSnapshotToSession(snap);
+            persistCheckpointFromSnap(snap, { opfsBuffer: imageBuf });
+            await new Promise(r => setTimeout(r, 4));
+          }
+          if (cloneStopRequestedRef.current || !isMountedRef.current || !isOpenRef.current) {
+            // Preserve untouched intervals for paused/interrupted segments so resume skips finished and retries pending
+            const untouchedCurrent =
+              rem > 0 ? [{ startLba: cursor, sectorCount: rem, status: 'non_tried' as const, attempts: 0 }] : [];
+            const untouchedOther = pendingWork.slice(segIdx + 1).map(p => ({
+              startLba: p.startLba,
+              sectorCount: p.sectorCount,
+              status: 'non_tried' as const,
+              attempts: 0
+            }));
+            nextIntervals.push(...untouchedCurrent, ...untouchedOther);
             break;
           }
-          const take = Math.min(effChunkSectors, rem);
-          const byteOffset = cursor * sectorSize;
-          const byteLen = take * sectorSize;
-          const readT0 = performance.now();
-          const chunkBytes = await readMountedBrowserImageRange(drive.id, byteOffset, byteLen);
-          const readMs = Math.max(0.05, performance.now() - readT0);
-          clonerTrackerRef.current.recordIoSample(
-            chunkBytes.length > 0 ? chunkBytes.length : byteLen,
-            readMs
-          );
-          const destOffset = (cursor - baseSession.rangeStartLba) * sectorSize;
-          if (chunkBytes.length > 0 && destOffset >= 0 && destOffset + chunkBytes.length <= imageBuf.length) {
-            imageBuf.set(chunkBytes, destOffset);
-            finishedSectors += take;
-            nextIntervals.push({
-              startLba: cursor,
-              sectorCount: take,
-              status: 'finished',
-              attempts: 1
-            });
-          } else {
-            badSectors += take;
-            nextIntervals.push({
-              startLba: cursor,
-              sectorCount: take,
-              status: 'bad_sector',
-              attempts: effMaxRetries
-            });
-          }
-          cursor += take;
-          rem -= take;
-          cursorStopLba = cursor;
-
-          const elapsedMs = Math.max(1, Date.now() - startedAt);
-          const bytesWritten = finishedSectors * sectorSize;
-          const doneUnits = finishedSectors + badSectors;
-          const trackerSnap = clonerTrackerRef.current.updateProgress({
-            percent: (doneUnits / Math.max(1, totalCloneSectors)) * 100,
-            completedUnits: doneUnits,
-            totalUnits: totalCloneSectors,
-            scannedBytes: bytesWritten,
-            totalTargetBytes: totalBytes,
-            stageKey: 'ddrescue_copying',
-            byteLinearStage: true
-          });
-          const throughputMbSec =
-            trackerSnap.speedMbSec > 0
-              ? trackerSnap.speedMbSec
-              : bytesWritten / 1_000_000 / (elapsedMs / 1000);
-          const remainingCurrentSeg =
-            rem > 0 ? [{ startLba: cursor, sectorCount: rem, status: 'non_tried' as const, attempts: 0 }] : [];
-          const remainingOtherSegs = pendingWork.slice(segIdx + 1).map(p => ({
-            startLba: p.startLba,
-            sectorCount: p.sectorCount,
-            status: 'non_tried' as const,
-            attempts: 0
-          }));
-          const snapshotIntervals = coalesceCloneIntervals([
-            ...nextIntervals,
-            ...remainingCurrentSeg,
-            ...remainingOtherSegs
-          ]);
-
-          const snap: DdrescueBackendStatus = {
-            isRunning: true,
-            phase: 'copying',
-            driveIndex: 0,
-            driveModel: drive.model,
-            driveSerial: drive.serialNumber,
-            sectorSize,
-            rangeStartLba: baseSession.rangeStartLba,
-            rangeEndLba: baseSession.rangeEndLba,
-            totalSectors: totalCloneSectors,
-            outputPath: baseSession.outputPath,
-            mapPath: baseSession.mapPath,
-            chunkSectors: effChunkSectors,
-            maxRetries: effMaxRetries,
-            zeroFillBad: effZeroFillBad,
-            currentLba: cursor,
-            finishedSectors,
-            nonTriedSectors: Math.max(0, totalCloneSectors - finishedSectors - badSectors),
-            nonTrimmedSectors: 0,
-            nonScrapedSectors: 0,
-            badSectors,
-            pass1AttemptedSectors: finishedSectors + badSectors,
-            pass1RescuedSectors: finishedSectors,
-            pass2RescuedSectors: 0,
-            pass2AttemptedSectors: 0,
-            pass3AttemptedSectors: 0,
-            pass3RescuedSectors: 0,
-            rescuedOnRetrySectors: 0,
-            totalRetryAttempts: 0,
-            bytesWritten,
-            elapsedMs,
-            throughputMbSec,
-            etaSeconds: trackerSnap.etaSeconds,
-            intervals: snapshotIntervals,
-            recentEvents: []
-          };
-          syncSnapshotToSession(snap);
-          persistCheckpointFromSnap(snap, { opfsBuffer: imageBuf });
-          await new Promise(r => setTimeout(r, 4));
         }
-        if (cloneStopRequestedRef.current || !isMountedRef.current || !isOpenRef.current) {
-          // Preserve untouched intervals for paused/interrupted segments so resume skips finished and retries pending
-          const untouchedCurrent =
-            rem > 0 ? [{ startLba: cursor, sectorCount: rem, status: 'non_tried' as const, attempts: 0 }] : [];
-          const untouchedOther = pendingWork.slice(segIdx + 1).map(p => ({
-            startLba: p.startLba,
-            sectorCount: p.sectorCount,
-            status: 'non_tried' as const,
-            attempts: 0
-          }));
-          nextIntervals.push(...untouchedCurrent, ...untouchedOther);
-          break;
+      } catch (err: unknown) {
+        cloneError = err;
+        const untouchedCurrent =
+          activeSegRem > 0
+            ? [{ startLba: activeSegCursor, sectorCount: activeSegRem, status: 'non_tried' as const, attempts: 0 }]
+            : [];
+        const untouchedOther = pendingWork.slice(activeSegIdx + 1).map(p => ({
+          startLba: p.startLba,
+          sectorCount: p.sectorCount,
+          status: 'non_tried' as const,
+          attempts: 0
+        }));
+        nextIntervals.push(...untouchedCurrent, ...untouchedOther);
+      } finally {
+        const wasInterrupted =
+          Boolean(cloneError) || cloneStopRequestedRef.current || !isMountedRef.current || !isOpenRef.current;
+        const finalElapsedMs = Math.max(1, Date.now() - startedAt);
+        const finalBytesWritten = finishedSectors * sectorSize;
+        const coalescedFinal = coalesceCloneIntervals(nextIntervals);
+        const hasPendingAfter = coalescedFinal.some(
+          iv => iv.status === 'non_tried' || iv.status === 'non_trimmed' || iv.status === 'non_scraped'
+        );
+        const finalPhase: DdrescueBackendStatus['phase'] =
+          wasInterrupted && hasPendingAfter ? 'paused' : cloneError ? 'error' : 'completed';
+
+        const finalSnap: DdrescueBackendStatus = {
+          isRunning: false,
+          phase: finalPhase,
+          driveIndex: 0,
+          driveModel: drive.model,
+          driveSerial: drive.serialNumber,
+          sectorSize,
+          rangeStartLba: baseSession.rangeStartLba,
+          rangeEndLba: baseSession.rangeEndLba,
+          totalSectors: totalCloneSectors,
+          outputPath: baseSession.outputPath,
+          mapPath: baseSession.mapPath,
+          chunkSectors: effChunkSectors,
+          maxRetries: effMaxRetries,
+          zeroFillBad: effZeroFillBad,
+          currentLba: wasInterrupted ? cursorStopLba : baseSession.rangeEndLba,
+          finishedSectors,
+          nonTriedSectors: Math.max(0, totalCloneSectors - finishedSectors - badSectors),
+          nonTrimmedSectors: 0,
+          nonScrapedSectors: 0,
+          badSectors,
+          pass1AttemptedSectors: finishedSectors + badSectors,
+          pass1RescuedSectors: finishedSectors,
+          pass2RescuedSectors: 0,
+          pass2AttemptedSectors: 0,
+          pass3AttemptedSectors: 0,
+          pass3RescuedSectors: 0,
+          rescuedOnRetrySectors: 0,
+          totalRetryAttempts: 0,
+          bytesWritten: finalBytesWritten,
+          elapsedMs: finalElapsedMs,
+          throughputMbSec:
+            clonerTrackerRef.current.getSnapshot().speedMbSec ||
+            finalBytesWritten / 1_000_000 / (finalElapsedMs / 1000),
+          etaSeconds: finalPhase === 'completed' ? 0 : clonerTrackerRef.current.getSnapshot().etaSeconds,
+          intervals: coalescedFinal,
+          recentEvents: []
+        };
+
+        persistCheckpointFromSnap(finalSnap, {
+          force: true,
+          saveOpfsBytes: finalPhase === 'paused' || finalPhase === 'error',
+          opfsBuffer: imageBuf
+        });
+
+        if (isMountedRef.current && isOpenRef.current) {
+          syncSnapshotToSession(finalSnap);
+          setIsRunning(false);
+          setHasDownloadableImage(finalBytesWritten > 0);
+          if (cloneError) {
+            const msg = cloneError instanceof Error ? cloneError.message : String(cloneError);
+            setErrorMessage(
+              `브라우저 LBA 이미지 복제 중 오류가 발생했습니다: ${msg}${
+                hasPendingAfter ? ' (체크포인트가 자동 저장되어 이어서 재개할 수 있습니다.)' : ''
+              }`
+            );
+          } else {
+            setStatusMessage(
+              finalPhase === 'paused'
+                ? '브라우저 LBA 이미지 복제가 일시 정지되었으며 이어하기 체크포인트가 자동 저장되었습니다.'
+                : `브라우저 LBA 이미지 복제 완료 — ${finishedSectors.toLocaleString()} 섹터(${(finalBytesWritten / (1024 * 1024)).toFixed(2)} MB) 추출 완료. 하단 "복제 이미지(.img) 다운로드"로 저장하세요.`
+            );
+          }
         }
       }
+      return;
+    }
 
-      const wasInterrupted = cloneStopRequestedRef.current || !isMountedRef.current || !isOpenRef.current;
-      const finalElapsedMs = Math.max(1, Date.now() - startedAt);
-      const finalBytesWritten = finishedSectors * sectorSize;
-      const coalescedFinal = coalesceCloneIntervals(nextIntervals);
-      const hasPendingAfter = coalescedFinal.some(
-        iv => iv.status === 'non_tried' || iv.status === 'non_trimmed' || iv.status === 'non_scraped'
-      );
-      const finalPhase: DdrescueBackendStatus['phase'] =
-        wasInterrupted && hasPendingAfter ? 'paused' : 'completed';
-
-      const finalSnap: DdrescueBackendStatus = {
-        isRunning: false,
-        phase: finalPhase,
-        driveIndex: 0,
-        driveModel: drive.model,
-        driveSerial: drive.serialNumber,
-        sectorSize,
+    try {
+      const res = await invokeTauriStartDdrescueBackup({
+        drive,
         rangeStartLba: baseSession.rangeStartLba,
         rangeEndLba: baseSession.rangeEndLba,
-        totalSectors: totalCloneSectors,
         outputPath: baseSession.outputPath,
         mapPath: baseSession.mapPath,
         chunkSectors: effChunkSectors,
         maxRetries: effMaxRetries,
         zeroFillBad: effZeroFillBad,
-        currentLba: wasInterrupted ? cursorStopLba : baseSession.rangeEndLba,
-        finishedSectors,
-        nonTriedSectors: Math.max(0, totalCloneSectors - finishedSectors - badSectors),
-        nonTrimmedSectors: 0,
-        nonScrapedSectors: 0,
-        badSectors,
-        pass1AttemptedSectors: finishedSectors + badSectors,
-        pass1RescuedSectors: finishedSectors,
-        pass2RescuedSectors: 0,
-        pass2AttemptedSectors: 0,
-        pass3AttemptedSectors: 0,
-        pass3RescuedSectors: 0,
-        rescuedOnRetrySectors: 0,
-        totalRetryAttempts: 0,
-        bytesWritten: finalBytesWritten,
-        elapsedMs: finalElapsedMs,
-        throughputMbSec:
-          clonerTrackerRef.current.getSnapshot().speedMbSec ||
-          finalBytesWritten / 1_000_000 / (finalElapsedMs / 1000),
-        etaSeconds: finalPhase === 'completed' ? 0 : clonerTrackerRef.current.getSnapshot().etaSeconds,
-        intervals: coalescedFinal,
-        recentEvents: []
-      };
-
-      persistCheckpointFromSnap(finalSnap, {
-        force: true,
-        saveOpfsBytes: finalPhase === 'paused',
-        opfsBuffer: imageBuf
+        resumeIntervals: resumeExisting && activeSession ? activeSession.intervals : undefined
       });
 
-      if (!isMountedRef.current || !isOpenRef.current) return;
-      syncSnapshotToSession(finalSnap);
-      setIsRunning(false);
-      setHasDownloadableImage(finalBytesWritten > 0);
-      setStatusMessage(
-        finalPhase === 'paused'
-          ? '브라우저 LBA 이미지 복제가 일시 정지되었으며 이어하기 체크포인트가 자동 저장되었습니다.'
-          : `브라우저 LBA 이미지 복제 완료 — ${finishedSectors.toLocaleString()} 섹터(${(finalBytesWritten / (1024 * 1024)).toFixed(2)} MB) 추출 완료. 하단 "복제 이미지(.img) 다운로드"로 저장하세요.`
-      );
-      return;
-    }
+      if (!res.ok || !res.status) {
+        setErrorMessage(res.error || 'ddrescue 백엔드 엔진 시작에 실패했습니다.');
+        return;
+      }
 
-    const res = await invokeTauriStartDdrescueBackup({
-      drive,
-      rangeStartLba: baseSession.rangeStartLba,
-      rangeEndLba: baseSession.rangeEndLba,
-      outputPath: baseSession.outputPath,
-      mapPath: baseSession.mapPath,
-      chunkSectors: effChunkSectors,
-      maxRetries: effMaxRetries,
-      zeroFillBad: effZeroFillBad,
-      resumeIntervals: resumeExisting && activeSession ? activeSession.intervals : undefined
-    });
-
-    if (!res.ok || !res.status) {
-      setErrorMessage(res.error || 'ddrescue 백엔드 엔진 시작에 실패했습니다.');
-      return;
+      clonerTrackerRef.current.reset();
+      if (resumeExisting && activeSession) {
+        const priorSec = Math.max(0, (activeSession.updatedAt - activeSession.startedAt) / 1000);
+        clonerTrackerRef.current.seedCheckpoint({
+          activeElapsedSec: priorSec,
+          completedUnits: activeSession.copiedSectors + activeSession.badSectors,
+          totalUnits: Math.max(1, activeSession.rangeEndLba - activeSession.rangeStartLba + 1),
+          scannedBytes: activeSession.bytesWritten,
+          totalTargetBytes:
+            Math.max(1, activeSession.rangeEndLba - activeSession.rangeStartLba + 1) *
+            (activeSession.sectorSize || sectorSize)
+        });
+      }
+      prevPollBytesRef.current = res.status.bytesWritten;
+      prevPollTsRef.current = performance.now();
+      latestTauriSnapRef.current = res.status;
+      syncSnapshotToSession(res.status);
+      persistCheckpointFromSnap(res.status, { force: true });
+      setIsRunning(true);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMessage(`ddrescue 백엔드 엔진 호출 중 오류가 발생했습니다: ${msg}`);
     }
-
-    clonerTrackerRef.current.reset();
-    if (resumeExisting && activeSession) {
-      const priorSec = Math.max(0, (activeSession.updatedAt - activeSession.startedAt) / 1000);
-      clonerTrackerRef.current.seedCheckpoint({
-        activeElapsedSec: priorSec,
-        completedUnits: activeSession.copiedSectors + activeSession.badSectors,
-        totalUnits: Math.max(1, activeSession.rangeEndLba - activeSession.rangeStartLba + 1),
-        scannedBytes: activeSession.bytesWritten,
-        totalTargetBytes:
-          Math.max(1, activeSession.rangeEndLba - activeSession.rangeStartLba + 1) *
-          (activeSession.sectorSize || sectorSize)
-      });
-    }
-    prevPollBytesRef.current = res.status.bytesWritten;
-    prevPollTsRef.current = performance.now();
-    latestTauriSnapRef.current = res.status;
-    syncSnapshotToSession(res.status);
-    persistCheckpointFromSnap(res.status, { force: true });
-    setIsRunning(true);
   };
 
   const handlePauseBackendDdrescue = async () => {
@@ -1120,11 +1161,18 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
       cloneStopRequestedRef.current = true;
       return;
     }
-    const res = await invokeTauriPauseDdrescueBackup();
-    if (res.ok && res.status) {
-      latestTauriSnapRef.current = res.status;
-      syncSnapshotToSession(res.status);
-      persistCheckpointFromSnap(res.status, { force: true });
+    try {
+      const res = await invokeTauriPauseDdrescueBackup();
+      if (res.ok && res.status) {
+        latestTauriSnapRef.current = res.status;
+        syncSnapshotToSession(res.status);
+        persistCheckpointFromSnap(res.status, { force: true });
+      } else if (!res.ok) {
+        setErrorMessage('ddrescue 일시 정지 요청에 실패했습니다.');
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setErrorMessage(`ddrescue 일시 정지 요청 실패: ${msg}`);
     }
   };
 
@@ -1143,7 +1191,30 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
           zeroed += iv.sectorCount;
         }
       }
-      setStatusMessage(`복제 버퍼 내 BAD 섹터 ${zeroed.toLocaleString()}개 영역에 0x00 패딩을 적용했습니다.`);
+      if (zeroed > 0) {
+        const updatedSession: LbaCloneSessionState = { ...session, updatedAt: Date.now() };
+        setSession(updatedSession);
+        try {
+          const opfsSaved = await saveClonePartialBytesToOpfs(updatedSession.driveId, clonedBytesRef.current);
+          const cp = buildCloneCheckpointFromSession(updatedSession, {
+            maxRetries,
+            autoZeroFillBad,
+            elapsedMs: Math.max(0, updatedSession.updatedAt - updatedSession.startedAt),
+            sourceRuntime: 'browser',
+            hasOpfsPartialBytes: opfsSaved
+          });
+          saveCloneCheckpoint(cp);
+          setStatusMessage(
+            `복제 버퍼 내 BAD 섹터 ${zeroed.toLocaleString()}개 영역에 0x00 패딩을 적용했습니다.${
+              opfsSaved ? ' (OPFS 체크포인트 갱신 완료)' : ''
+            }`
+          );
+        } catch {
+          setStatusMessage(`복제 버퍼 내 BAD 섹터 ${zeroed.toLocaleString()}개 영역에 0x00 패딩을 적용했습니다.`);
+        }
+      } else {
+        setStatusMessage(`복제 버퍼 내 BAD 섹터 ${zeroed.toLocaleString()}개 영역에 0x00 패딩을 적용했습니다.`);
+      }
       return;
     }
 
@@ -1895,14 +1966,16 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
               </>
             )}
 
-            <button
-              type="button"
-              disabled={isRunning}
-              onClick={onClose}
-              className="px-3.5 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-bold cursor-pointer disabled:opacity-40"
-            >
-              닫기
-            </button>
+            {!isInline && (
+              <button
+                type="button"
+                disabled={isRunning}
+                onClick={onClose}
+                className="px-3.5 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-bold cursor-pointer disabled:opacity-40"
+              >
+                닫기
+              </button>
+            )}
           </div>
         </div>
       </div>

@@ -14,7 +14,7 @@ extern "system" {
 
 #[tauri::command]
 fn get_native_engine_version() -> String {
-    "4.8.0".to_string()
+    "4.8.1".to_string()
 }
 
 static WINPE_DETECTED_CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -1465,6 +1465,432 @@ async fn eject_physical_drive(drive_index: u32) -> Result<serde_json::Value, Str
     })
     .await
     .map_err(|e| format!("Drive eject task failed: {}", e))?
+}
+
+fn parse_reg_write_protect_output(stdout: &str) -> Option<u32> {
+    for line in stdout.lines() {
+        let lower = line.to_ascii_lowercase();
+        if !lower.contains("writeprotect") {
+            continue;
+        }
+        let token = line.split_whitespace().last()?;
+        if let Some(hex) = token.strip_prefix("0x").or_else(|| token.strip_prefix("0X")) {
+            return u32::from_str_radix(hex, 16).ok();
+        }
+        return token.parse::<u32>().ok();
+    }
+    None
+}
+
+fn query_windows_storage_write_protect_registry() -> Option<u32> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let out = std::process::Command::new("reg")
+            .args([
+                "query",
+                r"HKLM\SYSTEM\CurrentControlSet\Control\StorageDevicePolicies",
+                "/v",
+                "WriteProtect",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let text = String::from_utf8_lossy(&out.stdout);
+        parse_reg_write_protect_output(&text)
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+fn clear_windows_storage_write_protect_registry() -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let out = std::process::Command::new("reg")
+            .args([
+                "add",
+                r"HKLM\SYSTEM\CurrentControlSet\Control\StorageDevicePolicies",
+                "/v",
+                "WriteProtect",
+                "/t",
+                "REG_DWORD",
+                "/d",
+                "0",
+                "/f",
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map_err(|e| format!("reg 명령 실행 실패: {}", e))?;
+        if out.status.success() {
+            Ok("Windows 레지스트리 StorageDevicePolicies\\WriteProtect = 0 적용 완료".to_string())
+        } else {
+            let stderr = String::from_utf8_lossy(&out.stderr).trim().to_string();
+            Err(format!("레지스트리 WriteProtect 해제 실패 (관리자 권한 필요): {}", stderr))
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Windows 환경에서만 레지스트리 WriteProtect 정책을 변경할 수 있습니다.".to_string())
+    }
+}
+
+fn query_dirty_volumes_win32(mounted_vols: &[String]) -> Vec<String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        };
+        use windows_sys::Win32::System::IO::DeviceIoControl;
+
+        // CTL_CODE(FILE_DEVICE_FILE_SYSTEM, 30, METHOD_BUFFERED, FILE_ANY_ACCESS)
+        const FSCTL_IS_VOLUME_DIRTY_RAW: u32 = 0x0009_0078;
+        const VOLUME_IS_DIRTY: u32 = 0x0000_0001;
+
+        let mut dirty = Vec::new();
+        for raw in mounted_vols {
+            let trimmed = raw.trim().to_ascii_uppercase();
+            let bytes = trimmed.as_bytes();
+            if bytes.is_empty() || !bytes[0].is_ascii_alphabetic() {
+                continue;
+            }
+            let vol_label = format!("{}:", bytes[0] as char);
+            let vol_path_w: Vec<u16> = format!("\\\\.\\{}\0", vol_label)
+                .encode_utf16()
+                .collect();
+            unsafe {
+                let h = CreateFileW(
+                    vol_path_w.as_ptr(),
+                    0x8000_0000, // GENERIC_READ
+                    FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    std::ptr::null(),
+                    OPEN_EXISTING,
+                    0,
+                    0,
+                );
+                if h == INVALID_HANDLE_VALUE || h == 0 {
+                    continue;
+                }
+                let mut flags: u32 = 0;
+                let mut ret: u32 = 0;
+                let ok = DeviceIoControl(
+                    h,
+                    FSCTL_IS_VOLUME_DIRTY_RAW,
+                    std::ptr::null(),
+                    0,
+                    &mut flags as *mut _ as _,
+                    std::mem::size_of::<u32>() as u32,
+                    &mut ret,
+                    std::ptr::null_mut(),
+                );
+                CloseHandle(h);
+                if ok != 0 && (flags & VOLUME_IS_DIRTY) != 0 {
+                    dirty.push(vol_label);
+                }
+            }
+        }
+        dirty
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = mounted_vols;
+        Vec::new()
+    }
+}
+
+fn query_kernel_disk_is_writable(drive_index: u32) -> (Option<bool>, Option<u32>) {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        };
+        use windows_sys::Win32::System::IO::DeviceIoControl;
+
+        const IOCTL_DISK_IS_WRITABLE_RAW: u32 = 0x0007_0024;
+        let dev_w: Vec<u16> = format!("\\\\.\\PhysicalDrive{}\0", drive_index)
+            .encode_utf16()
+            .collect();
+        unsafe {
+            let h = CreateFileW(
+                dev_w.as_ptr(),
+                0x8000_0000, // GENERIC_READ
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                0,
+            );
+            if h == INVALID_HANDLE_VALUE || h == 0 {
+                return (None, Some(GetLastError()));
+            }
+            let mut ret: u32 = 0;
+            let ok = DeviceIoControl(
+                h,
+                IOCTL_DISK_IS_WRITABLE_RAW,
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                &mut ret,
+                std::ptr::null_mut(),
+            );
+            let err = if ok != 0 { 0 } else { GetLastError() };
+            CloseHandle(h);
+            if ok != 0 {
+                (Some(true), Some(0))
+            } else {
+                (Some(false), Some(err))
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = drive_index;
+        (None, None)
+    }
+}
+
+fn update_physical_disk_readonly_and_props(
+    drive_index: u32,
+    clear_readonly: bool,
+) -> Result<String, String> {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::Storage::FileSystem::{
+            CreateFileW, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+        };
+        use windows_sys::Win32::System::IO::DeviceIoControl;
+
+        const IOCTL_DISK_SET_DISK_ATTRIBUTES_RAW: u32 = 0x0007_C0F4;
+        const IOCTL_DISK_UPDATE_PROPERTIES_RAW: u32 = 0x0007_0140;
+        const DISK_ATTRIBUTE_READ_ONLY: u64 = 0x2;
+
+        #[repr(C)]
+        struct SetDiskAttributes {
+            version: u32,
+            persist: u8,
+            reserved1: [u8; 3],
+            attributes: u64,
+            attributes_mask: u64,
+            reserved2: [u32; 4],
+        }
+
+        let dev_w: Vec<u16> = format!("\\\\.\\PhysicalDrive{}\0", drive_index)
+            .encode_utf16()
+            .collect();
+        unsafe {
+            let access = if clear_readonly { 0xC000_0000 } else { 0x8000_0000 };
+            let h = CreateFileW(
+                dev_w.as_ptr(),
+                access,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                std::ptr::null(),
+                OPEN_EXISTING,
+                0,
+                0,
+            );
+            if h == INVALID_HANDLE_VALUE || h == 0 {
+                let err = GetLastError();
+                return Err(format!(
+                    "PhysicalDrive{} 제어 핸들 열기 실패 (Win32 Error {})",
+                    drive_index, err
+                ));
+            }
+            let mut ret: u32 = 0;
+            if clear_readonly {
+                let req = SetDiskAttributes {
+                    version: std::mem::size_of::<SetDiskAttributes>() as u32,
+                    persist: 1,
+                    reserved1: [0; 3],
+                    attributes: 0,
+                    attributes_mask: DISK_ATTRIBUTE_READ_ONLY,
+                    reserved2: [0; 4],
+                };
+                let ok = DeviceIoControl(
+                    h,
+                    IOCTL_DISK_SET_DISK_ATTRIBUTES_RAW,
+                    &req as *const _ as _,
+                    std::mem::size_of::<SetDiskAttributes>() as u32,
+                    std::ptr::null_mut(),
+                    0,
+                    &mut ret,
+                    std::ptr::null_mut(),
+                );
+                if ok == 0 {
+                    let err = GetLastError();
+                    CloseHandle(h);
+                    return Err(format!(
+                        "PhysicalDrive{} 읽기 전용 속성 해제 실패 (Win32 Error {})",
+                        drive_index, err
+                    ));
+                }
+            }
+            let _ = DeviceIoControl(
+                h,
+                IOCTL_DISK_UPDATE_PROPERTIES_RAW,
+                std::ptr::null(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                &mut ret,
+                std::ptr::null_mut(),
+            );
+            CloseHandle(h);
+            if clear_readonly {
+                Ok(format!(
+                    "PhysicalDrive{} OS 읽기 전용 속성 해제 및 디스크 속성 재동기화 완료",
+                    drive_index
+                ))
+            } else {
+                Ok(format!(
+                    "PhysicalDrive{} 디스크 속성 재동기화(IOCTL_DISK_UPDATE_PROPERTIES) 완료",
+                    drive_index
+                ))
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (drive_index, clear_readonly);
+        Err("Windows 환경에서만 물리 디스크 속성을 변경할 수 있습니다.".to_string())
+    }
+}
+
+#[tauri::command]
+async fn diagnose_usb_write_lock(drive_index: u32) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (is_sys, mounted_vols) = is_os_system_drive(drive_index);
+        let (is_offline, is_readonly) =
+            disksentinel_core::recovery_core::query_physical_disk_attributes(drive_index);
+        let reg_wp = query_windows_storage_write_protect_registry();
+        let (kernel_writable, kernel_err) = query_kernel_disk_is_writable(drive_index);
+        let dirty_vols = query_dirty_volumes_win32(&mounted_vols);
+
+        Ok(serde_json::json!({
+            "driveIndex": drive_index,
+            "isSystemDrive": is_sys,
+            "volumeLetters": mounted_vols,
+            "isDiskOffline": is_offline,
+            "isDiskReadOnly": is_readonly,
+            "registryWriteProtectValue": reg_wp,
+            "kernelIsWritable": kernel_writable,
+            "kernelWin32ErrorCode": kernel_err,
+            "dirtyVolumes": dirty_vols
+        }))
+    })
+    .await
+    .map_err(|e| format!("Write-lock diagnosis task failed: {}", e))?
+}
+
+#[tauri::command]
+async fn remediate_usb_write_lock(
+    drive_index: u32,
+    action: String,
+) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let (is_sys, mounted_vols) = is_os_system_drive(drive_index);
+        if is_sys && action != "clear_registry_policy" {
+            return Ok(serde_json::json!({
+                "success": false,
+                "action": action,
+                "stillWriteProtected": serde_json::Value::Null,
+                "message": format!(
+                    "안전 차단: OS 시스템/부트 드라이브(PhysicalDrive{}, 볼륨: {})의 디스크 속성은 변경할 수 없습니다.",
+                    drive_index,
+                    if mounted_vols.is_empty() { "N/A".to_string() } else { mounted_vols.join(", ") }
+                )
+            }));
+        }
+
+        let mut messages: Vec<String> = Vec::new();
+        let mut any_error = false;
+
+        match action.as_str() {
+            "clear_disk_readonly" => {
+                invalidate_pooled_drive(drive_index);
+                match update_physical_disk_readonly_and_props(drive_index, true) {
+                    Ok(m) => messages.push(m),
+                    Err(e) => {
+                        any_error = true;
+                        messages.push(e);
+                    }
+                }
+            }
+            "clear_registry_policy" => match clear_windows_storage_write_protect_registry() {
+                Ok(m) => messages.push(m),
+                Err(e) => {
+                    any_error = true;
+                    messages.push(e);
+                }
+            },
+            "rescan_disk_properties" => {
+                invalidate_pooled_drive(drive_index);
+                match update_physical_disk_readonly_and_props(drive_index, false) {
+                    Ok(m) => messages.push(m),
+                    Err(e) => {
+                        any_error = true;
+                        messages.push(e);
+                    }
+                }
+            }
+            "clear_all_software_locks" => {
+                if matches!(query_windows_storage_write_protect_registry(), Some(v) if v != 0) {
+                    match clear_windows_storage_write_protect_registry() {
+                        Ok(m) => messages.push(m),
+                        Err(e) => {
+                            any_error = true;
+                            messages.push(e);
+                        }
+                    }
+                }
+                invalidate_pooled_drive(drive_index);
+                match update_physical_disk_readonly_and_props(drive_index, true) {
+                    Ok(m) => messages.push(m),
+                    Err(e) => {
+                        any_error = true;
+                        messages.push(e);
+                    }
+                }
+            }
+            other => {
+                return Ok(serde_json::json!({
+                    "success": false,
+                    "action": other,
+                    "stillWriteProtected": serde_json::Value::Null,
+                    "message": format!("지원되지 않는 쓰기 잠금 해제 작업입니다: {}", other)
+                }));
+            }
+        }
+
+        let (kernel_writable, kernel_err) = query_kernel_disk_is_writable(drive_index);
+        let still_wp = kernel_writable.map(|w| !w);
+        if kernel_writable == Some(false) && kernel_err == Some(19) {
+            messages.push(
+                "재검증 결과 여전히 ERROR_WRITE_PROTECT(19)가 반환됩니다. USB 컨트롤러/NAND 수명 만료(EOL) 하드웨어 잠금 또는 물리 스위치를 확인하세요.".to_string(),
+            );
+        } else if kernel_writable == Some(true) {
+            messages.push("재검증 완료: 커널 수준 쓰기 가능 상태로 확인되었습니다.".to_string());
+        }
+
+        Ok(serde_json::json!({
+            "success": !any_error,
+            "action": action,
+            "stillWriteProtected": still_wp,
+            "message": messages.join(" · ")
+        }))
+    })
+    .await
+    .map_err(|e| format!("Write-lock remediation task failed: {}", e))?
 }
 
 #[tauri::command]
@@ -4586,7 +5012,7 @@ async fn inspect_predictive_dll_status() -> Result<serde_json::Value, String> {
         "engineSource": "rust-parity-fallback",
         "loadedPath": null,
         "engineName": "DiskSentinelPredictive Rust Parity Engine",
-        "version": "4.8.0",
+        "version": "4.8.1",
         "abiVersion": 1,
         "capabilitiesMask": 0b1111,
         "selfTestPassed": weibull_err < 1e-9 && (slope - 2.0).abs() < 1e-6 && r2 > 0.999999,
@@ -5432,7 +5858,7 @@ async fn inspect_forensics_dll_status() -> Result<serde_json::Value, String> {
         "engineSource": "rust-parity-fallback",
         "loadedPath": null,
         "engineName": "DiskSentinelForensics Rust Parity Engine",
-        "version": "4.8.0",
+        "version": "4.8.1",
         "capabilitiesMask": 0b11111,
         "crc32SelfTestValue": check_crc,
         "crc32SelfTestPassed": check_crc == 0xCBF43926
@@ -6646,7 +7072,7 @@ async fn inspect_recovery_dll_status() -> Result<serde_json::Value, String> {
     serde_json::json!({
         "nativeDllLoaded": false,
         "dllPath": serde_json::Value::Null,
-        "version": "4.8.0-rust-parity",
+        "version": "4.8.1-rust-parity",
         "capabilityMask": 0x0F,
         "selfTestPassed": crc == 0xCBF4_3926,
         "signatureRuleCount": 16,
@@ -8667,7 +9093,7 @@ async fn inspect_integrity_dll_status() -> Result<serde_json::Value, String> {
     serde_json::json!({
         "nativeDllLoaded": false,
         "dllPath": serde_json::Value::Null,
-        "version": "4.8.0-rust-parity",
+        "version": "4.8.1-rust-parity",
         "capabilityMask": 0x0F,
         "selfTestPassed": sha_ok && crc_ok,
         "sha256KatPassed": sha_ok,
@@ -10378,7 +10804,7 @@ async fn inspect_deep_recover_dll_status() -> Result<serde_json::Value, String> 
     serde_json::json!({
         "nativeDllLoaded": false,
         "dllPath": serde_json::Value::Null,
-        "version": "4.8.0-rust-parity",
+        "version": "4.8.1-rust-parity",
         "capabilityMask": 0x1FF,
         "selfTestPassed": crc == 0xCBF4_3926,
         "supportedSignatureCount": 24,
@@ -12038,6 +12464,8 @@ fn main() {
             probe_usb_topology_all,
             probe_fake_capacity_checkpoints,
             eject_physical_drive,
+            diagnose_usb_write_lock,
+            remediate_usb_write_lock,
             probe_paths_lba_integrity,
             pick_integrity_paths,
             sync_tray_guardian_state,

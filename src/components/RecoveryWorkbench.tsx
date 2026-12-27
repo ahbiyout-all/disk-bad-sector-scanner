@@ -96,6 +96,7 @@ export interface RecoveryWorkbenchProps {
   bitCarvingTargetLba: number;
   fileTracerTargetLba: number;
   lbaClonerRange: { startLba: number; endLba: number } | null;
+  repairTargetRange?: { startLba: number; endLba: number } | null;
   onRepairSectors: (
     driveId: string,
     repairedBlockIds: number[],
@@ -368,6 +369,7 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
   bitCarvingTargetLba,
   fileTracerTargetLba,
   lbaClonerRange,
+  repairTargetRange = null,
   onRepairSectors,
   onOpenHexInspector,
   onOpenLbaCloner,
@@ -721,6 +723,15 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
           return;
         }
         const carve = await runRecoveryCarveInspection(rawRes.bytes);
+        if (!carve) {
+          setAutoRunStatus('warning');
+          setAutoRunMessage(
+            en
+              ? `No recognizable carving signature returned for LBA #${firstBad}.`
+              : `LBA #${firstBad}에서 유효한 카빙 시그니처 분석 결과를 얻지 못했습니다.`
+          );
+          return;
+        }
         setAutoRunStatus('success');
         setAutoRunMessage(
           en
@@ -1637,6 +1648,7 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
 
           {activeTool === 'tracer' && (
             <LbaFileTracerModal
+              key={activeDrive.id}
               isOpen={true}
               isInline={true}
               onClose={() => {}}
@@ -1661,6 +1673,7 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
 
           {activeTool === 'repair' && (
             <BadSectorRepairPanel
+              key={activeDrive.id}
               drive={activeDrive}
               blocks={blocks}
               errorLogs={errorLogs}
@@ -1669,7 +1682,7 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
               readOnlyLocked={readOnlyLocked}
               onUnlockReadOnly={onToggleReadOnlyLock}
               isScanning={scanningDriveIdSet.has(activeDrive.id)}
-              initialRange={lbaClonerRange}
+              initialRange={repairTargetRange}
               onRepairSectors={onRepairSectors}
               onOpenHexInspector={onOpenHexInspector}
               onOpenLbaCloner={onOpenLbaCloner}

@@ -47,8 +47,7 @@ export const HistoryAndComparison: React.FC<HistoryAndComparisonProps> = ({
       : (records.find(r => r.id !== nextBId)?.id || records[0].id);
 
     if (nextAId === nextBId) {
-      nextBId = records[0].id;
-      nextAId = records[1].id;
+      nextAId = records.find(r => r.id !== nextBId)?.id || records[0].id;
     }
 
     if (nextBId !== selectedScanBId) setSelectedScanBId(nextBId);
@@ -78,9 +77,13 @@ export const HistoryAndComparison: React.FC<HistoryAndComparisonProps> = ({
     }
     setVelocityReport(computeScanSmartDiffWithVelocitySync(scanA, scanB));
     let active = true;
-    void computeScanSmartDiffWithVelocity(scanA, scanB).then(res => {
-      if (active) setVelocityReport(res);
-    });
+    void computeScanSmartDiffWithVelocity(scanA, scanB)
+      .then(res => {
+        if (active) setVelocityReport(res);
+      })
+      .catch(() => {
+        // Keep synchronous fallback velocityReport already computed above.
+      });
     return () => {
       active = false;
     };
@@ -108,7 +111,14 @@ export const HistoryAndComparison: React.FC<HistoryAndComparisonProps> = ({
                 <span className="text-[11px] text-slate-400">Scan A:</span>
                 <select
                   value={selectedScanAId}
-                  onChange={(e) => setSelectedScanAId(e.target.value)}
+                  onChange={(e) => {
+                    const nextA = e.target.value;
+                    setSelectedScanAId(nextA);
+                    if (nextA === selectedScanBId && records.length >= 2) {
+                      const altB = records.find(r => r.id !== nextA);
+                      if (altB) setSelectedScanBId(altB.id);
+                    }
+                  }}
                   className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded px-2 py-0.5 text-slate-800 dark:text-slate-200 font-mono text-xs"
                 >
                   {records.map(r => (
@@ -123,7 +133,14 @@ export const HistoryAndComparison: React.FC<HistoryAndComparisonProps> = ({
                 <span className="text-[11px] text-slate-400">Scan B:</span>
                 <select
                   value={selectedScanBId}
-                  onChange={(e) => setSelectedScanBId(e.target.value)}
+                  onChange={(e) => {
+                    const nextB = e.target.value;
+                    setSelectedScanBId(nextB);
+                    if (nextB === selectedScanAId && records.length >= 2) {
+                      const altA = records.find(r => r.id !== nextB);
+                      if (altA) setSelectedScanAId(altA.id);
+                    }
+                  }}
                   className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded px-2 py-0.5 text-slate-800 dark:text-slate-200 font-mono text-xs"
                 >
                   {records.map(r => (

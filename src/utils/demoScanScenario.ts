@@ -74,13 +74,82 @@ const SEVERITY_RANK: Record<'slow' | 'critical' | 'bad', number> = {
   bad: 3
 };
 
+interface LbaInterval {
+  startLba: number;
+  endLba: number;
+}
+
+let repairedDemoRanges: LbaInterval[] = [];
+
+function mergeIntervals(intervals: LbaInterval[]): LbaInterval[] {
+  if (intervals.length <= 1) return intervals;
+  const sorted = [...intervals].sort((a, b) => a.startLba - b.startLba);
+  const merged: LbaInterval[] = [sorted[0]];
+  for (let i = 1; i < sorted.length; i++) {
+    const cur = sorted[i];
+    const last = merged[merged.length - 1];
+    if (cur.startLba <= last.endLba + 1) {
+      last.endLba = Math.max(last.endLba, cur.endLba);
+    } else {
+      merged.push({ ...cur });
+    }
+  }
+  return merged;
+}
+
+function subtractIntervals(base: LbaInterval, removals: readonly LbaInterval[]): LbaInterval[] {
+  let remaining: LbaInterval[] = [base];
+  for (const rem of removals) {
+    const next: LbaInterval[] = [];
+    for (const seg of remaining) {
+      if (rem.endLba < seg.startLba || rem.startLba > seg.endLba) {
+        next.push(seg);
+      } else {
+        if (seg.startLba < rem.startLba) {
+          next.push({ startLba: seg.startLba, endLba: rem.startLba - 1 });
+        }
+        if (seg.endLba > rem.endLba) {
+          next.push({ startLba: rem.endLba + 1, endLba: seg.endLba });
+        }
+      }
+    }
+    remaining = next;
+    if (remaining.length === 0) break;
+  }
+  return remaining;
+}
+
 export function isBadSectorDemoDriveId(driveId?: string | null): boolean {
   return driveId === BAD_SECTOR_DEMO_DRIVE_ID;
 }
 
 /**
+ * Records a simulated repair over [startLba, endLba] exclusively for
+ * BAD_SECTOR_DEMO_DRIVE_ID so subsequent Verify Only checks and rescans pass.
+ */
+export function markDemoSectorRangeRepaired(
+  driveId: string | undefined | null,
+  startLba: number,
+  endLba: number
+): void {
+  if (!isBadSectorDemoDriveId(driveId)) return;
+  if (!Number.isFinite(startLba) || !Number.isFinite(endLba)) return;
+  const lo = Math.max(0, Math.floor(Math.min(startLba, endLba)));
+  const hi = Math.max(lo, Math.floor(Math.max(startLba, endLba)));
+  repairedDemoRanges = mergeIntervals([...repairedDemoRanges, { startLba: lo, endLba: hi }]);
+}
+
+/**
+ * Clears simulated repair history when mounting a fresh demo volume.
+ */
+export function resetDemoRepairedRanges(): void {
+  repairedDemoRanges = [];
+}
+
+/**
  * Returns the highest-severity simulated fault overlapping [startLba, endLba]
  * ONLY when driveId strictly matches BAD_SECTOR_DEMO_DRIVE_ID.
+ * Excludes sub-ranges already repaired via markDemoSectorRangeRepaired.
  * Returns null for all physical drives and user-mounted local image files.
  */
 export function evaluateDemoSectorFault(
@@ -93,9 +162,19 @@ export function evaluateDemoSectorFault(
   }
   const lo = Math.min(startLba, endLba);
   const hi = Math.max(startLba, endLba);
+  const activeSegments =
+    repairedDemoRanges.length > 0
+      ? subtractIntervals({ startLba: lo, endLba: hi }, repairedDemoRanges)
+      : [{ startLba: lo, endLba: hi }];
+  if (activeSegments.length === 0) {
+    return null;
+  }
   let worst: DemoFaultZone | null = null;
   for (const zone of BAD_SECTOR_DEMO_FAULT_ZONES) {
-    if (zone.startLba <= hi && zone.endLba >= lo) {
+    const overlapsActive = activeSegments.some(
+      seg => zone.startLba <= seg.endLba && zone.endLba >= seg.startLba
+    );
+    if (overlapsActive) {
       if (!worst || SEVERITY_RANK[zone.status] > SEVERITY_RANK[worst.status]) {
         worst = zone;
       }

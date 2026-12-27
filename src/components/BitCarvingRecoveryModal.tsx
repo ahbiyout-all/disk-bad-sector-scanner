@@ -271,6 +271,14 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
           // Read up to 4096 sectors (2 MB) so EOF markers inside larger files are captured cleanly
           const spanSectors = Math.min(4096, Math.max(clusterSpan, Math.min(remainingSectors, 4096)));
           const rawRes = await queryTauriRawSectorBytes(drive, lbaToInspect, spanSectors);
+          if (
+            !isMountedRef.current ||
+            !isOpenRef.current ||
+            activeDriveIdRef.current !== reqDriveId ||
+            carveReqIdRef.current !== reqId
+          ) {
+            return;
+          }
           if (rawRes.supported && rawRes.bytes.length > 0) {
             rawBytes = rawRes.bytes;
           }
@@ -313,6 +321,19 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
           setCarveReport(inspected);
           setCarvedPayloadBytes(finalBytes);
         }
+      }
+    } catch (err) {
+      if (
+        isMountedRef.current &&
+        isOpenRef.current &&
+        activeDriveIdRef.current === reqDriveId &&
+        carveReqIdRef.current === reqId
+      ) {
+        const message = err instanceof Error ? err.message : String(err);
+        setGuardNotice({
+          type: 'error',
+          message: `LBA #${lbaToInspect.toLocaleString()} 비트 카빙 검사 실패: ${message}`
+        });
       }
     } finally {
       if (
@@ -981,14 +1002,16 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
         </div>
 
         {/* Footer */}
-        <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-end">
-          <button
-            onClick={onClose}
-            className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-slate-800 hover:bg-slate-700 dark:bg-slate-200 dark:hover:bg-slate-100 text-white dark:text-slate-900 transition-colors cursor-pointer"
-          >
-            닫기
-          </button>
-        </div>
+        {!isInline && (
+          <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-end">
+            <button
+              onClick={onClose}
+              className="px-4 py-1.5 text-xs font-semibold rounded-lg bg-slate-800 hover:bg-slate-700 dark:bg-slate-200 dark:hover:bg-slate-100 text-white dark:text-slate-900 transition-colors cursor-pointer"
+            >
+              닫기
+            </button>
+          </div>
+        )}
 
       </div>
     </div>

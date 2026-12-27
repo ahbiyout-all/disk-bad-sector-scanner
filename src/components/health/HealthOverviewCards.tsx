@@ -19,7 +19,7 @@ import { calculateHardwareVitals } from '../../utils/hardwareTelemetry';
 export interface ThresholdBreachSummaryItem {
   attr: DriveSmartAttribute;
   resolved: ResolvedSmartAttributeInfo;
-  severity: 'none' | 'warning' | 'critical';
+  severity: 'none' | 'good' | 'warning' | 'critical';
   isFirmwareBreach: boolean;
   reason: string;
 }

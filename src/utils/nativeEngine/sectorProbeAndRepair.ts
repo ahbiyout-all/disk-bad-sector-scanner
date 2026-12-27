@@ -18,7 +18,7 @@ import {
   unmountBrowserImageDrive,
   writeMountedBrowserImageRange
 } from '../browserImageMount';
-import { evaluateDemoSectorFault } from '../demoScanScenario';
+import { evaluateDemoSectorFault, markDemoSectorRangeRepaired } from '../demoScanScenario';
 import {
   computeThroughputMbSec,
   resolveMediaScanChunkSectors
@@ -233,6 +233,9 @@ export async function executeRealZeroFillRepairBlock(
     const readBack = await readMountedBrowserImageRange(drive.id, lba * secBytes, wr.bytesWritten);
     const t1 = performance.now();
     const verifiedZeros = readBack.length > 0 && readBack.every(b => b === 0);
+    if (wr.ok && verifiedZeros) {
+      markDemoSectorRangeRepaired(drive.id, lba, lba + sectorCount - 1);
+    }
     const latencyMs = Math.max(0.05, Number((t1 - t0).toFixed(3)));
     const throughputMbSec = wr.ok
       ? computeThroughputMbSec(wr.bytesWritten, latencyMs, 0.005)

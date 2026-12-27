@@ -241,7 +241,11 @@ export function useWatchdogAndHistory({
       }
 
       const first = evalRes.triggeredEvents[0];
-      dispatchNotification(`가디언 워치독: ${first.ruleName}`, first.message);
+      dispatchNotification(
+        `가디언 워치독: ${first.ruleName}`,
+        first.message,
+        hasCritical ? 'critical' : 'warning'
+      );
     }
 
     for (const targetDriveId of evalRes.quickScanTargetDriveIds) {

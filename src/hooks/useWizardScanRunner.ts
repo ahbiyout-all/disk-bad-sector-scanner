@@ -277,6 +277,13 @@ export function useWizardScanRunner(opts: UseWizardScanRunnerOptions) {
   );
   const progressPctRef = useRef<number>(progressPct);
   progressPctRef.current = progressPct;
+  const isMountedRef = useRef<boolean>(true);
+  const isOpenRef = useRef<boolean>(opts.isOpen);
+  isOpenRef.current = opts.isOpen;
+  const probeReqIdRef = useRef<number>(0);
+  const currentTargetKey = `${opts.targetMode}:${opts.currentDrive?.id ?? ''}`;
+  const activeTargetKeyRef = useRef<string>(currentTargetKey);
+  activeTargetKeyRef.current = currentTargetKey;
 
   useEffect(() => {
     if (!opts.isExecuting) {
@@ -309,11 +316,16 @@ export function useWizardScanRunner(opts: UseWizardScanRunnerOptions) {
     if (!opts.isOpen) {
       pauseControllerRef.current?.reset();
       abortControllerRef.current?.abort();
+      probeReqIdRef.current++;
+      opts.setIsProbingScopePartitions(false);
     }
   }, [opts.isOpen]);
 
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
+      probeReqIdRef.current++;
       pauseControllerRef.current?.reset();
       abortControllerRef.current?.abort();
       if (logFlushTimerRef.current) {
@@ -417,10 +429,20 @@ export function useWizardScanRunner(opts: UseWizardScanRunnerOptions) {
   const handleProbeScopePartitions = async () => {
     const mediaTarget = opts.resolveMediaTarget();
     if (!mediaTarget) return;
+    const reqId = ++probeReqIdRef.current;
+    const reqTargetKey = activeTargetKeyRef.current;
     opts.setIsProbingScopePartitions(true);
     opts.setExecutionError(null);
     try {
       const res = await scanLostPartitionsReal(mediaTarget, () => {});
+      if (
+        !isMountedRef.current ||
+        !isOpenRef.current ||
+        probeReqIdRef.current !== reqId ||
+        activeTargetKeyRef.current !== reqTargetKey
+      ) {
+        return;
+      }
       const mapped = res.partitions.map(p => ({
         label: `#${p.index} ${p.filesystem} · ${p.sizeFormatted} (LBA ${p.startLba.toLocaleString()}~${p.endLba.toLocaleString()})`,
         startLba: p.startLba,
@@ -432,9 +454,19 @@ export function useWizardScanRunner(opts: UseWizardScanRunnerOptions) {
         opts.setScanScopeMode('partition');
       }
     } catch (err: unknown) {
+      if (
+        !isMountedRef.current ||
+        !isOpenRef.current ||
+        probeReqIdRef.current !== reqId ||
+        activeTargetKeyRef.current !== reqTargetKey
+      ) {
+        return;
+      }
       opts.setExecutionError(err instanceof Error ? err.message : String(err));
     } finally {
-      opts.setIsProbingScopePartitions(false);
+      if (isMountedRef.current && probeReqIdRef.current === reqId) {
+        opts.setIsProbingScopePartitions(false);
+      }
     }
   };
 
@@ -542,8 +574,9 @@ export function useWizardScanRunner(opts: UseWizardScanRunnerOptions) {
 
     const startTime = performance.now();
     const logs: string[] = [];
+    latestLogsRef.current = logs;
     const targetDesc = opts.getTargetLabel();
-    const engineVer = opts.fallbackVersion || '4.8.0';
+    const engineVer = opts.fallbackVersion || '4.8.1';
     appendLog(logs, `[Wizard Init] Target: ${targetDesc}`);
     appendLog(
       logs,
@@ -1107,6 +1140,7 @@ export function useWizardScanRunner(opts: UseWizardScanRunnerOptions) {
 
     const startTime = performance.now();
     const logs = [...opts.executionLog];
+    latestLogsRef.current = logs;
     const priorSnapshot = opts.recoveredArtifacts;
     const continuationSnapshot = opts.scanContinuationState;
     const targetDesc = opts.getTargetLabel();
@@ -1215,16 +1249,32 @@ export function useWizardScanRunner(opts: UseWizardScanRunnerOptions) {
         })
       );
       const addedCount = Math.max(0, res.files.length - priorSnapshot.length);
-      setProgressPct(100);
-      setProgressStatusText(
-        opts.en
-          ? `Escalated scan complete (+${addedCount} additional artifact(s), ${res.files.length} total).`
-          : `확장 스캔 완료 (신규 ${addedCount}건 추가 · 누적 ${res.files.length}건 식별)`
-      );
-      appendLog(
-        logs,
-        `[Depth Escalation Complete] +${addedCount} new item(s), ${res.files.length} total in ${durationSec}s.`
-      );
+      if (pauseCtrl.isPartialFinishRequested()) {
+        setProgressPct(100);
+        const partialMsg = opts.en
+          ? `Paused escalated scan finalized cleanly (+${addedCount} new, ${res.files.length} total preserved).`
+          : `일시정지 상태에서 확장 스캔을 조기 완료했습니다 (신규 ${addedCount}건 · 누적 ${res.files.length}건 유지).`;
+        setProgressStatusText(partialMsg);
+        appendLog(logs, `[Depth Escalation Partial Finish] +${addedCount} new item(s), ${res.files.length} total in ${durationSec}s.`);
+      } else if (controller.signal.aborted) {
+        const abortMsg = opts.en
+          ? `Escalated scan aborted by user after ${durationSec}s (${res.files.length} total preserved).`
+          : `사용자 요청으로 확장 스캔이 중단되었습니다 (${durationSec}초 경과 · 누적 ${res.files.length}건 유지).`;
+        setProgressStatusText(abortMsg);
+        opts.setExecutionError(abortMsg);
+        appendLog(logs, `[Depth Escalation Aborted] Stopped after ${durationSec}s.`);
+      } else {
+        setProgressPct(100);
+        setProgressStatusText(
+          opts.en
+            ? `Escalated scan complete (+${addedCount} additional artifact(s), ${res.files.length} total).`
+            : `확장 스캔 완료 (신규 ${addedCount}건 추가 · 누적 ${res.files.length}건 식별)`
+        );
+        appendLog(
+          logs,
+          `[Depth Escalation Complete] +${addedCount} new item(s), ${res.files.length} total in ${durationSec}s.`
+        );
+      }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       appendLog(logs, `[Depth Escalation Error] ${msg}`);
@@ -1287,6 +1337,7 @@ export function useWizardScanRunner(opts: UseWizardScanRunnerOptions) {
 
     const startTime = performance.now();
     const logs = [...opts.executionLog];
+    latestLogsRef.current = logs;
     const browseDepth: ScanDepthMode = opts.scanDepth === 'standard' ? 'deep' : opts.scanDepth;
     appendLog(logs, `[Partition Browse] Scoping deleted-file engine to ${label} (depth=${browseDepth})`);
 
@@ -1382,12 +1433,29 @@ export function useWizardScanRunner(opts: UseWizardScanRunnerOptions) {
       if (res.files.length > 0) {
         void opts.onPreviewArtifact(browseRecoveryTargets[0] || res.files[0]);
       }
-      setProgressPct(100);
-      setProgressStatusText(
-        opts.en
-          ? `Partition file browse complete (${res.files.length} items found inside ${label}).`
-          : `파티션 내부 파일 탐색 완료 (${res.files.length}건 식별됨)`
-      );
+      if (pauseCtrl.isPartialFinishRequested()) {
+        setProgressPct(100);
+        const partialMsg = opts.en
+          ? `Paused partition browse finalized cleanly (${res.files.length} item(s) preserved).`
+          : `일시정지 상태에서 파티션 내부 탐색을 조기 완료했습니다 (${res.files.length}건 유지).`;
+        setProgressStatusText(partialMsg);
+        appendLog(logs, `[Partition Browse Partial Finish] ${res.files.length} item(s) in ${durationSec}s.`);
+      } else if (controller.signal.aborted) {
+        const abortMsg = opts.en
+          ? `Partition file browse aborted by user after ${durationSec}s (${res.files.length} partial item(s) preserved).`
+          : `사용자 요청으로 파티션 내부 탐색이 중단되었습니다 (${durationSec}초 경과 · 부분 식별 ${res.files.length}건 유지).`;
+        setProgressStatusText(abortMsg);
+        opts.setExecutionError(abortMsg);
+        appendLog(logs, `[Partition Browse Aborted] Stopped after ${durationSec}s.`);
+      } else {
+        setProgressPct(100);
+        setProgressStatusText(
+          opts.en
+            ? `Partition file browse complete (${res.files.length} items found inside ${label}).`
+            : `파티션 내부 파일 탐색 완료 (${res.files.length}건 식별됨)`
+        );
+        appendLog(logs, `[Partition Browse Complete] ${res.files.length} item(s) in ${durationSec}s.`);
+      }
     } catch (err: unknown) {
       opts.setExecutionError(err instanceof Error ? err.message : String(err));
     } finally {

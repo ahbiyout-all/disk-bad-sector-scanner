@@ -82,7 +82,12 @@ export function resolveBadBlocksForScanRecord(
   const liveBad = liveBlocks.filter(b => b.status === 'bad');
   if (activeDriveId && activeDriveId === record.driveId) {
     if (record.badCount === 0) return [];
-    if (liveBad.length === record.badCount) return liveBad;
+    if (liveBad.length === record.badCount && liveBad.length === record.badLbaList.length) {
+      const recordedSet = new Set(record.badLbaList);
+      if (liveBad.every(b => recordedSet.has(b.lba))) {
+        return liveBad;
+      }
+    }
   }
   return record.badLbaList.map((lba, idx) => ({
     id: idx,
@@ -148,6 +153,7 @@ export function useDiskScannerController() {
   const [bitCarvingTargetLba, setBitCarvingTargetLba] = useState<number>(0);
   const [hexInspectorTargetLba, setHexInspectorTargetLba] = useState<number>(0);
   const [lbaClonerRange, setLbaClonerRange] = useState<{ startLba: number; endLba: number } | null>(null);
+  const [repairTargetRange, setRepairTargetRange] = useState<{ startLba: number; endLba: number } | null>(null);
   const [fileTracerTargetLba, setFileTracerTargetLba] = useState<number>(0);
   const [optionsModalInitialTab, setOptionsModalInitialTab] = useState<OptionsModalSubTab>('general');
   const [smartRemapTargetLba, setSmartRemapTargetLba] = useState<number | null>(null);
@@ -206,6 +212,11 @@ export function useDiskScannerController() {
     []
   );
 
+  const handleOpenSmartThresholdsSettings = useCallback(
+    () => openSettingsPanel('options', 'smart_thresholds'),
+    [openSettingsPanel]
+  );
+
   // 4. Scan History, SMART Thresholds, Watchdog & GitHub Updates Hook
   const watchdogHistory = useWatchdogAndHistory({
     drives: hardware.drives,
@@ -214,7 +225,7 @@ export function useDiskScannerController() {
     createAndEnqueueTask: scanEngine.createAndEnqueueTask,
     dispatchNotification: prefs.dispatchNotification,
     setErrorLogs: scanEngine.setErrorLogs,
-    onOpenSmartThresholdsSettings: () => openSettingsPanel('options', 'smart_thresholds')
+    onOpenSmartThresholdsSettings: handleOpenSmartThresholdsSettings
   });
 
   onScanCompletedBridgeRef.current = (newRecord: SavedScanRecord) => {
@@ -261,7 +272,8 @@ export function useDiskScannerController() {
       if (tool === 'hex' && typeof opts?.targetLba === 'number') setHexInspectorTargetLba(opts.targetLba);
       if (tool === 'carving' && typeof opts?.targetLba === 'number') setBitCarvingTargetLba(opts.targetLba);
       if (tool === 'tracer' && typeof opts?.targetLba === 'number') setFileTracerTargetLba(opts.targetLba);
-      if ((tool === 'cloner' || tool === 'repair') && opts && 'range' in opts) setLbaClonerRange(opts.range ?? null);
+      if (tool === 'cloner' && opts && 'range' in opts) setLbaClonerRange(opts.range ?? null);
+      if (tool === 'repair' && opts && 'range' in opts) setRepairTargetRange(opts.range ?? null);
       wizardCtrl.setRecoveryUiMode('expert');
       saveRecoveryUiMode('expert');
       setActiveRecoveryTool(tool);
@@ -331,10 +343,12 @@ export function useDiskScannerController() {
 
       if (bundle.settings.notificationsAllowed) {
         if (typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'default') {
-          void Notification.requestPermission().then(perm => {
-            prefs.setNotificationPermission(perm);
-            prefs.setNotificationsEnabled(perm === 'granted');
-          });
+          void Notification.requestPermission()
+            .then(perm => {
+              prefs.setNotificationPermission(perm);
+              prefs.setNotificationsEnabled(perm === 'granted');
+            })
+            .catch(() => {});
         } else {
           prefs.setNotificationsEnabled(
             typeof window !== 'undefined' && 'Notification' in window && Notification.permission === 'granted'
@@ -352,6 +366,9 @@ export function useDiskScannerController() {
       if (Array.isArray(bundle.settings.customSmartAliases)) {
         watchdogHistory.setUserSmartAliases(bundle.settings.customSmartAliases);
         saveUserSmartAliases(bundle.settings.customSmartAliases);
+      }
+      if (bundle.settings.forecastRiskThresholds) {
+        watchdogHistory.handleUpdateForecastRiskThresholds(bundle.settings.forecastRiskThresholds);
       }
     },
     [prefs, scanEngine, watchdogHistory]
@@ -507,8 +524,9 @@ export function useDiskScannerController() {
 
   const handleSelectLbaOnErrorLog = useCallback(
     (lba: number) => {
-      const found = scanEngine.blocks.find(b => b.lba === lba);
-      if (found) scanEngine.setSelectedBlock(found);
+      const found = findBlockContainingLba(scanEngine.blocks, lba);
+      if (found) scanEngine.setSelectedBlock(found.block);
+      setFocusLbaSignal(prev => ({ lba, seq: (prev?.seq ?? 0) + 1 }));
       setSurfaceScanSubTab('map');
       setActiveTab('scan');
     },
@@ -624,6 +642,7 @@ export function useDiskScannerController() {
     bitCarvingTargetLba,
     hexInspectorTargetLba,
     lbaClonerRange,
+    repairTargetRange,
     fileTracerTargetLba,
     optionsModalInitialTab,
     smartRemapTargetLba,

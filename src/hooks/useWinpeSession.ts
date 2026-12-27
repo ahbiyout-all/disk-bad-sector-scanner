@@ -195,24 +195,34 @@ export function useWinpeSession({
   // Idle-only WinPE volume hot-plug watcher (polls lightweight Win32 volume telemetry, zero SMART/disk I/O during scans)
   useEffect(() => {
     if (!runtimeEnv?.isWinPE) return;
+    let cancelled = false;
+    let inFlight = false;
     let prevVolSig = (runtimeEnv.volumes || []).map(v => v.letter).sort().join(',');
     const timer = window.setInterval(async () => {
-      if (isScanningRef.current) return;
-      const nextEnv = await probeTauriRuntimeEnvironment(true);
-      if (!nextEnv) return;
-      const nextSig = (nextEnv.volumes || []).map(v => v.letter).sort().join(',');
-      if (nextSig !== prevVolSig) {
-        prevVolSig = nextSig;
-        setRuntimeEnv(nextEnv);
-        setWinpeActionStatus({
-          kind: 'info',
-          message: en
-            ? `Storage volume change detected (${nextSig || 'none'}). Refresh drives if needed.`
-            : `WinPE USB/볼륨 변경 감지됨 (${nextSig || '없음'}) — 안전 저장 경로가 자동 갱신되었습니다.`
-        });
+      if (isScanningRef.current || inFlight) return;
+      inFlight = true;
+      try {
+        const nextEnv = await probeTauriRuntimeEnvironment(true);
+        if (cancelled || !nextEnv) return;
+        const nextSig = (nextEnv.volumes || []).map(v => v.letter).sort().join(',');
+        if (nextSig !== prevVolSig) {
+          prevVolSig = nextSig;
+          setRuntimeEnv(nextEnv);
+          setWinpeActionStatus({
+            kind: 'info',
+            message: en
+              ? `Storage volume change detected (${nextSig || 'none'}). Refresh drives if needed.`
+              : `WinPE USB/볼륨 변경 감지됨 (${nextSig || '없음'}) — 안전 저장 경로가 자동 갱신되었습니다.`
+          });
+        }
+      } finally {
+        inFlight = false;
       }
     }, 6000);
-    return () => window.clearInterval(timer);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
   }, [runtimeEnv?.isWinPE, runtimeEnv?.volumes, en, setRuntimeEnv]);
 
   return {

@@ -53,7 +53,7 @@ export const DiskHardwareDetailsModal: React.FC<DiskHardwareDetailsModalProps> =
   const [activeTab, setActiveTab] = useState<'architecture' | 'geometry' | 'endurance' | 'benchmark' | 'identify'>('architecture');
   const [isRescanning, setIsRescanning] = useState<boolean>(false);
   const [isBenchmarking, setIsBenchmarking] = useState<boolean>(false);
-  const [rescanSuccess, setRescanSuccess] = useState<string | null>(null);
+  const [rescanNotice, setRescanNotice] = useState<{ tone: 'success' | 'error'; text: string } | null>(null);
   const [liveBenchmark, setLiveBenchmark] = useState<NativeIoBenchmarkResult | null>(null);
   const [identifySnapshot, setIdentifySnapshot] = useState<DriveIdentifySnapshot | null>(null);
   const [identifyLoading, setIdentifyLoading] = useState<boolean>(false);
@@ -107,6 +107,22 @@ export const DiskHardwareDetailsModal: React.FC<DiskHardwareDetailsModalProps> =
         return;
       }
       setIdentifySnapshot(snap);
+    } catch (err: unknown) {
+      if (
+        isMountedRef.current &&
+        isOpenRef.current &&
+        activeDriveIdRef.current === targetDriveId &&
+        identifyReqIdRef.current === reqId
+      ) {
+        const msg = err instanceof Error ? err.message : String(err);
+        setIdentifySnapshot({
+          supported: false,
+          protocol: 'UNSUPPORTED',
+          rawBytes: [],
+          decodedFields: [],
+          reason: `Identify 조회 실패: ${msg}`
+        });
+      }
     } finally {
       if (
         isMountedRef.current &&
@@ -129,7 +145,7 @@ export const DiskHardwareDetailsModal: React.FC<DiskHardwareDetailsModalProps> =
     }
     setLiveBenchmark(null);
     setIdentifySnapshot(null);
-    setRescanSuccess(null);
+    setRescanNotice(null);
     let mounted = true;
     const reqDriveId = drive.id;
     measureNativeDriveIoBenchmark(driveRef.current).then(info => {
@@ -241,7 +257,7 @@ export const DiskHardwareDetailsModal: React.FC<DiskHardwareDetailsModalProps> =
     const reqDrive = drive;
     const reqDriveId = drive.id;
     setIsRescanning(true);
-    setRescanSuccess(null);
+    setRescanNotice(null);
     try {
       const [newBench] = await Promise.all([
         measureNativeDriveIoBenchmark(reqDrive),
@@ -256,15 +272,21 @@ export const DiskHardwareDetailsModal: React.FC<DiskHardwareDetailsModalProps> =
         return;
       }
       setLiveBenchmark(newBench);
-      setRescanSuccess('디스크 장치 하드웨어 정보 및 실시간 Win32 IOCTL 프로브가 갱신되었습니다.');
+      setRescanNotice({
+        tone: 'success',
+        text: '디스크 장치 하드웨어 정보 및 실시간 Win32 IOCTL 프로브가 갱신되었습니다.'
+      });
       if (feedbackTimeoutRef.current) clearTimeout(feedbackTimeoutRef.current);
       feedbackTimeoutRef.current = setTimeout(() => {
         feedbackTimeoutRef.current = null;
-        if (isMountedRef.current) setRescanSuccess(null);
+        if (isMountedRef.current) setRescanNotice(null);
       }, 3000);
     } catch {
       if (isMountedRef.current && isOpenRef.current && activeDriveIdRef.current === reqDriveId) {
-        setRescanSuccess('하드웨어 재탐색 중 오류가 발생했습니다.');
+        setRescanNotice({
+          tone: 'error',
+          text: '하드웨어 재탐색 중 오류가 발생했습니다.'
+        });
       }
     } finally {
       if (isMountedRef.current) {
@@ -279,7 +301,7 @@ export const DiskHardwareDetailsModal: React.FC<DiskHardwareDetailsModalProps> =
     const reqDrive = drive;
     const reqDriveId = drive.id;
     setIsBenchmarking(true);
-    setRescanSuccess(null);
+    setRescanNotice(null);
     try {
       const result = await measureNativeDriveIoBenchmark(reqDrive);
       if (
@@ -291,15 +313,18 @@ export const DiskHardwareDetailsModal: React.FC<DiskHardwareDetailsModalProps> =
         return;
       }
       setLiveBenchmark(result);
-      setRescanSuccess(result.probeNote);
+      setRescanNotice({ tone: 'success', text: result.probeNote });
       if (feedbackTimeoutRef.current) clearTimeout(feedbackTimeoutRef.current);
       feedbackTimeoutRef.current = setTimeout(() => {
         feedbackTimeoutRef.current = null;
-        if (isMountedRef.current) setRescanSuccess(null);
+        if (isMountedRef.current) setRescanNotice(null);
       }, 3500);
     } catch {
       if (isMountedRef.current && isOpenRef.current && activeDriveIdRef.current === reqDriveId) {
-        setRescanSuccess('실측 벤치마크 실행 중 오류가 발생했습니다.');
+        setRescanNotice({
+          tone: 'error',
+          text: '실측 벤치마크 실행 중 오류가 발생했습니다.'
+        });
       }
     } finally {
       if (isMountedRef.current) {
@@ -394,10 +419,21 @@ export const DiskHardwareDetailsModal: React.FC<DiskHardwareDetailsModalProps> =
           </div>
         </div>
 
-        {rescanSuccess && (
-          <div className="bg-emerald-50 dark:bg-emerald-950/60 border-b border-emerald-200 dark:border-emerald-800 px-4 py-2 flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300">
-            <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
-            <span>{rescanSuccess}</span>
+        {rescanNotice && (
+          <div
+            role={rescanNotice.tone === 'error' ? 'alert' : 'status'}
+            className={`border-b px-4 py-2 flex items-center gap-2 text-xs ${
+              rescanNotice.tone === 'error'
+                ? 'bg-rose-50 dark:bg-rose-950/60 border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300'
+                : 'bg-emerald-50 dark:bg-emerald-950/60 border-emerald-200 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300'
+            }`}
+          >
+            {rescanNotice.tone === 'error' ? (
+              <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+            )}
+            <span>{rescanNotice.text}</span>
           </div>
         )}
 
@@ -1203,12 +1239,14 @@ export const DiskHardwareDetailsModal: React.FC<DiskHardwareDetailsModalProps> =
           <span className="text-slate-500 dark:text-slate-400">
             엔진: Disk Bad Sector Scanner {PROJECT_INFO.version} Hardware Probe Engine
           </span>
-          <button
-            onClick={onClose}
-            className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold transition-colors cursor-pointer shadow-xs"
-          >
-            확인 및 닫기
-          </button>
+          {!isInline && (
+            <button
+              onClick={onClose}
+              className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold transition-colors cursor-pointer shadow-xs"
+            >
+              확인 및 닫기
+            </button>
+          )}
         </div>
       </div>
     </div>

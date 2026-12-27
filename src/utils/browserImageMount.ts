@@ -10,7 +10,11 @@
 
 import { DiskDrive, DiskHardwareSpecs, DiskVolumePartition } from '../types';
 import { detectVbrBootInfo, parsePartitionTableFromRawBytes } from './partitionParser';
-import { BAD_SECTOR_DEMO_DRIVE_ID, BAD_SECTOR_DEMO_FILE_NAME } from './demoScanScenario';
+import {
+  BAD_SECTOR_DEMO_DRIVE_ID,
+  BAD_SECTOR_DEMO_FILE_NAME,
+  resetDemoRepairedRanges
+} from './demoScanScenario';
 
 export interface MountedBrowserImageEntry {
   drive: DiskDrive;
@@ -511,6 +515,7 @@ export async function createAndMountOpfsDiagnosticDrive(): Promise<DiskDrive> {
 }
 
 export async function createAndMountBadSectorDemoDrive(): Promise<DiskDrive> {
+  resetDemoRepairedRanges();
   const bytes = buildDiagnosticFat32DiskImageBytes();
   const fileName = BAD_SECTOR_DEMO_FILE_NAME;
   const copy = new Uint8Array(bytes.length);
@@ -623,10 +628,36 @@ export async function readMountedBrowserImageRange(
   return out;
 }
 
+export async function flushMountedBrowserImageToOpfs(driveId: string): Promise<boolean> {
+  const entry = mountedImages.get(driveId);
+  if (
+    !entry ||
+    !entry.isOpfsBacked ||
+    !entry.opfsFileName ||
+    entry.dirtySectors.size === 0 ||
+    entry.file.size > 64 * 1024 * 1024
+  ) {
+    return false;
+  }
+  try {
+    const exported = await buildCompositeImageBytes(entry);
+    const saved = await saveBytesToOpfs(entry.opfsFileName, exported);
+    if (saved) {
+      entry.file = saved;
+      entry.dirtySectors.clear();
+      return true;
+    }
+  } catch {
+    // keep in dirtySectors overlay
+  }
+  return false;
+}
+
 export async function writeMountedBrowserImageRange(
   driveId: string,
   byteOffset: number,
-  payload: Uint8Array
+  payload: Uint8Array,
+  options?: { deferOpfsFlush?: boolean }
 ): Promise<{ ok: boolean; bytesWritten: number }> {
   const entry = mountedImages.get(driveId);
   if (!entry || byteOffset < 0 || byteOffset >= entry.file.size || payload.length === 0) {
@@ -653,18 +684,9 @@ export async function writeMountedBrowserImageRange(
     cursor += take;
   }
 
-  // Persist modified bytes back to OPFS if backed by OPFS and <= 64MB
-  if (entry.isOpfsBacked && entry.opfsFileName && entry.file.size <= 64 * 1024 * 1024) {
-    try {
-      const exported = await buildCompositeImageBytes(entry);
-      const saved = await saveBytesToOpfs(entry.opfsFileName, exported);
-      if (saved) {
-        entry.file = saved;
-        entry.dirtySectors.clear();
-      }
-    } catch {
-      // keep in dirtySectors overlay
-    }
+  // Persist modified bytes back to OPFS unless caller explicitly batches flushes
+  if (!options?.deferOpfsFlush) {
+    await flushMountedBrowserImageToOpfs(driveId);
   }
 
   return { ok: true, bytesWritten: cursor };

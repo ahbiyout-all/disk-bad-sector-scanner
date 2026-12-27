@@ -272,7 +272,7 @@ test('shared ModalNoticeBanner (all 5 tones) and updated modals render via React
         recommendedTargetScheme: 'GPT'
       } as any,
       canPatchImage: false,
-      selectedPartitionIds: new Set(),
+      selectedPartitionIds: new Set<string>(),
       onTogglePartitionId: () => {},
       onSelectOptimalNonOverlapping: () => {},
       onSelectAllPartitions: () => {},

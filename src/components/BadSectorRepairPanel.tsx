@@ -186,10 +186,19 @@ export const BadSectorRepairPanel: React.FC<BadSectorRepairPanelProps> = ({
     description?: string;
   } | null>(null);
 
+  const isMountedRef = useRef<boolean>(true);
   const abortRef = useRef<AbortController | null>(null);
   const trackerRef = useRef<AdaptiveScanTracker>(
     new AdaptiveScanTracker({ windowMs: 2500, pauseGapThresholdMs: 1200 })
   );
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      abortRef.current?.abort();
+    };
+  }, []);
 
   // Sync incoming initial range when user navigates from scan map/logs
   useEffect(() => {
@@ -416,16 +425,19 @@ export const BadSectorRepairPanel: React.FC<BadSectorRepairPanelProps> = ({
         {
           signal: controller.signal,
           onProgress: p => {
+            if (!isMountedRef.current) return;
             setProgressPct(p.percent);
             setActiveLba(p.currentLba);
             setThroughputMbSec(p.throughputMbSec);
 
-            const snap = trackerRef.current.update({
-              progressPct: p.percent,
-              bytesDone: p.processedSectors * sectorSize,
-              totalBytes: p.totalSectors * sectorSize
+            const snap = trackerRef.current.updateProgress({
+              percent: p.percent,
+              scannedBytes: p.processedSectors * sectorSize,
+              totalTargetBytes: p.totalSectors * sectorSize,
+              measuredSpeedMbSec: p.throughputMbSec,
+              byteLinearStage: true
             });
-            setElapsedSec(snap.elapsedSec);
+            setElapsedSec(snap.activeElapsedSec);
             setEtaSec(snap.etaSeconds);
 
             if (p.rangeUpdate) {
@@ -440,8 +452,9 @@ export const BadSectorRepairPanel: React.FC<BadSectorRepairPanelProps> = ({
         }
       );
 
+      if (!isMountedRef.current) return;
       setLastReport(report);
-      if (report.repairedBlockIds.length > 0 && mode !== 'verify_only') {
+      if (report.repairedBlockIds.length > 0 && mode !== 'verify_only' && !report.aborted) {
         onRepairSectors(drive.id, report.repairedBlockIds, report.latencyByBlockId);
       }
 
@@ -488,9 +501,20 @@ export const BadSectorRepairPanel: React.FC<BadSectorRepairPanelProps> = ({
             : '수복되지 않은 섹터는 물리적 매체 손상 가능성이 높습니다. 정상 데이터를 즉시 클로닝 후 드라이브 교체를 권장합니다.'
         });
       }
+    } catch (err) {
+      if (isMountedRef.current) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        setStatusMessage({
+          tone: 'danger',
+          title: en ? 'Repair execution failed' : '배드섹터 수복 작업 중 오류 발생',
+          description: errMsg
+        });
+      }
     } finally {
-      setIsRunning(false);
       abortRef.current = null;
+      if (isMountedRef.current) {
+        setIsRunning(false);
+      }
     }
   };
 

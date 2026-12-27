@@ -90,6 +90,10 @@ interface HealthSummaryDashboardProps {
   onOpenRepairRange?: (range: { startLba: number; endLba: number }) => void;
 }
 
+const EMPTY_SCAN_RECORDS: SavedScanRecord[] = [];
+const EMPTY_SMART_SNAPSHOTS: SmartHistorySnapshot[] = [];
+const EMPTY_CUSTOM_THRESHOLDS: CustomSmartThresholdRule[] = [];
+
 export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
   drive,
   telemetry,
@@ -110,10 +114,10 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
   onPollSmartSelfTest,
   smartLogRefreshSignal = 0,
   isTauriRuntime = false,
-  scanRecords = [],
-  smartSnapshots = [],
+  scanRecords = EMPTY_SCAN_RECORDS,
+  smartSnapshots = EMPTY_SMART_SNAPSHOTS,
   onRecordSmartSnapshot,
-  customSmartThresholds = [],
+  customSmartThresholds = EMPTY_CUSTOM_THRESHOLDS,
   forecastRiskThresholds,
   onOpenThresholdSettings,
   userSmartAliases,
@@ -255,6 +259,7 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
             scanRecords={scanRecords}
             smartSnapshots={smartSnapshots}
             customSmartThresholds={customSmartThresholds}
+            userSmartAliases={effectiveAliases}
             onStartScan={onStartScan}
             onRecordSmartSnapshot={onRecordSmartSnapshot}
           />

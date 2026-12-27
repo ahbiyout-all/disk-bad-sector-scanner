@@ -1,5 +1,6 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { SavedScanRecord, SectorBlock } from '../types';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { SavedScanRecord, SectorBlock, SmartHistorySnapshot } from '../types';
+import { ForecastRiskThresholds } from '../utils/smartFailureForecast';
 import { 
   X, 
   FileText, 
@@ -21,14 +22,24 @@ interface ExportModalProps {
   onClose: () => void;
   record: SavedScanRecord;
   badBlocks?: SectorBlock[];
+  smartSnapshots?: SmartHistorySnapshot[];
+  scanRecords?: SavedScanRecord[];
+  forecastRiskThresholds?: Partial<ForecastRiskThresholds>;
 }
 
 export const ExportModal: React.FC<ExportModalProps> = ({
   isOpen,
   onClose,
   record,
-  badBlocks = []
+  badBlocks = [],
+  smartSnapshots = [],
+  scanRecords = [],
+  forecastRiskThresholds
 }) => {
+  const forecastOptions = useMemo(
+    () => ({ smartSnapshots, scanRecords, riskThresholds: forecastRiskThresholds }),
+    [smartSnapshots, scanRecords, forecastRiskThresholds]
+  );
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [downloadSuccess, setDownloadSuccess] = useState<string | null>(null);
   const isMountedRef = useRef(true);
@@ -60,7 +71,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const handleExportPdf = async () => {
     setIsExportingPdf(true);
     try {
-      await exportPdfReport(record, badBlocks);
+      await exportPdfReport(record, badBlocks, forecastOptions);
       showExportToast('pdf');
     } catch (e) {
       console.error('PDF 내보내기 실패:', e);
@@ -72,7 +83,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   };
 
   const handleExportCsv = () => {
-    exportCsvReport(record, badBlocks);
+    exportCsvReport(record, badBlocks, forecastOptions);
     showExportToast('csv');
   };
 
@@ -298,15 +309,33 @@ export const ExportModal: React.FC<ExportModalProps> = ({
                   onClick={handleExportJson}
                   className="py-2 px-2 rounded-lg text-xs font-semibold bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 transition-colors flex items-center justify-center gap-1 cursor-pointer"
                 >
-                  <Download className="w-3 h-3" />
-                  <span>JSON (.json)</span>
+                  {downloadSuccess === 'json' ? (
+                    <>
+                      <Check className="w-3 h-3 text-emerald-500" />
+                      <span>저장 완료!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Download className="w-3 h-3" />
+                      <span>JSON (.json)</span>
+                    </>
+                  )}
                 </button>
                 <button
                   onClick={handleExportOtel}
                   className="py-2 px-2 rounded-lg text-xs font-semibold bg-sky-600 hover:bg-sky-500 text-white transition-colors flex items-center justify-center gap-1 cursor-pointer"
                 >
-                  <Activity className="w-3 h-3" />
-                  <span>OTel (.prom)</span>
+                  {downloadSuccess === 'otel' ? (
+                    <>
+                      <Check className="w-3 h-3 text-white" />
+                      <span>저장 완료!</span>
+                    </>
+                  ) : (
+                    <>
+                      <Activity className="w-3 h-3" />
+                      <span>OTel (.prom)</span>
+                    </>
+                  )}
                 </button>
               </div>
             </div>

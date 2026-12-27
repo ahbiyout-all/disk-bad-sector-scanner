@@ -431,39 +431,50 @@ export function decodeNvmeIdentifyBytes(bytes: number[]): DriveIdentifyField[] {
 
 export async function queryTauriDriveIdentify(drive: DiskDrive): Promise<DriveIdentifySnapshot> {
   if (isBrowserMountedDrive(drive)) {
-    const entry = getMountedBrowserImageEntry(drive.id);
-    const rawArr = entry
-      ? Array.from(await readMountedBrowserImageRange(drive.id, 0, entry.sectorSize))
-      : [];
-    const fields: DriveIdentifyField[] = [
-      { wordIndex: 'LBA 0', byteOffsetStart: 0, byteLength: 64, name: 'Model / Volume', rawHex: '-', decodedValue: drive.model, category: 'General' },
-      { wordIndex: 'Geometry', byteOffsetStart: 0, byteLength: 4, name: 'Logical Sector Size', rawHex: '-', decodedValue: `${entry?.sectorSize || 512} Bytes`, category: 'Geometry' },
-      { wordIndex: 'Capacity', byteOffsetStart: 0, byteLength: 8, name: 'Total LBA Sectors', rawHex: '-', decodedValue: drive.totalSectors.toLocaleString(), category: 'Geometry' },
-      {
-        wordIndex: 'Partition',
-        byteOffsetStart: 510,
-        byteLength: 2,
-        name: 'Partition Table Scheme',
-        rawHex: rawArr.length >= 512 ? `0x${rawArr[510].toString(16).padStart(2, '0')}${rawArr[511].toString(16).padStart(2, '0')}` : '-',
-        decodedValue: drive.hardwareSpecs?.partitionStyle || 'MBR (Master Boot Record)',
-        category: 'General'
-      },
-      {
-        wordIndex: 'Engine',
-        byteOffsetStart: 0,
-        byteLength: 4,
-        name: 'I/O Interface',
-        rawHex: '-',
-        decodedValue: entry?.isOpfsBacked ? 'OPFS Persistent Volume' : 'Browser File.slice() CoW',
-        category: 'Transfer'
-      }
-    ];
-    return {
-      supported: true,
-      protocol: 'ATA',
-      rawBytes: rawArr,
-      decodedFields: fields
-    };
+    try {
+      const entry = getMountedBrowserImageEntry(drive.id);
+      const rawArr = entry
+        ? Array.from(await readMountedBrowserImageRange(drive.id, 0, entry.sectorSize))
+        : [];
+      const fields: DriveIdentifyField[] = [
+        { wordIndex: 'LBA 0', byteOffsetStart: 0, byteLength: 64, name: 'Model / Volume', rawHex: '-', decodedValue: drive.model, category: 'General' },
+        { wordIndex: 'Geometry', byteOffsetStart: 0, byteLength: 4, name: 'Logical Sector Size', rawHex: '-', decodedValue: `${entry?.sectorSize || 512} Bytes`, category: 'Geometry' },
+        { wordIndex: 'Capacity', byteOffsetStart: 0, byteLength: 8, name: 'Total LBA Sectors', rawHex: '-', decodedValue: drive.totalSectors.toLocaleString(), category: 'Geometry' },
+        {
+          wordIndex: 'Partition',
+          byteOffsetStart: 510,
+          byteLength: 2,
+          name: 'Partition Table Scheme',
+          rawHex: rawArr.length >= 512 ? `0x${rawArr[510].toString(16).padStart(2, '0')}${rawArr[511].toString(16).padStart(2, '0')}` : '-',
+          decodedValue: drive.hardwareSpecs?.partitionStyle || 'MBR (Master Boot Record)',
+          category: 'General'
+        },
+        {
+          wordIndex: 'Engine',
+          byteOffsetStart: 0,
+          byteLength: 4,
+          name: 'I/O Interface',
+          rawHex: '-',
+          decodedValue: entry?.isOpfsBacked ? 'OPFS Persistent Volume' : 'Browser File.slice() CoW',
+          category: 'Transfer'
+        }
+      ];
+      return {
+        supported: true,
+        protocol: 'ATA',
+        rawBytes: rawArr,
+        decodedFields: fields
+      };
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return {
+        supported: false,
+        protocol: 'UNSUPPORTED',
+        rawBytes: [],
+        decodedFields: [],
+        reason: `브라우저 이미지 LBA 0 Identify 조회 실패: ${msg}`
+      };
+    }
   }
 
   const driveIndex = resolvePhysicalDriveIndex(drive);

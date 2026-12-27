@@ -438,7 +438,7 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
       `[시스템] 큐 구성: 비연속 ${totalToRepair}개 블록 (${nonContiguousSegmentCount}개 독립 LBA 구간, 총 ${totalPipelineSteps} 스텝)`
     ]);
 
-    const succeededIds: number[] = [];
+    let succeededIds: number[] = [];
     const repairedLatencyMap: Record<number, number> = {};
     let failedCount = 0;
     let firstFailureReason: string | null = null;
@@ -472,7 +472,8 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
       });
     };
 
-    for (let i = 0; i < totalToRepair; i++) {
+    try {
+      for (let i = 0; i < totalToRepair; i++) {
       if (
         !isMountedRef.current ||
         !isOpenRef.current ||
@@ -745,34 +746,60 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
       }
     }
 
-    if (!isMountedRef.current || !isOpenRef.current || repairRunIdRef.current !== runId) {
-      return;
-    }
-
-    setIsRepairing(false);
-    setActiveStepInfo(null);
-    if (!wasAborted) setProgress(100);
-    setRepairCompleted(true);
-    setRepairAborted(wasAborted);
-    setRepairedCountSummary(succeededIds.length);
-    setFailedCountSummary(failedCount);
-    setLastUnsupportedReason(firstFailureReason);
-
-    if (succeededIds.length > 0) {
-      setRepairLogs(prev => [
-        ...prev,
-        `[${new Date().toLocaleTimeString()}] [${wasAborted ? '부분 완료' : '완료'}] ${succeededIds.length}개 비연속 섹터 다단계 0x00 검증 수복 완료 (실패/미지원 ${failedCount}개).`
-      ]);
-      onRepairSectors(driveSnapshot.id, succeededIds, repairedLatencyMap);
-      if (onSyncRepairQueue) {
-        const succeededSet = new Set(succeededIds);
-        onSyncRepairQueue(selectedBlockIds.filter(id => !succeededSet.has(id)));
+      if (!isMountedRef.current || !isOpenRef.current || repairRunIdRef.current !== runId) {
+        return;
       }
-    } else {
+
+      if (!wasAborted) setProgress(100);
+      setRepairCompleted(true);
+      setRepairAborted(wasAborted);
+      setRepairedCountSummary(succeededIds.length);
+      setFailedCountSummary(failedCount);
+      setLastUnsupportedReason(firstFailureReason);
+
+      if (succeededIds.length > 0) {
+        setRepairLogs(prev => [
+          ...prev,
+          `[${new Date().toLocaleTimeString()}] [${wasAborted ? '부분 완료' : '완료'}] ${succeededIds.length}개 비연속 섹터 다단계 0x00 검증 수복 완료 (실패/미지원 ${failedCount}개).`
+        ]);
+        onRepairSectors(driveSnapshot.id, succeededIds, repairedLatencyMap);
+        if (onSyncRepairQueue) {
+          const succeededSet = new Set(succeededIds);
+          onSyncRepairQueue(selectedBlockIds.filter(id => !succeededSet.has(id)));
+        }
+      } else {
+        setRepairLogs(prev => [
+          ...prev,
+          `[${new Date().toLocaleTimeString()}] [${wasAborted ? '사용자 중단' : '중단'}] 물리 디스크 쓰기 권한이 없거나 중단되어 섹터 상태 및 SMART 카운터가 변경되지 않았습니다.`
+        ]);
+      }
+    } catch (err) {
+      if (!isMountedRef.current || !isOpenRef.current || repairRunIdRef.current !== runId) {
+        return;
+      }
+      const errMsg = err instanceof Error ? err.message : String(err);
+      if (!firstFailureReason) firstFailureReason = errMsg;
+      setRepairCompleted(true);
+      setRepairAborted(false);
+      setRepairedCountSummary(succeededIds.length);
+      setFailedCountSummary(Math.max(1, failedCount));
+      setLastUnsupportedReason(firstFailureReason);
       setRepairLogs(prev => [
         ...prev,
-        `[${new Date().toLocaleTimeString()}] [${wasAborted ? '사용자 중단' : '중단'}] 물리 디스크 쓰기 권한이 없거나 중단되어 섹터 상태 및 SMART 카운터가 변경되지 않았습니다.`
+        `[${new Date().toLocaleTimeString()}] [오류] 섹터 수복 중 예기치 않은 예외 발생: ${errMsg}`
       ]);
+      if (succeededIds.length > 0) {
+        onRepairSectors(driveSnapshot.id, succeededIds, repairedLatencyMap);
+        if (onSyncRepairQueue) {
+          const succeededSet = new Set(succeededIds);
+          onSyncRepairQueue(selectedBlockIds.filter(id => !succeededSet.has(id)));
+        }
+      }
+    } finally {
+      if (isMountedRef.current && repairRunIdRef.current === runId) {
+        setIsRepairing(false);
+        setActiveStepInfo(null);
+      }
     }
   };
 
@@ -1166,7 +1193,8 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
                         <input
                           type="checkbox"
                           checked={isSelected}
-                          onChange={() => {}}
+                          onClick={e => e.stopPropagation()}
+                          onChange={() => handleToggleBlock(block.id)}
                           disabled={isRepairing}
                           className="rounded border-slate-700 text-rose-600 focus:ring-rose-500 cursor-pointer shrink-0"
                         />
@@ -1325,13 +1353,15 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
         {/* Footer Actions */}
         <div className="px-4 py-3 bg-slate-950 border-t border-slate-800 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <button
-              disabled={isRepairing}
-              onClick={onClose}
-              className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
-            >
-              {repairCompleted ? '닫기 (Close)' : '취소'}
-            </button>
+            {!isInline && (
+              <button
+                disabled={isRepairing}
+                onClick={onClose}
+                className="px-3.5 py-1.5 rounded-lg text-xs font-semibold bg-slate-800 hover:bg-slate-700 text-slate-300 transition-colors disabled:opacity-50 cursor-pointer whitespace-nowrap"
+              >
+                {repairCompleted ? '닫기 (Close)' : '취소'}
+              </button>
+            )}
             {isRepairing && (
               <button
                 type="button"

@@ -96,10 +96,30 @@ export const FolderLbaIntegrityPanel: React.FC<FolderLbaIntegrityPanelProps> = (
   const filePickerRef = useRef<HTMLInputElement | null>(null);
   const folderPickerRef = useRef<HTMLInputElement | null>(null);
   const browserFilesRef = useRef<Map<string, File>>(new Map());
+  const isMountedRef = useRef<boolean>(true);
+  const probeReqIdRef = useRef<number>(0);
+  const isProbingRef = useRef<boolean>(false);
+
+  React.useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      probeReqIdRef.current += 1;
+    };
+  }, []);
 
   const tauriAvailable = isTauriDesktopRuntime();
 
   const computeSha256Hex = async (bytes: ArrayBuffer): Promise<string> => {
+    if (typeof crypto === 'undefined' || !crypto.subtle || typeof crypto.subtle.digest !== 'function') {
+      const err = new Error(
+        locale === 'en'
+          ? 'Web Crypto SHA-256 requires a secure context (HTTPS or localhost).'
+          : '브라우저 SHA-256 무결성 검사는 보안 컨텍스트(HTTPS 또는 localhost)에서만 동작합니다.'
+      );
+      err.name = 'WebCryptoUnavailableError';
+      throw err;
+    }
     const digest = await crypto.subtle.digest('SHA-256', bytes);
     return Array.from(new Uint8Array(digest))
       .map(b => b.toString(16).padStart(2, '0'))
@@ -119,7 +139,7 @@ export const FolderLbaIntegrityPanel: React.FC<FolderLbaIntegrityPanelProps> = (
   React.useEffect(() => {
     let active = true;
     if (entries.length === 0) {
-      setExtentEvalMap({});
+      setExtentEvalMap(prev => (Object.keys(prev).length === 0 ? prev : {}));
       return;
     }
     void Promise.all(
@@ -196,6 +216,7 @@ export const FolderLbaIntegrityPanel: React.FC<FolderLbaIntegrityPanelProps> = (
   }, [entries, statusFilter, searchQuery]);
 
   const runProbeForRoots = async (roots: string[], refreshBaseline: boolean) => {
+    if (isProbingRef.current) return;
     if (roots.length === 0) {
       setFeedback({
         type: 'error',
@@ -204,6 +225,8 @@ export const FolderLbaIntegrityPanel: React.FC<FolderLbaIntegrityPanelProps> = (
       return;
     }
 
+    const reqId = ++probeReqIdRef.current;
+    isProbingRef.current = true;
     setIsProbing(true);
     setFeedback(null);
     try {
@@ -211,6 +234,7 @@ export const FolderLbaIntegrityPanel: React.FC<FolderLbaIntegrityPanelProps> = (
 
       if (tauriAvailable) {
         probed = await queryTauriProbePathsIntegrity(roots, 200, 512 * 1024 * 1024);
+        if (!isMountedRef.current || probeReqIdRef.current !== reqId) return;
         if (probed === null) {
           setFeedback({
             type: 'error',
@@ -245,30 +269,53 @@ export const FolderLbaIntegrityPanel: React.FC<FolderLbaIntegrityPanelProps> = (
                 : [])
             ];
             for (const reg of probeRegions) {
-              const bytes = await readMountedBrowserImageRange(
-                driveId,
-                reg.startLba * imgEntry.sectorSize,
-                reg.sectorCount * imgEntry.sectorSize
-              );
-              const copy = new Uint8Array(bytes.length);
-              copy.set(bytes);
-              const sha256 = await computeSha256Hex(copy.buffer);
-              results.push({
-                filePath: `${root}\\${reg.label}`,
-                driveIndex: 0,
-                sizeBytes: bytes.length,
-                modifiedMs: Date.now(),
-                sha256,
-                extents: [
-                  {
-                    startLba: reg.startLba,
-                    endLba: reg.startLba + reg.sectorCount - 1,
-                    sectorCount: reg.sectorCount
-                  }
-                ],
-                status: 'ok',
-                note: `${imgEntry.drive.model} (${reg.sectorCount} sectors)`
-              });
+              try {
+                const bytes = await readMountedBrowserImageRange(
+                  driveId,
+                  reg.startLba * imgEntry.sectorSize,
+                  reg.sectorCount * imgEntry.sectorSize
+                );
+                const copy = new Uint8Array(bytes.length);
+                copy.set(bytes);
+                const sha256 = await computeSha256Hex(copy.buffer);
+                results.push({
+                  filePath: `${root}\\${reg.label}`,
+                  driveIndex: 0,
+                  sizeBytes: bytes.length,
+                  modifiedMs: Date.now(),
+                  sha256,
+                  extents: [
+                    {
+                      startLba: reg.startLba,
+                      endLba: reg.startLba + reg.sectorCount - 1,
+                      sectorCount: reg.sectorCount
+                    }
+                  ],
+                  status: 'ok',
+                  note: `${imgEntry.drive.model} (${reg.sectorCount} sectors)`
+                });
+              } catch (err: unknown) {
+                if (err instanceof Error && err.name === 'WebCryptoUnavailableError') {
+                  throw err;
+                }
+                const errMsg = err instanceof Error ? err.message : String(err);
+                results.push({
+                  filePath: `${root}\\${reg.label}`,
+                  driveIndex: 0,
+                  sizeBytes: reg.sectorCount * imgEntry.sectorSize,
+                  modifiedMs: Date.now(),
+                  sha256: null,
+                  extents: [
+                    {
+                      startLba: reg.startLba,
+                      endLba: reg.startLba + reg.sectorCount - 1,
+                      sectorCount: reg.sectorCount
+                    }
+                  ],
+                  status: 'unreadable',
+                  note: errMsg || (locale === 'en' ? 'Failed to read image region' : '이미지 영역 읽기 실패')
+                });
+              }
             }
             continue;
           }
@@ -306,7 +353,11 @@ export const FolderLbaIntegrityPanel: React.FC<FolderLbaIntegrityPanelProps> = (
                 status: 'ok',
                 note: 'Browser Web Crypto SHA-256'
               });
-            } catch {
+            } catch (err: unknown) {
+              if (err instanceof Error && err.name === 'WebCryptoUnavailableError') {
+                throw err;
+              }
+              const errMsg = err instanceof Error ? err.message : '';
               results.push({
                 filePath: vPath,
                 driveIndex: null,
@@ -315,7 +366,7 @@ export const FolderLbaIntegrityPanel: React.FC<FolderLbaIntegrityPanelProps> = (
                 sha256: null,
                 extents: [],
                 status: 'unreadable',
-                note: '파일 읽기 권한 만료'
+                note: errMsg || (locale === 'en' ? 'File read permission expired or failed' : '파일 읽기 권한 만료 또는 읽기 실패')
               });
             }
           }
@@ -323,6 +374,7 @@ export const FolderLbaIntegrityPanel: React.FC<FolderLbaIntegrityPanelProps> = (
         probed = results;
       }
 
+      if (!isMountedRef.current || probeReqIdRef.current !== reqId) return;
       const normalizePathKey = (p: string) => p.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
       const correlated = correlateIntegrityProbeResults(probed, entries, {
         watchRootResolver: fp => {
@@ -366,8 +418,21 @@ export const FolderLbaIntegrityPanel: React.FC<FolderLbaIntegrityPanelProps> = (
             ? `Checked ${probed.length} files (${correlated.bitRotAlerts.length} hash mismatch, ${correlated.badLbaAlerts.length} bad LBA overlap).`
             : `총 ${probed.length}개 항목 손상 점검 완료 (해시 불일치 ${correlated.bitRotAlerts.length}건, 배드섹터 LBA 중첩 ${correlated.badLbaAlerts.length}건).`
       });
+    } catch (err: unknown) {
+      if (!isMountedRef.current || probeReqIdRef.current !== reqId) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      setFeedback({
+        type: 'error',
+        message:
+          locale === 'en'
+            ? `Integrity check failed: ${msg}`
+            : `무결성 점검 중 오류가 발생했습니다: ${msg}`
+      });
     } finally {
-      setIsProbing(false);
+      isProbingRef.current = false;
+      if (isMountedRef.current && probeReqIdRef.current === reqId) {
+        setIsProbing(false);
+      }
     }
   };
 
@@ -389,9 +454,22 @@ export const FolderLbaIntegrityPanel: React.FC<FolderLbaIntegrityPanelProps> = (
       }
       return;
     }
-    const picked = await queryTauriPickIntegrityPaths(pickFolder);
-    if (picked && picked.length > 0) {
-      await handleAddRoots(picked);
+    try {
+      const picked = await queryTauriPickIntegrityPaths(pickFolder);
+      if (!isMountedRef.current) return;
+      if (picked && picked.length > 0) {
+        await handleAddRoots(picked);
+      }
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      const msg = err instanceof Error ? err.message : String(err);
+      setFeedback({
+        type: 'error',
+        message:
+          locale === 'en'
+            ? `Failed to open native path picker: ${msg}`
+            : `경로 선택 창을 여는 데 실패했습니다: ${msg}`
+      });
     }
   };
 

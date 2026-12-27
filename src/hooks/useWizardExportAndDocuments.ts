@@ -92,7 +92,7 @@ export function resolveExportTargetArtifacts(
 
 export function resolveWizardEngineLabel(
   deepRecoverStatus: DeepRecoverDllStatus | null,
-  fallbackVersion = '4.8.0'
+  fallbackVersion = '4.8.1'
 ): string {
   return deepRecoverStatus?.nativeDllLoaded
     ? `DiskSentinelDeepRecover.dll v${deepRecoverStatus.version}`
@@ -261,9 +261,21 @@ export function useWizardExportAndDocuments(opts: UseWizardExportAndDocumentsOpt
       );
       return;
     }
-    const bytes = await artifact.extractPayload();
-    if (bytes.length > 0) {
-      triggerBlobDownload(bytes, artifact.name);
+    try {
+      const bytes = await artifact.extractPayload();
+      if (bytes.length > 0) {
+        triggerBlobDownload(bytes, artifact.name);
+      } else {
+        opts.setExportNotice(
+          opts.en
+            ? `File "${artifact.name}" contained 0 readable bytes.`
+            : `"${artifact.name}"에서 읽을 수 있는 바이너리 데이터가 없습니다.`
+        );
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      opts.setExportNotice(msg);
+      opts.setExecutionError(msg);
     }
   };
 
@@ -342,6 +354,10 @@ export function useWizardExportAndDocuments(opts: UseWizardExportAndDocumentsOpt
           ? `Downloaded ${manifestItems.length} recovered file(s)${opts.preserveFolderStructure ? ' with folder tree + manifest' : ''} inside ${zipName} (${formatByteSize(zipBytes.length)}).`
           : `선택한 ${manifestItems.length}개 파일을 ${opts.preserveFolderStructure ? '폴더 구조 및 무결성 매니페스트와 함께 ' : ''}ZIP(${zipName}, ${formatByteSize(zipBytes.length)})으로 저장했습니다.`
       );
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      opts.setExportNotice(msg);
+      opts.setExecutionError(msg);
     } finally {
       opts.setIsExportingSelection(false);
     }
@@ -429,6 +445,7 @@ export function useWizardExportAndDocuments(opts: UseWizardExportAndDocumentsOpt
 
         const usedRelPaths = new Set<string>();
         let savedCount = 0;
+        const failedNativeFiles: string[] = [];
 
         for (let idx = 0; idx < targets.length; idx++) {
           if (expAbort.signal.aborted) break;
@@ -443,6 +460,7 @@ export function useWizardExportAndDocuments(opts: UseWizardExportAndDocumentsOpt
           let crcHex = '0x00000000';
           let itemDamageReport: ArtifactDamageReport | undefined = item.damageReport;
           let lastOutPath: string | null = null;
+          let writeFailed = false;
 
           if (item.streamExtractPayload) {
             let runningCrc = 0xffffffff;
@@ -459,7 +477,11 @@ export function useWizardExportAndDocuments(opts: UseWizardExportAndDocumentsOpt
                   relFolder || undefined,
                   sourceTargetHint
                 );
-                if (outPath) lastOutPath = outPath;
+                if (outPath) {
+                  lastOutPath = outPath;
+                } else {
+                  writeFailed = true;
+                }
                 firstChunk = false;
               },
               {
@@ -491,12 +513,15 @@ export function useWizardExportAndDocuments(opts: UseWizardExportAndDocumentsOpt
                 relFolder || undefined,
                 sourceTargetHint
               );
+              if (!lastOutPath) {
+                writeFailed = true;
+              }
               writtenBytes = bytes.length;
               crcHex = `0x${computeCrc32Ieee(bytes).toString(16).toUpperCase().padStart(8, '0')}`;
             }
           }
 
-          if (writtenBytes > 0 && lastOutPath) {
+          if (writtenBytes > 0 && lastOutPath && !writeFailed) {
             savedCount++;
             cumulativeBytesWritten += writtenBytes;
             const itemRetries = itemDamageReport?.totalRetries ?? 0;
@@ -544,44 +569,73 @@ export function useWizardExportAndDocuments(opts: UseWizardExportAndDocumentsOpt
               journalSource: item.journalSource || item.sourceMethod,
               deletedTimestampIso: item.deletedTimestampIso || null
             });
+          } else if (writtenBytes > 0 || writeFailed) {
+            failedNativeFiles.push(item.name);
           }
         }
 
+        const metadataWarnings: string[] = [];
         if (opts.preserveFolderStructure && manifestItems.length > 0) {
-          await writeRecoveredFileToDirNative(
+          const manifestOut = await writeRecoveredFileToDirNative(
             dirPath,
             'recovery_manifest.json',
             new TextEncoder().encode(buildManifestJson()),
             undefined,
             sourceTargetHint
           );
+          if (!manifestOut) {
+            metadataWarnings.push('recovery_manifest.json');
+          }
         }
         if (auditItems.length > 0 && (opts.preserveFolderStructure || totalRetryCount > 0 || totalZeroPaddedSectors > 0)) {
           const auditText = buildDamageAuditSummaryText(auditItems);
           opts.setLastDamageAuditText(auditText);
-          await writeRecoveredFileToDirNative(
+          const auditOut = await writeRecoveredFileToDirNative(
             dirPath,
             'damage_audit_report.txt',
             new TextEncoder().encode(auditText),
             undefined,
             sourceTargetHint
           );
+          if (!auditOut) {
+            metadataWarnings.push('damage_audit_report.txt');
+          }
         }
+        const failSample = failedNativeFiles.slice(0, 3).join(', ');
+        const failureSuffix =
+          failedNativeFiles.length > 0
+            ? opts.en
+              ? ` · Failed: ${failedNativeFiles.length} file(s) (${failSample}${failedNativeFiles.length > 3 ? '…' : ''})`
+              : ` · 저장 실패 ${failedNativeFiles.length}건 (${failSample}${failedNativeFiles.length > 3 ? ' 외' : ''})`
+            : '';
+        const metaSuffix =
+          metadataWarnings.length > 0
+            ? opts.en
+              ? ` · Metadata write failed: ${metadataWarnings.join(', ')}`
+              : ` · 부가 파일 저장 실패: ${metadataWarnings.join(', ')}`
+            : '';
         const baseNotice = expAbort.signal.aborted
           ? opts.en
-            ? `Streaming export stopped cleanly after saving ${savedCount} file(s) (${formatByteSize(cumulativeBytesWritten)}).`
-            : `스트리밍 저장이 중단되어 ${savedCount}개 파일(${formatByteSize(cumulativeBytesWritten)})까지 저장했습니다.`
+            ? `Streaming export stopped cleanly after saving ${savedCount} file(s) (${formatByteSize(cumulativeBytesWritten)}).${failureSuffix}${metaSuffix}`
+            : `스트리밍 저장이 중단되어 ${savedCount}개 파일(${formatByteSize(cumulativeBytesWritten)})까지 저장했습니다.${failureSuffix}${metaSuffix}`
           : opts.en
           ? `Streamed ${savedCount} file(s) (${formatByteSize(cumulativeBytesWritten)}) to ${dirPath}${
               totalZeroPaddedSectors > 0 || totalRetryCount > 0
                 ? ` · Retries: ${totalRetryCount}, 0x00 Pad: ${totalZeroPaddedSectors}s`
                 : ''
-            }`
+            }${failureSuffix}${metaSuffix}`
           : `선택한 ${savedCount}개 파일(${formatByteSize(cumulativeBytesWritten)})을 폴더(${dirPath})에 스트리밍 복구 저장했습니다.${
               totalZeroPaddedSectors > 0 || totalRetryCount > 0
                 ? ` (재시도 ${totalRetryCount}회 · 0x00 패딩 ${totalZeroPaddedSectors}섹터)`
                 : ''
-            }`;
+            }${failureSuffix}${metaSuffix}`;
+        if (failedNativeFiles.length > 0) {
+          opts.setExecutionError(
+            opts.en
+              ? `Native folder write failed for ${failedNativeFiles.length} file(s): ${failSample}`
+              : `네이티브 폴더 저장 실패 ${failedNativeFiles.length}건: ${failSample}`
+          );
+        }
         opts.setExportNotice(ramWarningBanner ? `${baseNotice} — ⚠ ${ramWarningBanner}` : baseNotice);
         return;
       }
@@ -593,6 +647,7 @@ export function useWizardExportAndDocuments(opts: UseWizardExportAndDocumentsOpt
           createWritable: () => Promise<{
             write: (data: ArrayBuffer) => Promise<void>;
             close: () => Promise<void>;
+            abort?: () => Promise<void>;
           }>;
         }>;
       };
@@ -601,8 +656,18 @@ export function useWizardExportAndDocuments(opts: UseWizardExportAndDocumentsOpt
       };
 
       if (typeof pickerWin.showDirectoryPicker === 'function') {
+        let rootDirHandle: BrowserDirHandle | null = null;
         try {
-          const rootDirHandle = await pickerWin.showDirectoryPicker();
+          rootDirHandle = await pickerWin.showDirectoryPicker();
+        } catch (err: unknown) {
+          if (err && typeof err === 'object' && 'name' in err && (err as { name: string }).name === 'AbortError') {
+            return;
+          }
+          // Picker unavailable/blocked (e.g., cross-origin iframe): fall back to ZIP download below.
+          rootDirHandle = null;
+        }
+
+        if (rootDirHandle) {
           const chosenDirName = rootDirHandle.name || '';
           const clientRisk = checkSameDriveOverwriteRisk(mediaTarget, chosenDirName);
           if (clientRisk.isSameDrive) {
@@ -637,6 +702,8 @@ export function useWizardExportAndDocuments(opts: UseWizardExportAndDocumentsOpt
             let crcHex = '0x00000000';
             let itemDamageReport: ArtifactDamageReport | undefined = item.damageReport;
 
+            let streamAborted = false;
+            let writeFailed = false;
             try {
               if (item.streamExtractPayload) {
                 let runningCrc = 0xffffffff;
@@ -664,24 +731,38 @@ export function useWizardExportAndDocuments(opts: UseWizardExportAndDocumentsOpt
                     }
                   }
                 );
+                streamAborted = Boolean(streamRes.aborted || expAbort.signal.aborted);
                 writtenBytes = streamRes.bytesWritten;
                 itemDamageReport = streamRes.damageReport;
                 crcHex = `0x${finalizeCrc32Ieee(runningCrc).toString(16).toUpperCase().padStart(8, '0')}`;
               } else {
                 const bytes = await item.extractPayload();
-                if (bytes.length > 0) {
+                if (bytes.length > 0 && !expAbort.signal.aborted) {
                   const copy = new Uint8Array(bytes.byteLength);
                   copy.set(bytes);
                   await writable.write(copy.buffer);
                   writtenBytes = bytes.length;
                   crcHex = `0x${computeCrc32Ieee(bytes).toString(16).toUpperCase().padStart(8, '0')}`;
+                } else if (expAbort.signal.aborted) {
+                  streamAborted = true;
                 }
               }
+            } catch (writeErr) {
+              writeFailed = true;
+              throw writeErr;
             } finally {
-              await writable.close();
+              if (streamAborted || writeFailed) {
+                if (typeof writable.abort === 'function') {
+                  await writable.abort().catch(() => {});
+                } else {
+                  await writable.close().catch(() => {});
+                }
+              } else {
+                await writable.close();
+              }
             }
 
-            if (writtenBytes > 0) {
+            if (writtenBytes > 0 && !streamAborted) {
               savedCount++;
               cumulativeBytesWritten += writtenBytes;
               const itemRetries = itemDamageReport?.totalRetries ?? 0;
@@ -772,10 +853,6 @@ export function useWizardExportAndDocuments(opts: UseWizardExportAndDocumentsOpt
                 }`
           );
           return;
-        } catch (err: unknown) {
-          if (err && typeof err === 'object' && 'name' in err && (err as { name: string }).name === 'AbortError') {
-            return;
-          }
         }
       }
 

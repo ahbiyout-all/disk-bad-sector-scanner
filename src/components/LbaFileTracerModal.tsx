@@ -551,6 +551,14 @@ export const LbaFileTracerModal: React.FC<LbaFileTracerModalProps> = ({
         return;
       }
       setTraceResult(res);
+    } catch (err) {
+      if (abortControllerRef.current === controller && isOpenRef.current && isMountedRef.current) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        setRepairFeedback({
+          type: 'error',
+          message: `LBA 역추적 분석 중 오류가 발생했습니다: ${errMsg}`
+        });
+      }
     } finally {
       if (abortControllerRef.current === controller && isMountedRef.current) {
         setIsTracing(false);
@@ -570,6 +578,16 @@ export const LbaFileTracerModal: React.FC<LbaFileTracerModalProps> = ({
     setLbaInput(String(safeLba));
     if (!overwriteGuardBlocked) {
       void runTrace(safeLba);
+    } else {
+      setTraceResult(null);
+      setSelectedFileKey(null);
+      setCheckedFileKeys({});
+      setConfirmRepairOpen(false);
+      setRepairFeedback(null);
+      setNativeExtentHeatmap(null);
+      setTraceStats(null);
+      setScannedCount(0);
+      setProgressNote('');
     }
     return () => {
       abortControllerRef.current?.abort();
@@ -740,6 +758,14 @@ export const LbaFileTracerModal: React.FC<LbaFileTracerModalProps> = ({
         setRepairFeedback({
           type: 'error',
           message: `제로필 재할당 실행 중단/실패: ${lastFailureReason || '물리 디스크 직접 쓰기 권한이 필요합니다.'}`
+        });
+      }
+    } catch (err) {
+      if (isMountedRef.current && isOpenRef.current) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        setRepairFeedback({
+          type: 'error',
+          message: `선택 파일 배드섹터 제로필 처리 중 예외가 발생했습니다: ${errMsg}`
         });
       }
     } finally {
@@ -1786,13 +1812,15 @@ export const LbaFileTracerModal: React.FC<LbaFileTracerModalProps> = ({
           <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
             100% Read-Only Metadata Traversal (Zero Disk Writes)
           </span>
-          <button
-            type="button"
-            onClick={onClose}
-            className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer"
-          >
-            닫기
-          </button>
+          {!isInline && (
+            <button
+              type="button"
+              onClick={onClose}
+              className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white font-bold cursor-pointer"
+            >
+              닫기
+            </button>
+          )}
         </div>
       </div>
     </div>

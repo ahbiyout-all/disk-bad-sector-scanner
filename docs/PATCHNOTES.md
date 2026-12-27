@@ -4,6 +4,26 @@ All notable changes to this project will be documented in this file. This projec
 
 ---
 
+## [v4.8.1] - 2026-12-27
+### Added & Fixed (Self-Reflection Deep Audit & Version Parity)
+- **USB 쓰기 금지 5계층 진단 및 안전 복구 도구 (`src/utils/usbWriteLockManager.ts`, `src/components/UsbWriteLockPanel.tsx`, `src/components/ExternalDeviceModal.tsx`)**:
+  - 샌드박스 환경, OS 디스크 읽기 전용 속성, 레지스트리 `WriteProtect`, 볼륨 dirty 비트, 하드웨어 EOL/물리 스위치의 5계층 원인을 정밀 분류하고 OS/부팅 드라이브 차단 가드와 함께 복구 액션·수동 명령어(`diskpart`/`reg`/`chkdsk`) 가이드를 제공.
+- **표면 검사·클론·보고서·마법사·하드웨어 상세 심층 감사 오류 수정**:
+  - `src/hooks/useSurfaceScanEngine.ts`: `handleRepairSectors` 수복 후 `buckets` 재계산 및 `selectedBlock` 동기화, 스캔 배치 루프 `catch` 기반 자동 일시정지/체크포인트 저장/경고음/알림(무한 재시도 루프 차단), `handleReprobeBlockPrecision` 드라이브·작업·프로파일 변경 stale 가드 및 `DRILL_ERROR` 예외 처리.
+  - `src/components/LbaImageClonerModal.tsx`: 브라우저 이미지 클론 루프 `try/catch/finally`(일시정지/오류 체크포인트 저장 및 실행 상태 복원), Tauri `ddrescue` 시작/일시정지 `try/catch` 및 실패 안내, 제로필 후 `session.updatedAt` 갱신 및 OPFS 영속화.
+  - `src/components/ReportModal.tsx`: PDF/HTML/CSV/JSON/OTel 내보내기 `try/catch` 및 해제 가능한 `ModalNoticeBanner` 오류 배너 추가.
+  - `src/hooks/useWizardExportAndDocuments.ts`: 네이티브 청크/단일 파일 쓰기 및 `recovery_manifest.json`/`damage_audit_report.txt` 반환값 검증으로 실패 파일 목록을 사용자 오류 배너로 명시.
+  - `src/hooks/useWizardScanRunner.ts`: `handleProbeScopePartitions` 언마운트/닫힘/대상 전환 stale 응답 차단 가드 추가.
+  - `src/components/HistoryAndComparison.tsx`: `computeScanSmartDiffWithVelocity` 비동기 예외 처리(`.catch()`) 추가.
+  - `src/components/DiskHardwareDetailsModal.tsx` & `src/utils/nativeEngine/identifyAndFeatures.ts`: 재스캔 성공/실패 배너 톤 분리(`rescanNotice`), `loadIdentifyData` 및 브라우저 마운트 이미지 IDENTIFY 경로 `try/catch` 구조화 오류 반환.
+  - `src/hooks/useSectorGridInteractions.ts`: 드래그 직후 클릭 억제 타이머(`suppressClickTimerRef`) 언마운트·재드래그 시 정리.
+  - `src/components/VendorDiagnosticsModal.tsx`: `"전제 제조사 DB 탐색"` → `"전체 제조사 DB 탐색"` 오탈자 수정.
+- **문서·버전 정합성 완전 동기화 (`v4.8.1`, `2026-12-27`)**:
+  - `docs/MODULES.md` 내 잔존하던 과거 버전 표기(`4.7.1`/`4.7.2`)를 현행화하고 USB 쓰기 금지 진단 모듈 및 감사 내역(#23)을 기록.
+  - `package.json`, `package-lock.json`, `src/config/projectInfo.ts`(`buildDate: '2026-12-27'`), Tauri/Cargo/app.manifest, 6종 C++ DLL, Rust/WinPE Lite 크레이트, Win32/C# 런처, TS 브리지, `setup.iss`, `build*.bat`, `scripts/package-*.mjs`, `.github/workflows/tauri-desktop.yml`, `README.md`, 테스트 및 활성 `docs/*` 전 계층을 **`v4.8.1`** 로 동기화(Zero-Email 검증 통과).
+
+---
+
 ## [v4.8.0] - 2026-12-24
 ### Added & Enhanced
 - **`SectorGrid.tsx` 캔버스·휠/팬·미니맵 훅 분리 (`src/hooks/useSectorGridCanvas.ts`, `src/hooks/useSectorGridInteractions.ts`)**:

@@ -1,7 +1,7 @@
 # Disk Bad Sector Scanner - Project Implementation Roadmap (ROADMAP.md)
 
 - **Application**: Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기)
-- **Current Version**: v4.8.0 (SectorGrid Hooks, Report Wear TTF & Firmware Error Summary, App Controller Split, Self-Audit Parity)
+- **Current Version**: v4.8.1 (USB Write-Lock Diagnostics, Deep Self-Reflection Audit Fixes, Docs & Full Version Parity)
 - **Author**: AhBiYout (GitHub: [AhBiYout-all](https://github.com/AhBiYout-all))
 - **Affiliation**: CISNet (https://www.cisnet.co.kr)
 - **Official Blog**: https://ahbiyoutvibe.blogspot.com/
@@ -36,6 +36,23 @@
   - C++ header/source integrity check: PASS
 - **Current Status**: `VERIFIED`
 - **Remaining Blockers**: None
+
+---
+
+### [TASK-DEEP-AUDIT-WRITELOCK-42] USB Write-Lock Diagnostics, Deep Audit Fixes & Full Version/Docs Sync (v4.8.1)
+- **Description**: `usbWriteLockManager.ts`·`UsbWriteLockPanel.tsx`로 USB 쓰기 금지 5계층 진단·OS 보호 가드·복구 명령어 가이드를 구축하고, 표면 검사/클론/보고서/마법사/하드웨어 상세/인터랙션 훅 심층 감사 결함(배치 `catch` 중단·stale 가드·OPFS 영속화·네이티브 쓰기 실패 집계·오류 배너·타이머 정리·오탈자)을 수정. `docs/MODULES.md` 잔존 과거 버전 표기를 현행화하고 전 계층을 **`v4.8.1`**(`2026-12-27`)로 완전 동기화.
+- **Priority**: P0
+- **Dependencies**: `[TASK-GRID-REPORT-CONTROLLER-AUDIT-41]`
+- **Target Files**:
+  - `src/utils/usbWriteLockManager.ts`, `src/components/UsbWriteLockPanel.tsx`, `src/components/ExternalDeviceModal.tsx`
+  - `src/hooks/useSurfaceScanEngine.ts`, `src/components/LbaImageClonerModal.tsx`, `src/components/ReportModal.tsx`
+  - `src/hooks/useWizardExportAndDocuments.ts`, `src/hooks/useWizardScanRunner.ts`, `src/components/HistoryAndComparison.tsx`
+  - `src/components/DiskHardwareDetailsModal.tsx`, `src/utils/nativeEngine/identifyAndFeatures.ts`, `src/hooks/useSectorGridInteractions.ts`, `src/components/VendorDiagnosticsModal.tsx`
+  - `package.json`, `package-lock.json`, `src/config/projectInfo.ts`, `README.md`, `docs/*`, `tests/usbWriteLockManager.test.ts`
+- **Validation**:
+  - `npm test` & `npm run lint` & `npm run build` & CI version parity / zero-email audit: PASS
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None (Windows-only Rust/C++ targets cannot be compiled inside this Linux sandbox)
 
 ---
 

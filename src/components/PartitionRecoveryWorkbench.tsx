@@ -53,8 +53,8 @@ export interface PartitionRecoveryWorkbenchProps {
   diffAckChecked: boolean;
   onToggleDiffAck: (checked: boolean) => void;
   onDownloadBackupSnapshot: () => void;
-  onApplyVerifiedPatch: () => Promise<void>;
-  onRollbackPatchedImage: () => Promise<void>;
+  onApplyVerifiedPatch: () => Promise<void> | void;
+  onRollbackPatchedImage: () => Promise<void> | void;
   hasSessionRollback: boolean;
   isApplyingPatch: boolean;
   onBrowsePartitionFiles: (partition: RecoveredPartitionArtifact) => void;

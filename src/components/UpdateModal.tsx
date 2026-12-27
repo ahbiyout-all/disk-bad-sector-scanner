@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { PROJECT_INFO, ReleaseInfo, ReleaseAsset } from '../config/projectInfo';
 import { compareVersions } from '../utils/updater';
 import {
@@ -40,6 +40,16 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
 }) => {
   const [downloadingAsset, setDownloadingAsset] = useState<string | null>(null);
   const [downloadSuccess, setDownloadSuccess] = useState<string | null>(null);
+  const downloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (downloadTimerRef.current) {
+        clearTimeout(downloadTimerRef.current);
+        downloadTimerRef.current = null;
+      }
+    };
+  }, []);
 
   if (!isOpen) return null;
 
@@ -59,7 +69,13 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
     }
     setDownloadingAsset(null);
     setDownloadSuccess(asset.name);
-    setTimeout(() => setDownloadSuccess(null), 3000);
+    if (downloadTimerRef.current) {
+      clearTimeout(downloadTimerRef.current);
+    }
+    downloadTimerRef.current = setTimeout(() => {
+      downloadTimerRef.current = null;
+      setDownloadSuccess(null);
+    }, 3000);
   };
 
   const getPlatformIcon = (platform: ReleaseAsset['platform']) => {

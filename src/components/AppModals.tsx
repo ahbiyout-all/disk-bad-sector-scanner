@@ -25,6 +25,9 @@ const CommandPaletteModal = React.lazy(() =>
   import('./CommandPaletteModal').then(m => ({ default: m.CommandPaletteModal }))
 );
 
+const EMPTY_SMART_SNAPSHOTS: SmartHistorySnapshot[] = [];
+const EMPTY_SCAN_RECORDS: SavedScanRecord[] = [];
+
 export interface AppModalsProps {
   locale: AppLocale;
   drives: DiskDrive[];
@@ -44,8 +47,8 @@ export interface AppModalsProps {
   resolveBadBlocksForRecord: (record: SavedScanRecord) => SectorBlock[];
   isUpdateModalOpen: boolean;
   updateRelease: ReleaseInfo | null;
-  updateSource: 'github' | 'fallback';
-  updateErrorMessage: string | null;
+  updateSource: 'github-live' | 'error';
+  updateErrorMessage?: string;
   onCloseUpdateModal: () => void;
   onCheckUpdatesAgain: () => void;
   isCommandPaletteOpen: boolean;
@@ -73,8 +76,8 @@ export function AppModals({
   locale,
   drives,
   selectedDriveId,
-  smartSnapshots = [],
-  scanRecords = [],
+  smartSnapshots = EMPTY_SMART_SNAPSHOTS,
+  scanRecords = EMPTY_SCAN_RECORDS,
   forecastRiskThresholds,
   activeReportRecord,
   onCloseReport,
@@ -142,6 +145,9 @@ export function AppModals({
             isOpen={!!exportTargetRecord}
             record={exportTargetRecord}
             badBlocks={resolveBadBlocksForRecord(exportTargetRecord)}
+            smartSnapshots={smartSnapshots}
+            scanRecords={scanRecords}
+            forecastRiskThresholds={forecastRiskThresholds}
             onClose={onCloseExport}
           />
         )}

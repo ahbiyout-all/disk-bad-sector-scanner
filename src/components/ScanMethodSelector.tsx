@@ -34,7 +34,11 @@ interface ScanMethodSelectorProps {
   onSelectMethod: (methodId: SpecializedScanMethodId) => void;
   isScanning: boolean;
   blocks?: SectorBlock[];
-  onRepairSectors?: (driveId: string, repairedBlockIds: number[]) => void;
+  onRepairSectors?: (
+    driveId: string,
+    repairedBlockIds: number[],
+    latencyByBlockId?: Record<number, number>
+  ) => void;
   onOpenRemapModal?: () => void;
   activeUsbPolicy?: UsbSurfaceScanPolicy;
   isUsbPolicyManual?: boolean;

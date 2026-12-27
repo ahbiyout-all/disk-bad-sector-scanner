@@ -90,7 +90,11 @@ export const RecoveryCompletionSummaryModal: React.FC<RecoveryCompletionSummaryM
           void Notification.requestPermission()
             .then(permission => {
               if (permission === 'granted') {
-                new Notification(title, { body });
+                try {
+                  new Notification(title, { body });
+                } catch {
+                  // Ignore iFrame/WebView notification restrictions gracefully
+                }
               }
             })
             .catch(() => {});

@@ -147,7 +147,7 @@ describe('Recovery Wizard Safety Playbooks', () => {
         resultSummary: {
           type: 'lost_partition',
           result: {
-            schemeDetected: 'GPT',
+            scheme: 'GPT',
             mbrSignatureValid: true,
             primaryGptHeaderPresent: true,
             backupGptVerified: true,
@@ -190,7 +190,7 @@ describe('Recovery Wizard Safety Playbooks', () => {
             ] as any,
             scannedBytes: 16384 * 512,
             diagnosticNote: 'Found overlapping candidates'
-          }
+          } as any
         },
         scanContinuationState: null,
         loadedScanDocMeta: null,

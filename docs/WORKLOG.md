@@ -1,5 +1,10 @@
 # Disk Bad Sector Scanner - Developer Work Log (작업 로그)
 
+### 2026-12-27 (v4.8.1 USB 쓰기 금지 진단/복구 · 자아성찰 심층 감사 오류 수정 · 문서 현행화 & 전 계층 버전 동기화)
+- **USB 쓰기 금지 5계층 진단/복구 (`usbWriteLockManager.ts`, `UsbWriteLockPanel.tsx`)**: 샌드박스/디스크 RO/레지스트리 `WriteProtect`/볼륨 dirty/하드웨어 EOL 분류기, OS 드라이브 보호 가드, `ExternalDeviceModal` 패널 통합 및 `tests/usbWriteLockManager.test.ts` 구축.
+- **심층 감사 오류 수정 (Passes 11–13 & 타이머 정리)**: `useSurfaceScanEngine`(수복 후 버킷/선택 동기화, 배치 `catch` 자동 일시정지, 재검사 stale 가드), `LbaImageClonerModal`(브라우저/Tauri 예외·체크포인트 복원, OPFS 영속화), `ReportModal`(내보내기 오류 배너), `useWizardExportAndDocuments`(네이티브 쓰기 실패 집계), `useWizardScanRunner`(파티션 탐색 stale 가드), `HistoryAndComparison`(`.catch()`), `DiskHardwareDetailsModal`/`identifyAndFeatures`(오류 배너·예외 구조화), `useSectorGridInteractions`(클릭 억제 타이머 정리), `VendorDiagnosticsModal`(오탈자 교정).
+- **문서·버전 철저 동기화 (`v4.8.1`, `2026-12-27`)**: `docs/MODULES.md` 잔존 과거 버전 표기(`4.7.1`/`4.7.2`) 교정 및 전 매니페스트·Rust/C++/런처·TS 브리지·스크립트·CI·테스트·`README.md`·활성 `docs/*` **`v4.8.1`** 동기화 완료. (Windows 전용 Rust/C++ 바이너리는 Linux 샌드박스 환경 제약으로 미컴파일 명시)
+
 ### 2026-12-24 (v4.8.0 SectorGrid 훅 분리 · 보고서 Wear TTF/펌웨어 오류 요약 통합 · App 컨트롤러 훅 추출 · 심층 감사 수정)
 - **`SectorGrid.tsx` 캔버스·상호작용 훅 분리**: `SectorGrid.tsx`(1,977→1,513줄)에서 HiDPI 렌더링·레이아웃·히트테스트(`src/hooks/useSectorGridCanvas.ts`)와 포인터 LBA 휠 줌·2D 드래그 팬·미니맵 스크럽(`src/hooks/useSectorGridInteractions.ts`)을 분리.
 - **보고서 Wear TTF & 펌웨어 오류 요약 통합**: `src/utils/reportDiagnosticsSummary.ts` 신설 및 `ReportModal.tsx`·`reportGenerator.ts`(PDF Section 7/HTML/CSV) 연동, HTML `escapeHtml` 적용.
