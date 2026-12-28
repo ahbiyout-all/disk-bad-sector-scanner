@@ -536,7 +536,6 @@ export default function App() {
                 onToggleNativeOsNotifications={() => prefs.setNativeOsNotificationsEnabled(p => !p)}
                 onTestNativeOsNotification={ctrl.handleTestNativeOsNotification}
                 onOpenVendorDiagnostics={() => ctrl.openHardwareTool('vendor')}
-                onOpenSupportedCatalog={() => ctrl.openHardwareTool('catalog')}
                 onOpenUpdateModal={ctrl.handleOpenUpdateModal}
               />
             </Suspense>

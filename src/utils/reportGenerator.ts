@@ -285,13 +285,13 @@ export function exportCsvReport(
   );
   const forecastRows: string[][] = [];
   if (forecast) {
-    forecastRows.push(['=== 예측 고장 확률 분석 (Predictive Failure Forecast) ===']);
-    forecastRows.push(['예측 모델', forecast.modelMode === 'hybrid_regression' ? 'OLS 회귀 + Weibull 혼합' : 'Weibull 기준선']);
+    forecastRows.push(['=== 참고용 위험 추세 분석 (Heuristic Risk Forecast) ===']);
+    forecastRows.push(['예측 모델', forecast.modelMode === 'hybrid_regression' ? 'OLS 회귀 + Weibull 휴리스틱 기준선' : 'Weibull 기준선 (고정 상수 휴리스틱)']);
     forecastRows.push(['위험 등급', formatForecastRiskKo(forecast.riskLevel)]);
     forecastRows.push(['관측 표본 수 / 기간', `${forecast.historyCount}건 / ${forecast.observationSpanDays.toFixed(1)}일`]);
-    forecastRows.push(['현재 종합 고장 위험 (90일)', forecast.currentProbPct !== null ? `${forecast.currentProbPct.toFixed(2)}%` : 'N/A']);
-    forecastRows.push(['예측 고장 확률 (30일 / 90일 / 365일)', `${forecast.forecast30dPct?.toFixed(2) ?? 'N/A'}% / ${forecast.forecast90dPct?.toFixed(2) ?? 'N/A'}% / ${forecast.forecast365dPct?.toFixed(2) ?? 'N/A'}%`]);
-    forecastRows.push(['회귀 기울기 / R²', forecast.slopePctPerDay !== null ? `${forecast.slopePctPerDay >= 0 ? '+' : ''}${forecast.slopePctPerDay.toFixed(3)}%/일 / ${forecast.rSquared?.toFixed(3) ?? 'N/A'}` : 'N/A (Weibull 기준)']);
+    forecastRows.push(['현재 참고 위험 지수 (90일)', forecast.currentProbPct !== null ? `${forecast.currentProbPct.toFixed(2)}%` : 'N/A']);
+    forecastRows.push(['참고 위험 지수 (30일 / 90일 / 365일)', `${forecast.forecast30dPct?.toFixed(2) ?? 'N/A'}% / ${forecast.forecast90dPct?.toFixed(2) ?? 'N/A'}% / ${forecast.forecast365dPct?.toFixed(2) ?? 'N/A'}%`]);
+    forecastRows.push(['회귀 기울기 / R²', forecast.slopePctPerDay !== null ? `${forecast.slopePctPerDay >= 0 ? '+' : ''}${forecast.slopePctPerDay.toFixed(3)}%/일 / ${forecast.rSquared?.toFixed(3) ?? 'N/A'}` : 'N/A (Weibull 기준선)']);
     forecastRows.push([`임계치 도달 예상 (${forecast.thresholds.warningPct}% 주의 / ${forecast.thresholds.criticalPct}% 위험)`, `${formatForecastEta(forecast.daysToWarning20)} / ${formatForecastEta(forecast.daysToCritical50)}`]);
     if (forecast.primaryDrivers.length > 0) {
       forecastRows.push(['주요 위험 요인', forecast.primaryDrivers.map(d => `${d.labelKo} (${d.valueText})`).join(', ')]);
@@ -679,8 +679,8 @@ export async function exportPdfReport(
     ctx.font = 'bold 12px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif';
     const modeTitle =
       forecast.modelMode === 'hybrid_regression'
-        ? `모델: OLS 회귀 + Weibull 혼합 (표본 ${forecast.historyCount}건 / 관측 ${forecast.observationSpanDays.toFixed(1)}일)`
-        : `모델: Weibull 조건부 기준선 (단일/초기 관측 ${forecast.historyCount}건)`;
+        ? `모델: OLS 회귀 + Weibull 휴리스틱 기준선 (표본 ${forecast.historyCount}건 / 관측 ${forecast.observationSpanDays.toFixed(1)}일)`
+        : `모델: 참고용 Weibull 기준선 — 고정 상수 휴리스틱 (관측 ${forecast.historyCount}건)`;
     ctx.fillText(modeTitle, 70, currentY + 26);
 
     const badgeColor =
@@ -920,11 +920,11 @@ export function buildHtmlReportDocument(
   const isHealthy = record.badCount === 0;
   const forecastSection = forecast
     ? `<section class="card">
-        <h2>예측 고장 확률 및 회귀 추세 요약 (Predictive Failure Forecast)</h2>
+        <h2>참고용 위험 추세 요약 (Heuristic Risk Forecast)</h2>
         <p class="meta">모델: ${
           forecast.modelMode === 'hybrid_regression'
-            ? `OLS 회귀 + Weibull 혼합 (표본 ${forecast.historyCount}건 / 관측 ${forecast.observationSpanDays.toFixed(1)}일)`
-            : `Weibull 조건부 기준선 (관측 ${forecast.historyCount}건)`
+            ? `OLS 회귀 + Weibull 휴리스틱 기준선 (표본 ${forecast.historyCount}건 / 관측 ${forecast.observationSpanDays.toFixed(1)}일)`
+            : `참고용 Weibull 기준선 — 고정 상수 휴리스틱 (관측 ${forecast.historyCount}건)`
         } · 위험 등급: <strong>${escapeHtml(formatForecastRiskKo(forecast.riskLevel))}</strong></p>
         <div class="grid">
           <div class="kpi"><span>현재 위험 (90일)</span><strong>${forecast.currentProbPct !== null ? `${forecast.currentProbPct.toFixed(2)}%` : 'N/A'}</strong></div>
@@ -1079,63 +1079,3 @@ export function exportHtmlReport(
   URL.revokeObjectURL(url);
 }
 
-/**
- * OpenTelemetry (OTel) 2026 Standard & Prometheus metric exporter
- */
-export function exportOtelMetricsReport(record: SavedScanRecord) {
-  const sanitize = (str: string) => str.replace(/[^a-zA-Z0-9_-]/g, '_');
-  const driveLabel = `device="${sanitize(record.driveModel)}",serial="${sanitize(record.driveSerial)}"`;
-
-  const lines = [
-    ...(record.healthScore !== null
-      ? [
-          '# HELP storage_device_health_score Overall health score of the storage device (0-100)',
-          '# TYPE storage_device_health_score gauge',
-          `storage_device_health_score{${driveLabel}} ${record.healthScore}`,
-          ''
-        ]
-      : []),
-    '# HELP storage_device_bad_sectors_total Total count of physical bad sectors detected',
-    '# TYPE storage_device_bad_sectors_total counter',
-    `storage_device_bad_sectors_total{${driveLabel}} ${record.badCount}`,
-    '',
-    '# HELP storage_device_critical_latency_sectors_total Sectors with response time > 500ms',
-    '# TYPE storage_device_critical_latency_sectors_total counter',
-    `storage_device_critical_latency_sectors_total{${driveLabel}} ${record.criticalCount}`,
-    '',
-    '# HELP storage_device_slow_sectors_total Sectors with response time between 150ms and 500ms',
-    '# TYPE storage_device_slow_sectors_total counter',
-    `storage_device_slow_sectors_total{${driveLabel}} ${record.slowCount}`,
-    '',
-    '# HELP storage_device_avg_latency_ms Average read response latency across surface in milliseconds',
-    '# TYPE storage_device_avg_latency_ms gauge',
-    `storage_device_avg_latency_ms{${driveLabel}} ${record.avgLatencyMs}`,
-    '',
-    '# HELP storage_device_max_latency_ms Maximum single block latency in milliseconds',
-    '# TYPE storage_device_max_latency_ms gauge',
-    `storage_device_max_latency_ms{${driveLabel}} ${record.maxLatencyMs}`,
-    ''
-  ];
-
-  // Append SMART attributes in OTel metric format
-  if (record.smartSnapshot && record.smartSnapshot.length > 0) {
-    lines.push(
-      '# HELP storage_smart_attribute_value Current normalized SMART attribute value',
-      '# TYPE storage_smart_attribute_value gauge'
-    );
-    record.smartSnapshot.forEach(attr => {
-      const attrName = sanitize(attr.name.split(' ')[0]);
-      lines.push(`storage_smart_attribute_value{${driveLabel},id="${attr.id}",name="${attrName}"} ${attr.current}`);
-    });
-  }
-
-  const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8;' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.setAttribute('download', `OTel_Prometheus_Metrics_${sanitize(record.driveSerial)}_${Date.now()}.prom`);
-  document.body.appendChild(link);
-  link.click();
-  document.body.removeChild(link);
-  URL.revokeObjectURL(url);
-}

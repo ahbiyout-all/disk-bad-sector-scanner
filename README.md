@@ -22,7 +22,7 @@
 - **6대(Hexa-DLL) 순수 창작 C++ DLL 네이티브 엔진 스위트 (`src/native/`)**:
   - **`DiskSentinelNativeCore.dll`**: Direct DMA (`VirtualAlloc` 64KB 정렬 + `StorageAdapterProperty`), Memory-Mapped Zero-Copy I/O, $O(\log K)$ 이진 분할 탐색, Slicing-by-8 CRC32 및 ATA/NVMe 패스ส루
   - **`DiskSentinelForensics.dll`**: 무의존성 Welford Z-Score 군집 탐지, $O(N \log M)$ 익스텐트 히트맵, 256-bin 섀넌 엔트로피·소거 NAND 판별, GPT IEEE 802.3 CRC32(UTF-16LE→UTF-8) & VBR 디코더
-  - **`DiskSentinelPredictive.dll`**: **Weibull 욕조 곡선 잔여 수명(RUL) 예측**, **음향 탐색 RMSSD 지터·FTL 스톨 프로파일링**, **Arrhenius(0.7 eV) 열가속·TBW 수명 모델**, **중심화 OLS S.M.A.R.T. 추세 회귀** ([기술 명세서](docs/DiskSentinel_Predictive_DLL_Specification.md))
+  - **`DiskSentinelPredictive.dll`**: **Weibull 휴리스틱 잔여 수명(RUL) 지표**, **읽기 지연 RMSSD 변동성·FTL 스톨 프로파일링**, **Arrhenius(0.7 eV) 열가속·TBW 참고 모델**, **중심화 OLS S.M.A.R.T. 추세 회귀** ([기술 명세서](docs/DiskSentinel_Predictive_DLL_Specification.md))
   - **`DiskSentinelRecovery.dll`**: **16+ 시그니처 카빙·Hamming 비트 반전 복원**, **NTFS `$MFT` USA/Runlist 디코더**, **NIST SP 800-88 `Xoshiro256**` 소거 패턴 생성·검증**, **ddrescue 도메인 구간 병합 플래너** ([기술 명세서](docs/DiskSentinel_Recovery_DLL_Specification.md))
   - **`DiskSentinelDeepRecover.dll`**: **대용량 물리/이미지 파일 심층 스캔**, **NTFS/FAT32/exFAT/ext4 Runlist·상주 파일 정밀 추출**, **원본 파일명/경로 복원 및 제로패드 손상 보고서 생성** (미배치 시 순수 Rust `rust-ipc-fallback` 완전 지원)
   - **`DiskSentinelIntegrity.dll`**: **스트리밍 FIPS 180-4 SHA-256 + Slicing-by-8 CRC32 + FNV-1a64**, **$O((E+B)\log B)$ 익스텐트 Bit-Rot/생존성 평가**, **시점 간 S.M.A.R.T. 열화 속도(Diff)**, **플릿 Watchdog SLA 매트릭스** ([기술 명세서](docs/DiskSentinel_Integrity_DLL_Specification.md) · [모듈 레지스트리](docs/MODULES.md))

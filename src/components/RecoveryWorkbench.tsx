@@ -330,10 +330,10 @@ const RECOVERY_SCENARIO_GUIDES_JSON: Record<RecoveryToolTab, RecoveryScenarioGui
       },
       {
         step: 3,
-        titleKo: '패턴 제로필 및 재할당 유도',
-        titleEn: 'Run Zero-Fill & Reallocation',
-        descriptionKo: '읽기 전용 잠금을 해제하고 0x00, 0xFF 또는 2패스(0xFF→0x00) 덮어쓰기로 펌웨어 섹터 재할당을 유도합니다.',
-        descriptionEn: 'Unlock Read-Only mode and write 0x00, 0xFF, or 2-pass patterns to trigger firmware reallocation.',
+        titleKo: '패턴 제로필 및 재할당 요청',
+        titleEn: 'Run Zero-Fill & Remap Request',
+        descriptionKo: '읽기 전용 잠금을 해제하고 0x00, 0xFF 또는 2패스(0xFF→0x00) 덮어쓰기로 CMR HDD 펌웨어 재할당을 요청합니다. (SMR/SSD/NVMe/USB 브릿지에서는 물리 재할당 미보장)',
+        descriptionEn: 'Unlock Read-Only mode and write 0x00, 0xFF, or 2-pass patterns to request CMR HDD firmware remapping. (Not guaranteed on SMR/SSD/NVMe/USB bridges.)',
         actionHintKo: '확인 문구 ZERO-FILL 입력 후 수복을 실행하세요.',
         actionHintEn: 'Type ZERO-FILL confirmation and run repair.'
       },

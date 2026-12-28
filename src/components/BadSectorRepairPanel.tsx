@@ -637,8 +637,8 @@ export const BadSectorRepairPanel: React.FC<BadSectorRepairPanelProps> = ({
                 ? 'Safely probes each queued LBA range for read errors without modifying any sector bytes.'
                 : '섹터 데이터를 변경하지 않고 대기열의 각 LBA 구간을 안전하게 재판독 검증합니다.'
               : en
-              ? 'Overwriting bad sectors permanently destroys original data in those LBAs to trigger firmware reallocation.'
-              : '배드섹터에 0x00/0xFF를 기록하면 해당 LBA의 기존 데이터가 영구 삭제되며 드라이브 펌웨어 재할당을 유도합니다.'
+              ? 'Overwriting bad sectors permanently destroys original data in those LBAs to request firmware reallocation. Note: physical remapping is NOT guaranteed on SMR HDDs, SSDs, NVMe, or USB-bridge drives. (LBA-range batch tool; single-block probe remap is in the Sector Grid modal.)'
+              : '배드섹터에 0x00/0xFF를 기록하면 해당 LBA의 기존 데이터가 영구 삭제되며 펌웨어 재할당을 요청합니다. 단, SMR HDD · SSD · NVMe · USB 브릿지에서는 물리 재할당이 보장되지 않습니다. (구간 일괄 수복 전용 · 단일 블록 프로브 수복은 섹터 그리드 수복 모달 사용)'
           }
         />
       )}

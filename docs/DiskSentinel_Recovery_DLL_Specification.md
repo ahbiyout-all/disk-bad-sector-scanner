@@ -13,10 +13,11 @@
 
 ## 1. 개발 배경 및 순수 창작 설계 의의 (Design Philosophy)
 
-Disk Bad Sector Scanner의 **Penta-DLL(5-DLL) 순수 창작 아키텍처**에서:
+Disk Bad Sector Scanner의 **Hexa-DLL(6-DLL) 순수 창작 아키텍처**에서:
 - **`DiskSentinelNativeCore.dll`**은 OS 캐시 우회 Direct DMA/S.M.A.R.T. 입출력 및 Memory-Mapped Zero-Copy 전송을,
 - **`DiskSentinelForensics.dll`**은 Welford Z-Score 군집 탐지·섀넌 엔트로피·GPT/VBR 구조 검증을,
-- **`DiskSentinelPredictive.dll`**은 Weibull RUL·음향 RMSSD 지터·Arrhenius 열가속·OLS S.M.A.R.T. 추세 회귀를,
+- **`DiskSentinelPredictive.dll`**은 Weibull 휴리스틱 RUL·읽기 지연 RMSSD 변동성·Arrhenius 열가속·OLS S.M.A.R.T. 추세 회귀를,
+- **`DiskSentinelDeepRecover.dll`**은 대용량 Raw/파티션 심층 스캔·다중 FS 파일 추출·손상 보고서를,
 - **`DiskSentinelIntegrity.dll`**은 스트리밍 SHA-256·익스텐트 Bit-Rot 생존성·스캔 Diff·플릿 Watchdog 매트릭스를 담당합니다.
 
 순수 창작 라이브러리인 **`DiskSentinelRecovery.dll`**은 커널 디바이스 핸들(`HANDLE`)에 일절 의존하지 않는 순수 바이트 버퍼 및 도메인 구간 연산 엔진으로서, **실제 손상 섹터 복구·NTFS 구조 역추적·보안 소거 검증·멀티패스 이미지 백업 스케줄링**의 4대 핵심 파이프라인을 네이티브 속도와 64비트 메모리 안전성으로 처리합니다.

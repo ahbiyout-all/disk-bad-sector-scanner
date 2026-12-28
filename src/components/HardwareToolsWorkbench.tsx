@@ -16,7 +16,6 @@ import { UserSmartAliasRecord } from '../utils/smartAttributeCatalog';
 import {
   Activity,
   Award,
-  BookOpen,
   Cpu,
   Eraser,
   FolderLock,
@@ -38,7 +37,6 @@ import { ParallelDriveScanModal } from './ParallelDriveScanModal';
 import { TrayGuardianModal } from './TrayGuardianModal';
 import { DriveFeaturesModal } from './DriveFeaturesModal';
 import { VendorDiagnosticsModal } from './VendorDiagnosticsModal';
-import { SupportedProductsCatalogModal } from './SupportedProductsCatalogModal';
 import { FolderLbaIntegrityPanel } from './FolderLbaIntegrityPanel';
 import { SmartRemapModal } from './SmartRemapModal';
 import { SanitizeTrimModal } from './SanitizeTrimModal';
@@ -188,7 +186,7 @@ export const HardwareToolsWorkbench: React.FC<HardwareToolsWorkbenchProps> = ({
     },
     {
       id: 'features',
-      label: en ? 'AAM / APM' : '기능 제어',
+      label: en ? 'APM / Cache' : '전원·캐시 제어',
       icon: <Sliders className="w-3.5 h-3.5 shrink-0" />,
       driveRequired: true
     },
@@ -197,12 +195,6 @@ export const HardwareToolsWorkbench: React.FC<HardwareToolsWorkbenchProps> = ({
       label: en ? 'Vendor Suite' : '제조사 진단',
       icon: <Award className="w-3.5 h-3.5 shrink-0" />,
       driveRequired: true
-    },
-    {
-      id: 'catalog',
-      label: en ? 'Catalog' : '지원 목록',
-      icon: <BookOpen className="w-3.5 h-3.5 shrink-0" />,
-      driveRequired: false
     }
   ];
 
@@ -460,7 +452,6 @@ export const HardwareToolsWorkbench: React.FC<HardwareToolsWorkbenchProps> = ({
               activeDrive={activeDrive}
               telemetry={telemetry}
               onOpenUsbModal={() => onSelectTool('usb')}
-              onOpenCatalogModal={() => onSelectTool('catalog')}
               onOpenRemapModal={() => {
                 if (onOpenRemapModal) {
                   onOpenRemapModal();
@@ -471,15 +462,6 @@ export const HardwareToolsWorkbench: React.FC<HardwareToolsWorkbenchProps> = ({
               onRefreshSmart={() => {
                 void onRescanDrives();
               }}
-            />
-          )}
-
-          {activeTool === 'catalog' && (
-            <SupportedProductsCatalogModal
-              isOpen={true}
-              isInline={true}
-              onClose={() => {}}
-              onSelectVendorForDiagnostic={() => onSelectTool('vendor')}
             />
           )}
 

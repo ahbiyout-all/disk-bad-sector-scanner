@@ -180,8 +180,6 @@ export interface HelpGuideModalProps {
   isInline?: boolean;
   onClose: () => void;
   onOpenVendorDiagnostics?: () => void;
-  onOpenSupportedCatalog?: () => void;
-  onOpenDllDocs?: () => void;
   onOpenUpdateModal?: () => void;
   onOpenAboutModal?: () => void;
 }
@@ -191,8 +189,6 @@ export const HelpGuideModal: React.FC<HelpGuideModalProps> = ({
   isInline = false,
   onClose,
   onOpenVendorDiagnostics,
-  onOpenSupportedCatalog,
-  onOpenDllDocs,
   onOpenUpdateModal,
   onOpenAboutModal
 }) => {
@@ -638,39 +634,7 @@ export const HelpGuideModal: React.FC<HelpGuideModalProps> = ({
             <div className="text-[11px] font-bold text-slate-400 uppercase tracking-wider mb-2">
               전문가 도구 및 공식 정보 바로가기
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              {onOpenSupportedCatalog && (
-                <button
-                  onClick={() => {
-                    onClose();
-                    onOpenSupportedCatalog();
-                  }}
-                  className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 text-left transition-colors cursor-pointer group"
-                >
-                  <div className="font-bold text-xs text-slate-800 dark:text-slate-200 flex items-center gap-1 group-hover:text-blue-600">
-                    <HardDrive className="w-3.5 h-3.5 text-blue-500" />
-                    <span>하드웨어 카탈로그</span>
-                  </div>
-                  <div className="text-[10px] text-slate-400 mt-0.5">제조사 공식 툴 안내</div>
-                </button>
-              )}
-
-              {onOpenDllDocs && (
-                <button
-                  onClick={() => {
-                    onClose();
-                    onOpenDllDocs();
-                  }}
-                  className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 text-left transition-colors cursor-pointer group"
-                >
-                  <div className="font-bold text-xs text-slate-800 dark:text-slate-200 flex items-center gap-1 group-hover:text-blue-600">
-                    <Terminal className="w-3.5 h-3.5 text-blue-500" />
-                    <span>Penta-DLL 명세서</span>
-                  </div>
-                  <div className="text-[10px] text-slate-400 mt-0.5">5대 네이티브 엔진</div>
-                </button>
-              )}
-
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               {onOpenUpdateModal && (
                 <button
                   onClick={() => {

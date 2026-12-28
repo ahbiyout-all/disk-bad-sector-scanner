@@ -11,7 +11,7 @@
 
 ## 1. 개요 (Overview)
 
-Disk Bad Sector Scanner는 고성능 하드웨어 표면 정밀 진단 시스템으로, 웹 프론트엔드 UI 계층과 저수준 하드웨어 다이렉트 I/O를 제어하는 **순수 독자 창작 C++ 네이티브 엔진(`DiskSentinelNativeCore.dll`)**, OS 핸들 의존 없이 고속 통계·엔트로피·파티션 무결성을 연산하는 **순수 창작 포렌식 엔진(`DiskSentinelForensics.dll`)**, Weibull RUL·음향 탐색 RMSSD 지터·Arrhenius 열가속·S.M.A.R.T. OLS 추세 회귀를 연산하는 **순수 창작 예지 진단 엔진(`DiskSentinelPredictive.dll`)**, 16-시그니처 파일 카빙·NTFS `$MFT` USA/Runlist 디코더·NIST SP 800-88 `Xoshiro256**` 소거 검증·ddrescue 도메인 구간 플래너를 제공하는 **순수 창작 데이터 복구 엔진(`DiskSentinelRecovery.dll`)**, 대용량 Raw/파티션 심층 스캔과 다중 FS(NTFS/FAT32/exFAT/ext4) 파일 추출·보고서를 수행하는 **순수 창작 심층 복구 엔진(`DiskSentinelDeepRecover.dll`)**, 그리고 스트리밍 FIPS 180-4 SHA-256·Slicing-by-8 CRC32·$O((E+B)\log B)$ 익스텐트 Bit-Rot/배드섹터 생존성 평가·시점 간 S.M.A.R.T. 열화 속도(Diff)·플릿 Watchdog SLA 매트릭스를 연산하는 **순수 창작 무결성·Watchdog 엔진(`DiskSentinelIntegrity.dll`)**의 **6-DLL(Hexa-DLL) 순수 창작 아키텍처**로 구성되어 있습니다.
+Disk Bad Sector Scanner는 고성능 하드웨어 표면 정밀 진단 시스템으로, 웹 프론트엔드 UI 계층과 저수준 하드웨어 다이렉트 I/O를 제어하는 **순수 독자 창작 C++ 네이티브 엔진(`DiskSentinelNativeCore.dll`)**, OS 핸들 의존 없이 고속 통계·엔트로피·파티션 무결성을 연산하는 **순수 창작 포렌식 엔진(`DiskSentinelForensics.dll`)**, Weibull 휴리스틱 RUL·읽기 지연 RMSSD 변동성·Arrhenius 열가속 참고 모델·S.M.A.R.T. OLS 추세 회귀를 연산하는 **순수 창작 예지 진단 엔진(`DiskSentinelPredictive.dll`)**, 16-시그니처 파일 카빙·NTFS `$MFT` USA/Runlist 디코더·NIST SP 800-88 `Xoshiro256**` 소거 검증·ddrescue 도메인 구간 플래너를 제공하는 **순수 창작 데이터 복구 엔진(`DiskSentinelRecovery.dll`)**, 대용량 Raw/파티션 심층 스캔과 다중 FS(NTFS/FAT32/exFAT/ext4) 파일 추출·보고서를 수행하는 **순수 창작 심층 복구 엔진(`DiskSentinelDeepRecover.dll`)**, 그리고 스트리밍 FIPS 180-4 SHA-256·Slicing-by-8 CRC32·$O((E+B)\log B)$ 익스텐트 Bit-Rot/배드섹터 생존성 평가·시점 간 S.M.A.R.T. 열화 속도(Diff)·플릿 Watchdog SLA 매트릭스를 연산하는 **순수 창작 무결성·Watchdog 엔진(`DiskSentinelIntegrity.dll`)**의 **6-DLL(Hexa-DLL) 순수 창작 아키텍처**로 구성되어 있습니다.
 
 본 문서는 프로젝트 내 모든 핵심 모듈의 역할, 아키텍처, 기존 네이티브 코드 감사 결과(버그 및 개선 사항), 그리고 **순수 창작 DLL들의 동작 원리와 세부 인터페이스**를 상세히 기록합니다.
 
@@ -114,13 +114,13 @@ Disk Bad Sector Scanner는 고성능 하드웨어 표면 정밀 진단 시스템
   6. `DSF_InspectVbrBootSector`: NTFS(`$MFT` LCN), FAT32, exFAT 볼륨 부트 레코드(VBR) 2의 거듭제곱 BPB/시프트 검증 및 기하 구조 디코딩.
 - **Tauri 통합**: `src-tauri/src/main.rs`가 Windows에서 `LoadLibraryW`로 `DiskSentinelForensics.dll`을 동적 로드(비Windows·미배치 시 Rust 패리티 자동 폴백)하고, `src/utils/forensicsDllBridge.ts`를 통해 `SectorHexPartitionModal`(섀넌 엔트로피·CRC32·VBR·GPT 헤더/배열 무결성)과 `LatencyHistogramDashboard`(Z-Score 열화 밴드)에 실시간 연동합니다.
 
-### 2.5 신규 순수 창작 장애 예측·음향 진동 DLL (`DiskSentinelPredictive.dll`)
-- **개발 목적**: 커널 핸들 비의존 환경에서 S.M.A.R.T.·NVMe 마모·온도·연속 LBA 지연 샘플을 결합해 미래 고장 확률, 잔여 수명(RUL), 음향 탐색 진동 및 열화 추세를 정량 예측하는 독립 C ABI 라이브러리 (`docs/DiskSentinel_Predictive_DLL_Specification.md` 참조).
+### 2.5 순수 창작 위험 지표·지연 변동성 DLL (`DiskSentinelPredictive.dll`)
+- **개발 목적**: 커널 핸들 비의존 환경에서 S.M.A.R.T.·NVMe 마모·온도·연속 LBA 지연 샘플을 결합해 참고용 위험 지수(고정 상수 휴리스틱 RUL/열화 지표)와 읽기 지연 변동성을 연산하는 독립 C ABI 라이브러리 (`docs/DiskSentinel_Predictive_DLL_Specification.md` 참조).
 - **탑재 5대 익스포트 API & Tauri IPC 연동**:
   1. `DSP_GetPredictiveEngineInfo`: 엔진 버전(`4.8.1`), 기능 마스크(`0x0F`) 및 Weibull($1 - e^{-1}$)·OLS($R^2 = 1.0$) 결정적 수학 자가 테스트 검증.
-  2. `DSP_ComputeWeibullRul`: 매체별(HDD/SATA SSD/NVMe/USB) Weibull 형상($\beta$)·척도($\eta$) 동적 보정 및 30/90/365일 조건부 고장 확률·중앙값 RUL(일) 산출.
-  3. `DSP_AnalyzeAcousticSeekProfile`: 연속 탐색 지연 **RMSSD 지터**, 순차 vs 스트라이드 지터 분리, FTL GC/헤드 재시도 마이크로 스톨 버스트 및 공진비 연산.
-  4. `DSP_EvaluateThermalWearStress`: Arrhenius 열가속 방정식($E_a=0.7\text{eV}, T_{\text{ref}}=35^\circ\text{C}$) 기반 등가 노화 시간, 일일 TBW 쓰기율 및 잔여 연수 평가.
+  2. `DSP_ComputeWeibullRul`: 매체별(HDD/SATA SSD/NVMe/USB) 고정 기준 상수($\beta, \eta$) 기반 참고용 Weibull 조건부 위험 지수·중앙값 RUL(일) 산출. (제조사 필드 고장 데이터셋으로 보정된 실측 확률이 아님)
+  3. `DSP_AnalyzeAcousticSeekProfile`: 연속 읽기 지연 **RMSSD 변동성 지터**, 순차 vs 스트라이드 지터 분리, FTL GC/헤드 재시도 마이크로 스톨 버스트 및 변동비 연산. (마이크/물리 음향 센서 계측이 아닌 I/O 지연 기반 지표)
+  4. `DSP_EvaluateThermalWearStress`: Arrhenius 열가속 방정식($E_a=0.7\text{eV}, T_{\text{ref}}=35^\circ\text{C}$) 기반 참고용 등가 노화 시간, 일일 TBW 쓰기율 및 잔여 연수 추정.
   5. `DSP_ProjectSmartDegradationTrend`: 중심화 2-Pass OLS 선형 회귀로 일 변화율, $R^2$, 30일 전망치 및 주의/위험 임계치 도달 예상 일수 산출.
 - **Tauri 통합**: `src-tauri/src/main.rs`가 Windows에서 `LoadLibraryW`로 `DiskSentinelPredictive.dll`을 동적 로드하고, Rust/TypeScript 동일 수리 패리티 fallback과 함께 `LatencyHistogramDashboard`, `HealthSummaryDashboard`, `SmartAttributeTrendChart`에 실시간 반영합니다.
 
@@ -155,14 +155,14 @@ Disk Bad Sector Scanner는 고성능 하드웨어 표면 정밀 진단 시스템
 - 웹 브라우저 환경에서 실제 PC의 물리 드라이브 파일(`\\.\PhysicalDrive0`), 로컬 백업 이미지/VHD 파일(`createNativeDriveFromFile`)을 네이티브 DMA 방식으로 마운트하여 실시간 표면 블록 읽기 에뮬레이션 및 실제 I/O 프로토콜 처리.
 
 ### 3.2 수복 워크플로우 엔진 (`src/components/SmartRemapModal.tsx`)
-- LBA 블록 대상 직접 Win32 제로필(`0x00`) 덮어쓰기, Read-Back 무결성 재판독 검증 및 드라이브 펌웨어 보류 섹터 재할당 유도.
+- LBA 블록 대상 직접 Win32 제로필(`0x00`) 덮어쓰기, Read-Back 무결성 재판독 검증 및 전통적 CMR HDD 보류 섹터 재할당 요청 (SMR/SSD/NVMe/USB 브릿지에서는 물리 재할당 미보장 안내 명시).
 - 매체별(NVMe, SATA SSD, HDD, USB) 속도 프로필 기반 복구 예상 완료 시간 및 파일 시스템 손상 경고 2단계 안전 모달 탑재.
 
 ### 3.3 실시간 자동 업데이트 모듈 (`src/components/UpdateNotificationModal.tsx`)
 - GitHub Releases 최신 태그(`https://api.github.com/repos/AhBiYout-all/disk-bad-sector-scanner/releases/latest`)를 비동기 폴링하여 새 릴리스 감지 시 원클릭 업데이트 모달 표시.
 
-### 3.4 네이티브 기술 백서 뷰어 (`src/components/DllDocsModal.tsx`)
-- C ABI 구조체, C#/Python/Rust 예제 코드, 컴파일러 지침 및 클립보드 복사 인터페이스 제공.
+### 3.4 네이티브 기술 백서 뷰어 (제거됨 — v4.8.1)
+- 인앱 중복 기술 문서 뷰어(`DllDocsModal.tsx`)와 제품 카탈로그(`SupportedProductsCatalogModal.tsx`)는 유지보수 효율화를 위해 제거되었으며, 기술 명세는 `docs/` 마크다운 문서로 단일화되었습니다.
 
 ### 3.5 D3 실시간 레이턴시 분포 히스토그램 (`src/components/LatencyHistogramDashboard.tsx`)
 - 실시간 섹터 검사 레이턴시(`ms`) 및 읽기 속도(`MB/s`) 분포를 D3 빈(Bin)·로그/선형 스케일로 시각화.

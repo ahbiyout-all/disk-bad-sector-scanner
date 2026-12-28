@@ -36,7 +36,7 @@ export const PredictivePrognosticsPanel: React.FC<PredictivePrognosticsPanelProp
           <div className="flex items-center gap-2">
             <Cpu className="w-4 h-4 text-blue-500 shrink-0" />
             <h3 className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-              Weibull 잔여 수명(RUL) · Arrhenius 열화 스트레스 예측
+              참고용 수명·열화 위험 지수 (Weibull · Arrhenius 휴리스틱 추정)
             </h3>
           </div>
           <div className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 flex items-center gap-2">
@@ -79,7 +79,11 @@ export const PredictivePrognosticsPanel: React.FC<PredictivePrognosticsPanelProp
             커널 S.M.A.R.T. 및 가동시간 텔레메트리 대기 (N/A — 실측 센서 연결 시 자동 산출)
           </div>
         ) : (
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 pt-3 text-xs">
+          <div className="pt-2.5 space-y-2.5">
+            <div className="text-[10px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/50 rounded px-2.5 py-1.5">
+              주의: 아래 수치는 제조사 필드 고장 데이터셋으로 보정된 실측 확률이 아니라, 고정 기준 상수(β/η)와 단일 시점 온도로 계산한 <strong>참고용 위험 지표</strong>입니다.
+            </div>
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 text-xs">
             {/* Weibull RUL Summary */}
             <div className="space-y-2">
               <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
@@ -206,6 +210,7 @@ export const PredictivePrognosticsPanel: React.FC<PredictivePrognosticsPanelProp
                 </div>
               )}
             </div>
+          </div>
           </div>
         )}
       </section>

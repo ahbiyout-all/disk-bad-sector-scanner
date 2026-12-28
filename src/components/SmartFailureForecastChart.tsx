@@ -293,7 +293,7 @@ export const SmartFailureForecastChart: React.FC<SmartFailureForecastChartProps>
             </span>
           </div>
           <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-            누적된 건강 스냅샷({forecast.historyPoints.length}건)의 OLS 선형 회귀 추세와 95% 예측 구간 및 Weibull 조건부 고장 확률을 교차 분석합니다.
+            누적된 건강 스냅샷({forecast.historyPoints.length}건)의 OLS 선형 회귀 추세와 참고용 Weibull 기준선(고정 상수 휴리스틱)을 함께 표시합니다.
           </p>
         </div>
 
@@ -503,7 +503,7 @@ export const SmartFailureForecastChart: React.FC<SmartFailureForecastChartProps>
             <ModalNoticeBanner
               tone="info"
               title="회귀 추세선 계산을 위해 최소 1시간 이상 간격의 스냅샷 2건 이상이 필요합니다"
-              description="현재는 실시간 센서 기반 Weibull 조건부 고장 확률 곡선만 표시하고 있습니다. 주기적인 스냅샷 저장 또는 표면 검사가 누적되면 OLS 회귀 추세선과 95% 예측 구간이 활성화됩니다."
+              description="현재는 고정 기준 상수 기반의 참고용 Weibull 휴리스틱 곡선만 표시하고 있습니다(실측 필드 데이터셋 보정 아님). 주기적인 스냅샷 저장 또는 표면 검사가 누적되면 OLS 회귀 추세선과 예측 구간이 활성화됩니다."
             />
           )}
 

@@ -5331,9 +5331,9 @@ async fn analyze_acoustic_seek_profile(
     );
 
     let (grade, summary) = if score >= 70.0 {
-        (3u32, if is_solid_state { "Severe FTL GC/die-stall spikes detected" } else { "Severe actuator seek settling oscillation detected" })
+        (3u32, if is_solid_state { "Severe FTL GC/die-stall spikes detected" } else { "Severe read-latency jitter spikes detected" })
     } else if score >= 42.0 {
-        (2u32, if is_solid_state { "Elevated NAND write-amplification / GC latency jitter" } else { "Moderate mechanical seek-jitter / track retry resonance" })
+        (2u32, if is_solid_state { "Elevated NAND write-amplification / GC latency jitter" } else { "Moderate I/O latency jitter / retry variance" })
     } else if score >= 18.0 {
         (1u32, if is_solid_state { "Mild controller queue jitter within normal tolerance" } else { "Minor rotational seek step variance" })
     } else {

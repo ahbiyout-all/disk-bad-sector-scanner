@@ -412,12 +412,12 @@ DSP_API bool DSP_CALL DSP_AnalyzeAcousticSeekProfile(
         grade = 3U;
         summary = isSolidState
             ? "Severe FTL GC/die-stall spikes detected"
-            : "Severe actuator seek settling oscillation detected";
+            : "Severe read-latency jitter spikes detected";
     } else if (score >= 42.0) {
         grade = 2U;
         summary = isSolidState
             ? "Elevated NAND write-amplification / GC latency jitter"
-            : "Moderate mechanical seek-jitter / track retry resonance";
+            : "Moderate I/O latency jitter / retry variance";
     } else if (score >= 18.0) {
         grade = 1U;
         summary = isSolidState

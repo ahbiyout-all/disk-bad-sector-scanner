@@ -185,8 +185,8 @@ test('buildHtmlReportDocument includes predictive forecast summary and escapes X
     { smartSnapshots: snaps, scanRecords: [xssRecord] }
   );
 
-  assert.match(html, /예측 고장 확률 및 회귀 추세 요약/);
-  assert.match(html, /OLS 회귀 \+ Weibull 혼합/);
+  assert.match(html, /참고용 위험 추세 요약/);
+  assert.match(html, /OLS 회귀 \+ Weibull 휴리스틱 기준선/);
   assert.doesNotMatch(html, /<script>alert\("xss"\)<\/script>/);
   assert.match(html, /&lt;script&gt;alert\(&quot;xss&quot;\)&lt;\/script&gt;/);
   assert.doesNotMatch(html, /<img src=x onerror=alert\(1\)>/);

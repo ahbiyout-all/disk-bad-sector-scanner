@@ -28,12 +28,11 @@ export type HardwareToolTab =
   | 'watchdog'
   | 'features'
   | 'vendor'
-  | 'catalog'
   | 'integrity'
   | 'remap'
   | 'sanitize';
 
-export type SettingsPanelTab = 'options' | 'dlldocs' | 'guide' | 'about';
+export type SettingsPanelTab = 'options' | 'guide' | 'about';
 
 export type AppLocale = 'ko' | 'en';
 

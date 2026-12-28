@@ -13,13 +13,14 @@
 
 ## 1. 개발 배경 및 순수 창작 설계 의의 (Design Philosophy)
 
-기존 4-DLL 아키텍처에 **5번째 순수 창작 네이티브 라이브러리(`DiskSentinelIntegrity.dll`)**가 합류함으로써 Disk Bad Sector Scanner는 **Penta-DLL(5-DLL) 순수 창작 네이티브 엔진 스위트**를 완성합니다:
+현재 Disk Bad Sector Scanner의 **Hexa-DLL(6-DLL) 순수 창작 네이티브 엔진 스위트** 구성은 다음과 같습니다:
 
 1. **`DiskSentinelNativeCore.dll`**: OS 캐시 우회 Direct DMA, Memory-Mapped Zero-Copy I/O, $O(\log K)$ 이진 분할 탐색, S.M.A.R.T./NVMe 패스스루
 2. **`DiskSentinelForensics.dll`**: Welford 단일 패스 Z-Score, 익스텐트 히트맵, 섀넌 엔트로피, GPT CRC32/VBR 구조 검증
-3. **`DiskSentinelPredictive.dll`**: Weibull RUL 예측, 음향 RMSSD 지터/FTL 스톨 분석, Arrhenius 열가속, OLS S.M.A.R.T. 추세 회귀
+3. **`DiskSentinelPredictive.dll`**: Weibull 휴리스틱 RUL 지표, 읽기 지연 RMSSD 변동성/FTL 스톨 분석, Arrhenius 열가속, OLS S.M.A.R.T. 추세 회귀
 4. **`DiskSentinelRecovery.dll`**: 16+ 시그니처 카빙·Hamming 복원, NTFS `$MFT` USA/Runlist 디코더, NIST `Xoshiro256**` 소거 검증, ddrescue 구간 플래너
-5. **`DiskSentinelIntegrity.dll`** *(제5 순수 창작 DLL)*: 커널 핸들에 일절 의존하지 않고 **암호학적 해시 스트리밍, LBA 익스텐트-결함 교차 상관분석, 스캔 시점 간 열화 속도 차분(Diff), 다중 드라이브 워치독 SLA 매트릭스 평가**를 C++ 네이티브 속도로 일원화합니다.
+5. **`DiskSentinelDeepRecover.dll`**: 대용량 Raw/파티션 심층 스캔, 다중 FS(NTFS/FAT32/exFAT/ext4) 파일 추출 및 손상 보고서
+6. **`DiskSentinelIntegrity.dll`**: 커널 핸들에 일절 의존하지 않고 **암호학적 해시 스트리밍, LBA 익스텐트-결함 교차 상관분석, 스캔 시점 간 열화 속도 차분(Diff), 다중 드라이브 워치독 SLA 매트릭스 평가**를 C++ 네이티브 속도로 일원화합니다.
 
 ### 왜 `DiskSentinelIntegrity.dll`이 별도 창작 DLL로 적합한가?
 - **대용량 파일 스트리밍 SHA-256 오프로드**: `sha256_file_streaming`(Tauri `main.rs`)이 64KB 청크 단위로 파일을 읽을 때 Windows에서는 `LoadLibraryW`로 로드된 `DiskSentinelIntegrity.dll`의 `DSI_Sha256Init` / `DSI_Sha256Update` / `DSI_Sha256Final`을 직접 호출해 C++ `-O2/-O3` 최적화 FIPS 180-4 압축 루프로 해시를 계산합니다.

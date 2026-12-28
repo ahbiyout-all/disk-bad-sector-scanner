@@ -9,9 +9,8 @@ import {
 import { DiskSentinelMigrationBundle } from '../utils/dataMigration';
 import { UserSmartAliasRecord } from '../utils/smartAttributeCatalog';
 import { ForecastRiskThresholds } from '../utils/smartFailureForecast';
-import { Cpu, HelpCircle, Info, Settings } from 'lucide-react';
+import { HelpCircle, Info, Settings } from 'lucide-react';
 import { OptionsModal, OptionsModalSubTab } from './OptionsModal';
-import { DllDocsModal } from './DllDocsModal';
 import { HelpGuideModal } from './HelpGuideModal';
 import { AboutModal } from './AboutModal';
 
@@ -50,7 +49,6 @@ export interface SettingsWorkbenchProps {
   onToggleNativeOsNotifications: () => void;
   onTestNativeOsNotification: () => void;
   onOpenVendorDiagnostics: () => void;
-  onOpenSupportedCatalog: () => void;
   onOpenUpdateModal: () => void;
 }
 
@@ -86,7 +84,6 @@ export const SettingsWorkbench: React.FC<SettingsWorkbenchProps> = ({
   onToggleNativeOsNotifications,
   onTestNativeOsNotification,
   onOpenVendorDiagnostics,
-  onOpenSupportedCatalog,
   onOpenUpdateModal
 }) => {
   const en = locale === 'en';
@@ -100,11 +97,6 @@ export const SettingsWorkbench: React.FC<SettingsWorkbenchProps> = ({
       id: 'options',
       label: en ? 'Preferences' : '환경설정',
       icon: <Settings className="w-3.5 h-3.5 shrink-0" />
-    },
-    {
-      id: 'dlldocs',
-      label: en ? 'Native DLL Specs' : 'PC 엔진 정보 (고급)',
-      icon: <Cpu className="w-3.5 h-3.5 shrink-0" />
     },
     {
       id: 'guide',
@@ -186,22 +178,12 @@ export const SettingsWorkbench: React.FC<SettingsWorkbenchProps> = ({
           />
         )}
 
-        {activePanel === 'dlldocs' && (
-          <DllDocsModal
-            isOpen={true}
-            isInline={true}
-            onClose={() => {}}
-          />
-        )}
-
         {activePanel === 'guide' && (
           <HelpGuideModal
             isOpen={true}
             isInline={true}
             onClose={() => {}}
             onOpenVendorDiagnostics={onOpenVendorDiagnostics}
-            onOpenSupportedCatalog={onOpenSupportedCatalog}
-            onOpenDllDocs={() => onSelectPanel('dlldocs')}
             onOpenUpdateModal={onOpenUpdateModal}
             onOpenAboutModal={() => onSelectPanel('about')}
           />

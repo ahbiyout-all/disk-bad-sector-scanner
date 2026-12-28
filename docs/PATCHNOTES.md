@@ -4,8 +4,13 @@ All notable changes to this project will be documented in this file. This projec
 
 ---
 
-## [v4.8.1] - 2026-12-27
+## [v4.8.1] - 2026-12-27 (2026-12-28 후속 정비 포함)
 ### Added & Fixed (Self-Reflection Deep Audit & Version Parity)
+- **2026-12-28 배포 경량화·저가치 기능 정리·3계층 정합성 정비**:
+  - **GitHub Releases 필수 4종 패키지 축소**: `.github/workflows/tauri-desktop.yml`에 `--no-bundle`을 적용하고 중복 WinPE ZIP/개별 EXE 업로드를 제거해 `Setup_v*.exe`, `Desktop-Portable-*-x64.zip`, `WinPE-Full-AllInOne-*-x64.zip`, `WinPE-Lite-v*-x64.zip` 4종만 배포.
+  - **Inno Setup 실제 Tauri v2 실행 파일 패치**: `setup.iss` 스테이징 단계에서 레거시 C# 런처 스텁(`DiskSentinelLauncher.cs`) 대신 실제 Tauri v2 `src-tauri/target/release/DiskBadSectorScanner.exe`를 패키징하도록 수정.
+  - **저가치/중복 기능 제거**: `DllDocsModal`, `SupportedProductsCatalogModal`, `supportedProductsData`, 단발성 OTel/Prometheus `.prom` 내보내기, 폐기된 레거시 **AAM 음향 제어 UI**를 제거(`aam*` 스키마 필드는 Rust JSON 호환성을 위해 유지).
+  - **현실 물리/예측 문구 & C++/Rust/TS 3계층 패리티 정비**: `128KB Erase Block 정렬`·`FTL 우회` 과장 문구, 음향/공진 표현(`DiskSentinelPredictive.cpp`·`src-tauri/src/main.rs`·`predictiveAnalyticsBridge.ts` 3계층 문구 동기화), Weibull/Arrhenius 고정 상수 휴리스틱 안내(UI/차트/플릿/보고서 CSV·PDF·HTML), SMR·SSD·NVMe·USB 브릿지 제로필 물리 재할당 미보장 안내 및 DLL 명세서·`Native_EXE_Packaging_Guide.md`(`Hexa-DLL`, `v4.8.1`) 동기화.
 - **USB 쓰기 금지 5계층 진단 및 안전 복구 도구 (`src/utils/usbWriteLockManager.ts`, `src/components/UsbWriteLockPanel.tsx`, `src/components/ExternalDeviceModal.tsx`)**:
   - 샌드박스 환경, OS 디스크 읽기 전용 속성, 레지스트리 `WriteProtect`, 볼륨 dirty 비트, 하드웨어 EOL/물리 스위치의 5계층 원인을 정밀 분류하고 OS/부팅 드라이브 차단 가드와 함께 복구 액션·수동 명령어(`diskpart`/`reg`/`chkdsk`) 가이드를 제공.
 - **표면 검사·클론·보고서·마법사·하드웨어 상세 심층 감사 오류 수정**:

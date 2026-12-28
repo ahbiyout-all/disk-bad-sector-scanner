@@ -156,13 +156,9 @@ jobs:
             throw "Expected Tauri desktop executable not found: $desktopExe"
           }
 
-          # Ensure legacy native host EXE exists for setup.iss (build.bat parity)
-          if (!(Test-Path "bin/native/DiskBadSectorScanner.exe") -and (Test-Path "src/native/DiskSentinelLauncher.cs")) {
-            $csc = @("$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe", "$env:WINDIR\Microsoft.NET\Framework\v4.0.30319\csc.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
-            if ($csc) {
-              & $csc /nologo /target:winexe /optimize+ /out:bin\native\DiskBadSectorScanner.exe src\native\DiskSentinelLauncher.cs
-            }
-          }
+          # Stage the genuine Tauri v2 desktop executable for setup.iss (replaces legacy C++/C# launcher stub)
+          New-Item -ItemType Directory -Force -Path "bin/native" | Out-Null
+          Copy-Item $desktopExe -Destination "bin/native/DiskBadSectorScanner.exe" -Force
 
           # Stage unpacked files cleanly BEFORE creating ZIP archives (package-cross-platform.mjs resets dist-packages/)
           node scripts/package-cross-platform.mjs $pkgVer

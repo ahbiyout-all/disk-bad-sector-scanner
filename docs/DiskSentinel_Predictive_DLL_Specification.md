@@ -1,6 +1,6 @@
-# DiskSentinelPredictive.dll 순수 창작 장애 예측·음향 진동 분석 DLL 기술 명세서
+# DiskSentinelPredictive.dll 순수 창작 위험 지표·지연 변동성 분석 DLL 기술 명세서
 
-**무의존성 네이티브 Weibull RUL · 음향 탐색 RMSSD 지터 · Arrhenius 열가속 · S.M.A.R.T. OLS 추세 회귀 엔진 (Pure Creative Predictive & Acoustic Analytics DLL)**
+**무의존성 네이티브 Weibull 휴리스틱 RUL · 읽기 지연 RMSSD 변동성 · Arrhenius 열가속 · S.M.A.R.T. OLS 추세 회귀 엔진 (Pure Creative Predictive & Latency-Jitter Analytics DLL)**
 
 - **작성자 / 개발자**: AhBiYout (GitHub: [AhBiYout-all](https://github.com/AhBiYout-all))
 - **소속**: [CISNet](https://www.cisnet.co.kr)
@@ -15,11 +15,14 @@
 
 기존 **`DiskSentinelNativeCore.dll`**이 커널 Direct DMA/S.M.A.R.T. 입출력을 담당하고 **`DiskSentinelForensics.dll`**이 Z-Score 군집 탐지·섀넌 엔트로피·GPT CRC32 포렌식을 담당한다면, 신규 순수 창작 라이브러리인 **`DiskSentinelPredictive.dll`**은 물리 디스크의 **단기 텔레메트리와 장기 마모 이력을 결합해 미래 고장 확률과 잔여 수명을 정량 예측**하는 전용 수리 예지(Prognostic) 엔진입니다.
 
-현재 Disk Bad Sector Scanner의 **Penta-DLL(5-DLL) 분업 아키텍처**(`NativeCore`, `Forensics`, `Predictive`, `Recovery`, `Integrity`) 내에서의 고유 역할은 다음과 같습니다:
-1. **비선형 고장 위험률 모델링**: 단순 선형 감점이 아닌 **Weibull 욕조 곡선(Bathtub / Wear-Out Curve)** 기반의 조건부 고장 확률($30\text{일} / 90\text{일} / 365\text{일}$)과 중앙값 잔여 수명(Median RUL Days)을 산출합니다.
-2. **기계적 액추에이터·FTL 음향 진동 프로파일링**: 연속 LBA 탐색 지연의 인접 차분 제곱평균제곱근(**RMSSD Jitter**)을 연산해 HDD 헤드 공진/재시도 진동과 SSD FTL 가비지 컬렉션(GC) 마이크로 스톨 버스트를 정밀 분리합니다.
-3. **물리 화학적 열 스트레스 정량화**: 반도체 산화막 및 베어링 윤활유 열화 법칙인 **Arrhenius 열가속 방정식**을 적용해 $35^\circ\text{C}$ 기준 등가 가동시간과 일일 TBW 소진율을 계산합니다.
-4. **시계열 S.M.A.R.T. 회귀 예측**: 불규칙한 타임스탬프를 가진 다중 S.M.A.R.T. 이력에 **중심화 최소제곱(Centered OLS)** 선형 회귀를 적용해 $R^2$, 30일 예상치, 주의/위험 임계치 도달 예상 일수를 도출합니다.
+현재 Disk Bad Sector Scanner의 **Hexa-DLL(6-DLL) 분업 아키텍처**(`NativeCore`, `Forensics`, `Predictive`, `Recovery`, `DeepRecover`, `Integrity`) 내에서의 고유 역할은 다음과 같습니다:
+
+> **중요 한계 안내 (휴리스틱 모델)**: 아래 Weibull($\beta/\eta$) 및 Arrhenius($E_a = 0.7\text{eV}$) 수치는 제조사 필드 고장 데이터셋으로 보정된 실측 확률이 아니라 고정 기준 상수로 산출되는 **참고용 위험 지표**입니다. 또한 `DSP_AnalyzeAcousticSeekProfile`은 실제 음향/진동 센서가 아니라 **OS I/O 읽기 지연 시간의 RMSSD 변동성**을 측정하는 함수입니다(기존 C ABI 함수명은 호환성을 위해 유지).
+
+1. **비선형 위험 지수 모델링**: 단순 선형 감점이 아닌 **Weibull 곡선** 기반의 참고용 조건부 위험 지수($30\text{일} / 90\text{일} / 365\text{일}$)와 중앙값 추정 RUL(일)을 산출합니다.
+2. **읽기 지연 변동성·FTL 스톨 프로파일링**: 연속 LBA 읽기 지연의 인접 차분 제곱평균제곱근(**RMSSD Jitter**)을 연산해 순간 지연 스파이크와 FTL 가비지 컬렉션(GC)/재시도 마이크로 스톨 버스트를 분리합니다.
+3. **열 스트레스 참고 모델**: **Arrhenius 열가속 방정식**을 적용해 $35^\circ\text{C}$ 기준 참고용 등가 가동시간과 일일 TBW 소진율을 계산합니다.
+4. **시계열 S.M.A.R.T. 회귀 추세**: 불규칙한 타임스탬프를 가진 다중 S.M.A.R.T. 이력에 **중심화 최소제곱(Centered OLS)** 선형 회귀를 적용해 $R^2$, 30일 예상치, 주의/위험 임계치 도달 예상 일수를 도출합니다.
 
 ---
 
@@ -35,7 +38,7 @@
 ├──────────────────────────────────────────────────────────────────────────────────────────┤
 │ [Module 2] Acoustic Seek Instability, RMSSD Jitter & FTL Micro-Stall Profiler            │
 │  - DSP_AnalyzeAcousticSeekProfile                                                        │
-│  - 순차 vs 스트라이드 RMSSD 분리, 연속 스톨 버스트 횟수, 공진비(Resonance Ratio) 연산   │
+│  - 순차 vs 스트라이드 RMSSD 분리, 연속 스톨 버스트 횟수, 변동비(Variance Ratio) 연산     │
 ├──────────────────────────────────────────────────────────────────────────────────────────┤
 │ [Module 3] Arrhenius Thermal Acceleration & TBW Endurance Stress Evaluator               │
 │  - DSP_EvaluateThermalWearStress                                                         │
@@ -57,12 +60,12 @@
   $$P(T \le t_0 + \Delta t \mid T > t_0) = 1 - \exp\!\left[\left(\frac{t_0}{\eta}\right)^\beta - \left(\frac{t_0 + \Delta t}{\eta}\right)^\beta\right]$$
   $$t_{\text{RUL, hours}} = \eta \left[\left(\frac{t_0}{\eta}\right)^\beta + \ln 2\right]^{1/\beta} - t_0$$
 
-### 2.2 음향 탐색 불안정성, RMSSD 지터 및 FTL 스톨 프로파일러 (`DSP_AnalyzeAcousticSeekProfile`)
+### 2.2 읽기 지연 변동성, RMSSD 지터 및 FTL 스톨 프로파일러 (`DSP_AnalyzeAcousticSeekProfile`)
 - **원리**:
-  - 단순 표준편차는 느린 외주-내주(OD-to-ID) 구배까지 변동으로 오인합니다. 본 엔진은 물리 LBA 순서의 **연속 샘플 간 지연시간 차분** $\Delta_i = |L_i - L_{i-1}|$으로 **RMSSD(Root Mean Square of Successive Differences)**를 계산해 고주파 액추에이터 진동과 순간 스톨만 분리해냅니다:
+  - 단순 표준편차는 느린 외주-내주(OD-to-ID) 구배까지 변동으로 오인합니다. 본 엔진은 물리 LBA 순서의 **연속 샘플 간 지연시간 차분** $\Delta_i = |L_i - L_{i-1}|$으로 **RMSSD(Root Mean Square of Successive Differences)**를 계산해 급격한 지연 변동과 순간 스톨만 분리해냅니다:
   $$\text{RMSSD} = \sqrt{\frac{1}{K}\sum_{i=1}^{K} (L_i - L_{i-1})^2}$$
 - **순차 vs 스트라이드 분리 & 마이크로 스톨 버스트**:
-  - LBA 간격 $\le 131,072$ 섹터인 순차 탐색 지터(`sequentialJitterMs`)와 점프/역탐색 지터(`randomSeekJitterMs`)를 구분하고 공진비(`resonanceRatio`)를 산출합니다.
+  - LBA 간격 $\le 131,072$ 섹터인 순차 읽기 지터(`sequentialJitterMs`)와 점프/역탐색 지터(`randomSeekJitterMs`)를 구분하고 변동비(`resonanceRatio`, C ABI 필드명 유지)를 산출합니다.
   - 중앙값의 3배(SSD 최소 15ms, HDD 최소 35ms)를 2회 이상 연속 초과하는 구간을 **마이크로 스톨 버스트(`microStallBurstCount`)**로 집계합니다.
 
 ### 2.3 Arrhenius 열가속 마모 & TBW 내구도 평가 (`DSP_EvaluateThermalWearStress`)
@@ -91,7 +94,7 @@ extern "C" {
   DSP_API bool DSP_CALL DSP_ComputeWeibullRul(
       const DSPWeibullInput* input, DSPWeibullRulReport* outReport);
 
-  // 3. 음향 탐색 RMSSD 지터, 순차/스트라이드 분리 & FTL 마이크로 스톨 분석
+  // 3. 읽기 지연 RMSSD 변동성 지터, 순차/스트라이드 분리 & FTL 마이크로 스톨 분석
   DSP_API bool DSP_CALL DSP_AnalyzeAcousticSeekProfile(
       const DSPAcousticSample* samples, uint32_t sampleCount,
       uint32_t mediaType, DSPAcousticProfile* outProfile);

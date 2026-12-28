@@ -22,8 +22,7 @@ import {
   exportCsvReport,
   exportHtmlReport,
   exportPdfReport,
-  exportJsonReport,
-  exportOtelMetricsReport
+  exportJsonReport
 } from '../utils/reportGenerator';
 import {
   buildForecastSummaryFromScanRecord,
@@ -121,10 +120,6 @@ export const ReportModal: React.FC<ReportModalProps> = ({
     runSyncExport('JSON', () => exportJsonReport(record));
   };
 
-  const handleExportOtel = () => {
-    runSyncExport('OTel', () => exportOtelMetricsReport(record));
-  };
-
   const isHealthy = record.badCount === 0;
   const demoSummary = getDemoFaultSummary(record.driveId);
 
@@ -185,15 +180,6 @@ export const ReportModal: React.FC<ReportModalProps> = ({
             >
               <Download className="w-3.5 h-3.5" />
               <span className="hidden sm:inline">JSON</span>
-            </button>
-
-            <button
-              onClick={handleExportOtel}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-medium bg-sky-600 hover:bg-sky-500 text-white transition-colors cursor-pointer shadow-xs"
-              title="OpenTelemetry / Prometheus 호환 메트릭 내보내기"
-            >
-              <Activity className="w-3.5 h-3.5" />
-              <span className="hidden sm:inline">OTel</span>
             </button>
 
             <button
@@ -724,7 +710,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({
             <div className="flex items-center gap-1.5">
               <ShieldCheck className="w-3.5 h-3.5 text-emerald-500 shrink-0" />
               <span>
-                본 보고서는 <strong>ATA SFF-8035i</strong> 및 <strong>NVMe Spec 2.0 / OpenTelemetry</strong> 오픈 표준 규격에 따라 생성되었습니다. (저작권/특허 보호 및 완전한 데이터 프라이버시 준수)
+                본 보고서는 <strong>ATA SFF-8035i</strong> 및 <strong>NVMe Spec 2.0</strong> 규격 필드를 기준으로 로컬에서 생성되었습니다. (외부 전송 없음 · 데이터 프라이버시 준수)
               </span>
             </div>
             <div className="font-mono text-[10px] shrink-0 font-semibold text-slate-400">

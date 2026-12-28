@@ -852,6 +852,11 @@ export const SmartRemapModal: React.FC<SmartRemapModalProps> = ({
 
         {/* Content Body */}
         <div className={`p-4 sm:p-5 flex-1 space-y-4 ${isInline ? '' : 'overflow-y-auto'}`}>
+          {/* Honest hardware limitation caveat */}
+          <div className="p-2.5 rounded-md bg-amber-950/35 border border-amber-800/60 text-[11px] text-amber-200/90 leading-relaxed">
+            <strong className="text-amber-300">하드웨어 한계 안내:</strong> 제로필(0x00) 덮어쓰기는 전통적 CMR HDD의 보류 섹터에 펌웨어 재할당을 <em>요청</em>할 뿐이며, 현대적 <strong>SMR HDD · SATA/NVMe SSD · USB 브릿지</strong> 환경에서는 FTL/번역 계층 특성상 물리적 섹터 재할당을 보장하지 않습니다. (개별 큐 블록 수복 전용 — 대량 LBA 구간 수복은 복구 워크벤치의 <strong>배드섹터 수복</strong> 탭을 이용하세요.)
+          </div>
+
           {/* Safety Lock Control Card */}
           <div
             className={`p-3.5 rounded-md border transition-colors ${

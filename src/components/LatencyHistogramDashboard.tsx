@@ -1355,7 +1355,7 @@ export const LatencyHistogramDashboard: React.FC<LatencyHistogramDashboardProps>
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 pb-1.5">
                 <div className="flex items-center gap-2 text-[11px] font-semibold text-slate-800 dark:text-slate-200">
                   <SlidersHorizontal className="w-3.5 h-3.5 text-cyan-600 dark:text-cyan-400 shrink-0" />
-                  <span>음향 탐색 지터 (RMSSD) &amp; FTL 마이크로 스톨 프로파일</span>
+                  <span>읽기 지연 변동성 (RMSSD Jitter) &amp; 마이크로 스톨 프로파일</span>
                 </div>
                 {acousticProfile ? (
                   <div className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400 flex items-center gap-2 flex-wrap">
@@ -1371,9 +1371,9 @@ export const LatencyHistogramDashboard: React.FC<LatencyHistogramDashboardProps>
                       {acousticProfile.acousticGradeCode === 3
                         ? '심각 불안정'
                         : acousticProfile.acousticGradeCode === 2
-                        ? '공진·GC 지연'
+                        ? '지연 스파이크·GC'
                         : acousticProfile.acousticGradeCode === 1
-                        ? '경미한 지터'
+                        ? '경미한 변동'
                         : '안정'}
                     </span>
                     <span aria-hidden="true">·</span>
@@ -1392,7 +1392,7 @@ export const LatencyHistogramDashboard: React.FC<LatencyHistogramDashboardProps>
                 <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 text-[11px] font-mono tabular-nums">
                   <div>
                     <div className="font-sans text-[10px] text-slate-500 dark:text-slate-400">
-                      연속 탐색 RMSSD 지터
+                      연속 읽기 RMSSD 변동성
                     </div>
                     <div className="font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
                       {acousticProfile.rmssdJitterMs.toFixed(decimalDigits)} ms
@@ -1422,7 +1422,7 @@ export const LatencyHistogramDashboard: React.FC<LatencyHistogramDashboardProps>
                     >
                       {acousticProfile.microStallBurstCount}회
                       <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400 ml-1">
-                        (공진비 {acousticProfile.resonanceRatio.toFixed(2)}x)
+                        (변동비 {acousticProfile.resonanceRatio.toFixed(2)}x)
                       </span>
                     </div>
                   </div>

@@ -41,7 +41,6 @@ interface VendorDiagnosticsModalProps {
   onOpenRemapModal?: () => void;
   onOpenUsbModal?: () => void;
   onRefreshSmart?: () => void;
-  onOpenCatalogModal?: () => void;
   isInline?: boolean;
 }
 
@@ -71,7 +70,6 @@ export const VendorDiagnosticsModal: React.FC<VendorDiagnosticsModalProps> = ({
   onOpenRemapModal,
   onOpenUsbModal,
   onRefreshSmart,
-  onOpenCatalogModal,
   isInline = false
 }) => {
   const [activeTab, setActiveTab] = useState<'actions' | 'profile' | 'comparison' | 'all_vendors'>('actions');
@@ -564,18 +562,6 @@ export const VendorDiagnosticsModal: React.FC<VendorDiagnosticsModalProps> = ({
             <span className="text-[11px] text-slate-400 font-mono hidden sm:inline">
               Vendor Diagnostic Engine • ATA / NVMe / USB Class
             </span>
-            {onOpenCatalogModal && (
-              <button
-                onClick={() => {
-                  onClose();
-                  onOpenCatalogModal();
-                }}
-                className="px-2.5 py-1 rounded bg-blue-600/10 hover:bg-blue-600/20 text-blue-600 dark:text-blue-400 font-bold border border-blue-500/30 text-xs flex items-center gap-1.5 transition-colors cursor-pointer"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-blue-500" />
-                <span>정밀진단 지원 제품 전체 카탈로그 보기</span>
-              </button>
-            )}
           </div>
           {!isInline && (
             <button

@@ -524,8 +524,8 @@ export const FleetOverviewDashboard: React.FC<FleetOverviewDashboardProps> = ({
                       className="inline-flex items-center gap-1 font-semibold hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
                       title={
                         locale === 'en'
-                          ? 'Weibull Remaining Useful Life (RUL) & flash wear forecast'
-                          : 'Weibull 예상 잔여 수명(RUL) 및 SSD 마모/TBW 예측'
+                          ? 'Heuristic Weibull Remaining Useful Life (RUL) reference index & flash wear indicator'
+                          : '참고용 Weibull 잔여 수명(RUL) 휴리스틱 지표 및 SSD 마모/TBW 참고치'
                       }
                     >
                       <span>{locale === 'en' ? 'Est. Lifespan' : '예상 수명'}</span>
@@ -539,8 +539,8 @@ export const FleetOverviewDashboard: React.FC<FleetOverviewDashboardProps> = ({
                       className="inline-flex items-center gap-1 font-semibold hover:text-slate-900 dark:hover:text-slate-100 cursor-pointer"
                       title={
                         locale === 'en'
-                          ? 'Predicted 90-day failure probability from historical regression and Weibull baseline'
-                          : '이력 회귀 추세 및 Weibull 기준선 기반 90일 고장 확률 예측'
+                          ? 'Heuristic 90-day risk index from historical regression and fixed-constant Weibull baseline'
+                          : '이력 회귀 추세 및 고정 상수 Weibull 기준선 기반 참고용 90일 위험 지표'
                       }
                     >
                       <span>{locale === 'en' ? '90d Forecast' : '90일 예측 위험'}</span>

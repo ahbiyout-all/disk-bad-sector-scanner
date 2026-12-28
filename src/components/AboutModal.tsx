@@ -158,7 +158,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
                   NVMe & SATA SSD 낸드 맞춤형 검사
                 </div>
                 <p className="text-slate-500 dark:text-slate-400 leading-relaxed text-[10px]">
-                  NVMe 64-Queue 병렬 다이렉트 I/O와 SATA 128KB Erase Block 단위 정렬 검사로 FTL 가비지 컬렉션 간섭 없이 순수 플래시 셀 건강도를 계측합니다.
+                  NVMe 병렬 다이렉트 I/O와 SATA SSD 128KB 대블록 순차 읽기로 OS 캐시 간섭을 줄여 실측 지연·오류를 계측합니다. (3D NAND Erase Block은 MB 단위이며 FTL 매핑 특성상 OS 수준에서 물리 경계 정렬이나 GC 완전 우회는 보장할 수 없습니다.)
                 </p>
               </div>
 

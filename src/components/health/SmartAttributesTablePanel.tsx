@@ -360,7 +360,7 @@ export const SmartAttributesTablePanel: React.FC<SmartAttributesTablePanelProps>
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 dark:hover:bg-blue-900/60 text-blue-700 dark:text-blue-300 transition-colors border border-blue-200 dark:border-blue-800 cursor-pointer whitespace-nowrap shrink-0"
             >
               <Sliders className="w-3 h-3" />
-              <span>기능 제어 (AAM·APM)</span>
+              <span>전원·캐시 제어 (APM)</span>
             </button>
           )}
           {onRefreshSmart && (

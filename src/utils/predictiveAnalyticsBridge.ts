@@ -486,12 +486,12 @@ export function analyzeAcousticSeekProfile(
     acousticGradeCode = 3;
     diagnosticSummary = isSolidState
       ? 'Severe FTL GC/die-stall spikes detected'
-      : 'Severe actuator seek settling oscillation detected';
+      : 'Severe read-latency jitter spikes detected';
   } else if (score >= 42) {
     acousticGradeCode = 2;
     diagnosticSummary = isSolidState
       ? 'Elevated NAND write-amplification / GC latency jitter'
-      : 'Moderate mechanical seek-jitter / track retry resonance';
+      : 'Moderate I/O latency jitter / retry variance';
   } else if (score >= 18) {
     acousticGradeCode = 1;
     diagnosticSummary = isSolidState

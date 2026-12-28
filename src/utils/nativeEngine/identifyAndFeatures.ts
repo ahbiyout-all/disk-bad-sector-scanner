@@ -536,7 +536,7 @@ export async function queryTauriDriveFeatures(drive: DiskDrive): Promise<DriveFe
       writeCacheEnabled: true,
       readLookAheadSupported: true,
       readLookAheadEnabled: true,
-      reason: '브라우저 마운트 디스크 이미지(File.slice/OPFS) 모드로 동작 중입니다. 하드웨어 AAM/APM 레지스터 제어는 물리 디스크 전용입니다.'
+      reason: '브라우저 마운트 디스크 이미지(File.slice/OPFS) 모드로 동작 중입니다. 하드웨어 APM/캐시 레지스터 제어는 물리 디스크 전용입니다.'
     };
   }
 

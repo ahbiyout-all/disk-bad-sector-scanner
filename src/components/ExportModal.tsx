@@ -14,7 +14,7 @@ import {
   ShieldCheck,
   Check
 } from 'lucide-react';
-import { exportPdfReport, exportCsvReport, exportJsonReport, exportOtelMetricsReport } from '../utils/reportGenerator';
+import { exportPdfReport, exportCsvReport, exportJsonReport } from '../utils/reportGenerator';
 import { PROJECT_INFO } from '../config/projectInfo';
 
 interface ExportModalProps {
@@ -90,11 +90,6 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const handleExportJson = () => {
     exportJsonReport(record);
     showExportToast('json');
-  };
-
-  const handleExportOtel = () => {
-    exportOtelMetricsReport(record);
-    showExportToast('otel');
   };
 
   const handlePrint = () => {
@@ -285,59 +280,41 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               </button>
             </div>
 
-            {/* Option 4: JSON & OTel */}
+            {/* Option 4: JSON Raw Export */}
             <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 hover:border-sky-500/50 dark:hover:border-sky-500/50 bg-white dark:bg-slate-900/40 transition-all flex flex-col justify-between group">
               <div>
                 <div className="flex items-center justify-between mb-2">
                   <div className="w-8 h-8 rounded-lg bg-sky-500/10 text-sky-600 dark:text-sky-400 flex items-center justify-center">
-                    <Activity className="w-4 h-4" />
+                    <Download className="w-4 h-4" />
                   </div>
                   <span className="text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-sky-100 dark:bg-sky-950/60 text-sky-700 dark:text-sky-400 border border-sky-500/30">
                     RAW DATA
                   </span>
                 </div>
                 <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                  JSON 원본 및 OTel 지표
+                  JSON 원본 데이터
                 </h3>
                 <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 leading-relaxed">
-                  개발자, 시스템 관리자 및 Prometheus / OpenTelemetry 모니터링 파이프라인 연동을 위한 규격화된 원시 데이터 파일입니다.
+                  개발자, 스크립트 자동화 및 외부 분석 도구를 위한 구조화된 스캔·S.M.A.R.T. 원본 파일입니다.
                 </p>
               </div>
 
-              <div className="mt-4 grid grid-cols-2 gap-2">
-                <button
-                  onClick={handleExportJson}
-                  className="py-2 px-2 rounded-lg text-xs font-semibold bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 transition-colors flex items-center justify-center gap-1 cursor-pointer"
-                >
-                  {downloadSuccess === 'json' ? (
-                    <>
-                      <Check className="w-3 h-3 text-emerald-500" />
-                      <span>저장 완료!</span>
-                    </>
-                  ) : (
-                    <>
-                      <Download className="w-3 h-3" />
-                      <span>JSON (.json)</span>
-                    </>
-                  )}
-                </button>
-                <button
-                  onClick={handleExportOtel}
-                  className="py-2 px-2 rounded-lg text-xs font-semibold bg-sky-600 hover:bg-sky-500 text-white transition-colors flex items-center justify-center gap-1 cursor-pointer"
-                >
-                  {downloadSuccess === 'otel' ? (
-                    <>
-                      <Check className="w-3 h-3 text-white" />
-                      <span>저장 완료!</span>
-                    </>
-                  ) : (
-                    <>
-                      <Activity className="w-3 h-3" />
-                      <span>OTel (.prom)</span>
-                    </>
-                  )}
-                </button>
-              </div>
+              <button
+                onClick={handleExportJson}
+                className="mt-4 w-full py-2 px-3 rounded-lg text-xs font-semibold bg-sky-600 hover:bg-sky-500 text-white transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                {downloadSuccess === 'json' ? (
+                  <>
+                    <Check className="w-3.5 h-3.5 text-white" />
+                    <span>저장 완료!</span>
+                  </>
+                ) : (
+                  <>
+                    <Download className="w-3.5 h-3.5" />
+                    <span>JSON (.json) 다운로드</span>
+                  </>
+                )}
+              </button>
             </div>
           </div>
 

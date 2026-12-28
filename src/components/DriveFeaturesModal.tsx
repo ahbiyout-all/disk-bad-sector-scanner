@@ -3,7 +3,6 @@ import { DiskDrive, DriveFeatureStatus } from '../types';
 import {
   isSystemOrBootDrive,
   queryTauriDriveFeatures,
-  invokeTauriSetAam,
   invokeTauriSetApm,
   invokeTauriSetWriteCache,
   invokeTauriSetReadLookAhead,
@@ -13,7 +12,6 @@ import {
 import {
   X,
   Sliders,
-  Volume2,
   Zap,
   Clock,
   Power,
@@ -58,7 +56,6 @@ export const DriveFeaturesModal: React.FC<DriveFeaturesModalProps> = ({
   const [executing, setExecuting] = useState<string | null>(null);
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null);
 
-  const [aamLevel, setAamLevel] = useState<number>(192);
   const [apmLevel, setApmLevel] = useState<number>(128);
   const [standbyCode, setStandbyCode] = useState<number>(120);
 
@@ -99,11 +96,6 @@ export const DriveFeaturesModal: React.FC<DriveFeaturesModalProps> = ({
         return;
       }
       setStatus(res);
-      if (res.aamCurrent !== null && res.aamCurrent >= 128 && res.aamCurrent <= 254) {
-        setAamLevel(res.aamCurrent);
-      } else if (res.aamRecommended !== null && res.aamRecommended >= 128 && res.aamRecommended <= 254) {
-        setAamLevel(res.aamRecommended);
-      }
       if (res.apmCurrent !== null && res.apmCurrent >= 1 && res.apmCurrent <= 254) {
         setApmLevel(res.apmCurrent);
       }
@@ -278,87 +270,18 @@ export const DriveFeaturesModal: React.FC<DriveFeaturesModalProps> = ({
                 <Info className="w-4 h-4 text-blue-500 shrink-0" />
                 <span>
                   {status.protocol === 'NVMe'
-                    ? 'NVMe 컨트롤러 — ATA AAM/APM/스핀다운 패스스루 대상 아님'
+                    ? 'NVMe 컨트롤러 — ATA APM/캐시/스핀다운 패스스루 대상 아님'
                     : 'Win32 ATA Pass-Through 제어 불가'}
                 </span>
               </div>
               <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
                 {status.reason ||
-                  'AAM(음향 제어), APM(고급 전원 관리), 스핀다운 명령(0xEF / 0xE3 / 0xE0)은 ATA/SATA/USB-SAT 브릿지 장치용 Win32 IOCTL_ATA_PASS_THROUGH 환경(Tauri 데스크톱 앱 · Windows 관리자 권한)에서만 실행됩니다.'}
+                  'APM(고급 전원 관리), 캐시 제어 및 스핀다운 명령(0xEF / 0xE3 / 0xE0)은 ATA/SATA/USB-SAT 브릿지 장치용 Win32 IOCTL_ATA_PASS_THROUGH 환경(Tauri 데스크톱 앱 · Windows 관리자 권한)에서만 실행됩니다. (레거시 AAM 음향 제어는 ATA 규격 폐기 및 미지원 보편화로 제거됨)'}
               </p>
             </div>
           )}
 
-          {/* 1. AAM (Automatic Acoustic Management) */}
-          <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 space-y-2.5">
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="flex items-center gap-2">
-                <Volume2 className="w-4 h-4 text-blue-500" />
-                <div>
-                  <div className="font-bold text-slate-900 dark:text-slate-100">
-                    AAM · 자동 음향 관리 (ATA SET FEATURES 0x42 / 0xC2)
-                  </div>
-                  <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
-                    {status?.aamSupported
-                      ? `상태: ${status.aamEnabled ? '활성' : '비활성'} · 현재값 ${status.aamCurrent !== null ? `0x${status.aamCurrent.toString(16).toUpperCase().padStart(2, '0')} (${status.aamCurrent})` : 'N/A'} · 권장 ${status.aamRecommended !== null ? `0x${status.aamRecommended.toString(16).toUpperCase().padStart(2, '0')}` : 'N/A'}`
-                      : '장치 지원 여부: 미지원 또는 조회 불가'}
-                  </div>
-                </div>
-              </div>
-              {status?.aamRecommended !== null && status?.aamRecommended !== undefined && (
-                <button
-                  type="button"
-                  disabled={!ataAvailable || !status?.aamSupported || executing !== null}
-                  onClick={() => setAamLevel(Math.max(128, Math.min(254, status.aamRecommended!)))}
-                  className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 text-[10px] font-mono text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-40"
-                >
-                  권장값 (0x{status.aamRecommended.toString(16).toUpperCase().padStart(2, '0')})
-                </button>
-              )}
-            </div>
-
-            <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-              <div className="flex-1 space-y-1">
-                <div className="flex justify-between text-[10px] font-mono tabular-nums text-slate-500">
-                  <span>0x80 (128 · 저소음 Seek)</span>
-                  <span className="font-bold text-blue-600 dark:text-blue-400">
-                    0x{aamLevel.toString(16).toUpperCase().padStart(2, '0')} ({aamLevel})
-                  </span>
-                  <span>0xFE (254 · 최고 성능)</span>
-                </div>
-                <input
-                  type="range"
-                  min={128}
-                  max={254}
-                  value={aamLevel}
-                  disabled={!ataAvailable || !status?.aamSupported || executing !== null}
-                  onChange={e => setAamLevel(Number(e.target.value))}
-                  className="w-full accent-blue-600 cursor-pointer disabled:opacity-40"
-                  aria-label="AAM 레벨 슬라이더"
-                />
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  disabled={!ataAvailable || !status?.aamSupported || executing !== null}
-                  onClick={() => void runCommand('aam-on', () => invokeTauriSetAam(drive, true, aamLevel))}
-                  className="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-500 text-white font-bold text-[11px] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                >
-                  {executing === 'aam-on' ? '적용 중...' : '적용'}
-                </button>
-                <button
-                  type="button"
-                  disabled={!ataAvailable || !status?.aamSupported || executing !== null}
-                  onClick={() => void runCommand('aam-off', () => invokeTauriSetAam(drive, false, aamLevel))}
-                  className="px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 font-semibold text-[11px] cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                >
-                  해제
-                </button>
-              </div>
-            </div>
-          </div>
-
-          {/* 2. APM (Advanced Power Management) */}
+          {/* 1. APM (Advanced Power Management) */}
           <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 space-y-2.5">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2">

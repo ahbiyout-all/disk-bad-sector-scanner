@@ -76,8 +76,8 @@ export const SCAN_METHOD_DEFINITIONS: Record<SpecializedScanMethodId, ScanMethod
   // ==========================================
   sata_block_aligned: {
     id: 'sata_block_aligned',
-    name: '128KB/512KB NAND Erase Block Aligned Scan',
-    nameKo: 'SATA SSD 128KB 낸드 블록 정렬 & FTL 바이패스 검사',
+    name: '128KB Large-Block Sequential Scan',
+    nameKo: 'SATA SSD 대블록(128KB) 순차 읽기 스캔',
     category: 'SATA_SSD',
     targetMedia: 'SATA III 6Gbps 2.5" / M.2 SATA SSD',
     typicalBlockLatency: '0.1ms ~ 2.5ms',
@@ -85,13 +85,13 @@ export const SCAN_METHOD_DEFINITIONS: Record<SpecializedScanMethodId, ScanMethod
     criticalThresholdMs: 200,
     blockSizeKb: 128,
     badgeColor: 'bg-teal-500/10 text-teal-500 border-teal-500/20',
-    description: '전통 512B 섹터 대신 NAND Erase Block 단위(128KB/512KB)로 정렬된 다이렉트 I/O를 수행하여 FTL 병목 없는 순수 플래시 셀 레이턴시를 측정합니다.',
+    description: '128KB 대블록 단위로 순차 다이렉트 I/O를 수행해 OS 페이지 캐시 간섭을 줄이고 컨트롤러/FTL을 경유한 실측 읽기 지연과 오류 구간을 탐지합니다. (실제 3D NAND Erase Block은 수 MB~수십 MB이며 FTL이 동적으로 매핑하므로 물리 블록 경계 정렬을 보장하지 않습니다.)',
     features: [
-      '3D NAND Erase Block 경계 정렬로 FTL 가비지 컬렉션(GC) 간섭 배제',
-      'Flash 셀 마모로 인한 셀 충전 전하 감쇠(Vth Drift) 읽기 지연 검출',
-      'Garbage Collection 일시 스파이크와 실제 배드 블록 구분'
+      '128KB 대블록 순차 I/O로 스캔 처리량과 지연 분포 균형 확보',
+      '장기 미사용 데이터의 읽기 지연 스파이크(전하 감쇠 의심 구간) 탐지',
+      '일시적 GC 지연과 반복 I/O 오류 구간 구분(재검증 기반)'
     ],
-    recommendedFor: 'SATA SSD의 가장 정확한 플래시 셀 건강도 진단'
+    recommendedFor: 'SATA SSD의 실용적인 순차 읽기 및 지연 이상 구간 점검'
   },
   sata_phy_crc_retention: {
     id: 'sata_phy_crc_retention',
@@ -417,12 +417,12 @@ export function generateMediaSpecificDiagnosis(
 
   if (method.category === 'SATA_SSD') {
     if (badCount > 0) {
-      return `[SATA SSD 진단] 128KB 낸드 Erase Block 단위에서 회복 불가능한 불량 셀이 발견되었습니다. FTL 예비 블록이 한계에 도달했으므로 즉시 디스크를 교체하십시오.`;
+      return `[SATA SSD 진단] 대블록(128KB) 순차 읽기 중 회복 불가능한 I/O 오류 구간이 발견되었습니다. 중요 데이터를 즉시 백업하고 드라이브 교체를 권장합니다.`;
     }
     if (criticalCount > 0) {
-      return `[SATA SSD 진단] 물리 배드는 없으나 장기 미사용 데이터의 전하 누설(Data Retention Loss) 또는 SATA 케이블 CRC 오류가 의심됩니다. SATA 데이터 케이블 교체 후 재검사를 권장합니다.`;
+      return `[SATA SSD 진단] 물리 읽기 오류는 없으나 고지연 구간이 관찰되었습니다. FTL GC/전하 감쇠 또는 SATA 케이블 상태(ID 199 CRC 오류)를 함께 점검하십시오.`;
     }
-    return `[SATA SSD 진단] 낸드 블록 정렬 검사 완료. FTL 웨어 레벨링 및 SATA PHY 통신 상태가 최적입니다.`;
+    return `[SATA SSD 진단] 대블록 순차 읽기 점검 완료. 측정 구간에서 읽기 오류 및 지속적인 고지연 이상이 발견되지 않았습니다.`;
   }
 
   if (method.category === 'HDD') {

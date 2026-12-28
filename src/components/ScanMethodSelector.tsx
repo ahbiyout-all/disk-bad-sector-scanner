@@ -322,7 +322,7 @@ export const ScanMethodSelector: React.FC<ScanMethodSelectorProps> = ({
                   <div className="p-2 rounded bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 flex items-start gap-2">
                     <Cpu className="w-4 h-4 text-teal-500 flex-shrink-0 mt-0.5" />
                     <div>
-                      <strong className="text-teal-400">SATA SSD</strong>: 128KB 낸드 Erase Block 경계 정렬로 FTL 가비지 컬렉션 간섭 배제, SATA PHY CRC 케이블 에러(ID 199) 분리 판별 및 장기 데이터 전하 보존력(Retention) 측정.
+                      <strong className="text-teal-400">SATA SSD</strong>: 128KB 대블록 순차 다이렉트 I/O로 읽기 오류 및 고지연 구간 탐지, SATA PHY CRC 케이블 에러(ID 199) 분리 확인 (물리 NAND 블록/FTL 우회는 OS 레벨 불가).
                     </div>
                   </div>
 
