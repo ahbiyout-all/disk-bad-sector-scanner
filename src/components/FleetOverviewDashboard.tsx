@@ -13,6 +13,7 @@ import {
   SmartFailureForecastResult
 } from '../utils/smartFailureForecast';
 import { detectUsbPortBottleneck, resolveDriveUsbTopology } from '../utils/usbScanMatrix';
+import { formatFriendlyDiskLabel } from '../utils/recoveryDisplayLabels';
 import {
   Activity,
   AlertTriangle,
@@ -610,19 +611,26 @@ export const FleetOverviewDashboard: React.FC<FleetOverviewDashboardProps> = ({
                         />
                       </td>
                       <td className="px-3 py-2.5 align-middle max-w-[260px]">
-                        <div className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-slate-100 truncate">
-                          {drive.isExternal ? (
-                            <Usb className="w-3.5 h-3.5 text-sky-500 shrink-0" />
-                          ) : (
-                            <HardDrive className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                          )}
-                          <span className="truncate" title={drive.model}>
-                            {drive.model}
-                          </span>
-                        </div>
-                        <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                          {drive.mountPoint || 'Raw'} · S/N {drive.serialNumber}
-                        </div>
+                        {(() => {
+                          const friendly = formatFriendlyDiskLabel({ drive, en: locale === 'en' });
+                          return (
+                            <>
+                              <div className="flex items-center gap-1.5 font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                {drive.isExternal ? (
+                                  <Usb className="w-3.5 h-3.5 text-sky-500 shrink-0" />
+                                ) : (
+                                  <HardDrive className="w-3.5 h-3.5 text-blue-500 shrink-0" />
+                                )}
+                                <span className="truncate" title={friendly?.detail || drive.model}>
+                                  {friendly?.displayName || drive.model}
+                                </span>
+                              </div>
+                              <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                                {drive.mountPoint || 'Raw'} · S/N {drive.serialNumber}
+                              </div>
+                            </>
+                          );
+                        })()}
                       </td>
                       <td className="px-3 py-2.5 align-middle max-w-[260px]">
                         <div className="font-mono text-[11px] font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5 flex-wrap">

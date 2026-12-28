@@ -1,5 +1,11 @@
 # Disk Bad Sector Scanner - Developer Work Log (작업 로그)
 
+### 2026-12-28 (v4.9.0 일상 UX 명확화 · 검사 후 권장 단계 · 수복 전 복제 가이드 · 중복/잡파일 스마트 필터링 · 전 앱 친화적 디스크명)
+- **전 앱 친화적 디스크명 확대**: `DriveActionVerdictCard`, `ScanCompletionSummaryModal`, `LbaImageClonerModal`, `LbaFileTracerModal`, `BadSectorRepairPanel`, `FleetOverviewDashboard`, `HistoryAndComparison`, `ReportModal`에 `formatFriendlyDiskLabel`과 기술 경로 툴팁(`detail`)을 통일 적용.
+- **검사 후 원클릭 다음 단계 & 수복 전 복제 가이드**: `src/utils/postScanGuidance.ts` (`buildPostScanNextSteps`, `describeStorageReallocCaveat`, `evaluateCloneBeforeRepairReadiness`) 및 `src/components/shared/CloneBeforeRepairGate.tsx`를 신설해 `ScanCompletionSummaryModal`(`AppModals`/`App.tsx` 복제기 연동 포함)과 `BadSectorRepairPanel`에 통합.
+- **복구 결과 중복·잡파일 스마트 필터링**: `identifyDuplicateArtifactIds`(Union-Find 중복 클러스터링 + 최고 품질 원본 보존) 및 `isLowValueSystemNoise` 확장, `wizardStep4Export.ts` `duplicateCount`/`hideDuplicateArtifacts`, 간편 모드 원클릭 `중복·잡파일 숨김` 및 전문가 모드 `중복 파일 숨김` 체크박스 구현.
+- **`v4.9.0` 전 계층 버전 동기화**: 47개 코드/매니페스트/DLL/Rust/스크립트/CI/테스트/명세서 + `README.md`/`PATCHNOTES.md`/`MODULES.md`/`SECURITY_REPORT.md`를 `v4.9.0`(`2026-12-28`)으로 동기화. (Windows 전용 Rust/C++ 바이너리는 Linux 샌드박스 환경 제약으로 미컴파일 명시)
+
 ### 2026-12-28 (v4.8.1 GitHub Releases 산출물 경량화 · 저가치/중복 기능 정리 · 현실 반영 문구 정비 · Inno Setup 실제 Tauri EXE 패치)
 - **저가치/중복 기능 제거**: 인앱 중복 백서/카탈로그(`DllDocsModal.tsx`, `SupportedProductsCatalogModal.tsx`, `supportedProductsData.ts`), 단발성 가짜 OTel/Prometheus `.prom` 내보내기(`exportOtelMetricsReport`), 폐기된 레거시 **AAM 음향 제어 UI**(`DriveFeaturesModal.tsx`)를 제거하고 관련 메뉴/단축키/문서를 정리. (`identifyAndFeatures.ts` 및 `DriveFeatureStatus`의 `aam*` 스키마 필드는 Rust JSON 호환성을 위해 유지)
 - **현실 물리/예측 모델 문구 정비**: `128KB Erase Block 정렬`·`FTL 우회` 과장 문구(`scanProfiles.ts`, `ScanMethodSelector.tsx`, `AboutModal.tsx`), `음향 탐색/공진` 표현(`LatencyHistogramDashboard.tsx`, `README.md`, `docs/MODULES.md`, `docs/DiskSentinel_Predictive_DLL_Specification.md`, `docs/DiskSentinel_Recovery_DLL_Specification.md`), Weibull/Arrhenius 고정 상수 예측(`PredictivePrognosticsPanel.tsx`, `SmartFailureForecastChart.tsx`, `FleetOverviewDashboard.tsx` 참고용 휴리스틱 안내) 및 `RecoveryWorkbench.tsx` 재할당 요청 문구를 사실 기반으로 정비. (C ABI 함수·필드명 및 테스트 고정 문자열 호환 유지, `src/` 미참조 파일 0건 확인)

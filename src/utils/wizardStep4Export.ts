@@ -11,7 +11,11 @@ import type {
   RecoverabilityGrade,
   RecoveredFileArtifact
 } from './realRecoveryEngine';
-import { isExistingFolderFile, isLowValueSystemNoise } from './recoveryEnhancements';
+import {
+  identifyDuplicateArtifactIds,
+  isExistingFolderFile,
+  isLowValueSystemNoise
+} from './recoveryEnhancements';
 import { extractArtifactParentFolder } from './wizardExportHelpers';
 
 export type RecoveryTriagePreset = 'all' | 'safe' | 'partial';
@@ -27,6 +31,8 @@ export interface RecoveryGradeSummaryCounts {
   partialCount: number;
   recycleCount: number;
   noiseCount: number;
+  duplicateCount?: number;
+  cleanHiddenCount?: number;
   existingCount: number;
   recoveryTargetCount: number;
 }
@@ -41,6 +47,7 @@ export interface RecoveryArtifactFilterState {
   entryStatusFilter: RecoveryEntryStatusFilter;
   gradeFilter: 'all' | RecoverabilityGrade;
   hideNoiseArtifacts: boolean;
+  hideDuplicateArtifacts?: boolean;
   sourceFilter: RecoverySourceFilter;
   sizeFilter: RecoverySizeFilter;
   customMinKb: string;
@@ -76,12 +83,19 @@ export function computeGradeSummaryCounts(
     if (isLowValueSystemNoise(a)) noiseCount++;
   }
 
+  const duplicateIds = identifyDuplicateArtifactIds(artifacts);
+  let cleanHiddenCount = 0;
+  for (const a of artifacts) {
+    if (isLowValueSystemNoise(a) || duplicateIds.has(a.id)) cleanHiddenCount++;
+  }
   return {
     total: artifacts.length,
     safeCount,
     partialCount,
     recycleCount,
     noiseCount,
+    duplicateCount: duplicateIds.size,
+    cleanHiddenCount,
     existingCount,
     recoveryTargetCount
   };
@@ -117,6 +131,10 @@ export function filterAndSortRecoveryArtifacts(
       ? 30 * 24 * 3600 * 1000
       : 0;
 
+  const duplicateIds = filters.hideDuplicateArtifacts
+    ? identifyDuplicateArtifactIds(artifacts)
+    : null;
+
   const matched = artifacts.filter(a => {
     const g: RecoverabilityGrade = a.recoverabilityGrade || 'C';
     const isExisting = isExistingFolderFile(a);
@@ -126,6 +144,7 @@ export function filterAndSortRecoveryArtifacts(
     if (filters.triagePreset === 'partial' && g === 'F') return false;
     if (filters.gradeFilter !== 'all' && g !== filters.gradeFilter) return false;
     if (filters.hideNoiseArtifacts && isLowValueSystemNoise(a)) return false;
+    if (duplicateIds && duplicateIds.has(a.id)) return false;
 
     if (filters.sourceFilter !== 'all') {
       const isCarved =

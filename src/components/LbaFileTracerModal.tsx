@@ -27,6 +27,7 @@ import {
   ShieldAlert,
   Lock
 } from 'lucide-react';
+import { formatFriendlyDiskLabel } from '../utils/recoveryDisplayLabels';
 import {
   DiskDrive,
   ErrorLogItem,
@@ -1265,9 +1266,20 @@ export const LbaFileTracerModal: React.FC<LbaFileTracerModalProps> = ({
               <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white truncate">
                 손상 LBA 영향 파일 추적기 (NTFS $MFT / FAT32 Forensic)
               </h2>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">
-                {drive.model} · 물리 LBA → 파일-LBA 관계 트리 → 파일 전체 LBA 범위 배드섹터 밀도 히트맵
-              </p>
+              {(() => {
+                const friendly = formatFriendlyDiskLabel({ drive, en: false });
+                return (
+                  <p
+                    title={friendly?.detail || drive.model}
+                    className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate"
+                  >
+                    <span className="font-sans font-medium text-slate-700 dark:text-slate-200">
+                      {friendly?.displayName || drive.model}
+                    </span>{' '}
+                    · 물리 LBA → 파일-LBA 관계 트리 → 파일 전체 LBA 범위 배드섹터 밀도 히트맵
+                  </p>
+                );
+              })()}
             </div>
           </div>
 

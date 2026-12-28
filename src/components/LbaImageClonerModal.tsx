@@ -23,6 +23,7 @@ import {
   LbaCloneSessionState,
   PartitionEntryRecord
 } from '../types';
+import { formatFriendlyDiskLabel } from '../utils/recoveryDisplayLabels';
 import { ModalNoticeBanner } from './shared/ModalNoticeBanner';
 import {
   coalesceCloneIntervals,
@@ -1315,9 +1316,20 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
                   · Tauri Native Thread Engine
                 </span>
               </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                {drive.model} · S/N {drive.serialNumber} · Max LBA #{maxLba.toLocaleString()} ({sectorSize} B/sector)
-              </p>
+              {(() => {
+                const friendly = formatFriendlyDiskLabel({ drive, en: false });
+                return (
+                  <p
+                    title={friendly?.detail || drive.model}
+                    className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums truncate"
+                  >
+                    <span className="font-sans font-medium text-slate-700 dark:text-slate-200">
+                      {friendly?.displayName || drive.model}
+                    </span>{' '}
+                    · S/N {drive.serialNumber} · Max LBA #{maxLba.toLocaleString()} ({sectorSize} B/sector)
+                  </p>
+                );
+              })()}
             </div>
           </div>
 

@@ -118,9 +118,15 @@ export interface SimpleExplorerFileViewProps {
   gradeSummaryCounts: {
     total: number;
     safeCount: number;
+    noiseCount?: number;
+    duplicateCount?: number;
+    cleanHiddenCount?: number;
     existingCount: number;
     recoveryTargetCount: number;
   };
+  hideNoiseArtifacts?: boolean;
+  hideDuplicateArtifacts?: boolean;
+  onToggleCleanView?: () => void;
   preserveFolderStructure: boolean;
   onChangePreserveFolderStructure: (val: boolean) => void;
   isExportingSelection: boolean;
@@ -269,6 +275,9 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
   onResetFilters,
   onClearContentFiltersKeepFolder,
   gradeSummaryCounts,
+  hideNoiseArtifacts = false,
+  hideDuplicateArtifacts = false,
+  onToggleCleanView,
   preserveFolderStructure,
   onChangePreserveFolderStructure,
   isExportingSelection,
@@ -754,6 +763,27 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
             <option value="size:desc">{en ? 'Largest Size First' : '크기 큰 순'}</option>
             <option value="name:asc">{en ? 'Name (A–Z)' : '이름 순'}</option>
           </select>
+
+          {onToggleCleanView && (
+            <button
+              type="button"
+              onClick={onToggleCleanView}
+              title={
+                en
+                  ? 'Hide 0-byte system files, temp junk, and duplicate copies (keeps the best copy).'
+                  : '0바이트 시스템 파일, 임시 잡파일, 중복 항목을 숨기고 가장 상태 좋은 파일만 표시합니다.'
+              }
+              className={`px-2 py-1 rounded border text-xs font-medium cursor-pointer whitespace-nowrap shrink-0 tabular-nums transition-colors ${
+                hideNoiseArtifacts && hideDuplicateArtifacts
+                  ? 'border-blue-500 bg-blue-600 text-white'
+                  : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090D16] text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800'
+              }`}
+            >
+              {en
+                ? `Hide Junk & Dupes (${gradeSummaryCounts.cleanHiddenCount ?? ((gradeSummaryCounts.noiseCount ?? 0) + (gradeSummaryCounts.duplicateCount ?? 0))})`
+                : `중복·잡파일 숨김 (${gradeSummaryCounts.cleanHiddenCount ?? ((gradeSummaryCounts.noiseCount ?? 0) + (gradeSummaryCounts.duplicateCount ?? 0))})`}
+            </button>
+          )}
 
           <div className="inline-flex items-center p-0.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-[#090D16] shrink-0">
             <button

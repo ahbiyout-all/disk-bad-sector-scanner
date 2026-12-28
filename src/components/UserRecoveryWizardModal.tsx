@@ -270,6 +270,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   const [timeFilter, setTimeFilter] = useState<'all' | 'has_ts' | '24h' | '7d' | '30d'>('all');
   const [sourceFilter, setSourceFilter] = useState<'all' | 'recycle_bin' | 'fs_meta' | 'orphan' | 'carved'>('all');
   const [hideNoiseArtifacts, setHideNoiseArtifacts] = useState<boolean>(false);
+  const [hideDuplicateArtifacts, setHideDuplicateArtifacts] = useState<boolean>(false);
   const [sortField, setSortField] = useState<'grade' | 'name' | 'size' | 'deletedAt' | 'lba'>('grade');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [visibleRowLimit, setVisibleRowLimit] = useState<number>(200);
@@ -549,6 +550,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
           entryStatusFilter,
           gradeFilter,
           hideNoiseArtifacts,
+          hideDuplicateArtifacts,
           sourceFilter,
           sizeFilter,
           customMinKb,
@@ -570,6 +572,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       entryStatusFilter,
       gradeFilter,
       hideNoiseArtifacts,
+      hideDuplicateArtifacts,
       sourceFilter,
       sizeFilter,
       customMinKb,
@@ -812,6 +815,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     setCustomMaxKb('');
     setTimeFilter('all');
     setHideNoiseArtifacts(false);
+    setHideDuplicateArtifacts(false);
     setVisibleRowLimit(200);
     setArtifactCategoryFilter('all');
     setArtifactExtFilter('all');
@@ -1260,6 +1264,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       setArtifactCollisionFilter('all');
       setArtifactValidationFilter('all');
       setHideNoiseArtifacts(false);
+      setHideDuplicateArtifacts(false);
     }
   };
 
@@ -1269,6 +1274,8 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     setArtifactCategoryFilter('all');
     setArtifactSearchQuery('');
     setTriagePreset('all');
+    setHideNoiseArtifacts(false);
+    setHideDuplicateArtifacts(false);
   };
 
   const handleClearContentFiltersKeepFolder = () => {
@@ -1276,6 +1283,8 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     setArtifactCategoryFilter('all');
     setArtifactSearchQuery('');
     setTriagePreset('all');
+    setHideNoiseArtifacts(false);
+    setHideDuplicateArtifacts(false);
   };
 
   const datasetResetKey = `${scanSessionNonce}-${resultSummary?.type || 'none'}-${loadedScanDocMeta?.fileName || 'live'}`;
@@ -1913,6 +1922,13 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                           onResetFilters={handleResetSimpleFilters}
                           onClearContentFiltersKeepFolder={handleClearContentFiltersKeepFolder}
                           gradeSummaryCounts={gradeSummaryCounts}
+                          hideNoiseArtifacts={hideNoiseArtifacts}
+                          hideDuplicateArtifacts={hideDuplicateArtifacts}
+                          onToggleCleanView={() => {
+                            const next = !(hideNoiseArtifacts && hideDuplicateArtifacts);
+                            setHideNoiseArtifacts(next);
+                            setHideDuplicateArtifacts(next);
+                          }}
                           preserveFolderStructure={preserveFolderStructure}
                           onChangePreserveFolderStructure={setPreserveFolderStructure}
                           isExportingSelection={isExportingSelection}
@@ -1983,6 +1999,8 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                           setArtifactValidationFilter={setArtifactValidationFilter}
                           hideNoiseArtifacts={hideNoiseArtifacts}
                           setHideNoiseArtifacts={setHideNoiseArtifacts}
+                          hideDuplicateArtifacts={hideDuplicateArtifacts}
+                          setHideDuplicateArtifacts={setHideDuplicateArtifacts}
                           resultSummary={resultSummary}
                           sourceDiskInfo={sourceDiskInfo}
                         />

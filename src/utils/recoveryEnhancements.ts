@@ -652,15 +652,136 @@ export function isLowValueSystemNoise(artifact: RecoveredFileArtifact): boolean 
     lowerName === 'desktop.ini' ||
     lowerName === 'thumbs.db' ||
     lowerName === '.ds_store' ||
-    lowerName.startsWith('$')
+    lowerName === 'pagefile.sys' ||
+    lowerName === 'hiberfil.sys' ||
+    lowerName === 'swapfile.sys' ||
+    lowerName.startsWith('._') ||
+    lowerName.startsWith('$') ||
+    lowerName.endsWith('.tmp')
   ) {
     return true;
   }
   const lowerPath = (artifact.path || '').toLowerCase();
-  if (lowerPath.includes('\\$extend\\') || lowerPath.includes('\\system volume information\\')) {
+  if (
+    lowerPath.includes('\\$extend\\') ||
+    lowerPath.includes('\\system volume information\\') ||
+    lowerPath.includes('\\__macosx\\')
+  ) {
     return true;
   }
   return false;
+}
+
+const GRADE_RANK: Record<string, number> = { A: 5, B: 4, C: 3, D: 2, F: 1 };
+
+function artifactQualityRank(a: RecoveredFileArtifact): number {
+  const gradePts = (GRADE_RANK[a.recoverabilityGrade || 'C'] ?? 3) * 10000;
+  const scorePts = (a.recoverabilityScore ?? a.confidencePct ?? 0) * 10;
+  const existingBonus = isExistingFolderFile(a) ? 500 : 0;
+  const notCarvedBonus =
+    a.entryStatus === 'carved' || a.collisionState === 'carved_unallocated' ? 0 : 200;
+  const intactBonus = (a.collisionState || 'intact') === 'intact' ? 100 : 0;
+  const namedPathBonus = a.isOrphanPath ? 0 : 50;
+  return gradePts + scorePts + existingBonus + notCarvedBonus + intactBonus + namedPathBonus;
+}
+
+/**
+ * Identifies duplicate recovered-file entries (matching CRC32+size, physical startLba+size,
+ * or normalized filename+size for non-generic names) and returns the IDs of redundant lower-quality
+ * copies so the best recoverable copy always stays visible.
+ */
+export function identifyDuplicateArtifactIds(artifacts: RecoveredFileArtifact[]): Set<string> {
+  const redundantIds = new Set<string>();
+  const parent = new Map<string, string>();
+  const byId = new Map<string, RecoveredFileArtifact>();
+
+  const crcByRoot = new Map<string, string>();
+  const canUnion = (ra: string, rb: string): boolean => {
+    const ca = crcByRoot.get(ra);
+    const cb = crcByRoot.get(rb);
+    return !(ca && cb && ca !== cb);
+  };
+
+  const find = (id: string): string => {
+    let cur = id;
+    while (parent.get(cur) !== cur) {
+      const next = parent.get(cur)!;
+      parent.set(cur, parent.get(next)!);
+      cur = next;
+    }
+    return cur;
+  };
+  const union = (a: string, b: string) => {
+    const ra = find(a);
+    const rb = find(b);
+    if (ra === rb || !canUnion(ra, rb)) return;
+    parent.set(rb, ra);
+    const cb = crcByRoot.get(rb);
+    if (cb && !crcByRoot.has(ra)) crcByRoot.set(ra, cb);
+  };
+
+  const firstByKey = new Map<string, string>();
+  const claimKey = (key: string, id: string) => {
+    const prev = firstByKey.get(key);
+    if (prev) union(prev, id);
+    else firstByKey.set(key, id);
+  };
+
+  for (const a of artifacts) {
+    parent.set(a.id, a.id);
+    byId.set(a.id, a);
+    const crc = a.crc32Hex && a.crc32Hex.trim().length >= 8 ? a.crc32Hex.trim().toLowerCase() : '';
+    if (crc) crcByRoot.set(a.id, crc);
+  }
+
+  // Pass 1: exact content match (CRC32 + size)
+  for (const a of artifacts) {
+    if (a.sizeBytes <= 0) continue;
+    const crc = crcByRoot.get(a.id);
+    if (crc) claimKey(`crc:${crc}:${a.sizeBytes}`, a.id);
+  }
+  // Pass 2: same physical startLba + size (skipped if verified CRCs disagree)
+  for (const a of artifacts) {
+    if (a.sizeBytes <= 0 || a.startLba <= 0) continue;
+    claimKey(`lba:${a.startLba}:${a.sizeBytes}`, a.id);
+  }
+  // Pass 3: non-generic filename + size (skipped if verified CRCs disagree)
+  for (const a of artifacts) {
+    if (a.sizeBytes <= 0) continue;
+    const cleanName = (a.name || '').trim().toLowerCase();
+    if (
+      cleanName &&
+      !/^(carved|file|recovered|sector|unalloc)[_-]?\d+/i.test(cleanName)
+    ) {
+      claimKey(`name:${cleanName}:${a.sizeBytes}`, a.id);
+    }
+  }
+
+  const groups = new Map<string, RecoveredFileArtifact[]>();
+  for (const a of artifacts) {
+    const root = find(a.id);
+    const list = groups.get(root);
+    if (list) list.push(a);
+    else groups.set(root, [a]);
+  }
+
+  for (const list of groups.values()) {
+    if (list.length <= 1) continue;
+    let best = list[0];
+    let bestRank = artifactQualityRank(best);
+    for (let i = 1; i < list.length; i++) {
+      const rank = artifactQualityRank(list[i]);
+      if (rank > bestRank) {
+        best = list[i];
+        bestRank = rank;
+      }
+    }
+    for (const item of list) {
+      if (item.id !== best.id) redundantIds.add(item.id);
+    }
+  }
+
+  return redundantIds;
 }
 
 // ---------------------------------------------------------------------------

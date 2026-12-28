@@ -7,6 +7,7 @@ import {
   computeScanSmartDiffWithVelocitySync,
   ScanSmartVelocityReport
 } from '../utils/integrityDllBridge';
+import { formatFriendlyDiskLabel } from '../utils/recoveryDisplayLabels';
 
 interface HistoryAndComparisonProps {
   records: SavedScanRecord[];
@@ -527,7 +528,14 @@ export const HistoryAndComparison: React.FC<HistoryAndComparisonProps> = ({
                         {r.date}
                       </td>
                       <td className="px-2.5 py-2 font-sans font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                        {r.driveModel}
+                        {(() => {
+                          const friendly = formatFriendlyDiskLabel({ fallbackLabel: r.driveModel, en: false });
+                          return (
+                            <span title={friendly?.detail || r.driveModel}>
+                              {friendly?.displayName || r.driveModel}
+                            </span>
+                          );
+                        })()}
                       </td>
                       <td className="px-2.5 py-2 font-sans">
                         <span className="px-1.5 py-0.2 rounded text-[10px] font-medium bg-slate-100 dark:bg-slate-800 text-slate-400 border border-slate-200 dark:border-slate-700">

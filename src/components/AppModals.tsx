@@ -40,6 +40,7 @@ export interface AppModalsProps {
   completedSummaryRecord: SavedScanRecord | null;
   onCloseCompletedSummary: () => void;
   onOpenReportFromSummary: (rec: SavedScanRecord) => void;
+  onOpenClonerFromSummary?: () => void;
   onOpenRemapFromSummary: () => void;
   onTraceBadLbaFromSummary?: (lba: number) => void;
   exportTargetRecord: SavedScanRecord | null;
@@ -84,6 +85,7 @@ export function AppModals({
   completedSummaryRecord,
   onCloseCompletedSummary,
   onOpenReportFromSummary,
+  onOpenClonerFromSummary,
   onOpenRemapFromSummary,
   onTraceBadLbaFromSummary,
   exportTargetRecord,
@@ -133,8 +135,11 @@ export function AppModals({
           <ScanCompletionSummaryModal
             isOpen={!!completedSummaryRecord}
             record={completedSummaryRecord}
+            drive={drives.find(d => d.id === completedSummaryRecord.driveId) || null}
+            locale={locale}
             onClose={onCloseCompletedSummary}
             onOpenFullReport={onOpenReportFromSummary}
+            onOpenCloner={onOpenClonerFromSummary}
             onOpenRepair={onOpenRemapFromSummary}
             onTraceBadLba={onTraceBadLbaFromSummary}
           />

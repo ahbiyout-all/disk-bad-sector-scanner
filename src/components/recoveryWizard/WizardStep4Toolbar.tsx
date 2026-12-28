@@ -72,6 +72,8 @@ export interface WizardStep4ToolbarProps {
   setArtifactValidationFilter: (value: string) => void;
   hideNoiseArtifacts: boolean;
   setHideNoiseArtifacts: (value: boolean) => void;
+  hideDuplicateArtifacts?: boolean;
+  setHideDuplicateArtifacts?: (value: boolean) => void;
   resultSummary: WizardResultSummary;
   sourceDiskInfo?: FriendlyDiskLabel | null;
 }
@@ -124,6 +126,8 @@ export const WizardStep4Toolbar: React.FC<WizardStep4ToolbarProps> = ({
   setArtifactValidationFilter,
   hideNoiseArtifacts,
   setHideNoiseArtifacts,
+  hideDuplicateArtifacts = false,
+  setHideDuplicateArtifacts,
   resultSummary,
   sourceDiskInfo
 }) => {
@@ -141,7 +145,8 @@ export const WizardStep4Toolbar: React.FC<WizardStep4ToolbarProps> = ({
     artifactValidationFilter !== 'all' ||
     triagePreset !== 'all' ||
     entryStatusFilter !== 'all' ||
-    hideNoiseArtifacts;
+    hideNoiseArtifacts ||
+    hideDuplicateArtifacts;
 
   return (
     <>
@@ -480,6 +485,29 @@ export const WizardStep4Toolbar: React.FC<WizardStep4ToolbarProps> = ({
               : `0B·시스템 노이즈 숨김 (${gradeSummaryCounts.noiseCount})`}
           </span>
         </label>
+
+        {setHideDuplicateArtifacts && (
+          <label
+            title={
+              en
+                ? 'Hides lower-quality duplicate entries (same CRC, LBA, or name+size) so the best copy stays visible.'
+                : '같은 파일의 중복·저품질 항목(CRC/LBA/이름+크기 일치)을 숨기고 가장 잘 복구되는 원본만 남깁니다.'
+            }
+            className="inline-flex items-center gap-1.5 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090D16] tabular-nums"
+          >
+            <input
+              type="checkbox"
+              checked={hideDuplicateArtifacts}
+              onChange={e => setHideDuplicateArtifacts(e.target.checked)}
+              className="rounded border-slate-300 text-blue-600"
+            />
+            <span>
+              {en
+                ? `Hide Duplicates (${gradeSummaryCounts.duplicateCount ?? 0})`
+                : `중복 파일 숨김 (${gradeSummaryCounts.duplicateCount ?? 0})`}
+            </span>
+          </label>
+        )}
 
         {hasActiveFilter && onResetFilters && (
           <button

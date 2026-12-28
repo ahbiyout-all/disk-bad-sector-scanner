@@ -52,8 +52,11 @@ import {
   RepairSessionReport
 } from '../utils/badSectorRepairEngine';
 import { AdaptiveScanTracker, formatScanDuration } from '../utils/scanSpeedAndEta';
+import { formatFriendlyDiskLabel } from '../utils/recoveryDisplayLabels';
+import { evaluateCloneBeforeRepairReadiness } from '../utils/postScanGuidance';
 import { ModalNoticeBanner } from './shared/ModalNoticeBanner';
 import { ModalEmptyState } from './shared/ModalEmptyState';
+import { CloneBeforeRepairGate } from './shared/CloneBeforeRepairGate';
 
 export interface BadSectorRepairPanelProps {
   drive: DiskDrive;
@@ -180,6 +183,7 @@ export const BadSectorRepairPanel: React.FC<BadSectorRepairPanelProps> = ({
   const [etaSec, setEtaSec] = useState<number | null>(null);
   const [logs, setLogs] = useState<RepairExecutionLogEntry[]>([]);
   const [lastReport, setLastReport] = useState<RepairSessionReport | null>(null);
+  const [hasClonedFirst, setHasClonedFirst] = useState<boolean>(false);
   const [statusMessage, setStatusMessage] = useState<{
     tone: 'info' | 'success' | 'warning' | 'danger';
     title: string;
@@ -241,6 +245,26 @@ export const BadSectorRepairPanel: React.FC<BadSectorRepairPanelProps> = ({
         drive.hardwareSpecs?.measuredSequentialWriteMbSec
       ),
     [ranges, sectorSize, mode, pattern, drive.hardwareSpecs?.measuredSequentialWriteMbSec]
+  );
+
+  const friendlyDisk = useMemo(
+    () => formatFriendlyDiskLabel({ drive, en }),
+    [drive, en]
+  );
+
+  const cloneReadiness = useMemo(
+    () =>
+      evaluateCloneBeforeRepairReadiness({
+        drive,
+        mode,
+        hasClonedFirst,
+        backupConfirmed,
+        confirmPhrase,
+        readOnlyLocked,
+        safetyAllowed: safety.allowed,
+        locale
+      }),
+    [drive, mode, hasClonedFirst, backupConfirmed, confirmPhrase, readOnlyLocked, safety.allowed, locale]
   );
 
   const confirmationSatisfied =
@@ -664,8 +688,11 @@ export const BadSectorRepairPanel: React.FC<BadSectorRepairPanelProps> = ({
                     {en ? 'Repair & Zero-Fill Pipeline' : '배드섹터 수복 · 제로필 파이프라인'}
                   </span>
                 </h3>
-                <p className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-0.5">
-                  {drive.model} · {sectorSize} B/sector ·{' '}
+                <p
+                  title={friendlyDisk?.detail || drive.model}
+                  className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 mt-0.5 truncate"
+                >
+                  {friendlyDisk?.displayName || drive.model} · {sectorSize} B/sector ·{' '}
                   {maxLba !== null ? `0–${maxLba.toLocaleString()}` : 'Unknown LBA'}
                 </p>
               </div>
@@ -849,6 +876,25 @@ export const BadSectorRepairPanel: React.FC<BadSectorRepairPanelProps> = ({
                 <p className="text-[11px] font-medium text-rose-600 dark:text-rose-400">{inputError}</p>
               )}
             </div>
+
+            {/* Guided Clone-Before-Repair Readiness Checklist */}
+            {mode !== 'verify_only' && (
+              <CloneBeforeRepairGate
+                en={en}
+                readiness={cloneReadiness}
+                diskDisplayName={friendlyDisk?.shortBadge}
+                isRunning={isRunning}
+                onLaunchCloner={() => {
+                  setHasClonedFirst(true);
+                  const first = ranges[0];
+                  onOpenLbaCloner(
+                    first
+                      ? { startLba: first.startLba, endLba: first.endLba }
+                      : { startLba: 0, endLba: Math.min(maxLba ?? 2047, 2047) }
+                  );
+                }}
+              />
+            )}
 
             {/* Destructive Write Confirmation Gate */}
             {mode !== 'verify_only' && safety.allowed && (

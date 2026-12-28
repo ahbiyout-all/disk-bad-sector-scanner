@@ -4,6 +4,22 @@ All notable changes to this project will be documented in this file. This projec
 
 ---
 
+## [v4.9.0] - 2026-12-28
+### Added & Improved (Everyday UX Clarity & Guided Safety Workflows)
+- **전 앱 사용자 친화적 디스크명 일관 적용 (`src/utils/recoveryDisplayLabels.ts`)**:
+  - `DriveActionVerdictCard`, `ScanCompletionSummaryModal`, `LbaImageClonerModal`, `LbaFileTracerModal`, `BadSectorRepairPanel`, `FleetOverviewDashboard`, `HistoryAndComparison`, `ReportModal` 전반에 `formatFriendlyDiskLabel` 기반의 읽기 쉬운 디스크명과 기술 경로(`detail`) 툴팁을 통일 적용.
+- **검사 완료 후 원클릭 권장 다음 단계 안내 (`src/utils/postScanGuidance.ts`, `src/components/ScanCompletionSummaryModal.tsx`, `src/components/AppModals.tsx`, `src/App.tsx`)**:
+  - `buildPostScanNextSteps` 순수 헬퍼로 배드섹터 발견·지연 구간 주의·정상 완료 3단계를 구분하고, 배드섹터 발견 시 **1. 안전 복제·백업 먼저 하기**(`onOpenClonerFromSummary`)를 최우선 원클릭 액션으로 배치(LBA 역추적 `badLbaList` 연결 포함).
+- **수복 전 복제·백업 3단계 안전 가이드 (`src/components/shared/CloneBeforeRepairGate.tsx`, `src/components/BadSectorRepairPanel.tsx`)**:
+  - `evaluateCloneBeforeRepairReadiness` 및 `describeStorageReallocCaveat`를 신설해 파괴적 제로필/2패스 재할당 선택 시 **1단계 복제기 바로 실행**, **2단계 저장장치 유형별(CMR HDD/SMR/SSD/NVMe/USB 브릿지) 재할당 한계 확인**, **3단계 쓰기 잠금 해제·확인 문구** 체크리스트를 제공.
+- **복구 결과 스마트 중복·잡파일 필터링 (`src/utils/recoveryEnhancements.ts`, `src/utils/wizardStep4Export.ts`, `SimpleExplorerFileView.tsx`, `WizardStep4Toolbar.tsx`, `UserRecoveryWizardModal.tsx`)**:
+  - `identifyDuplicateArtifactIds`(CRC32+크기 · `startLba`+크기 · 비일반 파일명+크기 Union-Find 클러스터링 후 최고 등급·비카빙·무결 원본 보존) 및 `isLowValueSystemNoise`(`pagefile.sys`/`hiberfil.sys`/`swapfile.sys`/`._*`/`*.tmp`/`__macosx`) 확장을 추가.
+  - 간편 모드 원클릭 **`중복·잡파일 숨김 (N)`** 버튼과 전문가 모드 **`중복 파일 숨김 (N)`** 체크박스를 연동.
+- **전 계층 **`v4.9.0`** 버전 동기화 & 테스트 확장**:
+  - 매니페스트(`package.json`, `package-lock.json`, Tauri/Cargo/`app.manifest`), 6종 C++ DLL, Rust/WinPE Lite 크레이트, 런처, TS 브리지, 스크립트, CI 워크플로, `README.md`, 활성 `docs/*`를 **`v4.9.0`**(`2026-12-28`)으로 동기화하고 `tests/v490GuidedUxAndDedup.test.ts`를 신설.
+
+---
+
 ## [v4.8.1] - 2026-12-28
 ### Added & Fixed (Self-Reflection Deep Audit & Version Parity)
 - **2026-12-28 삭제파일 복구 결과 사용자 친화적 원본 디스크명 표시 & 심층 감사 오류 수정**:

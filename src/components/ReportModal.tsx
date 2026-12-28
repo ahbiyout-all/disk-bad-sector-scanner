@@ -24,6 +24,7 @@ import {
   exportPdfReport,
   exportJsonReport
 } from '../utils/reportGenerator';
+import { formatFriendlyDiskLabel } from '../utils/recoveryDisplayLabels';
 import {
   buildForecastSummaryFromScanRecord,
   ForecastRiskThresholds
@@ -240,7 +241,14 @@ export const ReportModal: React.FC<ReportModalProps> = ({
           <div className="bg-slate-50 dark:bg-slate-900 rounded-lg p-3 border border-slate-200 dark:border-slate-800 grid grid-cols-2 sm:grid-cols-4 gap-2.5 text-xs">
             <div>
               <span className="text-slate-400 block text-[10px] uppercase font-semibold">드라이브 모델</span>
-              <span className="font-semibold font-mono text-xs">{record.driveModel}</span>
+              {(() => {
+                const friendly = formatFriendlyDiskLabel({ fallbackLabel: record.driveModel, en: false });
+                return (
+                  <span className="font-semibold text-xs block truncate" title={friendly?.detail || record.driveModel}>
+                    {friendly?.displayName || record.driveModel}
+                  </span>
+                );
+              })()}
             </div>
             <div>
               <span className="text-slate-400 block text-[10px] uppercase font-semibold">시리얼 번호</span>

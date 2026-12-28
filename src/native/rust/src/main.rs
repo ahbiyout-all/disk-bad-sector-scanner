@@ -8,8 +8,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const APP_VERSION: &str = "4.8.1";
-const ENGINE_VERSION: &str = "4.8.1";
+const APP_VERSION: &str = "4.9.0";
+const ENGINE_VERSION: &str = "4.9.0";
 
 fn print_banner() {
     println!("===================================================================");

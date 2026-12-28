@@ -576,7 +576,7 @@ export function useWizardScanRunner(opts: UseWizardScanRunnerOptions) {
     const logs: string[] = [];
     latestLogsRef.current = logs;
     const targetDesc = opts.getTargetLabel();
-    const engineVer = opts.fallbackVersion || '4.8.1';
+    const engineVer = opts.fallbackVersion || '4.9.0';
     appendLog(logs, `[Wizard Init] Target: ${targetDesc}`);
     appendLog(
       logs,

@@ -5,6 +5,7 @@ import {
   evaluateDriveActionVerdict
 } from '../utils/driveVerdict';
 import { DriveLifespanPrediction } from '../utils/predictiveAnalyticsBridge';
+import { formatFriendlyDiskLabel } from '../utils/recoveryDisplayLabels';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -59,6 +60,11 @@ export const DriveActionVerdictCard: React.FC<DriveActionVerdictCardProps> = Rea
         locale
       }),
     [drive, telemetry, calculatedHealth, temperatureC, lifespanSummary, locale]
+  );
+
+  const friendlyDisk = useMemo(
+    () => (drive ? formatFriendlyDiskLabel({ drive, en }) : null),
+    [drive, en]
   );
 
   const isCritical = verdict.severity === 'critical';
@@ -125,6 +131,17 @@ export const DriveActionVerdictCard: React.FC<DriveActionVerdictCardProps> = Rea
               </span>
               {drive && (
                 <>
+                  {friendlyDisk && (
+                    <>
+                      <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+                      <span
+                        title={friendlyDisk.detail}
+                        className="text-[11px] font-semibold text-slate-800 dark:text-slate-200 truncate max-w-[260px]"
+                      >
+                        {friendlyDisk.displayName}
+                      </span>
+                    </>
+                  )}
                   <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
                   <span className="text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
                     {en ? 'Est. Lifespan' : '예상 수명'}: <strong className="text-slate-800 dark:text-slate-200">{verdict.lifespanLabel}</strong>

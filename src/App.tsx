@@ -566,8 +566,36 @@ export default function App() {
           completedSummaryRecord={ctrl.completedSummaryRecord}
           onCloseCompletedSummary={() => ctrl.setCompletedSummaryRecord(null)}
           onOpenReportFromSummary={rec => ctrl.setActiveReportRecord(rec)}
-          onOpenRemapFromSummary={() => ctrl.openHardwareTool('remap')}
-          onTraceBadLbaFromSummary={lba => ctrl.openRecoveryTool('tracer', { targetLba: lba })}
+          onOpenClonerFromSummary={() => {
+            const rec = ctrl.completedSummaryRecord;
+            if (rec && rec.driveId !== hardware.selectedDriveId) {
+              ctrl.handleDriveChange(rec.driveId);
+            }
+            const lbas = rec?.badLbaList ?? [];
+            const range =
+              lbas.length > 0
+                ? { startLba: Math.min(...lbas), endLba: Math.max(...lbas) }
+                : null;
+            ctrl.openRecoveryTool('cloner', { range });
+          }}
+          onOpenRemapFromSummary={() => {
+            const rec = ctrl.completedSummaryRecord;
+            if (rec && rec.driveId !== hardware.selectedDriveId) {
+              ctrl.handleDriveChange(rec.driveId);
+            }
+            const firstLba = rec?.badLbaList?.[0];
+            ctrl.openHardwareTool(
+              'remap',
+              typeof firstLba === 'number' ? { targetLba: firstLba } : undefined
+            );
+          }}
+          onTraceBadLbaFromSummary={lba => {
+            const rec = ctrl.completedSummaryRecord;
+            if (rec && rec.driveId !== hardware.selectedDriveId) {
+              ctrl.handleDriveChange(rec.driveId);
+            }
+            ctrl.openRecoveryTool('tracer', { targetLba: lba });
+          }}
           exportTargetRecord={ctrl.exportTargetRecord}
           onCloseExport={() => ctrl.setExportTargetRecord(null)}
           resolveBadBlocksForRecord={ctrl.resolveBadBlocksForRecord}
