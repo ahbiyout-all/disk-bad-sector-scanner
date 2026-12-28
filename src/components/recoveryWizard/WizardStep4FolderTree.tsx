@@ -1,10 +1,12 @@
 import React from 'react';
-import { ChevronDown, ChevronRight, Folder, FolderOpen, FolderTree } from 'lucide-react';
+import { ChevronDown, ChevronRight, Folder, FolderOpen, FolderTree, HardDrive } from 'lucide-react';
+import type { FriendlyDiskLabel } from '../../utils/recoveryDisplayLabels';
 import type { FolderTreeNode } from '../../utils/wizardExportHelpers';
 
 export interface WizardStep4FolderTreeProps {
   en: boolean;
   workbenchPaneHeightPx: number;
+  sourceDiskInfo?: FriendlyDiskLabel | null;
   totalArtifactsCount: number;
   existingCount: number;
   folderTree: FolderTreeNode;
@@ -17,6 +19,7 @@ export interface WizardStep4FolderTreeProps {
 export const WizardStep4FolderTree: React.FC<WizardStep4FolderTreeProps> = ({
   en,
   workbenchPaneHeightPx,
+  sourceDiskInfo,
   totalArtifactsCount,
   existingCount,
   folderTree,
@@ -33,7 +36,13 @@ export const WizardStep4FolderTree: React.FC<WizardStep4FolderTreeProps> = ({
     const existCount = node.path === '\\' ? node.directExistingCount : node.existingCount;
     const totalHere = node.path === '\\' ? node.directCount : node.totalCount;
     const label =
-      node.path === '\\' ? (en ? 'Root (\\)' : '루트 (\\)') : node.name;
+      node.path === '\\'
+        ? sourceDiskInfo
+          ? `[${sourceDiskInfo.shortBadge}] ${en ? 'Root (\\)' : '루트 (\\)'}`
+          : en
+          ? 'Root (\\)'
+          : '루트 (\\)'
+        : node.name;
     const hasDeletedHere = recCount > 0;
     const onlyDeletedHere = hasDeletedHere && existCount === 0;
     const onlyExistingHere = !hasDeletedHere && existCount > 0;
@@ -142,9 +151,20 @@ export const WizardStep4FolderTree: React.FC<WizardStep4FolderTreeProps> = ({
       style={{ height: `${workbenchPaneHeightPx}px` }}
       className="lg:col-span-3 border border-slate-200 dark:border-slate-800 rounded-md bg-slate-50 dark:bg-[#090D16] flex flex-col min-h-[260px] overflow-hidden"
     >
-      <div className="px-2.5 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-[11px] font-bold text-slate-600 dark:text-slate-300">
-        <span className="truncate">{en ? 'Directory Tree' : '복원 디렉토리 트리'}</span>
-        <span className="font-mono tabular-nums text-slate-400">{totalArtifactsCount}</span>
+      <div className="px-2.5 py-2 border-b border-slate-200 dark:border-slate-800 space-y-1">
+        <div className="flex items-center justify-between text-[11px] font-bold text-slate-600 dark:text-slate-300">
+          <span className="truncate">{en ? 'Directory Tree' : '복원 디렉토리 트리'}</span>
+          <span className="font-mono tabular-nums text-slate-400">{totalArtifactsCount}</span>
+        </div>
+        {sourceDiskInfo && (
+          <div
+            title={sourceDiskInfo.detail}
+            className="flex items-center gap-1.5 text-[10px] font-mono text-blue-700 dark:text-blue-300 min-w-0"
+          >
+            <HardDrive className="w-3 h-3 shrink-0" />
+            <span className="truncate">{sourceDiskInfo.displayName}</span>
+          </div>
+        )}
       </div>
       <div className="flex-1 overflow-y-auto [scrollbar-gutter:stable] p-1.5 space-y-0.5 text-xs">
         <button

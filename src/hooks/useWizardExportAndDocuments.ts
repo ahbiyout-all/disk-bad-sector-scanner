@@ -150,6 +150,7 @@ export interface UseWizardExportAndDocumentsOptions {
   deepRecoverStatus: DeepRecoverDllStatus | null;
   resolveMediaTarget: () => RawMediaTarget | null;
   getTargetLabel: () => string;
+  sourceDiskName?: string;
   gradedArtifacts: RecoveredFileArtifact[];
   filteredArtifacts: RecoveredFileArtifact[];
   selectedArtifactIds: Set<string>;
@@ -286,7 +287,7 @@ export function useWizardExportAndDocuments(opts: UseWizardExportAndDocumentsOpt
       opts.gradedArtifacts
     );
     if (targets.length === 0) return;
-    const csvText = buildArtifactCsv(targets);
+    const csvText = buildArtifactCsv(targets, opts.sourceDiskName);
     const csvName = buildArtifactCsvFilename(opts.activeScenario);
     triggerBlobDownload(csvText, csvName, 'text/csv;charset=utf-8');
     opts.setExportNotice(buildCsvExportNotice(opts.en, targets.length, csvName));

@@ -21,6 +21,7 @@ import {
   isExistingFolderFile,
   parseZipCentralDirectoryPreview
 } from '../../utils/recoveryEnhancements';
+import type { FriendlyDiskLabel } from '../../utils/recoveryDisplayLabels';
 import { getGradeBadgeClasses } from '../../utils/wizardExportHelpers';
 
 export interface PreviewDerivedSummary {
@@ -36,6 +37,7 @@ export interface WizardStep4PreviewPaneProps {
   en: boolean;
   showFolderTree: boolean;
   workbenchPaneHeightPx: number;
+  sourceDiskInfo?: FriendlyDiskLabel | null;
   previewArtifact: RecoveredFileArtifact | null;
   previewMode: 'auto' | 'hex';
   setPreviewMode: (mode: 'auto' | 'hex') => void;
@@ -53,6 +55,7 @@ export const WizardStep4PreviewPane: React.FC<WizardStep4PreviewPaneProps> = ({
   en,
   showFolderTree,
   workbenchPaneHeightPx,
+  sourceDiskInfo,
   previewArtifact,
   previewMode,
   setPreviewMode,
@@ -396,7 +399,11 @@ export const WizardStep4PreviewPane: React.FC<WizardStep4PreviewPaneProps> = ({
             )}
           </div>
           <div className="flex items-center justify-between gap-2 text-slate-400">
-            <span className="truncate">
+            <span
+              className="truncate"
+              title={sourceDiskInfo?.detail}
+            >
+              {sourceDiskInfo ? `[${sourceDiskInfo.shortBadge}] ` : ''}
               {previewArtifact.recycleBinOriginalPath
                 ? `$I→${previewArtifact.recycleBinOriginalPath}`
                 : `${previewArtifact.journalSource || previewArtifact.sourceMethod}${

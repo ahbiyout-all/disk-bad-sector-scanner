@@ -145,7 +145,10 @@ export const RecoveryCompletionSummaryModal: React.FC<RecoveryCompletionSummaryM
                   {badgeLabel}
                 </span>
               </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+              <p
+                title={`${summaryData.scenarioTitle} · ${summaryData.driveModel}`}
+                className="text-xs text-slate-500 dark:text-slate-400 truncate"
+              >
                 {summaryData.scenarioTitle} · {summaryData.driveModel}
               </p>
             </div>

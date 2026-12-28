@@ -5,12 +5,14 @@
  * @license Apache-2.0
  */
 
+import type { DiskDrive } from '../types';
 import type {
   ArtifactCollisionState,
   RecoverabilityGrade,
   RecoveredFileArtifact,
   RecoveredPartitionArtifact
 } from './realRecoveryEngine';
+import { formatByteSize } from './realRecoveryEngine';
 import { isExistingFolderFile } from './recoveryEnhancements';
 
 export interface FriendlyGradeInfo {
@@ -293,3 +295,169 @@ export function getImageMimeForExtension(ext: string): string {
       return 'image/jpeg';
   }
 }
+
+export interface FriendlyDiskLabel {
+  /** Readable headline for non-expert users, e.g. "D: · Samsung SSD 980 PRO (931GB)" */
+  displayName: string;
+  /** Compact prefix badge for folder roots, breadcrumbs, and table rows, e.g. "D:" or "USB" */
+  shortBadge: string;
+  /** Secondary technical detail shown in tooltips / sublines, e.g. "\\.\PhysicalDrive1 · NTFS" */
+  detail: string;
+  /** True when the recovery source is a disk image file (.img/.dd/.vhd) */
+  isImage: boolean;
+}
+
+function normalizeDriveLetterPrefix(rawMount: string | undefined): string | null {
+  if (!rawMount) return null;
+  const trimmed = rawMount.trim();
+  const winMatch = trimmed.match(/^([A-Za-z]):/);
+  if (winMatch) return `${winMatch[1].toUpperCase()}:`;
+  return null;
+}
+
+function formatCapacityCompact(capacityGb: number | null | undefined): string | null {
+  if (capacityGb === null || capacityGb === undefined || !Number.isFinite(capacityGb) || capacityGb <= 0) {
+    return null;
+  }
+  if (capacityGb >= 1000) {
+    const tb = capacityGb / 1000;
+    return `${Number.isInteger(tb) ? tb : tb.toFixed(1)}TB`;
+  }
+  if (capacityGb < 1) {
+    return `${Math.max(1, Math.round(capacityGb * 1024))}MB`;
+  }
+  return `${Math.round(capacityGb * 10) / 10}GB`;
+}
+
+function stripLeadingDrivePrefix(text: string, driveLetter: string | null): string {
+  if (!driveLetter) return text;
+  const escaped = driveLetter.replace(':', '');
+  const re = new RegExp(`^${escaped}:(?:\\\\|\\/|\\s*·\\s*|\\s+-\\s*|\\s+)`, 'i');
+  return text.replace(re, '').trim();
+}
+
+function hasTrailingCapacityHint(text: string): boolean {
+  return /\(\s*\d+(?:\.\d+)?\s*(?:MB|GB|TB|PB|MiB|GiB|TiB)\s*\)$/i.test(text);
+}
+
+function humanizeBarePhysicalDriveName(text: string, en: boolean): string {
+  const m = text.match(/^(?:\\\\\.\\)?PhysicalDrive(\d+)$/i);
+  if (m) {
+    return en ? `Disk ${m[1]}` : `디스크 ${m[1]}`;
+  }
+  return text;
+}
+
+export function formatFriendlyDiskLabel(params: {
+  drive?: Pick<
+    DiskDrive,
+    'id' | 'name' | 'model' | 'mountPoint' | 'capacityGb' | 'fileSystem' | 'isExternal' | 'hardwareSpecs' | 'type'
+  > | null;
+  localFile?: { name: string; size: number } | null;
+  fallbackLabel?: string | null;
+  en: boolean;
+}): FriendlyDiskLabel | null {
+  const { drive, localFile, fallbackLabel, en } = params;
+
+  if (localFile && localFile.name) {
+    const sizeText = Number.isFinite(localFile.size) && localFile.size > 0
+      ? formatByteSize(localFile.size)
+      : null;
+    const baseName = localFile.name.trim();
+    const displayName = sizeText ? `${baseName} (${sizeText})` : baseName;
+    return {
+      displayName,
+      shortBadge: en ? 'IMG' : '이미지',
+      detail: en ? `Disk image file · ${displayName}` : `디스크 이미지 파일 · ${displayName}`,
+      isImage: true
+    };
+  }
+
+  if (drive) {
+    const driveLetter = normalizeDriveLetterPrefix(drive.mountPoint);
+    const rawName = (drive.name || '').trim();
+    const rawModel = (drive.model || '').trim();
+    // Prefer a human-friendly model name; humanize bare PhysicalDrive strings and dedupe leading drive letters
+    const pickedModel = rawModel || rawName || (en ? 'Unknown Disk' : '알 수 없는 디스크');
+    const dedupedModel = stripLeadingDrivePrefix(pickedModel, driveLetter) || pickedModel;
+    const cleanModel = humanizeBarePhysicalDriveName(dedupedModel, en);
+    const capacityText = formatCapacityCompact(drive.capacityGb);
+    const fsText = (drive.fileSystem || '').trim();
+    const mediaPrefix = drive.isExternal
+      ? drive.type === 'SD_CARD'
+        ? 'SD'
+        : 'USB'
+      : null;
+
+    const headParts: string[] = [];
+    if (driveLetter) {
+      headParts.push(driveLetter);
+    } else if (mediaPrefix) {
+      headParts.push(mediaPrefix);
+    }
+    headParts.push(cleanModel);
+
+    let displayName = headParts.join(' · ');
+    if (capacityText && !hasTrailingCapacityHint(cleanModel)) {
+      displayName = `${displayName} (${capacityText})`;
+    }
+
+    const shortBadge =
+      driveLetter ||
+      mediaPrefix ||
+      (drive.type === 'NVMe' ? 'NVMe' : drive.type === 'SSD' ? 'SSD' : drive.type === 'HDD' ? 'HDD' : en ? 'Disk' : '디스크');
+
+    const physPath = (
+      drive.hardwareSpecs?.devicePhysicalPath ||
+      drive.mountPoint ||
+      (/^(?:\\\\\.\\)?PhysicalDrive\d+$/i.test(dedupedModel) ? dedupedModel : '') ||
+      drive.id ||
+      ''
+    ).trim();
+    const detailParts = [
+      cleanModel,
+      capacityText && !hasTrailingCapacityHint(cleanModel) ? capacityText : null,
+      fsText || null,
+      physPath || null,
+      drive.isExternal ? (en ? 'External' : '외장') : en ? 'Internal' : '내장'
+    ].filter(Boolean) as string[];
+
+    return {
+      displayName,
+      shortBadge,
+      detail: detailParts.join(' · '),
+      isImage: false
+    };
+  }
+
+  const fb = (fallbackLabel || '').trim();
+  if (fb) {
+    // Clean up "Model (\\.\PhysicalDrive1)" or "Model (D:\)" into headline + technical detail
+    // while keeping non-path hints like "(1TB)" in the headline
+    const parenMatch = fb.match(/^(.+?)\s*\((\\\\\.\\PhysicalDrive\d+|\/dev\/[^)]+|[A-Za-z]:\\?)\)$/);
+    if (parenMatch) {
+      const headline = humanizeBarePhysicalDriveName(parenMatch[1].trim(), en);
+      const extra = parenMatch[2].trim();
+      const isImgFile = /\.(img|dd|vhd|vhdx|bin|iso|raw)$/i.test(headline);
+      const letter = normalizeDriveLetterPrefix(extra);
+      const cleanHeadline = stripLeadingDrivePrefix(headline, letter) || headline;
+      return {
+        displayName: letter ? `${letter} · ${cleanHeadline}` : cleanHeadline,
+        shortBadge: letter || (isImgFile ? (en ? 'IMG' : '이미지') : en ? 'Disk' : '디스크'),
+        detail: `${cleanHeadline} · ${extra}`,
+        isImage: isImgFile
+      };
+    }
+    const cleanFb = humanizeBarePhysicalDriveName(fb, en);
+    const isImgFile = /\.(img|dd|vhd|vhdx|bin|iso|raw)$/i.test(cleanFb);
+    return {
+      displayName: cleanFb,
+      shortBadge: isImgFile ? (en ? 'IMG' : '이미지') : en ? 'Disk' : '디스크',
+      detail: fb,
+      isImage: isImgFile
+    };
+  }
+
+  return null;
+}
+

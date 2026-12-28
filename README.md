@@ -80,7 +80,8 @@
   - **배드섹터 제로필 수복 · 마법사 안전 가이드 · 로그 줌/팬 · 펌웨어 로그 크로스링크 · Wear TTF 보고서 (`v4.7.8 ~ v4.8.0`)**: `BadSectorRepairPanel`(LBA 범위 제로필/재판독), `WizardSafetyGuidePanel`(안전 리매핑/파티션 가이드), `SectorGridViewportBar`(연속 로그 줌/팬 슬라이더·서브블록 스트립), `FirmwareDiagnosticLogStream`(벤더 오류 디코더 + `Grid`/`Hex`/`Trace`/`Repair` 점프), `WearRegressionTtfChart`(OLS 회귀 TTF), 그리고 `ForecastRiskThresholdCard` + `ReportModal` PDF/HTML/CSV Wear TTF·펌웨어 오류 요약을 완비했습니다.
 - **USB 쓰기 금지 5계층 진단/복구 · 전 계층 심층 감사 안정화 (`v4.8.1`)**:
   - **USB 쓰기 금지 진단/복구 (`usbWriteLockManager.ts`, `UsbWriteLockPanel.tsx`)**: 샌드박스, OS 디스크 읽기 전용 속성, 레지스트리 `WriteProtect`, 볼륨 dirty 비트, 하드웨어 EOL/물리 스위치 5계층을 분류하고 안전 복구 액션 및 수동 명령어 가이드를 제공합니다(`ExternalDeviceModal` 내장).
-  - **자아성찰 심층 감사 오류 수정 (`2026-12-27`)**: `useSurfaceScanEngine` 배치 오류 중단·재검사 stale 가드·수복 후 버킷/선택 블록 동기화, `LbaImageClonerModal` 브라우저/Tauri 클론 예외·체크포인트 복구, `ReportModal` 내보내기 오류 배너, `useWizardExportAndDocuments` 네이티브 쓰기 실패 집계, `useWizardScanRunner` 파티션 탐색 stale 응답 차단, `DiskHardwareDetailsModal`/`identifyAndFeatures` 오류 배너·예외 방어, `useSectorGridInteractions` 타이머 정리, `VendorDiagnosticsModal` 오탈자 교정 및 전 계층 `v4.8.1` 버전·문서 정합성을 완료했습니다.
+  - **자아성찰 심층 감사 오류 수정 (`2026-12-27 ~ 2026-12-28`)**: `useSurfaceScanEngine` 배치 오류 중단·재검사 stale 가드·수복 후 버킷/선택 블록 동기화, `LbaImageClonerModal` 브라우저/Tauri 클론 예외·체크포인트 복구, `ReportModal` 내보내기 오류 배너, `useWizardExportAndDocuments` 네이티브 쓰기 실패 집계, `useWizardScanRunner` 파티션 탐색 stale 응답 차단, `DiskHardwareDetailsModal`/`identifyAndFeatures` 오류 배너·예외 방어, `useSectorGridInteractions` 타이머 정리, `VendorDiagnosticsModal` 오탈자 교정, CSV 수식 주입 방어(`escapeCsvCell`), `UserRecoveryWizardModal` 버전 단일화(`PROJECT_INFO.versionNumber`) 및 전 계층 `v4.8.1`(`buildDate: 2026-12-28`) 문서 정합성을 완료했습니다.
+  - **삭제파일 복구 결과 친화적 원본 디스크명 표시 (`recoveryDisplayLabels.ts`)**: 간편 모드·전문가 모드·복구 완료 요약 창·CSV 내보내기(`SourceDisk` 열) 전반에 `D: · Samsung SSD 980 PRO (931GB)` 같은 읽기 쉬운 디스크명을 일괄 표시하고 원시 장치 경로는 툴팁으로 분리했습니다.
 
 ---
 

@@ -284,15 +284,25 @@ export function buildRecoveryManifestJson(params: {
 }
 
 function escapeCsvCell(value: unknown): string {
-  const str = String(value ?? '');
+  const raw = String(value ?? '');
+  const isNumericValue = typeof value === 'number' && Number.isFinite(value);
+  const str =
+    !isNumericValue && /^[=+\-@\t\r]/.test(raw) && !/^-\d+(?:\.\d+)?$/.test(raw)
+      ? `'${raw}`
+      : raw;
   if (/[",\r\n]/.test(str)) {
     return `"${str.replace(/"/g, '""')}"`;
   }
   return str;
 }
 
-export function buildArtifactCsv(artifacts: RecoveredFileArtifact[]): string {
+export function buildArtifactCsv(
+  artifacts: RecoveredFileArtifact[],
+  sourceDiskName?: string
+): string {
+  const includeDisk = Boolean(sourceDiskName && sourceDiskName.trim());
   const header = [
+    ...(includeDisk ? ['SourceDisk'] : []),
     'Name',
     'Path',
     'Extension',
@@ -305,9 +315,11 @@ export function buildArtifactCsv(artifacts: RecoveredFileArtifact[]): string {
     'Timestamp'
   ];
   const lines = [header.join(',')];
+  const diskCell = includeDisk ? sourceDiskName!.trim() : '';
   for (const a of artifacts) {
     lines.push(
       [
+        ...(includeDisk ? [diskCell] : []),
         a.name,
         a.recycleBinOriginalPath || a.path,
         a.extension || '',

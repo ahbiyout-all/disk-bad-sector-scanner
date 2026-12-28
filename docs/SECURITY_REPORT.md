@@ -99,12 +99,13 @@ This document specifies the protocols used to ensure that no confidential data, 
   - `src/utils/usbWriteLockManager.ts` blocks write-lock remediation actions against system/boot drives while exposing clear 5-layer diagnostics and manual recovery commands inside `UsbWriteLockPanel.tsx`.
   - Hardened failure handling across `useSurfaceScanEngine`, `LbaImageClonerModal`, `ReportModal`, `useWizardExportAndDocuments`, `useWizardScanRunner`, `HistoryAndComparison`, `DiskHardwareDetailsModal`, `identifyAndFeatures`, and `useSectorGridInteractions` (preventing silent partial writes, stale async state clobbering, infinite scan retry loops, and leaked timers).
   - Updated stale active spec version labels in `docs/MODULES.md`, synchronized all CI-verified manifests, native crates, C++ DLLs, launchers, TS bridges, scripts, workflows, tests, `README.md`, and active `docs/*` to **`v4.8.1`** (`2026-12-27`), and verified zero exposed personal emails or credentials.
+  - **2026-12-28 Follow-Up Audit**: Implemented missing CSV formula-prefix neutralization (`=`, `+`, non-numeric `-`, `@`, `\t`, `\r`) in `src/utils/wizardStep4Export.ts` `escapeCsvCell` (covering artifact names, paths, and the new `SourceDisk` column), eliminated duplicate hardcoded `fallbackVersion` literals in `UserRecoveryWizardModal.tsx` via `PROJECT_INFO.versionNumber`, bumped `PROJECT_INFO.buildDate` to `'2026-12-28'`, and narrowed GitHub Releases to the 4 essential packages (removing duplicate NSIS/MSI/Dual assets).
 
 5. **Security Scan Checklist**:
    - [x] No personal API keys or OAuth tokens in code.
    - [x] No personal email addresses exposed across source, docs, or workflows.
    - [x] Local push script (`git-push-auto.bat`) excluded from GitHub uploads.
-   - [x] Release assets restricted strictly to verified Inno Setup Installer / Tauri Desktop Portable & NSIS/MSI / WinPE Standalone binaries.
+   - [x] Release assets restricted strictly to 4 verified packages: Inno Setup Installer, Tauri Desktop Portable, WinPE Full All-in-One, and WinPE Lite (duplicate NSIS/MSI and redundant WinPE zips removed).
    - [x] Native OS notifications and Win32 helper commands isolated from command-string interpolation and console popups.
    - [x] Local HTTP native bridge restricted to loopback Origin callers.
    - [x] Kernel retrieval-pointer reads and FFI buffer lengths bounds-checked; Win32 file handles and COM apartments closed/uninitialized on all paths.

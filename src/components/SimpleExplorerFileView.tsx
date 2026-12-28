@@ -45,6 +45,7 @@ import {
   extractArtifactParentFolder
 } from '../utils/wizardExportHelpers';
 import {
+  FriendlyDiskLabel,
   getFriendlyCollisionNote,
   getFriendlyFileOriginInfo,
   getFriendlyFolderName,
@@ -88,6 +89,7 @@ export interface SimpleExplorerFileViewProps {
   en: boolean;
   datasetResetKey: number | string;
   workbenchPaneHeightPx: number;
+  sourceDiskInfo?: FriendlyDiskLabel | null;
   gradedArtifacts: RecoveredFileArtifact[];
   filteredArtifacts: RecoveredFileArtifact[];
   visibleRowLimit: number;
@@ -240,6 +242,7 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
   en,
   datasetResetKey,
   workbenchPaneHeightPx,
+  sourceDiskInfo,
   gradedArtifacts,
   filteredArtifacts,
   visibleRowLimit,
@@ -687,14 +690,21 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
             <button
               type="button"
               onClick={() => onSelectFolderPath('__ALL__')}
-              className={`px-2 py-1 rounded inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 ${
+              title={sourceDiskInfo?.detail}
+              className={`px-2 py-1 rounded inline-flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 max-w-[260px] ${
                 selectedFolderPath === '__ALL__'
                   ? 'bg-slate-100 dark:bg-slate-800 font-semibold text-slate-900 dark:text-slate-100'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
               }`}
             >
               <HardDrive className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
-              <span>{en ? 'All Found Files' : '찾은 모든 파일'}</span>
+              <span className="truncate">
+                {sourceDiskInfo
+                  ? sourceDiskInfo.displayName
+                  : en
+                  ? 'All Found Files'
+                  : '찾은 모든 파일'}
+              </span>
             </button>
             {breadcrumbSegments.map((seg, idx) => (
               <React.Fragment key={seg.path}>
@@ -782,11 +792,22 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
             style={{ height: `${workbenchPaneHeightPx}px` }}
             className="lg:col-span-3 border border-slate-200 dark:border-slate-800 rounded-md bg-slate-50 dark:bg-[#090D16] flex flex-col min-h-[260px] overflow-hidden"
           >
-            <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-200">
-              <span>{en ? 'Folders' : '폴더 탐색'}</span>
-              <span className="tabular-nums text-[11px] text-slate-400">
-                {gradedArtifacts.length.toLocaleString()}
-              </span>
+            <div className="px-3 py-2 border-b border-slate-200 dark:border-slate-800 space-y-1">
+              <div className="flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-200">
+                <span>{en ? 'Folders' : '폴더 탐색'}</span>
+                <span className="tabular-nums text-[11px] text-slate-400">
+                  {gradedArtifacts.length.toLocaleString()}
+                </span>
+              </div>
+              {sourceDiskInfo && (
+                <div
+                  title={sourceDiskInfo.detail}
+                  className="flex items-center gap-1.5 text-[11px] text-blue-700 dark:text-blue-300 font-medium min-w-0"
+                >
+                  <HardDrive className="w-3 h-3 shrink-0" />
+                  <span className="truncate">{sourceDiskInfo.displayName}</span>
+                </div>
+              )}
             </div>
             <div className="flex-1 overflow-y-auto [scrollbar-gutter:stable] p-1.5 space-y-0.5">
               <button
@@ -1169,13 +1190,24 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
                     {previewArtifact.name}
                   </div>
                   {previewOriginInfo && (
-                    <div className={`inline-flex items-center gap-1.5 text-[11px] ${previewOriginInfo.textClass}`}>
-                      <span className={`w-1.5 h-1.5 rounded-full ${previewOriginInfo.dotClass}`} />
+                    <div className={`flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] ${previewOriginInfo.textClass}`}>
+                      <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${previewOriginInfo.dotClass}`} />
                       <span>{previewOriginInfo.label}</span>
                       <span className="text-slate-400">·</span>
                       <span className="text-slate-500 dark:text-slate-400 tabular-nums">
                         {previewArtifact.sizeFormatted}
                       </span>
+                      {sourceDiskInfo && (
+                        <>
+                          <span className="text-slate-400">·</span>
+                          <span
+                            title={sourceDiskInfo.detail}
+                            className="text-slate-600 dark:text-slate-300 font-medium truncate max-w-[180px]"
+                          >
+                            {sourceDiskInfo.shortBadge}
+                          </span>
+                        </>
+                      )}
                     </div>
                   )}
                 </div>

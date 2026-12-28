@@ -260,7 +260,7 @@ test('SectorGrid hook extraction, v4.8.1 manifest parity, and zero email leak gu
   assert.equal(pkgLock.version, '4.8.1');
   assert.equal(pkgLock.packages?.['']?.version, '4.8.1');
   assert.ok(projectInfo.includes("versionNumber: '4.8.1'"));
-  assert.ok(projectInfo.includes("buildDate: '2026-12-27'"));
+  assert.ok(projectInfo.includes("buildDate: '2026-12-28'"));
   assert.ok(!projectInfo.includes('4.7.9'));
   assert.ok(!readme.includes('4.7.9'));
 

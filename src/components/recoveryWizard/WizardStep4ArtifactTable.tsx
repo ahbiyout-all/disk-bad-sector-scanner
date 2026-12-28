@@ -15,6 +15,7 @@ import type {
   RecoveredFileArtifact
 } from '../../utils/realRecoveryEngine';
 import { isExistingFolderFile } from '../../utils/recoveryEnhancements';
+import type { FriendlyDiskLabel } from '../../utils/recoveryDisplayLabels';
 import { getGradeBadgeClasses } from '../../utils/wizardExportHelpers';
 import type { RecoverySortField } from '../../utils/wizardStep4Export';
 
@@ -22,6 +23,7 @@ export interface WizardStep4ArtifactTableProps {
   en: boolean;
   showFolderTree: boolean;
   workbenchPaneHeightPx: number;
+  sourceDiskInfo?: FriendlyDiskLabel | null;
   filteredArtifacts: RecoveredFileArtifact[];
   visibleRowLimit: number;
   onShowMoreRows: () => void;
@@ -39,6 +41,7 @@ export const WizardStep4ArtifactTable: React.FC<WizardStep4ArtifactTableProps> =
   en,
   showFolderTree,
   workbenchPaneHeightPx,
+  sourceDiskInfo,
   filteredArtifacts,
   visibleRowLimit,
   onShowMoreRows,
@@ -289,6 +292,14 @@ export const WizardStep4ArtifactTable: React.FC<WizardStep4ArtifactTableProps> =
                           ? '[Deleted]'
                           : '[복구·삭제]'}
                       </span>
+                      {sourceDiskInfo && (
+                        <span
+                          title={sourceDiskInfo.detail}
+                          className="text-blue-600 dark:text-blue-400 not-italic font-semibold mr-1"
+                        >
+                          [{sourceDiskInfo.shortBadge}]
+                        </span>
+                      )}
                       {f.path}
                       {f.recycleBinRecovered
                         ? en

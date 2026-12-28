@@ -7,6 +7,7 @@
  */
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { PROJECT_INFO } from '../config/projectInfo';
 import {
   AppLocale,
   DiskDrive,
@@ -83,6 +84,7 @@ import {
   DeletedFilePreset,
   matchDeletedFilePreset
 } from '../utils/wizardDeletedPresets';
+import { formatFriendlyDiskLabel } from '../utils/recoveryDisplayLabels';
 import { useWizardWindowLayout } from '../hooks/useWizardWindowLayout';
 import {
   formatWizardElapsedTime,
@@ -736,6 +738,27 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     return 'No Target Mounted';
   };
 
+  const sourceDiskInfo = useMemo(
+    () =>
+      loadedScanDocMeta
+        ? formatFriendlyDiskLabel({
+            fallbackLabel: loadedScanDocMeta.targetLabel,
+            en
+          })
+        : formatFriendlyDiskLabel({
+            drive: targetMode === 'drive' ? currentDrive : null,
+            localFile: targetMode === 'file' ? localFile : null,
+            fallbackLabel:
+              activeScenario === 'carving'
+                ? 'Custom Hex Stream'
+                : activeScenario === 'sanitize'
+                ? 'NIST SP 800-88 Pattern Engine'
+                : null,
+            en
+          }),
+    [loadedScanDocMeta, targetMode, currentDrive, localFile, activeScenario, en]
+  );
+
   const canProceedFromStep2 = (): boolean => {
     if (activeScenario === 'carving' || activeScenario === 'sanitize') {
       return true; // Can analyze hex stream / wipe pattern even without block device
@@ -931,7 +954,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   } = useWizardScanRunner({
     isOpen,
     en,
-    fallbackVersion: '4.8.1',
+    fallbackVersion: PROJECT_INFO.versionNumber,
     activeScenario,
     targetMode,
     currentDrive,
@@ -1016,7 +1039,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   } = useWizardExportAndDocuments({
     isOpen,
     en,
-    fallbackVersion: '4.8.1',
+    fallbackVersion: PROJECT_INFO.versionNumber,
     activeScenario,
     setActiveScenario,
     targetMode,
@@ -1026,6 +1049,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     deepRecoverStatus,
     resolveMediaTarget,
     getTargetLabel,
+    sourceDiskName: sourceDiskInfo?.displayName,
     gradedArtifacts,
     filteredArtifacts,
     selectedArtifactIds,
@@ -1852,6 +1876,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                           en={en}
                           datasetResetKey={datasetResetKey}
                           workbenchPaneHeightPx={workbenchPaneHeightPx}
+                          sourceDiskInfo={sourceDiskInfo}
                           gradedArtifacts={gradedArtifacts}
                           filteredArtifacts={filteredArtifacts}
                           visibleRowLimit={visibleRowLimit}
@@ -1959,6 +1984,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                           hideNoiseArtifacts={hideNoiseArtifacts}
                           setHideNoiseArtifacts={setHideNoiseArtifacts}
                           resultSummary={resultSummary}
+                          sourceDiskInfo={sourceDiskInfo}
                         />
 
                         {/* Split Grid: Folder Tree (optional) + Artifact Table + Rich Multi-Format Preview Pane */}
@@ -1967,6 +1993,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                             <WizardStep4FolderTree
                               en={en}
                               workbenchPaneHeightPx={workbenchPaneHeightPx}
+                              sourceDiskInfo={sourceDiskInfo}
                               totalArtifactsCount={gradedArtifacts.length}
                               existingCount={gradeSummaryCounts.existingCount}
                               folderTree={folderTree}
@@ -1988,6 +2015,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                             en={en}
                             showFolderTree={showFolderTree}
                             workbenchPaneHeightPx={workbenchPaneHeightPx}
+                            sourceDiskInfo={sourceDiskInfo}
                             filteredArtifacts={filteredArtifacts}
                             visibleRowLimit={visibleRowLimit}
                             onShowMoreRows={() => setVisibleRowLimit(prev => prev + 200)}
@@ -2005,6 +2033,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                             en={en}
                             showFolderTree={showFolderTree}
                             workbenchPaneHeightPx={workbenchPaneHeightPx}
+                            sourceDiskInfo={sourceDiskInfo}
                             previewArtifact={previewArtifact}
                             previewMode={previewMode}
                             setPreviewMode={setPreviewMode}
@@ -2073,7 +2102,11 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
         isOpen={isCompletionModalOpen}
         onClose={() => setIsCompletionModalOpen(false)}
         locale={locale}
-        summaryData={completionSummaryData}
+        summaryData={
+          sourceDiskInfo
+            ? { ...completionSummaryData, driveModel: sourceDiskInfo.displayName }
+            : completionSummaryData
+        }
         onExportReport={handleExportJsonReport}
         onOpenFolder={recoveredArtifacts.length > 0 ? () => void handleBatchDownloadAll() : undefined}
         onDownloadItem={

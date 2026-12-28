@@ -289,7 +289,7 @@
   - `src/native/DiskSentinelEngine.cpp`
   - `src/utils/nativeDllBridge.ts`
   - `src/components/TelemetryPanel.tsx`
-  - `src/components/DllDocsModal.tsx`
+  - `src/components/DllDocsModal.tsx` *(v4.8.1에서 `docs/` 마크다운 명세로 단일화·제거됨)*
   - `build-rust.bat`
   - `build.bat`
   - `docs/RUST_MIGRATION_GUIDE.md`

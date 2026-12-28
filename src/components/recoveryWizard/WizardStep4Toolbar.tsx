@@ -6,11 +6,13 @@ import {
   FileSpreadsheet,
   FolderOpen,
   FolderTree,
+  HardDrive,
   RotateCcw,
   Search,
   Trash2
 } from 'lucide-react';
 import type { RecoverabilityGrade } from '../../utils/realRecoveryEngine';
+import type { FriendlyDiskLabel } from '../../utils/recoveryDisplayLabels';
 import type { WizardResultSummary } from '../../utils/scanResultDocument';
 import type {
   RecoveryEntryStatusFilter,
@@ -71,6 +73,7 @@ export interface WizardStep4ToolbarProps {
   hideNoiseArtifacts: boolean;
   setHideNoiseArtifacts: (value: boolean) => void;
   resultSummary: WizardResultSummary;
+  sourceDiskInfo?: FriendlyDiskLabel | null;
 }
 
 export const WizardStep4Toolbar: React.FC<WizardStep4ToolbarProps> = ({
@@ -121,7 +124,8 @@ export const WizardStep4Toolbar: React.FC<WizardStep4ToolbarProps> = ({
   setArtifactValidationFilter,
   hideNoiseArtifacts,
   setHideNoiseArtifacts,
-  resultSummary
+  resultSummary,
+  sourceDiskInfo
 }) => {
   const effectiveExportCount = selectedArtifactCount || filteredArtifactsCount;
   const hasActiveFilter =
@@ -496,8 +500,19 @@ export const WizardStep4Toolbar: React.FC<WizardStep4ToolbarProps> = ({
         </div>
       )}
 
-      {(gradeSummaryCounts.existingCount > 0 || resultSummary?.type === 'deleted_files') && (
+      {(gradeSummaryCounts.existingCount > 0 || resultSummary?.type === 'deleted_files' || sourceDiskInfo) && (
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-2.5 py-1.5 rounded border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-[#090D16] text-[11px]">
+          {sourceDiskInfo && (
+            <span
+              title={sourceDiskInfo.detail}
+              className="inline-flex items-center gap-1.5 text-blue-700 dark:text-blue-300 font-semibold max-w-[320px] shrink-0"
+            >
+              <HardDrive className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">
+                {en ? `Source: ${sourceDiskInfo.displayName}` : `원본 디스크: ${sourceDiskInfo.displayName}`}
+              </span>
+            </span>
+          )}
           <span className="text-slate-500 dark:text-slate-400 font-semibold">
             {en ? 'Display Legend:' : '파일 구분:'}
           </span>
