@@ -1,5 +1,8 @@
 # Disk Bad Sector Scanner - Developer Work Log (작업 로그)
 
+### 2026-12-28 (v4.8.1 GitHub Releases 산출물 경량화 — 필수 4종 패키지)
+- **`.github/workflows/tauri-desktop.yml` 중복 산출물 제거**: `--no-bundle` 적용으로 중복 NSIS/MSI 빌드를 생략하고, 중복 `package-winpe.mjs --edition=all` 호출 및 개별 EXE/Lite-Single/중복 Dual 544MB WinPE ZIP 업로드를 제거하여 **필수 4종**(`DiskBadSectorScanner_Setup_v*.exe`, `Desktop-Portable-*-x64.zip`, `WinPE-Full-AllInOne-*-x64.zip`, `WinPE-Lite-v*-x64.zip`)만 업로드하도록 축소. `README.md`·`docs/MODULES.md` 릴리스 정책 동기화.
+
 ### 2026-12-27 (v4.8.1 USB 쓰기 금지 진단/복구 · 자아성찰 심층 감사 오류 수정 · 문서 현행화 & 전 계층 버전 동기화)
 - **USB 쓰기 금지 5계층 진단/복구 (`usbWriteLockManager.ts`, `UsbWriteLockPanel.tsx`)**: 샌드박스/디스크 RO/레지스트리 `WriteProtect`/볼륨 dirty/하드웨어 EOL 분류기, OS 드라이브 보호 가드, `ExternalDeviceModal` 패널 통합 및 `tests/usbWriteLockManager.test.ts` 구축.
 - **심층 감사 오류 수정 (Passes 11–13 & 타이머 정리)**: `useSurfaceScanEngine`(수복 후 버킷/선택 동기화, 배치 `catch` 자동 일시정지, 재검사 stale 가드), `LbaImageClonerModal`(브라우저/Tauri 예외·체크포인트 복원, OPFS 영속화), `ReportModal`(내보내기 오류 배너), `useWizardExportAndDocuments`(네이티브 쓰기 실패 집계), `useWizardScanRunner`(파티션 탐색 stale 가드), `HistoryAndComparison`(`.catch()`), `DiskHardwareDetailsModal`/`identifyAndFeatures`(오류 배너·예외 구조화), `useSectorGridInteractions`(클릭 억제 타이머 정리), `VendorDiagnosticsModal`(오탈자 교정).

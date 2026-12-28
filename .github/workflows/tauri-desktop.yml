@@ -144,8 +144,8 @@ jobs:
             }
           }
 
-      - name: Build Tauri v2 Desktop Executable & Installers
-        run: npm run tauri:build
+      - name: Build Tauri v2 Desktop Executable (No Redundant NSIS/MSI Bundles)
+        run: npm run tauri:build -- --no-bundle
 
       - name: Build Inno Setup Installer & Stage Desktop Portable Package
         shell: pwsh
@@ -249,24 +249,20 @@ jobs:
           }
           Write-Host "Verified bundled WebView2 Runtime at $wvTarget"
 
-      - name: Build Dedicated WinPE Standalone, All-in-One Full & Lite Editions (Mode 1-4)
+      - name: Build Dedicated WinPE Standalone, All-in-One Full & Lite Editions
         shell: cmd
         run: |
           call cargo build --release --manifest-path src/native/winpe-lite/Cargo.toml
           if errorlevel 1 exit /b 1
           call build-winpe.bat --no-pause
           if errorlevel 1 exit /b 1
-          call node scripts/package-winpe.mjs --edition=all
-          if errorlevel 1 exit /b 1
 
-      - name: Package WinPE Standalone, All-in-One Full & Lite Archives & Restore Desktop EXE
+      - name: Package Essential WinPE Archives (Full All-in-One & Lite) & Restore Desktop EXE
         shell: pwsh
         run: |
           $pkgVer = node -p "require('./package.json').version"
           $archives = @(
-            @{ Dir = "dist-packages/DiskBadSectorScanner-WinPE-Lite-Single-v$pkgVer"; Zip = "dist-packages/DiskBadSectorScanner-WinPE-Lite-Single-v$pkgVer-x64.zip" },
             @{ Dir = "dist-packages/DiskBadSectorScanner-WinPE-Lite-v$pkgVer"; Zip = "dist-packages/DiskBadSectorScanner-WinPE-Lite-v$pkgVer-x64.zip" },
-            @{ Dir = "dist-packages/DiskBadSectorScanner-WinPE-v$pkgVer"; Zip = "dist-packages/DiskBadSectorScanner-WinPE-v$pkgVer-x64.zip" },
             @{ Dir = "dist-packages/DiskBadSectorScanner-WinPE-Full-AllInOne-v$pkgVer"; Zip = "dist-packages/DiskBadSectorScanner-WinPE-Full-AllInOne-v$pkgVer-x64.zip" }
           )
           $allInOneWv = "dist-packages/DiskBadSectorScanner-WinPE-Full-AllInOne-v$pkgVer/WebView2Runtime/msedgewebview2.exe"
@@ -313,70 +309,52 @@ jobs:
           }
 
           $notes = @"
-          ## Disk Bad Sector Scanner $tag (Tauri v2 Desktop App & WinPE Editions)
+          ## Disk Bad Sector Scanner $tag (Essential Releases)
 
-          - **Executable**: ``DiskBadSectorScanner.exe`` (Tauri v2 + Rust Direct Win32 I/O Core)
-          - **Desktop Portable (EXE + 6 Native DLLs)**: ``DiskBadSectorScanner-Desktop-Portable-*-x64.zip``
-          - **Inno Setup Installer**: ``DiskBadSectorScanner_Setup_v*.exe``
-          - **WinPE Full All-in-One (Mode 4 — Complete Features in WinPE)**: ``DiskBadSectorScanner-WinPE-Full-AllInOne-*-x64.zip`` (Full WebView2-First + Bundled WebView2 Fixed Runtime + SwiftShader VGA + 6 Static-CRT DLLs + MSVC CRT + Lite Fallback + ``Inject_WinPE_BootWim.ps1 -Edition FullAllInOne``)
-          - **WinPE Dual Edition (Mode 3 — Lite-First + Full)**: ``DiskBadSectorScanner-WinPE-*-x64.zip`` (Lite-First on X: + on-demand WebView2 + DISM ``boot.wim`` injector)
-          - **WinPE Lite Mode 2 (Lite + 6 Native DLLs)**: ``DiskBadSectorScanner-WinPE-Lite-*-x64.zip`` (Lite GUI + Static-CRT Hexa-DLLs)
-          - **WinPE Lite Mode 1 (Single Static EXE)**: ``DiskBadSectorScanner-WinPE-Lite-Single-*-x64.zip`` (Pure-Rust GUI, ~4-8 MB, Zero WebView2)
-          - **NSIS Installer**: ``DiskBadSectorScanner_*_x64-setup.exe``
-          - **MSI Installer**: ``DiskBadSectorScanner_*_x64_en-US.msi``
+          - **Inno Setup Installer**: ``DiskBadSectorScanner_Setup_v*.exe`` (Standard Windows installer)
+          - **Desktop Portable (EXE + 6 Native DLLs)**: ``DiskBadSectorScanner-Desktop-Portable-*-x64.zip`` (Extract & run without installing)
+          - **WinPE Full All-in-One (Complete Features in WinPE)**: ``DiskBadSectorScanner-WinPE-Full-AllInOne-*-x64.zip`` (Full WebView2 + Fixed Runtime + 6 Static-CRT DLLs + MSVC CRT + Lite Fallback + ``Inject_WinPE_BootWim.ps1 -Edition FullAllInOne``)
+          - **WinPE Lite (Ultra-Lightweight + 6 Native DLLs)**: ``DiskBadSectorScanner-WinPE-Lite-*-x64.zip`` (Pure-Rust GUI + Static-CRT Hexa-DLLs, zero WebView2 required)
 
-          > GitHub Releases publishes Tauri v2 desktop builds, Desktop Portable ZIP, Inno Setup installer, and WinPE Full All-in-One / Dual / Lite Recovery Editions.
+          > Releases are streamlined to the 4 essential Windows & WinPE packages (redundant NSIS/MSI installers, raw EXEs, Lite-Single, and duplicate 544 MB Dual WinPE archive are excluded).
           "@
           $notes | Out-File -FilePath "RELEASE_NOTES.md" -Encoding utf8
 
           "tag_name=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
-      - name: Upload Tauri Desktop & WinPE Artifacts
+      - name: Upload Essential Desktop & WinPE Artifacts
         uses: actions/upload-artifact@v5
         with:
           name: disk-bad-sector-scanner-tauri-windows
           retention-days: 30
           path: |
-            src-tauri/target/release/DiskBadSectorScanner.exe
-            src/native/winpe-lite/target/release/DiskBadSectorScanner_WinPE_Lite.exe
-            src-tauri/target/release/DiskSentinelNativeCore.dll
-            src-tauri/target/release/DiskSentinelForensics.dll
-            src-tauri/target/release/DiskSentinelPredictive.dll
-            src-tauri/target/release/DiskSentinelRecovery.dll
-            src-tauri/target/release/DiskSentinelDeepRecover.dll
-            src-tauri/target/release/DiskSentinelIntegrity.dll
-            src-tauri/target/release/bundle/nsis/*.exe
-            src-tauri/target/release/bundle/msi/*.msi
             Output/DiskBadSectorScanner_Setup_v*.exe
             dist-packages/DiskBadSectorScanner-Desktop-Portable-*.zip
-            dist-packages/DiskBadSectorScanner-WinPE-*.zip
+            dist-packages/DiskBadSectorScanner-WinPE-Full-AllInOne-*.zip
+            dist-packages/DiskBadSectorScanner-WinPE-Lite-v*.zip
           if-no-files-found: error
 
-      - name: Publish Desktop & WinPE Releases to GitHub Releases
+      - name: Publish Essential Releases to GitHub Releases
         if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = "${{ steps.version_info.outputs.tag_name }}"
-          $exePath = "src-tauri/target/release/DiskBadSectorScanner.exe"
-          if (!(Test-Path $exePath)) {
-            throw "Expected Tauri executable not found: $exePath"
-          }
+          $assets = @()
 
-          $assets = @($exePath)
-          $liteExePath = "src/native/winpe-lite/target/release/DiskBadSectorScanner_WinPE_Lite.exe"
-          if (Test-Path $liteExePath) { $assets += $liteExePath }
-          $nsis = Get-ChildItem -Path "src-tauri/target/release/bundle/nsis/*.exe" -ErrorAction SilentlyContinue
-          foreach ($f in $nsis) { $assets += $f.FullName }
-          $msi = Get-ChildItem -Path "src-tauri/target/release/bundle/msi/*.msi" -ErrorAction SilentlyContinue
-          foreach ($f in $msi) { $assets += $f.FullName }
           $inno = Get-ChildItem -Path "Output/DiskBadSectorScanner_Setup_v*.exe" -ErrorAction SilentlyContinue
           foreach ($f in $inno) { $assets += $f.FullName }
           $desktopZip = Get-ChildItem -Path "dist-packages/DiskBadSectorScanner-Desktop-Portable-*.zip" -ErrorAction SilentlyContinue
           foreach ($f in $desktopZip) { $assets += $f.FullName }
-          $winpeZips = Get-ChildItem -Path "dist-packages/DiskBadSectorScanner-WinPE-*.zip" -ErrorAction SilentlyContinue
-          foreach ($f in $winpeZips) { $assets += $f.FullName }
+          $winpeFullZip = Get-ChildItem -Path "dist-packages/DiskBadSectorScanner-WinPE-Full-AllInOne-*.zip" -ErrorAction SilentlyContinue
+          foreach ($f in $winpeFullZip) { $assets += $f.FullName }
+          $winpeLiteZip = Get-ChildItem -Path "dist-packages/DiskBadSectorScanner-WinPE-Lite-v*.zip" -ErrorAction SilentlyContinue
+          foreach ($f in $winpeLiteZip) { $assets += $f.FullName }
+
+          if ($assets.Count -ne 4) {
+            throw "Expected exactly 4 essential release assets, found $($assets.Count): $($assets -join ', ')"
+          }
 
           $releaseJson = gh release view $tag --json assets 2>$null
           if ($LASTEXITCODE -ne 0) {
