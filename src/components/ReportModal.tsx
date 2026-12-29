@@ -9,13 +9,10 @@ import {
   CheckCircle2,
   HardDrive,
   Calendar,
-  Activity,
   ShieldCheck,
   FileText,
   Loader2,
-  TrendingUp,
   Globe,
-  Gauge,
   AlertTriangle
 } from 'lucide-react';
 import {
@@ -25,10 +22,6 @@ import {
   exportJsonReport
 } from '../utils/reportGenerator';
 import { formatFriendlyDiskLabel } from '../utils/recoveryDisplayLabels';
-import {
-  buildForecastSummaryFromScanRecord,
-  ForecastRiskThresholds
-} from '../utils/smartFailureForecast';
 import { buildReportDiagnosticsSummary } from '../utils/reportDiagnosticsSummary';
 import { getDemoFaultSummary } from '../utils/demoScanScenario';
 import { ModalNoticeBanner } from './shared/ModalNoticeBanner';
@@ -38,16 +31,7 @@ interface ReportModalProps {
   badBlocks?: SectorBlock[];
   smartSnapshots?: SmartHistorySnapshot[];
   scanRecords?: SavedScanRecord[];
-  forecastRiskThresholds?: Partial<ForecastRiskThresholds>;
   onClose: () => void;
-}
-
-function formatEta(days: number | null): string {
-  if (days === null) return '해당 없음';
-  if (days <= 0) return '도달함';
-  if (days >= 3650) return '10년+';
-  if (days >= 365) return `약 ${(days / 365).toFixed(1)}년`;
-  return `약 ${Math.round(days).toLocaleString()}일`;
 }
 
 export const ReportModal: React.FC<ReportModalProps> = ({
@@ -55,26 +39,14 @@ export const ReportModal: React.FC<ReportModalProps> = ({
   badBlocks = [],
   smartSnapshots = [],
   scanRecords = [],
-  forecastRiskThresholds,
   onClose
 }) => {
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
 
   const forecastOptions = useMemo(
-    () => ({ smartSnapshots, scanRecords, riskThresholds: forecastRiskThresholds }),
-    [smartSnapshots, scanRecords, forecastRiskThresholds]
-  );
-
-  const forecastSummary = useMemo(
-    () =>
-      buildForecastSummaryFromScanRecord(
-        record,
-        smartSnapshots,
-        scanRecords,
-        forecastRiskThresholds
-      ),
-    [record, smartSnapshots, scanRecords, forecastRiskThresholds]
+    () => ({ smartSnapshots, scanRecords }),
+    [smartSnapshots, scanRecords]
   );
 
   const diagnosticsSummary = useMemo(
@@ -150,7 +122,7 @@ export const ReportModal: React.FC<ReportModalProps> = ({
             <button
               onClick={handleExportHtml}
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-xs font-semibold bg-indigo-600 hover:bg-indigo-500 text-white transition-colors cursor-pointer shadow-xs"
-              title="예측 고장 확률 요약 포함 단일 HTML 진단 보고서 다운로드 (.html)"
+              title="단일 HTML 진단 보고서 다운로드 (.html)"
             >
               <Globe className="w-3.5 h-3.5" />
               <span>HTML</span>
@@ -402,232 +374,71 @@ export const ReportModal: React.FC<ReportModalProps> = ({
             </div>
           </div>
 
-          {/* Predictive S.M.A.R.T. Failure Probability Forecast Summary */}
-          {forecastSummary && (
-            <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/70 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-xs font-bold tracking-wider text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                  <TrendingUp className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                  <span>예측 고장 확률 요약 (Predictive Failure Forecast)</span>
-                </h3>
-                <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                  {forecastSummary.modelMode === 'hybrid_regression'
-                    ? `OLS 회귀 + Weibull (${forecastSummary.historyCount}건 · ${forecastSummary.observationSpanDays.toFixed(1)}일)`
-                    : `Weibull 기준선 (${forecastSummary.historyCount}건)`}
-                  {' · '}
-                  <strong
-                    className={
-                      forecastSummary.riskLevel === 'critical'
-                        ? 'text-red-600 dark:text-red-400'
-                        : forecastSummary.riskLevel === 'elevated'
-                        ? 'text-orange-600 dark:text-orange-400'
-                        : forecastSummary.riskLevel === 'watch'
-                        ? 'text-amber-600 dark:text-amber-400'
-                        : 'text-emerald-600 dark:text-emerald-400'
-                    }
-                  >
-                    {forecastSummary.riskLevel === 'critical'
-                      ? '치명적 위험'
-                      : forecastSummary.riskLevel === 'elevated'
-                      ? '고위험 주의'
-                      : forecastSummary.riskLevel === 'watch'
-                      ? '추적 관찰'
-                      : '안정'}
-                  </strong>
-                </span>
-              </div>
+          {/* Firmware & Surface Error Summary */}
+          <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/70 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-bold tracking-wider text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                <span>펌웨어 오류 요약 (Firmware Errors)</span>
+              </h3>
+              <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                총 {diagnosticsSummary.firmware.counts.total}건 · 코드 {diagnosticsSummary.firmware.counts.uniqueCodes}종
+              </span>
+            </div>
 
-              <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs font-mono tabular-nums">
-                <div className="p-2 rounded bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                  <div className="font-sans text-[10px] text-slate-500">현재 위험 (90일)</div>
-                  <div className="font-bold text-slate-900 dark:text-slate-100 mt-0.5">
-                    {forecastSummary.currentProbPct !== null ? `${forecastSummary.currentProbPct.toFixed(2)}%` : 'N/A'}
-                  </div>
-                </div>
-                <div className="p-2 rounded bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                  <div className="font-sans text-[10px] text-slate-500">30일 예측</div>
-                  <div className="font-bold text-slate-900 dark:text-slate-100 mt-0.5">
-                    {forecastSummary.forecast30dPct !== null ? `${forecastSummary.forecast30dPct.toFixed(2)}%` : 'N/A'}
-                  </div>
-                </div>
-                <div className="p-2 rounded bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                  <div className="font-sans text-[10px] text-slate-500">90일 예측</div>
-                  <div className="font-bold text-blue-600 dark:text-blue-400 mt-0.5">
-                    {forecastSummary.forecast90dPct !== null ? `${forecastSummary.forecast90dPct.toFixed(2)}%` : 'N/A'}
-                  </div>
-                </div>
-                <div className="p-2 rounded bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                  <div className="font-sans text-[10px] text-slate-500">365일 예측</div>
-                  <div className="font-bold text-slate-900 dark:text-slate-100 mt-0.5">
-                    {forecastSummary.forecast365dPct !== null ? `${forecastSummary.forecast365dPct.toFixed(2)}%` : 'N/A'}
-                  </div>
-                </div>
-                <div className="p-2 rounded bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 col-span-2 sm:col-span-1">
-                  <div className="font-sans text-[10px] text-slate-500">
-                    임계치 도달 ({forecastSummary.thresholds.warningPct}% / {forecastSummary.thresholds.criticalPct}%)
-                  </div>
-                  <div className="font-bold text-[11px] text-slate-900 dark:text-slate-100 mt-0.5">
-                    {formatEta(forecastSummary.daysToWarning20)} / {formatEta(forecastSummary.daysToCritical50)}
-                  </div>
+            <div className="grid grid-cols-4 gap-1.5 text-center font-mono tabular-nums text-xs">
+              <div className="p-1.5 rounded bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                <div className="font-sans text-[10px] text-slate-500">치명</div>
+                <div className={`font-bold ${diagnosticsSummary.firmware.counts.critical > 0 ? 'text-red-600 dark:text-red-400' : 'text-slate-700 dark:text-slate-300'}`}>
+                  {diagnosticsSummary.firmware.counts.critical}
                 </div>
               </div>
-
-              <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center justify-between gap-2">
-                <span className="font-mono tabular-nums">
-                  {forecastSummary.slopePctPerDay !== null
-                    ? `회귀 기울기: ${forecastSummary.slopePctPerDay >= 0 ? '+' : ''}${forecastSummary.slopePctPerDay.toFixed(3)}%/일 · R²=${forecastSummary.rSquared?.toFixed(3) ?? 'N/A'}`
-                    : '회귀 기울기: 최소 1시간 간격 스냅샷 2건 이상 누적 시 산출'}
-                </span>
-                {forecastSummary.primaryDrivers.length > 0 && (
-                  <span>
-                    주요 요인: {forecastSummary.primaryDrivers.map(d => `${d.labelKo}(${d.valueText})`).join(', ')}
-                  </span>
-                )}
+              <div className="p-1.5 rounded bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                <div className="font-sans text-[10px] text-slate-500">오류</div>
+                <div className={`font-bold ${diagnosticsSummary.firmware.counts.error > 0 ? 'text-orange-600 dark:text-orange-400' : 'text-slate-700 dark:text-slate-300'}`}>
+                  {diagnosticsSummary.firmware.counts.error}
+                </div>
+              </div>
+              <div className="p-1.5 rounded bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                <div className="font-sans text-[10px] text-slate-500">주의</div>
+                <div className={`font-bold ${diagnosticsSummary.firmware.counts.warning > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-slate-700 dark:text-slate-300'}`}>
+                  {diagnosticsSummary.firmware.counts.warning}
+                </div>
+              </div>
+              <div className="p-1.5 rounded bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                <div className="font-sans text-[10px] text-slate-500">LBA 매핑</div>
+                <div className="font-bold text-slate-700 dark:text-slate-300">
+                  {diagnosticsSummary.firmware.counts.withLbaCount}
+                </div>
               </div>
             </div>
-          )}
 
-          {/* Wear-Level Time-to-Failure (TTF) & Firmware Error Summary */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {/* Wear TTF Regression Summary */}
-            <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/70 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-xs font-bold tracking-wider text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                  <Gauge className="w-3.5 h-3.5 text-cyan-500 shrink-0" />
-                  <span>마모도 기반 수명 예측 (Wear TTF)</span>
-                </h3>
-                <span
-                  className={`text-[11px] font-semibold ${
-                    diagnosticsSummary.wear.riskTier === 'critical'
-                      ? 'text-red-600 dark:text-red-400'
-                      : diagnosticsSummary.wear.riskTier === 'warning'
-                      ? 'text-orange-600 dark:text-orange-400'
-                      : diagnosticsSummary.wear.riskTier === 'moderate'
-                      ? 'text-amber-600 dark:text-amber-400'
-                      : diagnosticsSummary.wear.riskTier === 'healthy'
-                      ? 'text-emerald-600 dark:text-emerald-400'
-                      : 'text-slate-500 dark:text-slate-400'
-                  }`}
-                >
-                  {diagnosticsSummary.wear.riskTierLabelKo}
-                </span>
-              </div>
-
-              {diagnosticsSummary.wear.supported ? (
-                <>
-                  <div className="grid grid-cols-3 gap-2 text-xs font-mono tabular-nums">
-                    <div className="p-2 rounded bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                      <div className="font-sans text-[10px] text-slate-500">현재 마모도</div>
-                      <div className="font-bold text-slate-900 dark:text-slate-100 mt-0.5">
-                        {diagnosticsSummary.wear.currentWearPct !== null
-                          ? `${diagnosticsSummary.wear.currentWearPct.toFixed(1)}%`
-                          : 'N/A'}
-                      </div>
-                    </div>
-                    <div className="p-2 rounded bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                      <div className="font-sans text-[10px] text-slate-500">
-                        예상 도달 ({diagnosticsSummary.wear.thresholdPct}%)
-                      </div>
-                      <div className="font-bold text-cyan-600 dark:text-cyan-400 mt-0.5">
-                        {diagnosticsSummary.wear.projectedTtfLabelKo}
-                      </div>
-                    </div>
-                    <div className="p-2 rounded bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                      <div className="font-sans text-[10px] text-slate-500">회귀 기울기</div>
-                      <div className="font-bold text-slate-900 dark:text-slate-100 mt-0.5">
-                        {diagnosticsSummary.wear.slopePerDay !== null
-                          ? `${diagnosticsSummary.wear.slopePerDay >= 0 ? '+' : ''}${diagnosticsSummary.wear.slopePerDay.toFixed(3)}%/d`
-                          : '기준선'}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums flex flex-wrap justify-between gap-1.5">
-                    <span>지표: {diagnosticsSummary.wear.metricLabelKo}</span>
-                    <span>
-                      표본 {diagnosticsSummary.wear.sampleCount}건
-                      {diagnosticsSummary.wear.rSquared !== null
-                        ? ` · R²=${diagnosticsSummary.wear.rSquared.toFixed(3)}`
-                        : ''}
-                      {diagnosticsSummary.wear.projectedFailureDateIso
-                        ? ` · 목표일 ${diagnosticsSummary.wear.projectedFailureDateIso.slice(0, 10)}`
-                        : ''}
+            {diagnosticsSummary.firmware.topIssues.length > 0 ? (
+              <div className="space-y-1">
+                {diagnosticsSummary.firmware.topIssues.slice(0, 3).map(issue => (
+                  <div
+                    key={issue.code}
+                    className="flex items-center justify-between gap-2 text-[11px] bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded px-2 py-1"
+                  >
+                    <span className="truncate text-slate-700 dark:text-slate-300">
+                      <strong className="font-mono text-slate-900 dark:text-slate-100 mr-1.5">{issue.code}</strong>
+                      {issue.summary}
+                    </span>
+                    <span className="font-mono tabular-nums text-slate-500 shrink-0">
+                      {issue.count}건{issue.sampleLba !== null ? ` · #${issue.sampleLba.toLocaleString()}` : ''}
                     </span>
                   </div>
-                </>
-              ) : (
-                <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-                  {diagnosticsSummary.wear.reasonKo ||
-                    '이 기록에는 마모도 기반 OLS 회귀 산출을 위한 S.M.A.R.T. 마모 속성이 포함되어 있지 않습니다.'}
-                </p>
-              )}
-            </div>
-
-            {/* Firmware & Surface Error Summary */}
-            <div className="p-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/70 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="text-xs font-bold tracking-wider text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                  <AlertTriangle className="w-3.5 h-3.5 text-amber-500 shrink-0" />
-                  <span>펌웨어 오류 요약 (Firmware Errors)</span>
-                </h3>
-                <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                  총 {diagnosticsSummary.firmware.counts.total}건 · 코드 {diagnosticsSummary.firmware.counts.uniqueCodes}종
-                </span>
+                ))}
               </div>
-
-              <div className="grid grid-cols-4 gap-1.5 text-center font-mono tabular-nums text-xs">
-                <div className="p-1.5 rounded bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                  <div className="font-sans text-[10px] text-slate-500">치명</div>
-                  <div className={`font-bold ${diagnosticsSummary.firmware.counts.critical > 0 ? 'text-red-600 dark:text-red-400' : 'text-slate-700 dark:text-slate-300'}`}>
-                    {diagnosticsSummary.firmware.counts.critical}
-                  </div>
-                </div>
-                <div className="p-1.5 rounded bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                  <div className="font-sans text-[10px] text-slate-500">오류</div>
-                  <div className={`font-bold ${diagnosticsSummary.firmware.counts.error > 0 ? 'text-orange-600 dark:text-orange-400' : 'text-slate-700 dark:text-slate-300'}`}>
-                    {diagnosticsSummary.firmware.counts.error}
-                  </div>
-                </div>
-                <div className="p-1.5 rounded bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                  <div className="font-sans text-[10px] text-slate-500">주의</div>
-                  <div className={`font-bold ${diagnosticsSummary.firmware.counts.warning > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-slate-700 dark:text-slate-300'}`}>
-                    {diagnosticsSummary.firmware.counts.warning}
-                  </div>
-                </div>
-                <div className="p-1.5 rounded bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                  <div className="font-sans text-[10px] text-slate-500">LBA 매핑</div>
-                  <div className="font-bold text-slate-700 dark:text-slate-300">
-                    {diagnosticsSummary.firmware.counts.withLbaCount}
-                  </div>
-                </div>
+            ) : diagnosticsSummary.firmware.surfaceErrorCodes.length > 0 ? (
+              <div className="text-[11px] text-slate-600 dark:text-slate-400 font-mono tabular-nums">
+                표면 오류 코드: {diagnosticsSummary.firmware.surfaceErrorCodes.map(c => `${c.code}(${c.count})`).join(', ')}
               </div>
-
-              {diagnosticsSummary.firmware.topIssues.length > 0 ? (
-                <div className="space-y-1">
-                  {diagnosticsSummary.firmware.topIssues.slice(0, 3).map(issue => (
-                    <div
-                      key={issue.code}
-                      className="flex items-center justify-between gap-2 text-[11px] bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded px-2 py-1"
-                    >
-                      <span className="truncate text-slate-700 dark:text-slate-300">
-                        <strong className="font-mono text-slate-900 dark:text-slate-100 mr-1.5">{issue.code}</strong>
-                        {issue.summary}
-                      </span>
-                      <span className="font-mono tabular-nums text-slate-500 shrink-0">
-                        {issue.count}건{issue.sampleLba !== null ? ` · #${issue.sampleLba.toLocaleString()}` : ''}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              ) : diagnosticsSummary.firmware.surfaceErrorCodes.length > 0 ? (
-                <div className="text-[11px] text-slate-600 dark:text-slate-400 font-mono tabular-nums">
-                  표면 오류 코드: {diagnosticsSummary.firmware.surfaceErrorCodes.map(c => `${c.code}(${c.count})`).join(', ')}
-                </div>
-              ) : (
-                <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
-                  검출된 펌웨어 경고/오류 항목이 없습니다.
-                </p>
-              )}
-            </div>
+            ) : (
+              <p className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                검출된 펌웨어 경고/오류 항목이 없습니다.
+              </p>
+            )}
           </div>
 
           {/* Bad Sectors LBA Table */}

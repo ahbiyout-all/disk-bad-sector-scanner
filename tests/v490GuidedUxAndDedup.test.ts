@@ -1,5 +1,7 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
@@ -367,5 +369,20 @@ describe('v4.9.0 Guided UX, Clone-Before-Repair Gate & Smart Duplicate Filtering
     );
     assert.ok(demoEnHtml.includes('deterministic simulated faults'));
     assert.equal(demoEnHtml.includes('체험용 데모 볼륨에 주입된 시뮬레이션 데이터'), false);
+  });
+
+  it('guards setup.iss post-install launch against Win32 Error 740 on requireAdministrator exe', () => {
+    const iss = fs.readFileSync(path.resolve('setup.iss'), 'utf8');
+    const manifest = fs.readFileSync(path.resolve('src-tauri/app.manifest'), 'utf8');
+    if (manifest.includes('requireAdministrator')) {
+      const postInstallLine = iss
+        .split(/\r?\n/)
+        .find(line => line.includes('postinstall') && line.includes('DiskBadSectorScanner.exe'));
+      assert.ok(postInstallLine, 'Expected postinstall launch entry for DiskBadSectorScanner.exe');
+      assert.ok(postInstallLine.includes('WorkingDir: "{app}"'));
+      assert.ok(postInstallLine.includes('shellexec'));
+      assert.ok(postInstallLine.includes('runascurrentuser'));
+      assert.equal(postInstallLine.includes('runasoriginaluser'), false);
+    }
   });
 });

@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { ErrorLogItem } from '../types';
-import { AlertOctagon, AlertTriangle, Layers, FileSearch, Binary, HardDriveDownload, ArrowRight, ShieldAlert, Sparkles, ChevronDown, ChevronUp } from 'lucide-react';
+import { AlertOctagon, MapPin, FileSearch, Binary, HardDriveDownload, ShieldAlert, ChevronDown, ChevronUp } from 'lucide-react';
 
 interface HighRiskCluster {
   id: string;
@@ -215,6 +215,17 @@ export const HighRiskSectorClusterWidget: React.FC<HighRiskSectorClusterWidgetPr
 
                 {/* Quick Action Buttons */}
                 <div className="flex items-center gap-1.5 shrink-0 flex-wrap justify-end">
+                  {onSelectLba && (
+                    <button
+                      type="button"
+                      onClick={() => onSelectLba(cluster.startLba)}
+                      className="px-2 py-1 rounded bg-emerald-600/20 hover:bg-emerald-600/35 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-[10px] font-semibold inline-flex items-center gap-1 transition-colors cursor-pointer shadow-2xs"
+                      title="표면 검사 LBA 지도에서 해당 위치 보기"
+                    >
+                      <MapPin className="w-3 h-3" />
+                      <span>지도 보기</span>
+                    </button>
+                  )}
                   {onOpenHex && (
                     <button
                       type="button"

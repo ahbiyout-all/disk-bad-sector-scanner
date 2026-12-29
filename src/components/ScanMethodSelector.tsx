@@ -13,7 +13,6 @@ import {
   getDriveStorageCategory 
 } from '../utils/scanProfiles';
 import { generationIdToLabel, resolveDriveUsbTopology } from '../utils/usbScanMatrix';
-import { SmartRemapModal } from './SmartRemapModal';
 import { 
   Cpu, 
   HardDrive, 
@@ -34,11 +33,6 @@ interface ScanMethodSelectorProps {
   onSelectMethod: (methodId: SpecializedScanMethodId) => void;
   isScanning: boolean;
   blocks?: SectorBlock[];
-  onRepairSectors?: (
-    driveId: string,
-    repairedBlockIds: number[],
-    latencyByBlockId?: Record<number, number>
-  ) => void;
   onOpenRemapModal?: () => void;
   activeUsbPolicy?: UsbSurfaceScanPolicy;
   isUsbPolicyManual?: boolean;
@@ -51,7 +45,6 @@ export const ScanMethodSelector: React.FC<ScanMethodSelectorProps> = ({
   onSelectMethod,
   isScanning,
   blocks = [],
-  onRepairSectors,
   onOpenRemapModal,
   activeUsbPolicy,
   isUsbPolicyManual = false,
@@ -59,7 +52,6 @@ export const ScanMethodSelector: React.FC<ScanMethodSelectorProps> = ({
 }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [showDetailModal, setShowDetailModal] = useState(false);
-  const [showRemapModal, setShowRemapModal] = useState(false);
 
   const availableMethods = getAvailableMethodsForDrive(activeDrive);
   const currentMethod = SCAN_METHOD_DEFINITIONS[activeMethodId] || availableMethods[0];
@@ -146,25 +138,22 @@ export const ScanMethodSelector: React.FC<ScanMethodSelectorProps> = ({
           )}
 
           {/* S.M.A.R.T. Sector Remapping & Zero-Fill Bad Sector Repair Engine Button */}
-          <button
-            onClick={() => {
-              if (onOpenRemapModal) {
-                onOpenRemapModal();
-              } else {
-                setShowRemapModal(true);
-              }
-            }}
-            className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded text-xs font-bold bg-gradient-to-r from-rose-600 to-amber-600 hover:from-rose-500 hover:to-amber-500 text-white shadow-xs transition-all cursor-pointer relative group min-h-[34px] whitespace-nowrap shrink-0"
-            title="S.M.A.R.T. 논리 배드섹터 제로필 수복 & 섹터 재할당"
-          >
-            <Wrench className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">S.M.A.R.T. 수복</span>
-            {badBlocksCount > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full bg-white text-rose-600 font-extrabold text-[10px] shrink-0">
-                {badBlocksCount} BAD
-              </span>
-            )}
-          </button>
+          {onOpenRemapModal && (
+            <button
+              type="button"
+              onClick={onOpenRemapModal}
+              className="flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded text-xs font-bold bg-gradient-to-r from-rose-600 to-amber-600 hover:from-rose-500 hover:to-amber-500 text-white shadow-xs transition-all cursor-pointer relative group min-h-[34px] whitespace-nowrap shrink-0"
+              title="S.M.A.R.T. 논리 배드섹터 제로필 수복 & 섹터 재할당"
+            >
+              <Wrench className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">S.M.A.R.T. 수복</span>
+              {badBlocksCount > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-white text-rose-600 font-extrabold text-[10px] shrink-0">
+                  {badBlocksCount} BAD
+                </span>
+              )}
+            </button>
+          )}
 
           <button
             onClick={() => setShowDetailModal(true)}
@@ -353,21 +342,6 @@ export const ScanMethodSelector: React.FC<ScanMethodSelectorProps> = ({
             </div>
           </div>
         </div>
-      )}
-
-      {/* Fallback local S.M.A.R.T. Sector Remapping Modal when not lifted to App root */}
-      {!onOpenRemapModal && (
-        <SmartRemapModal
-          isOpen={showRemapModal}
-          onClose={() => setShowRemapModal(false)}
-          activeDrive={activeDrive}
-          blocks={blocks}
-          onRepairSectors={(driveId, repairedBlockIds) => {
-            if (onRepairSectors) {
-              onRepairSectors(driveId, repairedBlockIds);
-            }
-          }}
-        />
       )}
     </div>
   );

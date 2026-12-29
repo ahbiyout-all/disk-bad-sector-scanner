@@ -7,7 +7,6 @@
 
 import React, { useEffect, useState } from 'react';
 import { AppLocale } from '../types';
-import { soundManager } from '../utils/audio';
 import { invokeTauriNativeNotification, isTauriDesktopRuntime } from '../utils/nativeDriveEngine';
 import {
   CheckCircle2,
@@ -67,9 +66,6 @@ export const RecoveryCompletionSummaryModal: React.FC<RecoveryCompletionSummaryM
       setActionNotice(null);
       return;
     }
-
-    // 1. Play completion chime
-    soundManager.playCompletionChime();
 
     const title = en ? 'Disk Bad Sector Scanner Recovery Completed' : 'Disk Bad Sector Scanner 복구 작업 완료';
     const body = en
@@ -295,8 +291,8 @@ export const RecoveryCompletionSummaryModal: React.FC<RecoveryCompletionSummaryM
             <div>
               <span className="font-bold">{en ? 'System Notification Dispatched: ' : '시스템 네이티브 알림 발송됨: '}</span>
               {en
-                ? 'A desktop notification and audio chime were triggered for your recovery session.'
-                : '복구 완료 오디오 차임벨과 함께 시스템 네이티브 알림이 전송되었습니다.'}
+                ? 'A desktop notification was requested for your completed recovery session.'
+                : '복구 완료에 대한 시스템 알림 전송을 요청했습니다.'}
             </div>
           </div>
         </div>

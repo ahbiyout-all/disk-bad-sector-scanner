@@ -445,20 +445,3 @@ export async function runForensicsExtentHeatmap(
     cellCount
   });
 }
-
-export async function queryForensicsEngineStatus(): Promise<ForensicsEngineStatus> {
-  const native = await invokeTauriForensics<ForensicsEngineStatus>('inspect_forensics_dll_status');
-  if (native) return native;
-  const checkVec = [49, 50, 51, 52, 53, 54, 55, 56, 57]; // "123456789"
-  const crc = crc32IeeeFast(checkVec);
-  return {
-    dllLoaded: false,
-    engineSource: 'ts-parity',
-    loadedPath: null,
-    engineName: 'DiskSentinelForensics TypeScript Parity',
-    version: '4.9.0',
-    capabilitiesMask: 0b11111,
-    crc32SelfTestValue: crc,
-    crc32SelfTestPassed: crc === 0xcbf43926
-  };
-}

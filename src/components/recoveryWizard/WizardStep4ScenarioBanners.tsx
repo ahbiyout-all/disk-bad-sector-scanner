@@ -485,10 +485,10 @@ export const WizardStep4ScenarioBanners: React.FC<WizardStep4ScenarioBannersProp
       {resultSummary?.type === 'sanitize' && (
         <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
           <span className="font-bold">
-            Sanitized:{' '}
+            Single-LBA Check:{' '}
             {resultSummary.audit.verify.verifiedClean
-              ? 'PASS (0% Residual)'
-              : `Residual ${(
+              ? 'MATCH (0% Diff)'
+              : `Mismatch ${(
                   (resultSummary.audit.verify.checkedBytes > 0
                     ? resultSummary.audit.verify.residualNonMatchingBytes /
                       resultSummary.audit.verify.checkedBytes
@@ -507,7 +507,7 @@ export const WizardStep4ScenarioBanners: React.FC<WizardStep4ScenarioBannersProp
                 <span>
                   {readOnlyLocked
                     ? en ? 'Locked (Read-Only)' : '읽기 전용 잠금됨'
-                    : en ? 'Apply Wipe Patch & Verify' : '마운트 이미지에 소거 패치 기록·검증'}
+                    : en ? 'Apply Single-LBA Patch & Verify' : '마운트 이미지에 단일 섹터 패치·비교'}
                 </span>
               </button>
             )}
@@ -516,14 +516,14 @@ export const WizardStep4ScenarioBanners: React.FC<WizardStep4ScenarioBannersProp
               onClick={() =>
                 triggerBlobDownload(
                   resultSummary.audit.certificateJson,
-                  `Sanitize_Audit_LBA${wipeTargetLba}.json`,
+                  `Single_LBA_Check_${wipeTargetLba}.json`,
                   'application/json'
                 )
               }
               className="px-2.5 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white font-bold cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
             >
               <Download className="w-3 h-3" />
-              <span>{en ? 'Audit Certificate (.json)' : '감사 인증서 (.json)'}</span>
+              <span>{en ? 'Check Result (.json)' : '단일 섹터 비교 결과 (.json)'}</span>
             </button>
           </div>
         </div>

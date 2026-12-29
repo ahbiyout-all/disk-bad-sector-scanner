@@ -1,6 +1,5 @@
 import { DiskDrive, SavedScanRecord, ScanSmartDiffRow } from '../types';
 import { parseSmartAttributeNumericRaw } from './smartThresholds';
-import { summarizeDriveLifespanPrediction } from './predictiveAnalyticsBridge';
 
 const STATUS_SEVERITY: Record<'good' | 'warning' | 'critical', number> = {
   good: 0,
@@ -79,11 +78,7 @@ export function buildFleetCsvContent(drives: DiskDrive[]): string {
     'HealthPct',
     'TempC',
     'PowerOnHours',
-    'EstimatedRulDays',
-    'FailureProb90dPct',
     'WearPctUsed',
-    'EstimatedTbwYears',
-    'PrimaryRiskFactor',
     'Smart05Raw',
     'SmartC5Raw',
     'MountPoint'
@@ -95,7 +90,11 @@ export function buildFleetCsvContent(drives: DiskDrive[]): string {
   };
 
   const rows = drives.map(d => {
-    const pred = summarizeDriveLifespanPrediction(d);
+    const rawPctUsed = d.hardwareSpecs?.percentageUsed;
+    const wearPct =
+      typeof rawPctUsed === 'number' && Number.isFinite(rawPctUsed)
+        ? Math.max(0, Math.round(rawPctUsed))
+        : null;
     return [
       escapeCsvCell(d.model),
       escapeCsvCell(d.serialNumber),
@@ -114,11 +113,7 @@ export function buildFleetCsvContent(drives: DiskDrive[]): string {
       d.healthScore !== null ? d.healthScore : 'N/A',
       d.temperatureC !== null ? d.temperatureC : 'N/A',
       d.powerOnHours !== null ? d.powerOnHours : 'N/A',
-      pred.estimatedRulDays !== null ? pred.estimatedRulDays : 'N/A',
-      pred.failureProb90dPct !== null ? pred.failureProb90dPct.toFixed(2) : 'N/A',
-      pred.percentageUsed !== null ? pred.percentageUsed : 'N/A',
-      pred.tbwRemainingYears !== null ? pred.tbwRemainingYears.toFixed(1) : 'N/A',
-      escapeCsvCell(pred.primaryRiskFactor ?? 'N/A'),
+      wearPct !== null ? wearPct : 'N/A',
       escapeCsvCell(getAttrRaw(d, 0x05)),
       escapeCsvCell(getAttrRaw(d, 0xc5)),
       escapeCsvCell(d.mountPoint || '')
@@ -145,7 +140,7 @@ export function buildFleetJsonPayload(drives: DiskDrive[]) {
       usedPercentage: d.usedPercentage ?? null,
       busInterfaceSpeed: d.hardwareSpecs?.busInterfaceSpeed || d.interface,
       linkProbe: d.hardwareSpecs?.linkProbe ?? null,
-      lifespanPrediction: summarizeDriveLifespanPrediction(d),
+      percentageUsed: d.hardwareSpecs?.percentageUsed ?? null,
       smartAttributes: d.smartAttributes
     }))
   };

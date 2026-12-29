@@ -1,4 +1,3 @@
-import React from 'react';
 import { BookOpen, Building2, Sparkles } from 'lucide-react';
 import { AppLocale } from '../types';
 import { PROJECT_INFO } from '../config/projectInfo';

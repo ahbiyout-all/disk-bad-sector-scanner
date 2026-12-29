@@ -1,7 +1,6 @@
 import type React from 'react';
 import { useEffect, useRef } from 'react';
 import { DiskDrive, ErrorLogItem, ScanTelemetry } from '../types';
-import { soundManager } from '../utils/audio';
 import { invokeTauriSyncTrayState } from '../utils/nativeDriveEngine';
 
 export interface UseHardwareSafetyEffectsOptions {
@@ -41,7 +40,6 @@ export function useHardwareSafetyEffects({
     if (currentTemp !== null && currentTemp > 60) {
       if (!notifiedOverheatRef.current) {
         notifiedOverheatRef.current = true;
-        soundManager.playWarningTone();
         const newLog: ErrorLogItem = {
           id: `overheat-log-${Date.now()}`,
           timestamp: new Date().toLocaleTimeString('ko-KR', { hour12: false }),

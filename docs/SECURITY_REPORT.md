@@ -103,6 +103,9 @@ This document specifies the protocols used to ensure that no confidential data, 
 - **v4.9.0 Guided Safety & Everyday UX Release**:
   - Added `CloneBeforeRepairGate` (`src/components/shared/CloneBeforeRepairGate.tsx`) and `evaluateCloneBeforeRepairReadiness` (`src/utils/postScanGuidance.ts`) so destructive zero-fill/2-pass repair always surfaces clone-first guidance, drive-type reallocation caveats, and explicit write-unlock/confirmation phrase status.
   - Prioritized safe read-only cloning ahead of repair in `ScanCompletionSummaryModal`, expanded duplicate/noise triage without mutating or deleting underlying artifacts, and synchronized all active manifests, native crates, C++ DLLs, bridges, workflows, and docs to **`v4.9.0`** (`2026-12-28`).
+- **v4.9.1 Low-Value Removal, Deep Audit & Version Parity**:
+  - Enforced read-only `tier1_readonly_alias` fake-capacity probing in `ExternalDeviceModal` UI by removing the destructive `tier2_prng` write UI trigger, and removed unbacked memory-only NIST fallback self-checks and hardcoded Weibull/Arrhenius/Wear TTF forecast claims.
+  - Resolved all strict unused-symbol findings (`tsc --noUnusedLocals --noUnusedParameters`), wired `HighRiskSectorClusterWidget` & `HelpGuideModal` action callbacks cleanly, removed obsolete `'remap'` dead fallbacks, updated `docs/*` & `README.md`, and synchronized all manifests, Rust/C++ targets, scripts, CI checks, and tests at **`v4.9.1`** (`2026-12-29`).
 
 5. **Security Scan Checklist**:
    - [x] No personal API keys or OAuth tokens in code.

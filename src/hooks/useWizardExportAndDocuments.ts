@@ -8,6 +8,7 @@
 import { useEffect, useRef } from 'react';
 import type { Dispatch, RefObject, SetStateAction } from 'react';
 import type { DiskDrive } from '../types';
+import { PROJECT_INFO } from '../config/projectInfo';
 import {
   ArtifactDamageReport,
   checkSameDriveOverwriteRisk,
@@ -92,7 +93,7 @@ export function resolveExportTargetArtifacts(
 
 export function resolveWizardEngineLabel(
   deepRecoverStatus: DeepRecoverDllStatus | null,
-  fallbackVersion = '4.9.0'
+  fallbackVersion = PROJECT_INFO.versionNumber
 ): string {
   return deepRecoverStatus?.nativeDllLoaded
     ? `DiskSentinelDeepRecover.dll v${deepRecoverStatus.version}`

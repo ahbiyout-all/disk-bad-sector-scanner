@@ -49,9 +49,7 @@ import { AdaptiveScanTracker } from '../utils/scanSpeedAndEta';
 import { createScanRecordFromSession } from '../utils/reportGenerator';
 import { analyzePredictiveFailure, ContiguousDegradationZone, PredictiveFailureReport } from '../utils/predictiveFailureAnalysis';
 import { calculateHardwareVitals } from '../utils/hardwareTelemetry';
-import { summarizeDriveLifespanPrediction } from '../utils/predictiveAnalyticsBridge';
 import { safeStorage } from '../utils/safeStorage';
-import { soundManager } from '../utils/audio';
 
 export interface UseSurfaceScanEngineOptions {
   drives: DiskDrive[];
@@ -451,7 +449,6 @@ export function useSurfaceScanEngine({
       };
 
       setErrorLogs(prev => [newLog, ...prev].slice(0, 200));
-      soundManager.playSuccess();
       void onRescanDrives();
     },
     [activeDriveRef, onRescanDrives]
@@ -465,7 +462,6 @@ export function useSurfaceScanEngine({
       if (emittedDegradationKeysRef.current.has(scopedKey)) return;
       emittedDegradationKeysRef.current.add(scopedKey);
 
-      soundManager.playWarningTone();
       const newLog: ErrorLogItem = {
         id: `degradation-${Date.now()}-${zone.startBlockId}`,
         timestamp: new Date().toLocaleTimeString('ko-KR', { hour12: false }),
@@ -732,10 +728,6 @@ export function useSurfaceScanEngine({
     [activeDrive, telemetry, scanSpeedMultiplier]
   );
   const currentTemp = vitals ? vitals.temperatureC : null;
-  const activeDriveLifespan = useMemo(
-    () => (activeDrive ? summarizeDriveLifespanPrediction(activeDrive) : null),
-    [activeDrive]
-  );
 
   const calculatedHealth: number | null = !activeDrive
     ? null
@@ -754,7 +746,7 @@ export function useSurfaceScanEngine({
     setResumableCheckpoint(loadScanCheckpoint(activeDrive.id));
   }, [activeDrive?.id]);
 
-  // Save resumable checkpoints & release audio resources on unload
+  // Save resumable checkpoints on unload
   useEffect(() => {
     const handleBeforeUnload = () => {
       for (const task of tasksRef.current) {
@@ -762,12 +754,10 @@ export function useSurfaceScanEngine({
           saveScanCheckpoint(buildCheckpointFromTask(task));
         }
       }
-      soundManager.dispose();
     };
     window.addEventListener('beforeunload', handleBeforeUnload);
     return () => {
       window.removeEventListener('beforeunload', handleBeforeUnload);
-      soundManager.dispose();
     };
   }, []);
 
@@ -847,7 +837,6 @@ export function useSurfaceScanEngine({
       if (activeDriveRef.current?.id === finishedTask.driveId) {
         setResumableCheckpoint(null);
       }
-      soundManager.playCompletionChime();
       const badTotal = finishedTask.buckets.bad;
       dispatchNotification(
         `디스크 [${finishedTask.testType.toUpperCase()}] 검사 완료`,
@@ -978,7 +967,6 @@ export function useSurfaceScanEngine({
             const unsafeResult = batchResults.find(r => r.errorCode === 'ERASE_BLOCKED_UNSAFE_TARGET');
             if (unsafeResult) {
               const targetBlockLba = latestTask.blocks[unsafeResult.blockIndex]?.lba ?? 0;
-              soundManager.playBadSectorAlert();
               const guardLog: ErrorLogItem = {
                 id: `erase-guard-${Date.now()}-${unsafeResult.blockIndex}`,
                 timestamp: new Date().toLocaleTimeString('ko-KR', { hour12: false }),
@@ -1003,7 +991,6 @@ export function useSurfaceScanEngine({
             const repairedIndices: number[] = [];
             const repairedLatencies: Record<number, number> = {};
             let hasBadInBatch = false;
-            let hasWarnInBatch = false;
             let lastBadLbaInBatch: number | null = null;
             let batchSubProbes = 0;
             let batchConfirmed = 0;
@@ -1107,7 +1094,6 @@ export function useSurfaceScanEngine({
                   methodContext: `${task.testType.toUpperCase()} Precision Engine`
                 });
               } else if (resolvedStatus === 'critical' || resolvedStatus === 'slow') {
-                hasWarnInBatch = true;
                 newLogs.push({
                   id: `log-${nowMs}-${idx}`,
                   timestamp: timestampStr,
@@ -1152,13 +1138,10 @@ export function useSurfaceScanEngine({
               handleRepairSectors(targetDrive.id, repairedIndices, repairedLatencies);
             }
             if (hasBadInBatch) {
-              soundManager.playBadSectorAlert();
               setAlertBannerVisible(true);
               if (lastBadLbaInBatch !== null) {
                 setLatestBadLba(lastBadLbaInBatch);
               }
-            } else if (hasWarnInBatch) {
-              soundManager.playWarningTone();
             }
             if (newLogs.length > 0) {
               setErrorLogs(prev => [...newLogs.reverse(), ...prev].slice(0, 200));
@@ -1313,7 +1296,6 @@ export function useSurfaceScanEngine({
               };
               setErrorLogs(prev => [errLog, ...prev.slice(0, 199)]);
               scanTrackersRef.current.get(task.id)?.setPaused(true);
-              soundManager.playWarningTone();
               dispatchNotification(
                 '표면 검사 오류 — 일시 정지됨',
                 `${task.driveModel}: ${errMsg}`,
@@ -1859,7 +1841,6 @@ export function useSurfaceScanEngine({
     effectiveLatencyThresholds,
     coverageEstimate,
     currentTemp,
-    activeDriveLifespan,
     calculatedHealth,
     handleToggleRepairQueueBlock,
     handleBulkSelectRepairBlocks,

@@ -1,4 +1,3 @@
-import React from 'react';
 import { ShieldAlert } from 'lucide-react';
 import { ErrorLogItem, HardwareToolTab, RecoveryToolTab, SectorBlock } from '../types';
 import { HighRiskSectorClusterWidget } from './HighRiskSectorClusterWidget';

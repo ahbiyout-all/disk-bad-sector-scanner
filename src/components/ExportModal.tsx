@@ -1,13 +1,11 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { SavedScanRecord, SectorBlock, SmartHistorySnapshot } from '../types';
-import { ForecastRiskThresholds } from '../utils/smartFailureForecast';
 import { 
   X, 
   FileText, 
   FileSpreadsheet, 
   Printer, 
   Download, 
-  Activity, 
   HardDrive,
   Loader2,
   Share2,
@@ -24,7 +22,7 @@ interface ExportModalProps {
   badBlocks?: SectorBlock[];
   smartSnapshots?: SmartHistorySnapshot[];
   scanRecords?: SavedScanRecord[];
-  forecastRiskThresholds?: Partial<ForecastRiskThresholds>;
+  onOpenPrintReport?: (record: SavedScanRecord) => void;
 }
 
 export const ExportModal: React.FC<ExportModalProps> = ({
@@ -34,14 +32,15 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   badBlocks = [],
   smartSnapshots = [],
   scanRecords = [],
-  forecastRiskThresholds
+  onOpenPrintReport
 }) => {
   const forecastOptions = useMemo(
-    () => ({ smartSnapshots, scanRecords, riskThresholds: forecastRiskThresholds }),
-    [smartSnapshots, scanRecords, forecastRiskThresholds]
+    () => ({ smartSnapshots, scanRecords }),
+    [smartSnapshots, scanRecords]
   );
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [downloadSuccess, setDownloadSuccess] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
   const isMountedRef = useRef(true);
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -69,12 +68,15 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   };
 
   const handleExportPdf = async () => {
+    setExportError(null);
     setIsExportingPdf(true);
     try {
       await exportPdfReport(record, badBlocks, forecastOptions);
       showExportToast('pdf');
-    } catch (e) {
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
       console.error('PDF 내보내기 실패:', e);
+      if (isMountedRef.current) setExportError(`PDF 내보내기 실패: ${msg}`);
     } finally {
       if (isMountedRef.current) {
         setIsExportingPdf(false);
@@ -83,16 +85,33 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   };
 
   const handleExportCsv = () => {
-    exportCsvReport(record, badBlocks, forecastOptions);
-    showExportToast('csv');
+    setExportError(null);
+    try {
+      exportCsvReport(record, badBlocks, forecastOptions);
+      showExportToast('csv');
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setExportError(`CSV 내보내기 실패: ${msg}`);
+    }
   };
 
   const handleExportJson = () => {
-    exportJsonReport(record);
-    showExportToast('json');
+    setExportError(null);
+    try {
+      exportJsonReport(record);
+      showExportToast('json');
+    } catch (e: unknown) {
+      const msg = e instanceof Error ? e.message : String(e);
+      setExportError(`JSON 내보내기 실패: ${msg}`);
+    }
   };
 
   const handlePrint = () => {
+    if (onOpenPrintReport) {
+      onClose();
+      onOpenPrintReport(record);
+      return;
+    }
     window.print();
   };
 
@@ -169,6 +188,22 @@ export const ExportModal: React.FC<ExportModalProps> = ({
               </div>
             </div>
           </div>
+
+          {exportError && (
+            <div
+              role="alert"
+              className="p-3 rounded-lg border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-800 dark:text-rose-200 text-xs flex items-center justify-between gap-2"
+            >
+              <span>{exportError}</span>
+              <button
+                type="button"
+                onClick={() => setExportError(null)}
+                className="text-rose-600 dark:text-rose-300 hover:underline text-[11px] shrink-0 cursor-pointer"
+              >
+                닫기
+              </button>
+            </div>
+          )}
 
           {/* Export Options Grid */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

@@ -5,16 +5,12 @@ import {
   BookOpen, 
   Layers, 
   AlertTriangle, 
-  ShieldCheck, 
   Binary, 
   Keyboard, 
-  ExternalLink, 
   Cpu, 
   Sparkles, 
-  Terminal, 
   Info,
   CheckCircle2,
-  HardDrive,
   Search
 } from 'lucide-react';
 import { PROJECT_INFO } from '../config/projectInfo';
@@ -635,6 +631,22 @@ export const HelpGuideModal: React.FC<HelpGuideModalProps> = ({
               전문가 도구 및 공식 정보 바로가기
             </div>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {onOpenVendorDiagnostics && (
+                <button
+                  onClick={() => {
+                    onClose();
+                    onOpenVendorDiagnostics();
+                  }}
+                  className="p-2 rounded-lg border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 text-left transition-colors cursor-pointer group"
+                >
+                  <div className="font-bold text-xs text-slate-800 dark:text-slate-200 flex items-center gap-1 group-hover:text-blue-500">
+                    <Cpu className="w-3.5 h-3.5 text-blue-500" />
+                    <span>제조사 진단</span>
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">매체·브랜드 맞춤 분석</div>
+                </button>
+              )}
+
               {onOpenUpdateModal && (
                 <button
                   onClick={() => {

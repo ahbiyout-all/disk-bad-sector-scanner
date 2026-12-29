@@ -6,7 +6,7 @@
 - **소속**: [CISNet](https://www.cisnet.co.kr)
 - **공식 기술 블로그**: [ahbiyoutvibe.blogspot.com](https://ahbiyoutvibe.blogspot.com/)
 - **라이선스**: Apache-2.0 (100% 독립 창작 알고리즘 및 소스 코드)
-- **엔진 버전**: v4.9.0 (ABI v1)
+- **엔진 버전**: v4.9.1 (ABI v1)
 - **대상 플랫폼**: Windows 10/11 x64·ARM64 (`DiskSentinelPredictive.dll`), Tauri v2 Rust `LoadLibraryW` 동적 로드 및 POSIX/Linux 크로스 플랫폼 C ABI 호환
 
 ---
@@ -17,7 +17,7 @@
 
 현재 Disk Bad Sector Scanner의 **Hexa-DLL(6-DLL) 분업 아키텍처**(`NativeCore`, `Forensics`, `Predictive`, `Recovery`, `DeepRecover`, `Integrity`) 내에서의 고유 역할은 다음과 같습니다:
 
-> **중요 한계 안내 (휴리스틱 모델)**: 아래 Weibull($\beta/\eta$) 및 Arrhenius($E_a = 0.7\text{eV}$) 수치는 제조사 필드 고장 데이터셋으로 보정된 실측 확률이 아니라 고정 기준 상수로 산출되는 **참고용 위험 지표**입니다. 또한 `DSP_AnalyzeAcousticSeekProfile`은 실제 음향/진동 센서가 아니라 **OS I/O 읽기 지연 시간의 RMSSD 변동성**을 측정하는 함수입니다(기존 C ABI 함수명은 호환성을 위해 유지).
+> **중요 한계 안내 (휴리스틱 모델 및 v4.9.1 UI 정리)**: 아래 Weibull($\beta/\eta$) 및 Arrhenius($E_a = 0.7\text{eV}$) 수치는 제조사 필드 고장 데이터셋으로 보정된 실측 확률이 아니라 고정 기준 상수로 산출되는 **참고용 위험 지표**입니다. 이에 따라 v4.9.1에서 프론트엔드 UI/리포트(`PredictivePrognosticsPanel`, `WearRegressionTtfChart`, `ForecastRiskThresholdCard`)의 고정 상수 수명 예측 표시는 제거되었으며, C++ DLL C ABI 익스포트는 하위 호환을 위해 유지됩니다. 또한 `DSP_AnalyzeAcousticSeekProfile`은 실제 음향/진동 센서가 아니라 **OS I/O 읽기 지연 시간의 RMSSD 변동성**을 측정하는 함수입니다(기존 C ABI 함수명은 호환성을 위해 유지).
 
 1. **비선형 위험 지수 모델링**: 단순 선형 감점이 아닌 **Weibull 곡선** 기반의 참고용 조건부 위험 지수($30\text{일} / 90\text{일} / 365\text{일}$)와 중앙값 추정 RUL(일)을 산출합니다.
 2. **읽기 지연 변동성·FTL 스톨 프로파일링**: 연속 LBA 읽기 지연의 인접 차분 제곱평균제곱근(**RMSSD Jitter**)을 연산해 순간 지연 스파이크와 FTL 가비지 컬렉션(GC)/재시도 마이크로 스톨 버스트를 분리합니다.

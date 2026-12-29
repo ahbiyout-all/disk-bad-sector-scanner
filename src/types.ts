@@ -22,7 +22,6 @@ export type RecoveryUiMode = 'easy' | 'expert';
 
 export type HardwareToolTab =
   | 'specs'
-  | 'benchmark'
   | 'usb'
   | 'parallel'
   | 'watchdog'
@@ -583,37 +582,6 @@ export interface VbrBootInfo {
 }
 
 // ---------------------------------------------------------------------------
-// Live LBA I/O Performance Benchmark & Profiler Types
-// ---------------------------------------------------------------------------
-export type BenchmarkProfilePreset = 'sequential_zone' | 'random_4k' | 'combined';
-
-export interface BenchmarkSamplePoint {
-  zoneIndex: number;
-  positionPct: number;
-  startLba: number;
-  readMbSec: number;
-  random4kIops: number | null;
-  avgLatencyMs: number;
-  p99LatencyMs: number;
-  statusCode: number;
-}
-
-export interface BenchmarkRunResult {
-  driveId: string;
-  driveModel: string;
-  preset: BenchmarkProfilePreset;
-  completedAt: number;
-  sampleCount: number;
-  minMbSec: number;
-  avgMbSec: number;
-  maxMbSec: number;
-  avgRandom4kIops: number | null;
-  avgLatencyMs: number;
-  p99LatencyMs: number;
-  samples: BenchmarkSamplePoint[];
-}
-
-// ---------------------------------------------------------------------------
 // Background Watchdog Scheduler & Persistent Alert Rules Types
 // ---------------------------------------------------------------------------
 export type WatchdogRuleMetric =
@@ -840,28 +808,6 @@ export interface SanitizeExecutionResult {
   action: SanitizeActionId | string;
   win32ErrorCode?: number;
   message: string;
-}
-
-// ---------------------------------------------------------------------------
-// Multi-Drive Fleet Matrix & CLI Batch Automation Types
-// ---------------------------------------------------------------------------
-export type CliBatchAction = 'smart-snapshot' | 'quick-verify' | 'full-audit';
-
-export interface FleetMatrixRow {
-  driveId: string;
-  driveIndex: number;
-  model: string;
-  serialNumber: string;
-  busType: string;
-  capacityGb: number | null;
-  mountPoint: string;
-  healthScore: number | null;
-  temperatureC: number | null;
-  powerOnHours: number | null;
-  reallocatedOrMediaErrors: number;
-  pendingSectors: number;
-  trimSupported: boolean | null;
-  overallStatus: 'HEALTHY' | 'WARNING' | 'CRITICAL' | 'UNKNOWN';
 }
 
 // ---------------------------------------------------------------------------

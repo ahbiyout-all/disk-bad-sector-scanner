@@ -1,7 +1,7 @@
 /**
  * @file signatureCarver.ts
  * @brief Multi-signature header/footer file carver with BitLocker/LUKS ciphertext skipping,
- *        embedded metadata naming, bit-level expert carving, and NIST SP 800-88 wipe auditing.
+ *        embedded metadata naming, bit-level expert carving, and single-LBA pattern checking.
  * @license Apache-2.0
  */
 
@@ -656,40 +656,42 @@ export async function runWizardSanitizeAuditReal(
   targetLba = 0,
   onProgress?: RecoveryProgressCallback
 ): Promise<RealSanitizeAuditResult> {
-  const sectorSize = target ? getMediaSectorSize(target) : 512;
+  if (!target) {
+    throw new Error('실제 읽기 가능한 대상 미디어가 없습니다. 메모리 전용 패턴 자기 검증은 지원하지 않습니다.');
+  }
+  const sectorSize = getMediaSectorSize(target);
   onProgress?.({
     percent: 25,
-    statusText: `NIST SP 800-88 소거 검증 패턴 생성 중 (${sectorSize} B)...`
+    statusText: `단일 LBA 비교용 패턴 준비 중 (${sectorSize} B)...`
   });
   const gen = await runRecoveryWipePatternGen(sectorSize, mode, 0x00, seedStr, targetLba);
-  let verifyTargetBytes: Uint8Array = new Uint8Array(gen.bytes);
-  if (target) {
-    onProgress?.({
-      percent: 60,
-      statusText: `미디어 LBA #${targetLba.toLocaleString()} 실제 섹터 바이트 판독 중...`
-    });
-    const diskBytes = await readMediaByteRange(target, targetLba * sectorSize, sectorSize);
-    if (diskBytes.length > 0) {
-      verifyTargetBytes = diskBytes;
-    }
+  onProgress?.({
+    percent: 60,
+    statusText: `미디어 LBA #${targetLba.toLocaleString()} 실제 섹터 바이트 판독 중...`
+  });
+  const diskBytes = await readMediaByteRange(target, targetLba * sectorSize, sectorSize);
+  if (diskBytes.length === 0) {
+    throw new Error(`LBA #${targetLba.toLocaleString()} 섹터 판독에 실패했습니다. 실제 데이터 없이 감사 결과를 생성하지 않습니다.`);
   }
+  const verifyTargetBytes: Uint8Array = diskBytes;
   onProgress?.({
     percent: 85,
-    statusText: '잔존 비일치 바이트 및 CRC32 감사 검증 중...'
+    statusText: '단일 섹터 잔존 비일치 바이트 및 CRC32 비교 중...'
   });
   const verify = await runRecoveryWipeVerify(verifyTargetBytes, mode, 0x00, seedStr, targetLba);
   if (!verify) {
-    throw new Error('소거 패턴 무결성 검증 엔진이 빈 응답을 반환했습니다.');
+    throw new Error('섹터 패턴 비교 엔진이 빈 응답을 반환했습니다.');
   }
   const certificateJson = JSON.stringify(
     {
-      auditStandard: mode === 3 ? 'NIST SP 800-88 Rev.1 Purge/PRNG' : mode === 0 ? 'Zero-Fill 0x00' : 'Ones-Fill 0xFF',
+      auditStandard: 'Single-LBA Pattern Check (NOT a full-disk NIST SP 800-88 Purge certificate)',
       timestamp: new Date().toISOString(),
       targetLba,
       sectorSize,
       seedStr,
       generatedPatternCrc32: `0x${gen.crc32.toString(16).toUpperCase().padStart(8, '0')}`,
-      verifiedAgainstDiskOrPattern: target ? 'On-Media Read-Back Verification' : 'Generated Pattern Determinism Verification',
+      verifiedAgainstDiskOrPattern: 'On-Media Single-LBA Read-Back Comparison',
+      note: 'SSD/NVMe FTL 환경에서는 단일 섹터 바이트 비교만으로 전체 디스크 보안 소거를 입증할 수 없습니다. 실제 보안 소거는 하드웨어 Sanitize/Secure Erase를 사용하세요.',
       verification: verify
     },
     null,
@@ -698,7 +700,7 @@ export async function runWizardSanitizeAuditReal(
 
   onProgress?.({
     percent: 100,
-    statusText: verify.verifiedClean ? '잔존 데이터 0% 감사 통과' : '잔존 데이터 검출 — 감사 인증서 생성 완료'
+    statusText: verify.verifiedClean ? '단일 섹터 패턴 일치 확인' : '단일 섹터 패턴 불일치 검출'
   });
 
   return {

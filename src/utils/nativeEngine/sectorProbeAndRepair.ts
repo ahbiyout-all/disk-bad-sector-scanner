@@ -8,8 +8,7 @@
 
 import {
   DiskDrive,
-  SpecializedScanMethodId,
-  SectorState
+  SpecializedScanMethodId
 } from '../../types';
 import {
   getMountedBrowserImageEntry,

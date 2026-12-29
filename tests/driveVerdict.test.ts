@@ -4,7 +4,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DiskDrive } from '../src/types';
 import { evaluateDriveActionVerdict } from '../src/utils/driveVerdict';
-import type { DriveLifespanPrediction } from '../src/utils/predictiveAnalyticsBridge';
 
 function makeDrive(overrides: Partial<DiskDrive> = {}): DiskDrive {
   return {
@@ -90,7 +89,7 @@ test('Drive Action Verdict: returns standby guidance when no drive is selected',
     locale: 'ko'
   });
   assert.equal(koVerdict.severity, 'ready');
-  assert.equal(koVerdict.lifespanLabel, 'N/A');
+  assert.equal(koVerdict.wearPercentUsed, null);
   assert.equal(koVerdict.primaryAction, null);
   assert.ok(koVerdict.nextSteps.length >= 2);
 
@@ -117,7 +116,7 @@ test('Drive Action Verdict: recommends 1-minute quick scan with predicted lifesp
   assert.equal(verdict.severity, 'ready');
   assert.equal(verdict.primaryAction?.id, 'start_quick_scan');
   assert.equal(verdict.secondaryAction?.id, 'open_recovery_wizard');
-  assert.notEqual(verdict.lifespanLabel, 'N/A');
+  assert.equal(verdict.wearPercentUsed, 4);
 });
 
 test('Drive Action Verdict: escalates to urgent backup and recovery wizard when bad sectors or CRC mismatches occur', () => {
@@ -146,31 +145,26 @@ test('Drive Action Verdict: escalates to urgent backup and recovery wizard when 
   assert.equal(verdict.nextSteps.length, 3);
 });
 
-test('Drive Action Verdict: flags thermal, short Weibull RUL, and high flash wear as backup warnings', () => {
-  const drive = makeDrive({ temperatureC: 63, healthScore: 84 });
-  const shortRul: DriveLifespanPrediction = {
-    hasTelemetry: true,
-    estimatedRulDays: 120,
-    failureProb30dPct: 8.5,
-    failureProb90dPct: 24.0,
-    reliabilityIndexPct: 68.0,
-    riskGradeCode: 3,
-    primaryRiskFactor: 'Flash wear + elevated temperature',
-    percentageUsed: 91,
-    tbwRemainingYears: 0.4,
-    arrheniusAccelFactor: 2.8
-  };
+test('Drive Action Verdict: flags thermal and high firmware flash wear as backup warnings', () => {
+  const drive = makeDrive({
+    temperatureC: 63,
+    healthScore: 84,
+    hardwareSpecs: {
+      ...makeDrive().hardwareSpecs!,
+      percentageUsed: 91
+    }
+  });
 
   const verdict = evaluateDriveActionVerdict({
     drive,
     telemetry: baseIdleTelemetry,
     calculatedHealth: 84,
     temperatureC: 63,
-    lifespanSummary: shortRul,
     locale: 'ko'
   });
 
   assert.equal(verdict.severity, 'warning');
+  assert.equal(verdict.wearPercentUsed, 91);
   assert.ok(verdict.reasons.some(r => r.includes('60°C')));
   assert.ok(verdict.reasons.some(r => r.includes('91%')));
   assert.equal(verdict.primaryAction?.id, 'start_full_scan');

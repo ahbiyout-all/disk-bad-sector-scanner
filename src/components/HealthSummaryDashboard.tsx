@@ -3,8 +3,6 @@ import {
   CustomSmartThresholdRule,
   DiskDrive,
   ScanTelemetry,
-  SectorBlock,
-  SpecializedScanMethodId,
   SmartSelfTestState,
   SmartSelfTestType,
   SavedScanRecord,
@@ -14,7 +12,6 @@ import {
 } from '../types';
 import { calculateHardwareVitals } from '../utils/hardwareTelemetry';
 import { evaluateSmartAttributeThreshold } from '../utils/smartThresholds';
-import { ForecastRiskThresholds } from '../utils/smartFailureForecast';
 import {
   loadUserSmartAliases,
   matchSmartDriveRule,
@@ -23,41 +20,22 @@ import {
 } from '../utils/smartAttributeCatalog';
 import {
   detectVendor,
-  getVendorProfile,
-  getDriveMediaAnalysis,
-  getTailoredActionMethods
+  getVendorProfile
 } from '../utils/vendorDiagnostics';
 import { TemperatureLineChart } from './TemperatureLineChart';
-import { LatencyHistogramDashboard } from './LatencyHistogramDashboard';
 import { SmartAttributeTrendChart } from './SmartAttributeTrendChart';
 import { SmartExtendedLogsPanel } from './SmartExtendedLogsPanel';
 import { HealthOverviewCards } from './health/HealthOverviewCards';
-import { PredictivePrognosticsPanel } from './health/PredictivePrognosticsPanel';
 import { SmartAttributesTablePanel } from './health/SmartAttributesTablePanel';
 import { FirmwareDiagnosticLogStream } from './health/FirmwareDiagnosticLogStream';
-import {
-  computeWeibullRul,
-  evaluateThermalWearStress,
-  extractThermalWearInputFromDrive,
-  extractWeibullInputFromDrive,
-  runPredictiveWeibullRul,
-  runThermalWearEvaluation,
-  ThermalWearReport,
-  WeibullRulReport
-} from '../utils/predictiveAnalyticsBridge';
-import { AlertTriangle, ArrowRight, Cpu, Sparkles } from 'lucide-react';
+import { AlertTriangle } from 'lucide-react';
 
 interface HealthSummaryDashboardProps {
   drive: DiskDrive;
   telemetry: ScanTelemetry;
   calculatedHealth: number | null;
-  blocks?: SectorBlock[];
-  activeMethodId?: SpecializedScanMethodId;
-  scanMode?: 'quick' | 'full';
-  onSelectBlock?: (block: SectorBlock) => void;
   onStartScan?: () => void;
   onRefreshSmart?: () => void;
-  onOpenVendorModal?: () => void;
   onOpenRemapModal?: () => void;
   onOpenHardwareDetails?: () => void;
   onOpenFeaturesModal?: () => void;
@@ -71,7 +49,6 @@ interface HealthSummaryDashboardProps {
   smartSnapshots?: SmartHistorySnapshot[];
   onRecordSmartSnapshot?: (drive: DiskDrive) => void;
   customSmartThresholds?: CustomSmartThresholdRule[];
-  forecastRiskThresholds?: Partial<ForecastRiskThresholds>;
   onOpenThresholdSettings?: () => void;
   userSmartAliases?: UserSmartAliasRecord[];
   onUpdateUserSmartAliases?: (aliases: UserSmartAliasRecord[]) => void;
@@ -98,13 +75,8 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
   drive,
   telemetry,
   calculatedHealth,
-  blocks,
-  activeMethodId,
-  scanMode = 'full',
-  onSelectBlock,
   onStartScan,
   onRefreshSmart,
-  onOpenVendorModal,
   onOpenRemapModal,
   onOpenHardwareDetails,
   onOpenFeaturesModal,
@@ -118,7 +90,6 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
   smartSnapshots = EMPTY_SMART_SNAPSHOTS,
   onRecordSmartSnapshot,
   customSmartThresholds = EMPTY_CUSTOM_THRESHOLDS,
-  forecastRiskThresholds,
   onOpenThresholdSettings,
   userSmartAliases,
   onUpdateUserSmartAliases,
@@ -145,53 +116,7 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
   const vendorKey = detectVendor(drive);
   const vendorProfile = getVendorProfile(vendorKey);
   const matchedDriveRule = matchSmartDriveRule(drive);
-  const mediaAnalysis = getDriveMediaAnalysis(drive);
-  const tailoredActions = getTailoredActionMethods(drive, telemetry);
   const vitals = calculateHardwareVitals(drive, telemetry, 1);
-
-  const weibullInput = useMemo(() => extractWeibullInputFromDrive(drive), [drive]);
-  const thermalInput = useMemo(() => extractThermalWearInputFromDrive(drive), [drive]);
-
-  const syncWeibullReport = useMemo<WeibullRulReport | null>(
-    () => (weibullInput ? computeWeibullRul(weibullInput) : null),
-    [weibullInput]
-  );
-  const syncThermalReport = useMemo<ThermalWearReport | null>(
-    () => (thermalInput ? evaluateThermalWearStress(thermalInput) : null),
-    [thermalInput]
-  );
-
-  const [nativeWeibullReport, setNativeWeibullReport] = useState<WeibullRulReport | null>(null);
-  const [nativeThermalReport, setNativeThermalReport] = useState<ThermalWearReport | null>(null);
-
-  React.useEffect(() => {
-    let cancelled = false;
-    if (!isTauriRuntime) {
-      setNativeWeibullReport(null);
-      setNativeThermalReport(null);
-      return;
-    }
-    if (weibullInput) {
-      runPredictiveWeibullRul(weibullInput).then(res => {
-        if (!cancelled) setNativeWeibullReport(res);
-      });
-    } else {
-      setNativeWeibullReport(null);
-    }
-    if (thermalInput) {
-      runThermalWearEvaluation(thermalInput).then(res => {
-        if (!cancelled) setNativeThermalReport(res);
-      });
-    } else {
-      setNativeThermalReport(null);
-    }
-    return () => {
-      cancelled = true;
-    };
-  }, [isTauriRuntime, weibullInput, thermalInput]);
-
-  const weibullReport = nativeWeibullReport ?? syncWeibullReport;
-  const thermalWearReport = nativeThermalReport ?? syncThermalReport;
 
   const evaluatedAttributes = useMemo(
     () =>
@@ -236,18 +161,6 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
             onOpenHardwareDetails={onOpenHardwareDetails}
           />
 
-          <PredictivePrognosticsPanel
-            drive={drive}
-            scanRecords={scanRecords}
-            smartSnapshots={smartSnapshots}
-            weibullReport={weibullReport}
-            thermalWearReport={thermalWearReport}
-            riskThresholds={forecastRiskThresholds}
-            onRecordSmartSnapshot={onRecordSmartSnapshot}
-            onStartScan={onStartScan}
-            locale={locale}
-          />
-
           <TemperatureLineChart
             drive={drive}
             currentTemperature={vitals.temperatureC}
@@ -263,65 +176,6 @@ export const HealthSummaryDashboard: React.FC<HealthSummaryDashboardProps> = ({
             onStartScan={onStartScan}
             onRecordSmartSnapshot={onRecordSmartSnapshot}
           />
-
-          {blocks && (
-            <LatencyHistogramDashboard
-              blocks={blocks}
-              drive={drive}
-              activeMethodId={activeMethodId}
-              scanMode={scanMode}
-              isScanning={telemetry.status === 'scanning'}
-              onSelectBlock={onSelectBlock}
-              onStartScan={onStartScan}
-              onOpenRemapModal={onOpenRemapModal}
-            />
-          )}
-
-          {/* Vendor & Storage Media Tailored Action Banner */}
-          <div className="p-3.5 rounded-lg border border-blue-200 dark:border-blue-900/60 bg-gradient-to-r from-blue-50/80 via-white to-slate-50 dark:from-blue-950/30 dark:via-slate-900 dark:to-slate-900 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs">
-            <div className="flex items-start gap-3">
-              <div className="p-2.5 rounded-lg bg-blue-600 text-white font-bold shrink-0 shadow-xs mt-0.5">
-                <Cpu className="w-4 h-4" />
-              </div>
-              <div className="space-y-1">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="font-bold text-slate-900 dark:text-slate-100">
-                    제조사 및 저장매체 특성 진단: {vendorProfile.nameKo}
-                  </span>
-                  <span className={`px-2 py-0.2 rounded text-[10px] font-bold ${vendorProfile.badgeColor}`}>
-                    {vendorProfile.vendor.toUpperCase()}
-                  </span>
-                  <span className="px-2 py-0.2 rounded text-[10px] font-mono bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 border border-blue-500/20">
-                    {mediaAnalysis.connectionCategoryKo}
-                  </span>
-                </div>
-
-                <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed max-w-3xl">
-                  <strong>주요 컨트롤러:</strong> {vendorProfile.controllerFamily} •{' '}
-                  <strong className="ml-1">대역폭/전력:</strong> {mediaAnalysis.busBandwidth} /{' '}
-                  {mediaAnalysis.powerDelivery}
-                </p>
-
-                <div className="text-[10px] text-slate-500 dark:text-slate-400 flex items-center gap-2 font-mono">
-                  <span>권장 맞춤 조치 ({tailoredActions.length}건 준비됨):</span>
-                  <span className="font-semibold text-blue-600 dark:text-blue-400">
-                    1. {tailoredActions[0]?.title || '제조사 진단'}
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {onOpenVendorModal && (
-              <button
-                onClick={onOpenVendorModal}
-                className="shrink-0 px-3.5 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs flex items-center gap-1.5 shadow-xs transition-colors cursor-pointer self-end md:self-center"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-amber-300" />
-                <span>제조사 차별화 조치 센터</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
 
           {drive.isUsb2 && (
             <div className="p-3.5 rounded-lg border border-amber-300/80 dark:border-amber-800/60 bg-amber-50/50 dark:bg-amber-950/20 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5 text-xs text-amber-900 dark:text-amber-200">

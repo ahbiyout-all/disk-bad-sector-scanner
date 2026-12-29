@@ -1,5 +1,10 @@
 # Disk Bad Sector Scanner - Developer Work Log (작업 로그)
 
+### 2026-12-29 (v4.9.1 저가치/미적용 기능 완전 제거 · 자아성찰 심층 감사 오류 수정 · `docs/` 및 전 계층 버전 동기화)
+- **저가치·미적용 기능 완전 제거**: `audio.ts`/`soundManager`(무음 설정 슬라이더 포함), `DiskBenchmarkProfilerModal.tsx`, `SmartRemapModal.tsx`, `smartFailureForecast.ts`, `wearRegressionEngine.ts`, `WearRegressionTtfChart.tsx`, `ForecastRiskThresholdCard.tsx`, `PredictivePrognosticsPanel.tsx`, `all_vendors` 탭, 파괴적 `tier2_prng` USB 쓰기 UI 및 메모리 전용 NIST 자가 검증 폴백을 정리하고 관련 테스트/브리지 참조를 정렬.
+- **자아성찰 심층 감사 & 오류 수정**: `npx tsc --noEmit --noUnusedLocals --noUnusedParameters` 기준 전수 감사로 미사용 변수(`useSurfaceScanEngine` `hasWarnInBatch` 등)와 dead props(`HealthSummaryDashboard`/`SurfaceScanWorkspace`) 제거, `HighRiskSectorClusterWidget` `지도 보기`(`onSelectLba`) 및 `HelpGuideModal` `제조사 진단`(`onOpenVendorDiagnostics`) 실제 배선, `HardwareToolsWorkbench` dead `'remap'` 분기·잠금 툴팁 수정, `OptionsModal`/`WizardStep1Scenario`/`AboutModal` 안내 문구 정확도 보정 및 fallback 버전 `PROJECT_INFO.versionNumber` 단일화.
+- **문서·`v4.9.1` 전 계층 버전 동기화**: `docs/MODULES.md`/`ROADMAP.md`/`PATCHNOTES.md`/`WORKLOG.md`/`SECURITY_REPORT.md`·명세서 9종·`README.md`(삭제 모듈 반영 및 `archive/` 불변 유지)와 전 매니페스트·6종 C++ DLL·Rust/WinPE Lite·런처·스크립트·CI·테스트를 `v4.9.1`(`2026-12-29`)으로 동기화. (Windows 전용 Rust/C++/Inno Setup 바이너리는 Linux 샌드박스 환경 제약으로 미컴파일 명시)
+
 ### 2026-12-28 (v4.9.0 일상 UX 명확화 · 검사 후 권장 단계 · 수복 전 복제 가이드 · 중복/잡파일 스마트 필터링 · 전 앱 친화적 디스크명)
 - **전 앱 친화적 디스크명 확대**: `DriveActionVerdictCard`, `ScanCompletionSummaryModal`, `LbaImageClonerModal`, `LbaFileTracerModal`, `BadSectorRepairPanel`, `FleetOverviewDashboard`, `HistoryAndComparison`, `ReportModal`에 `formatFriendlyDiskLabel`과 기술 경로 툴팁(`detail`)을 통일 적용.
 - **검사 후 원클릭 다음 단계 & 수복 전 복제 가이드**: `src/utils/postScanGuidance.ts` (`buildPostScanNextSteps`, `describeStorageReallocCaveat`, `evaluateCloneBeforeRepairReadiness`) 및 `src/components/shared/CloneBeforeRepairGate.tsx`를 신설해 `ScanCompletionSummaryModal`(`AppModals`/`App.tsx` 복제기 연동 포함)과 `BadSectorRepairPanel`에 통합.

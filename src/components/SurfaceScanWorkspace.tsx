@@ -24,7 +24,6 @@ import {
 import { t } from '../utils/i18n';
 import { createEmptyResponseBuckets, SurfaceCoverageEstimate } from '../utils/nativeDriveEngine';
 import { ContiguousDegradationZone, PredictiveFailureReport } from '../utils/predictiveFailureAnalysis';
-import { DriveLifespanPrediction } from '../utils/predictiveAnalyticsBridge';
 import { DriveVerdictActionId } from '../utils/driveVerdict';
 import { DriveActionVerdictCard } from './DriveActionVerdictCard';
 import { GuidedGoalCards, GuidedGoalId } from './GuidedGoalCards';
@@ -59,7 +58,6 @@ export interface SurfaceScanWorkspaceProps {
   telemetry: ScanTelemetry;
   calculatedHealth: number | null;
   temperatureC: number | null;
-  lifespanSummary: DriveLifespanPrediction | null;
   onVerdictAction: (actionId: DriveVerdictActionId) => void;
   scanMode: 'quick' | 'full';
   onChangeScanMode: (mode: 'quick' | 'full') => void;
@@ -135,7 +133,6 @@ export interface SurfaceScanWorkspaceProps {
   isThermalPolling: boolean;
   onToggleThermalPolling: () => void;
   onPollTemperatures: () => void;
-  onRepairSectors: (driveId: string, blockIds: number[], repairedLatencies: Record<number, number>) => void;
   onDegradationWarning: (zone: ContiguousDegradationZone, report: PredictiveFailureReport) => void;
   onStartQuickTaskFromConfig: () => void;
   onOpenRecoveryTool: (
@@ -156,7 +153,6 @@ export const SurfaceScanWorkspace: React.FC<SurfaceScanWorkspaceProps> = React.m
   telemetry,
   calculatedHealth,
   temperatureC,
-  lifespanSummary,
   onVerdictAction,
   scanMode,
   onChangeScanMode,
@@ -232,7 +228,6 @@ export const SurfaceScanWorkspace: React.FC<SurfaceScanWorkspaceProps> = React.m
   isThermalPolling,
   onToggleThermalPolling,
   onPollTemperatures,
-  onRepairSectors,
   onDegradationWarning,
   onStartQuickTaskFromConfig,
   onOpenRecoveryTool,
@@ -264,7 +259,6 @@ export const SurfaceScanWorkspace: React.FC<SurfaceScanWorkspaceProps> = React.m
         telemetry={telemetry}
         calculatedHealth={calculatedHealth}
         temperatureC={temperatureC}
-        lifespanSummary={lifespanSummary}
         locale={locale}
         onAction={onVerdictAction}
       />
@@ -664,7 +658,6 @@ export const SurfaceScanWorkspace: React.FC<SurfaceScanWorkspaceProps> = React.m
             onSelectMethod={onChangeSelectedMethodId}
             isScanning={scanStatus === 'scanning'}
             blocks={blocks}
-            onRepairSectors={onRepairSectors}
             onOpenRemapModal={() => onOpenHardwareTool('remap')}
             activeUsbPolicy={activeUsbPolicy}
             isUsbPolicyManual={isUsbPolicyManual}

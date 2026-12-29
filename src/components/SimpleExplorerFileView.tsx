@@ -10,7 +10,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Clock,

@@ -1,7 +1,7 @@
 # Disk Bad Sector Scanner - Project Implementation Roadmap (ROADMAP.md)
 
 - **Application**: Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기)
-- **Current Version**: v4.8.1 (USB Write-Lock Diagnostics, Deep Self-Reflection Audit Fixes, Docs & Full Version Parity)
+- **Current Version**: v4.9.1 (Low-Value Feature Cleanup, Deep Self-Reflection Audit Fixes, Docs & Full Version Parity)
 - **Author**: AhBiYout (GitHub: [AhBiYout-all](https://github.com/AhBiYout-all))
 - **Affiliation**: CISNet (https://www.cisnet.co.kr)
 - **Official Blog**: https://ahbiyoutvibe.blogspot.com/
@@ -843,6 +843,24 @@
 - **Validation**:
   - `npm test` (90/90 PASS) & `npm run lint` & `npm run build`: PASS (0 errors)
   - 13-target CI manifest/native `4.7.2` parity + zero-email hygiene audit: PASS
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None
+
+---
+
+### [TASK-AUDIT-CLEANUP-43] Low-Value Module Removal, Strict Unused Audit & Full Docs/Version Sync (v4.9.1)
+- **Description**: 무음 오디오 설정(`audio.ts`), 고정 상수 Weibull/Arrhenius/Wear TTF 예측 UI·차트·리포트(`smartFailureForecast.ts`, `wearRegressionEngine.ts`, `WearRegressionTtfChart`, `ForecastRiskThresholdCard`, `PredictivePrognosticsPanel`), 구형 `SmartRemapModal`/`DiskBenchmarkProfilerModal`/`all_vendors`/파괴적 `tier2_prng` USB 쓰기 UI·메모리 NIST 자가 검증 폴백을 완전히 제거하고, 심층 자기성찰 감사(`tsc --noUnusedLocals --noUnusedParameters`)로 dead props/미사용 심볼 해소, `HighRiskSectorClusterWidget`(`지도 보기`) 및 `HelpGuideModal`(`제조사 진단`) 미배선 버튼 연결, `HardwareToolsWorkbench`/`OptionsModal`/`WizardStep1Scenario`/`AboutModal` 오류·안내 정합화 및 `docs/*`(archive 제외)·전 계층 **`v4.9.1`**(`2026-12-29`) 버전 동기화 완료.
+- **Priority**: P0
+- **Dependencies**: `[TASK-DEEP-AUDIT-WRITELOCK-42]`
+- **Target Files**:
+  - `src/components/{HighRiskSectorClusterWidget,HelpGuideModal,HardwareToolsWorkbench,OptionsModal,AboutModal,HealthSummaryDashboard,SurfaceScanWorkspace}.tsx`
+  - `src/components/recoveryWizard/WizardStep1Scenario.tsx`, `src/hooks/{useSurfaceScanEngine,useWizardExportAndDocuments,useWizardScanRunner}.ts`
+  - `src/App.tsx`, `src/config/projectInfo.ts`, `src/utils/recoveryUiMode.ts`
+  - `src-tauri/*`, `src/native/*`, `scripts/*`, `setup.iss`, `build*.bat`, `.github/workflows/*`, `README.md`, `docs/*`
+- **Validation**:
+  - `npx tsc --noEmit --noUnusedLocals --noUnusedParameters`: PASS (0 errors)
+  - `npm test` & `npm run lint` & `npm run build`: PASS (0 errors)
+  - 14-target CI manifest/native `4.9.1` parity + zero-email hygiene audit: PASS
 - **Current Status**: `VERIFIED`
 - **Remaining Blockers**: None
 

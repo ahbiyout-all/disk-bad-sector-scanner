@@ -84,7 +84,7 @@ export interface RecoveryWorkbenchProps {
   onChangeUiMode?: (mode: RecoveryUiMode) => void;
   readOnlyLocked?: boolean;
   onToggleReadOnlyLock?: () => void;
-  onOpenHardwareMaintenanceTool?: (tool: 'remap' | 'sanitize' | 'integrity') => void;
+  onOpenHardwareMaintenanceTool?: (tool: 'sanitize' | 'integrity') => void;
   activeDrive?: DiskDrive;
   drives?: DiskDrive[];
   scanningDriveIds?: string[];

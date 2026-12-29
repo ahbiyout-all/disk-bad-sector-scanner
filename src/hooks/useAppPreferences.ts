@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppLocale } from '../types';
-import { soundManager } from '../utils/audio';
 import { loadSavedLocale, saveLocale } from '../utils/i18n';
 import { invokeTauriNativeNotification } from '../utils/nativeDriveEngine';
 import { safeStorage } from '../utils/safeStorage';
@@ -12,6 +11,8 @@ export function useAppPreferences() {
     return true;
   });
   const [locale, setLocale] = useState<AppLocale>(() => loadSavedLocale());
+  const localeRef = useRef<AppLocale>(locale);
+  localeRef.current = locale;
 
   const handleChangeLocale = useCallback((nextLocale: AppLocale) => {
     setLocale(nextLocale);
@@ -28,15 +29,6 @@ export function useAppPreferences() {
   }, [isDarkMode]);
 
   const handleToggleDarkMode = useCallback(() => setIsDarkMode(prev => !prev), []);
-
-  const [isMuted, setIsMuted] = useState<boolean>(() => soundManager.getMuted());
-  const handleToggleMute = useCallback(() => {
-    setIsMuted(prev => {
-      const next = !prev;
-      soundManager.setMuted(next);
-      return next;
-    });
-  }, []);
 
   const [notificationPermission, setNotificationPermission] = useState<NotificationPermission>(() => {
     if (typeof window !== 'undefined' && 'Notification' in window) {
@@ -65,10 +57,16 @@ export function useAppPreferences() {
         setNotificationPermission(perm);
         if (perm === 'granted') {
           setNotificationsEnabled(true);
-          new Notification('디스크 배드섹터 검사기 알림 활성화', {
-            body: '배드섹터 및 심각한 디스크 오류 검출 시 즉각 알림이 전송됩니다.',
-            icon: '/favicon.ico'
-          });
+          const isEn = localeRef.current === 'en';
+          new Notification(
+            isEn ? 'Disk Bad Sector Scanner Alerts Enabled' : '디스크 배드섹터 검사기 알림 활성화',
+            {
+              body: isEn
+                ? 'You will receive alerts when bad sectors or critical disk errors are detected.'
+                : '배드섹터 및 심각한 디스크 오류 검출 시 즉각 알림이 전송됩니다.',
+              icon: '/favicon.ico'
+            }
+          );
         }
       } catch (err) {
         console.error('Notification permission request error:', err);
@@ -128,9 +126,6 @@ export function useAppPreferences() {
     handleToggleDarkMode,
     locale,
     handleChangeLocale,
-    isMuted,
-    setIsMuted,
-    handleToggleMute,
     notificationPermission,
     setNotificationPermission,
     notificationsEnabled,

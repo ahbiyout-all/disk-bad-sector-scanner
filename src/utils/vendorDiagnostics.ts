@@ -72,164 +72,45 @@ export interface TailoredActionMethod {
 }
 
 /**
- * Detect Storage Manufacturer from drive name/model using explicit vendor tokens + OEM/SKU prefix heuristics
- * so unreleased/future models using standard vendor model prefixes are still recognized accurately.
+ * Detect storage manufacturer from explicit vendor tokens in drive metadata.
  */
 export function detectVendor(drive: DiskDrive): StorageVendor {
   const text = `${drive.name} ${drive.model} ${drive.hardwareSpecs?.vendorName || ''} ${drive.hardwareSpecs?.modelNumber || ''}`.toLowerCase();
 
-  if (
-    text.includes('samsung') ||
-    /\bmz-?[a-z0-9]{4,}/i.test(text) ||
-    /\b(pm9[a-z0-9]+|pm8[0-9]{2}[a-z0-9]*|sm8[0-9]{2}[a-z0-9]*|bm9[a-z0-9]+|spinpoint)\b/i.test(text) ||
-    /\b(8[34567]0|9[789]0|9[1-9]\d{2})\s*(evo|pro|qvo)/i.test(text) ||
-    /\b(t[579]\b|t[579]\s*shield|bar\s*plus|fit\s*plus)\b/i.test(text)
-  ) {
-    return 'samsung';
-  }
-  if (
-    text.includes('seagate') ||
-    /\b(barracuda|firecuda|ironwolf|skyhawk|exos|one\s*touch|st\d{3,5}[a-z0-9]*|za\d+[a-z0-9]+|zp\d+[a-z0-9]+)\b/i.test(text)
-  ) {
-    return 'seagate';
-  }
-  if (
-    text.includes('sandisk') ||
-    /\b(sdss[a-z0-9]+|cruzer|ultra\s*fit|extreme\s*(pro\s*)?(portable|sd)|ixpand)\b/i.test(text)
-  ) {
-    return 'sandisk';
-  }
-  if (
-    text.includes('western digital') ||
-    /\b(wd\b|wdc\b|wd_black|wd[a-z0-9_-]*\d{3,}|wds\d+|sn[3578]\d{2,3}[a-z]*|pc\s*sn\d+|my\s*passport|my\s*book|easystore|hgst|ultrastar|hu[hs]\d+)\b/i.test(text)
-  ) {
-    return 'wd';
-  }
-  if (
-    text.includes('solidigm') ||
-    text.includes('intel') ||
-    /\b(ssdpf[a-z0-9]+|ssdsa[a-z0-9]+|ssdsc[a-z0-9]+|ssdpe[a-z0-9]+|ssdsck[a-z0-9]+|p41\s*plus|p44\s*pro|d[357]-p\d+)\b/i.test(text)
-  ) {
-    return 'solidigm';
-  }
-  if (
-    text.includes('hynix') ||
-    /\b(sh[gp]p\d+|hfs\d+|hf[ms]\d+|sc[234]\d{2}[a-z0-9]*|sh9\d{2}[a-z0-9]*|sl3\d{2}[a-z0-9]*|bc[79]01|pc[78]11|gold\s*[ps]31|platinum\s*p[45]1|beetle\s*x31)\b/i.test(text)
-  ) {
-    return 'sk_hynix';
-  }
-  if (
-    text.includes('crucial') ||
-    text.includes('micron') ||
-    /\b(ct\d+[a-z0-9]+|mtfd[a-z0-9]+|mx[1235]00|bx[135]00|p[235]\s*plus|p310|t500|t70[05]|x9\s*pro|x10\s*pro|realssd|m4-ct\d+|m5[05]0|m600)\b/i.test(text)
-  ) {
-    return 'crucial';
-  }
-  if (
-    text.includes('toshiba') ||
-    text.includes('kioxia') ||
-    /\b(kbg\d+|kxg\d+|kcd\d+|kcm\d+|canvio|exceria|mg\d{2}[a-z0-9]+|dt01[a-z0-9]+|mq0[1-4][a-z0-9]+|hdw[a-z0-9]+|thnsn[a-z0-9]*|hk[46][re][a-z0-9]*|px0[45][a-z0-9]*)\b/i.test(text)
-  ) {
-    return 'toshiba';
-  }
-  if (
-    text.includes('kingston') ||
-    /\b(skc\d+|sa400[a-z0-9]*|sv300[a-z0-9]*|suv[45]00[a-z0-9]*|sh103[a-z0-9]*|sedc\d+[a-z0-9]*|snv[23]s?|sfyr[a-z0-9]+|fury\s*renegade|kc3000|nv[23]\b|xs[12]000|datatraveler)\b/i.test(text)
-  ) {
-    return 'kingston';
-  }
-  if (
-    text.includes('lexar') ||
-    /\b(lnm\d+|nm[6789]\d{2}|lsl\d+|ares\s*pro)\b/i.test(text)
-  ) {
-    return 'lexar';
-  }
-  if (
-    text.includes('corsair') ||
-    /\b(cssd-[a-z0-9]+|mp[567]\d{2})\b/i.test(text)
-  ) {
-    return 'corsair';
-  }
-  if (
-    text.includes('sabrent') ||
-    /\b(sb-rkt[a-z0-9]*|rocket\s*[45q])\b/i.test(text)
-  ) {
-    return 'sabrent';
-  }
-  if (
-    text.includes('adata') ||
-    text.includes('xpg') ||
-    /\b(s70\s*blade|legend\s*[789]\d{2}|mars\s*980)\b/i.test(text)
-  ) {
-    return 'adata';
-  }
-  if (
-    text.includes('pny') ||
-    /\b(cs[23]\d{3}|xlr8)\b/i.test(text)
-  ) {
-    return 'pny';
-  }
-  if (
-    text.includes('teamgroup') ||
-    text.includes('t-force') ||
-    /\b(tm8[a-z0-9]+|mp[34][34]|z540|cardea)\b/i.test(text)
-  ) {
-    return 'teamgroup';
-  }
-  if (
-    text.includes('biwin') ||
-    text.includes('predator') ||
-    /\b(gm[37]\d{3}|nv7\d{3}|acer\s*fa\d+)\b/i.test(text)
-  ) {
-    return 'biwin';
-  }
-  if (
-    text.includes('ymtc') ||
-    text.includes('zhitai') ||
-    /\b(tiplus\d+|tipro\d+|pc[34]11)\b/i.test(text)
-  ) {
-    return 'ymtc';
-  }
-  if (text.includes('nextorage') || /\bnem-[a-z0-9]+/i.test(text)) {
-    return 'nextorage';
-  }
-  if (text.includes('msi') || text.includes('spatium')) {
-    return 'msi';
-  }
-  if (text.includes('asus') || text.includes('rog strix')) {
-    return 'asus';
-  }
-  if (text.includes('apple') || text.includes('macbook') || text.includes('apfs')) {
-    return 'apple';
-  }
+  if (text.includes('samsung') || /\bmz-?[a-z0-9]{4,}/i.test(text)) return 'samsung';
+  if (text.includes('seagate') || /\b(barracuda|firecuda|ironwolf|skyhawk|exos)\b/i.test(text)) return 'seagate';
+  if (text.includes('sandisk')) return 'sandisk';
+  if (text.includes('western digital') || /\b(wd\b|wdc\b|wd_black|hgst|ultrastar)\b/i.test(text)) return 'wd';
+  if (text.includes('solidigm') || text.includes('intel')) return 'solidigm';
+  if (text.includes('hynix')) return 'sk_hynix';
+  if (text.includes('crucial') || text.includes('micron')) return 'crucial';
+  if (text.includes('toshiba') || text.includes('kioxia')) return 'toshiba';
+  if (text.includes('kingston')) return 'kingston';
+  if (text.includes('lexar')) return 'lexar';
+  if (text.includes('corsair')) return 'corsair';
+  if (text.includes('sabrent')) return 'sabrent';
+  if (text.includes('adata') || text.includes('xpg')) return 'adata';
+  if (text.includes('pny')) return 'pny';
+  if (text.includes('teamgroup') || text.includes('t-force')) return 'teamgroup';
+  if (text.includes('biwin') || text.includes('predator')) return 'biwin';
+  if (text.includes('ymtc') || text.includes('zhitai')) return 'ymtc';
+  if (text.includes('nextorage')) return 'nextorage';
+  if (text.includes('msi') || text.includes('spatium')) return 'msi';
+  if (text.includes('asus') || text.includes('rog strix')) return 'asus';
+  if (text.includes('apple') || text.includes('macbook') || text.includes('apfs')) return 'apple';
 
   return 'generic';
 }
 
 /**
- * Future-Proof Standards-Based Storage Classifier:
- * Automatically classifies unreleased / upcoming drives from any OEM or controller family
- * using bus generation, NVMe/ATA/UFS/SD specs, and SKU heuristics without requiring static tables.
+ * Classifies a storage drive using standard bus/protocol descriptors and explicit vendor tokens.
  */
 export function classifyFutureDriveStandards(drive: DiskDrive): FutureDriveClassification {
   const vendorKey = detectVendor(drive);
   const profile = getVendorProfile(vendorKey);
-  const rawModel = `${drive.model || ''} ${drive.hardwareSpecs?.modelNumber || ''} ${drive.name || ''}`;
-  const lower = rawModel.toLowerCase();
   const bus = (drive.hardwareSpecs?.busType || drive.type || 'Unknown').toUpperCase();
-
-  let recognitionSource: FutureDriveClassification['recognitionSource'] = 'Standard Protocol Classifier';
-  if (vendorKey !== 'generic') {
-    const explicitBrandTokens = [
-      'samsung', 'seagate', 'western digital', 'sandisk', 'hynix', 'solidigm',
-      'crucial', 'micron', 'toshiba', 'kioxia', 'apple', 'kingston', 'lexar',
-      'corsair', 'sabrent', 'adata', 'xpg', 'pny', 'team', 'biwin', 'predator',
-      'ymtc', 'zhitai', 'nextorage', 'msi', 'asus'
-    ];
-    recognitionSource = explicitBrandTokens.some(t => lower.includes(t))
-      ? 'Vendor ID Match'
-      : 'SKU Prefix Heuristic';
-  }
+  const recognitionSource: FutureDriveClassification['recognitionSource'] =
+    vendorKey !== 'generic' ? 'Vendor ID Match' : 'Standard Protocol Classifier';
 
   let protocolStandard = 'Universal Storage Standard (ATA-8 / SCSI / NVMe)';
   let busGeneration = drive.hardwareSpecs?.busInterfaceSpeed || drive.interface || 'Unknown Bus';

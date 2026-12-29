@@ -1,9 +1,4 @@
 import { AppLocale, DiskDrive, ScanTelemetry } from '../types';
-import {
-  DriveLifespanPrediction,
-  formatPredictedLifespanSummary,
-  summarizeDriveLifespanPrediction
-} from './predictiveAnalyticsBridge';
 
 export type DriveVerdictSeverity = 'critical' | 'warning' | 'healthy' | 'scanning' | 'ready';
 
@@ -27,7 +22,7 @@ export interface DriveActionVerdict {
   statusTag: string;
   headline: string;
   summary: string;
-  lifespanLabel: string;
+  wearPercentUsed: number | null;
   reasons: string[];
   nextSteps: string[];
   primaryAction: DriveVerdictAction | null;
@@ -47,7 +42,6 @@ export interface EvaluateDriveVerdictInput {
   >;
   calculatedHealth: number | null;
   temperatureC: number | null;
-  lifespanSummary?: DriveLifespanPrediction | null;
   locale?: AppLocale;
 }
 
@@ -69,7 +63,7 @@ export function evaluateDriveActionVerdict(input: EvaluateDriveVerdictInput): Dr
       summary: en
         ? 'Connect a physical drive or load a disk image file to view health status and next steps.'
         : '물리 디스크를 연결하거나 복구할 이미지 파일을 열면 상태 진단과 권장 조치를 바로 안내해 드립니다.',
-      lifespanLabel: 'N/A',
+      wearPercentUsed: null,
       reasons: [],
       nextSteps: [
         en ? 'Select a drive from the top bar or click Mount Image.' : '상단 드롭다운에서 디스크를 선택하거나 이미지 파일을 마운트하세요.',
@@ -80,17 +74,11 @@ export function evaluateDriveActionVerdict(input: EvaluateDriveVerdictInput): Dr
     };
   }
 
-  const lifespan =
-    input.lifespanSummary !== undefined
-      ? input.lifespanSummary
-      : summarizeDriveLifespanPrediction(drive);
-  const lifespanLabel = lifespan?.estimatedRulDays !== null && lifespan?.estimatedRulDays !== undefined
-    ? formatPredictedLifespanSummary(lifespan.estimatedRulDays, locale)
-    : lifespan?.tbwRemainingYears !== null && lifespan?.tbwRemainingYears !== undefined
-    ? en
-      ? `~${lifespan.tbwRemainingYears.toFixed(1)}y TBW`
-      : `약 ${lifespan.tbwRemainingYears.toFixed(1)}년 (TBW)`
-    : 'N/A';
+  const rawPctUsed = drive.hardwareSpecs?.percentageUsed;
+  const wearPercentUsed =
+    typeof rawPctUsed === 'number' && Number.isFinite(rawPctUsed)
+      ? Math.max(0, Math.round(rawPctUsed))
+      : null;
 
   const badCount = Math.max(0, telemetry.badCount || 0);
   const crcCount = Math.max(0, telemetry.crcMismatchCount || 0);
@@ -99,17 +87,7 @@ export function evaluateDriveActionVerdict(input: EvaluateDriveVerdictInput): Dr
   const health = calculatedHealth;
   const temp = typeof temperatureC === 'number' && Number.isFinite(temperatureC) ? temperatureC : null;
   const isOverheat = temp !== null && temp >= 60;
-  const shortRul =
-    lifespan?.estimatedRulDays !== null &&
-    lifespan?.estimatedRulDays !== undefined &&
-    lifespan.estimatedRulDays <= 180;
-  const criticalRul =
-    (lifespan?.riskGradeCode ?? 0) >= 4 ||
-    (lifespan?.estimatedRulDays !== null &&
-      lifespan?.estimatedRulDays !== undefined &&
-      lifespan.estimatedRulDays <= 45);
-  const highWear =
-    typeof lifespan?.percentageUsed === 'number' && lifespan.percentageUsed >= 90;
+  const highWear = wearPercentUsed !== null && wearPercentUsed >= 90;
 
   const reasons: string[] = [];
   if (badCount > 0) {
@@ -146,24 +124,11 @@ export function evaluateDriveActionVerdict(input: EvaluateDriveVerdictInput): Dr
         : `디스크 온도가 ${temp.toFixed(1)}°C로 안전 권장 기준(60°C)을 초과했습니다.`
     );
   }
-  if (criticalRul) {
+  if (highWear && wearPercentUsed !== null) {
     reasons.push(
       en
-        ? `Estimated remaining lifespan is critically short (${lifespanLabel}).`
-        : `예측 잔여 수명이 매우 짧아(${lifespanLabel}) 갑작스러운 고장 위험이 높습니다.`
-    );
-  } else if (shortRul || (lifespan?.riskGradeCode ?? 0) >= 3) {
-    reasons.push(
-      en
-        ? `Predicted lifespan warning (${lifespanLabel}) based on S.M.A.R.T. wear history.`
-        : `S.M.A.R.T. 마모 이력 기준 예측 수명 주의(${lifespanLabel}) 단계입니다.`
-    );
-  }
-  if (highWear && lifespan?.percentageUsed !== null && lifespan?.percentageUsed !== undefined) {
-    reasons.push(
-      en
-        ? `Flash endurance usage reached ${lifespan.percentageUsed}%.`
-        : `SSD 플래시 수명 사용률이 ${lifespan.percentageUsed}%에 도달했습니다.`
+        ? `Flash endurance usage reached ${wearPercentUsed}%.`
+        : `SSD 플래시 수명 사용률이 ${wearPercentUsed}%에 도달했습니다.`
     );
   }
   if (critCount >= 3 || slowOrCrit >= 10) {
@@ -200,7 +165,7 @@ export function evaluateDriveActionVerdict(input: EvaluateDriveVerdictInput): Dr
         : en
         ? 'You can continue working while the scan checks for slow or unreadable sectors.'
         : '불량 구역이나 지연 응답이 있는지 확인 중입니다. 검사 중에도 복구·상태 탭을 확인할 수 있습니다.',
-      lifespanLabel,
+      wearPercentUsed,
       reasons,
       nextSteps: [
         isPaused
@@ -228,12 +193,11 @@ export function evaluateDriveActionVerdict(input: EvaluateDriveVerdictInput): Dr
     };
   }
 
-  // 2. Critical condition (Bad sectors, silent CRC corruption, very low health, or critical RUL)
+  // 2. Critical condition (Bad sectors, silent CRC corruption, or very low health)
   const isCritical =
     badCount > 0 ||
     crcCount > 0 ||
-    (health !== null && health < 50) ||
-    criticalRul;
+    (health !== null && health < 50);
 
   if (isCritical) {
     return {
@@ -246,8 +210,8 @@ export function evaluateDriveActionVerdict(input: EvaluateDriveVerdictInput): Dr
         reasons[0] ||
         (en
           ? 'Critical hardware degradation was detected on this storage device.'
-          : '저장장치에서 심각한 손상 또는 수명 임계 징후가 확인되었습니다.'),
-      lifespanLabel,
+          : '저장장치에서 심각한 손상 징후가 확인되었습니다.'),
+      wearPercentUsed,
       reasons,
       nextSteps: [
         en
@@ -275,14 +239,12 @@ export function evaluateDriveActionVerdict(input: EvaluateDriveVerdictInput): Dr
     };
   }
 
-  // 3. Warning / Caution (Overheat, slow clusters, moderate health drop, or short predicted lifespan)
+  // 3. Warning / Caution (Overheat, slow clusters, moderate health drop, or high reported wear)
   const isWarning =
     isOverheat ||
     (health !== null && health < 80) ||
     critCount >= 3 ||
     slowOrCrit >= 10 ||
-    shortRul ||
-    (lifespan?.riskGradeCode ?? 0) >= 3 ||
     highWear;
 
   if (isWarning) {
@@ -300,8 +262,8 @@ export function evaluateDriveActionVerdict(input: EvaluateDriveVerdictInput): Dr
         reasons[0] ||
         (en
           ? 'Drive is still usable, but wear or latency metrics suggest preparing a backup.'
-          : '당장 사용 불가능한 상태는 아니지만, 수명·지연 지표상 중요 자료 백업을 권장합니다.'),
-      lifespanLabel,
+          : '당장 사용 불가능한 상태는 아니지만, 마모·지연 지표상 중요 자료 백업을 권장합니다.'),
+      wearPercentUsed,
       reasons,
       nextSteps: [
         en
@@ -315,12 +277,12 @@ export function evaluateDriveActionVerdict(input: EvaluateDriveVerdictInput): Dr
           ? '2. Run a Full Scan to verify whether slow areas turn into unreadable sectors.'
           : '2단계: 시간이 있을 때 전체 정밀 검사로 느린 구역이 배드섹터로 악화되지 않았는지 확인하세요.',
         en
-          ? '3. Check S.M.A.R.T. & Predicted Lifespan details to plan timely replacement.'
-          : '3단계: 건강도 탭에서 예상 수명 변화 추이를 확인하며 교체 시기를 미리 잡아 두세요.'
+          ? '3. Check S.M.A.R.T. health attributes regularly to monitor any increase in warning counters.'
+          : '3단계: 건강도 탭에서 S.M.A.R.T. 경고 수치 변화를 정기적으로 확인하세요.'
       ],
       primaryAction:
         telemetry.status === 'completed'
-          ? { id: 'open_health', label: en ? 'Review Health & Lifespan' : '건강도·예측 수명 확인' }
+          ? { id: 'open_health', label: en ? 'Review Health & S.M.A.R.T.' : '건강도·S.M.A.R.T. 확인' }
           : { id: 'start_full_scan', label: en ? 'Run Full Surface Check' : '전체 정밀 검사 실행' },
       secondaryAction: {
         id: 'open_recovery_wizard',
@@ -338,14 +300,14 @@ export function evaluateDriveActionVerdict(input: EvaluateDriveVerdictInput): Dr
         ? 'Drive passed surface scan with zero bad sectors'
         : '검사 결과 이상 없음 — 안심하고 사용하셔도 됩니다',
       summary:
-        lifespanLabel !== 'N/A'
+        wearPercentUsed !== null
           ? en
-            ? `All tested areas responded cleanly. Estimated remaining lifespan: ${lifespanLabel}.`
-            : `검사한 모든 구역이 정상 응답했습니다. 현재 장치 기준 예상 잔여 수명은 ${lifespanLabel}입니다.`
+            ? `All tested areas responded cleanly. Reported SSD wear used: ${wearPercentUsed}%.`
+            : `검사한 모든 구역이 정상 응답했습니다. 장치 보고 SSD 사용률은 ${wearPercentUsed}%입니다.`
           : en
           ? 'All tested sectors responded within healthy latency limits.'
           : '검사한 모든 구역이 정상 응답 속도 범위 안에서 통과했습니다.',
-      lifespanLabel,
+      wearPercentUsed,
       reasons: [],
       nextSteps: [
         en
@@ -371,14 +333,14 @@ export function evaluateDriveActionVerdict(input: EvaluateDriveVerdictInput): Dr
       ? 'Start with a 1-minute Quick Scan to check drive health'
       : '먼저 1분 빠른 검사로 디스크 이상 여부를 확인해 보세요',
     summary:
-      lifespanLabel !== 'N/A'
+      wearPercentUsed !== null
         ? en
-          ? `Hardware telemetry looks normal (Est. lifespan: ${lifespanLabel}). Run Quick Scan to verify the disk surface.`
-          : `현재 센서·S.M.A.R.T. 상태는 양호합니다 (예상 수명 ${lifespanLabel}). 빠른 검사로 실제 표면 오류까지 확인해 보세요.`
+          ? `Hardware telemetry looks normal (SSD wear used: ${wearPercentUsed}%). Run Quick Scan to verify the disk surface.`
+          : `현재 센서·S.M.A.R.T. 상태는 양호합니다 (SSD 사용률 ${wearPercentUsed}%). 빠른 검사로 실제 표면 오류까지 확인해 보세요.`
         : en
         ? 'Run a non-destructive Quick Scan first, or jump straight to File Recovery if you lost files.'
         : '데이터를 건드리지 않는 빠른 검사로 상태를 확인하거나, 지워진 파일이 있다면 바로 복구를 시작할 수 있습니다.',
-    lifespanLabel,
+    wearPercentUsed,
     reasons: [],
     nextSteps: [
       en

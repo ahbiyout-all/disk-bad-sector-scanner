@@ -30,7 +30,6 @@ import { ScanPauseController } from "../recoveryEnhancements";
 import {
   beginMediaIoMeter,
   createScopedProgressReporter,
-  EncryptedVolumeNotice,
   endMediaIoMeter,
   formatByteSize,
   getMediaSectorSize,

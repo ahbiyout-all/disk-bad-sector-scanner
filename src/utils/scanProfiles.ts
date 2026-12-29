@@ -104,11 +104,11 @@ export const SCAN_METHOD_DEFINITIONS: Record<SpecializedScanMethodId, ScanMethod
     criticalThresholdMs: 250,
     blockSizeKb: 256,
     badgeColor: 'bg-emerald-500/10 text-emerald-500 border-emerald-500/20',
-    description: 'SATA 케이블 접촉 불량(UltraDMA CRC Error ID 199/C7h)을 배드셀과 명확히 분리하고, 장기 미사용 데이터의 전하 소실(Data Retention Loss)을 진단합니다.',
+    description: '256KB 블록 크기와 60ms/250ms 지연 임계치를 적용하는 SATA SSD 검사 프로필입니다. SATA 케이블 불량 여부는 S.M.A.R.T. ID 199(UltraDMA CRC Error) 수치를 함께 확인해야 합니다.',
     features: [
-      'SATA 인터페이스 PHY 신호 무결성 및 CRC 전송 오류(ID 199) 분리 판별',
-      '장기 콜드 스토리지 블록의 Read Retry 빈도 및 ECC 정정 부하 측정',
-      '케이블 교체 vs SSD 하드웨어 불량 명확한 솔루션 가이드'
+      '256KB 순차 읽기 블록 및 SATA SSD 맞춤 지연 임계치(60ms / 250ms)',
+      'S.M.A.R.T. ID 199(CRC 오류) 확인을 통한 케이블 접촉 불량 점검 보조',
+      '지연 스파이크 구간 재검증으로 일시적 부하와 반복 오류 구분'
     ],
     recommendedFor: 'SATA 케이블 접촉 불량 의심 또는 오랜 기간 보관된 SSD'
   },
@@ -118,8 +118,8 @@ export const SCAN_METHOD_DEFINITIONS: Record<SpecializedScanMethodId, ScanMethod
   // ==========================================
   nvme_multiqueue_direct: {
     id: 'nvme_multiqueue_direct',
-    name: 'Multi-Queue 64Q Parallel Sub-ms Direct I/O',
-    nameKo: 'NVMe Multi-Queue 64Q 병렬 초저지연 다이렉트 I/O',
+    name: 'NVMe 64KB Low-Latency Sequential Profile',
+    nameKo: 'NVMe 64KB 블록 초저지연 검사 프로필',
     category: 'NVME_SSD',
     targetMedia: 'PCIe Gen3 / Gen4 / Gen5 NVMe SSD (M.2 / U.2 / E1.S)',
     typicalBlockLatency: '0.02ms ~ 0.5ms (초저지연)',
@@ -127,18 +127,18 @@ export const SCAN_METHOD_DEFINITIONS: Record<SpecializedScanMethodId, ScanMethod
     criticalThresholdMs: 60,
     blockSizeKb: 64,
     badgeColor: 'bg-violet-500/10 text-violet-500 border-violet-500/20',
-    description: 'NVMe 전용 64-큐 병렬 다이렉트 I/O를 활용하여 단일 스레드 병목 없이 수십만 IOPS 영역에서 플래시 다이(Flash Die)별 응답성을 전수 계측합니다.',
+    description: 'NVMe SSD에 맞춘 64KB 블록 크기와 초저지연 임계치(15ms / 60ms)를 적용해 응답 지연 이상 구간을 빠르게 탐지합니다. (실제 큐 깊이와 전송 경로는 OS/드라이버 설정을 따릅니다.)',
     features: [
-      '64 Submission/Completion Queues를 통한 플래시 채널/다이 병렬 프로빙',
-      '서브 밀리초(<0.5ms) 극초저지연 환경에 맞춤화된 마이크로초(μs) 정밀 판정',
-      'NVMe 컨트롤러 큐 오버플로우 없는 다이렉트 커널 DMA 매핑'
+      '64KB 블록 단위 순차 읽기 및 서브 밀리초 환경 임계치(15ms / 60ms)',
+      '장시간 지연 스파이크 구간 및 읽기 오류 LBA 기록',
+      '고속 PCIe NVMe SSD 일상 표면 무결성 점검용'
     ],
-    recommendedFor: '초고속 NVMe M.2 SSD의 최대 성능 및 채널별 무결성 검사'
+    recommendedFor: '초고속 NVMe M.2 SSD의 채널/영역별 지연 및 무결성 검사'
   },
   nvme_log02h_telemetry: {
     id: 'nvme_log02h_telemetry',
-    name: 'NVMe Log Page 02h & Thermal Throttle Compensated',
-    nameKo: 'NVMe Log 02h 네이티브 텔레메트리 & 써멀 스로틀링 보정',
+    name: 'NVMe Log Page 02h & Thermal Throttle Threshold',
+    nameKo: 'NVMe Log 02h 텔레메트리 연계 & 여유 임계치 프로필',
     category: 'NVME_SSD',
     targetMedia: '모든 NVMe 1.4 / 2.0 표준 SSD',
     typicalBlockLatency: '0.05ms ~ 0.8ms',
@@ -146,13 +146,13 @@ export const SCAN_METHOD_DEFINITIONS: Record<SpecializedScanMethodId, ScanMethod
     criticalThresholdMs: 80,
     blockSizeKb: 128,
     badgeColor: 'bg-blue-500/10 text-blue-500 border-blue-500/20',
-    description: 'NVMe Spec Log Page 02h(Available Spare, Percentage Used, Media Errors)와 70°C+ 써멀 스로틀링을 인지하여 온도 저하를 배드 블록으로 오판하지 않습니다.',
+    description: '128KB 블록 크기와 여유로운 임계치(25ms / 80ms)를 적용해 고온·백그라운드 작업 시 오탐지를 줄이는 NVMe 진단 프로필입니다. NVMe Log 02h 수치는 Tauri 네이티브 환경에서 함께 표시됩니다.',
     features: [
-      'Available Spare (<10% 임계치) 및 Percentage Used 플래시 수명 마모율 실시간 추적',
-      '고온(70°C 이상)에 의한 Thermal Throttling 지연을 자동 보정(오탐지 방지)',
-      'Media and Data Integrity Errors 카운터 즉각 동기화'
+      'Available Spare 및 Percentage Used 등 NVMe 텔레메트리 항목 함께 참고',
+      '15ms 기준보다 완화된 임계치(25ms / 80ms)로 일시적 스로틀링 오탐지 완화',
+      'Media and Data Integrity Errors 카운터와 표면 결과 병행 확인'
     ],
-    recommendedFor: 'NVMe 발열 및 방열판 상태 점검, 수명 마모도 정밀 진단'
+    recommendedFor: 'NVMe 발열 및 방열판 상태 점검, 수명 마모도 병행 확인'
   },
 
   // ==========================================
@@ -226,51 +226,51 @@ export const SCAN_METHOD_DEFINITIONS: Record<SpecializedScanMethodId, ScanMethod
     criticalThresholdMs: 900,
     blockSizeKb: 512,
     badgeColor: 'bg-yellow-500/10 text-yellow-500 border-yellow-500/20',
-    description: 'USB 5V 전력 부족으로 인한 헤드 스핀다운이나 일시적 연결 해제 시 세션을 끊지 않고 안전하게 3회 자동 재시도합니다.',
+    description: '전력이 불안정한 외장 HDD·허브 환경을 고려해 완화된 지연 임계치(300ms / 900ms)를 적용합니다. 실제 재연결 여부는 OS/USB 컨트롤러 동작에 따릅니다.',
     features: [
-      'USB 포트 전력 강하(Voltage Drop) 시 타임아웃 3단계 지수 백오프(Exponential Backoff)',
-      '외장 하드 헤드 스핀업 대기(Spin-Up Wait 2.5s) 후 자동 재개',
-      '전력 부족에 의한 허위 불량과 물리적 배드섹터 구분'
+      '일반 USB 2.0보다 넓은 지연 허용치(300ms / 900ms) 적용',
+      '외장 드라이브의 일시적 지연 스파이크 오탐지 감소',
+      '안정적인 전원 공급 포트 사용 권장 안내 포함'
     ],
-    recommendedFor: '전력 부족으로 연결이 툭툭 끊기는 외장 하드 및 무전원 허브'
+    recommendedFor: '전력 부족으로 지연이 튀는 외장 하드 및 무전원 허브'
   },
   usb_usb4_pcie_direct: {
     id: 'usb_usb4_pcie_direct',
-    name: 'USB4 / Thunderbolt 4 Direct PCIe NVMe Tunnel Scan',
-    nameKo: 'USB4 / 썬더볼트 4 PCIe 직결 터널링 초고속 검사',
+    name: 'USB4 / Thunderbolt 4 NVMe High-Speed Profile',
+    nameKo: 'USB4 / 썬더볼트 4 외장 NVMe 고속 프로필',
     category: 'USB_STORAGE',
-    targetMedia: 'USB4 / Thunderbolt 3/4 외장 NVMe 인클로저 (40Gbps stornvme)',
-    typicalBlockLatency: '0.08ms ~ 1.5ms (PCIe 터널 직결)',
+    targetMedia: 'USB4 / Thunderbolt 3/4 외장 NVMe 인클로저',
+    typicalBlockLatency: '0.08ms ~ 1.5ms',
     slowThresholdMs: 12,
     criticalThresholdMs: 45,
     blockSizeKb: 2048,
     badgeColor: 'bg-sky-500/10 text-sky-500 border-sky-500/20',
-    description: 'USB4 / Thunderbolt 호스트의 PCIe 직결 터널(stornvme)을 통해 USB 브릿지 변환 오버헤드 없이 2MB 대용량 DMA 버스트로 외장 NVMe 셀을 전수 진단합니다.',
+    description: 'USB4 / Thunderbolt 외장 NVMe 인클로저에 맞춘 2MB 블록 크기와 12ms/45ms 임계치 프로필입니다.',
     features: [
-      '40Gbps PCIe 터널링 2MB 블록 버스트 + 12ms/45ms 서브밀리초 판정',
-      '브릿지 및 인클로저 고열 방지를 위한 32블록당 12ms 마이크로 쿨다운',
-      'S.M.A.R.T. 및 NVMe Log Page 02h 직접 통과 패스스루 연계'
+      '2MB 블록 단위 고속 순차 읽기 및 12ms/45ms 지연 판정',
+      '대역폭이 높은 외장 NVMe 인클로저의 지연 이상 구간 탐색',
+      'Tauri 네이티브 환경에서 SMART 정보 병행 조회'
     ],
     recommendedFor: 'USB4 / Thunderbolt 4 초고속 외장 NVMe SSD'
   },
   usb_fake_capacity_guard: {
     id: 'usb_fake_capacity_guard',
-    name: 'Fake-Capacity Flash Guard (H2testw LBA Boundary Verifier)',
-    nameKo: '용량 뻥튀기 위조 USB/SD 판별 LBA 경계 가드',
+    name: 'Fake-Capacity Flash Guard (Read-Only LBA Alias Check)',
+    nameKo: '위조 용량 USB/SD 비침습 LBA 경계 검사 프로필',
     category: 'USB_STORAGE',
-    targetMedia: '초저가/온라인 구매 USB 메모리, microSD, 대용량 외장 드라이브',
+    targetMedia: '저가/온라인 구매 USB 메모리, microSD, 대용량 외장 드라이브',
     typicalBlockLatency: '12ms ~ 40ms',
     slowThresholdMs: 160,
     criticalThresholdMs: 500,
     blockSizeKb: 64,
     badgeColor: 'bg-rose-500/10 text-rose-500 border-rose-500/20',
-    description: '512MB~1TB 2의 거듭제곱 경계 LBA에서 비침습 읽기 에일리어싱(CRC32 중복)과 비파괴 PRNG 왕복 검증으로 컨트롤러 용량 변조(Wraparound)를 즉시 탐지합니다.',
+    description: '외장·USB 탭의 비침습 읽기 전용(Tier 1) 2의 거듭제곱 LBA 에일리어싱 검사(CRC32 중복 탐지)와 함께 사용하는 64KB 블록 프로필입니다.',
     features: [
-      '2의 거듭제곱 경계(512MB~1TB + 99.5% Tail) LBA CRC32 충돌 즉시 탐지',
-      'OS 시스템 디스크(PhysicalDrive0 / C:) 영구 보호 및 비파괴 복원 프로토콜',
-      '위조 플래시 컨트롤러 순환 덮어쓰기(Alias) 정확 경계점 산출'
+      '64KB 블록 단위 검사 및 160ms/500ms 지연 임계치 적용',
+      '외장·USB 탭 Tier 1 읽기 전용 CRC32 중복 검사로 용량 위조 의심 확인',
+      '실사용 데이터를 보존하는 비침습 읽기 전용 방식 권장'
     ],
-    recommendedFor: '실제 용량 진위 검증이 필요한 USB 플래시 / SD 카드'
+    recommendedFor: '실제 용량 진위 확인이 필요한 USB 플래시 / SD 카드'
   }
 };
 

@@ -8,6 +8,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import type { DiskDrive } from '../types';
+import { PROJECT_INFO } from '../config/projectInfo';
 import { AdaptiveScanTracker } from '../utils/scanSpeedAndEta';
 import type { DeepRecoverDllStatus } from '../utils/deepRecoverDllBridge';
 import type { WipePatternMode } from '../utils/recoveryDllBridge';
@@ -576,7 +577,7 @@ export function useWizardScanRunner(opts: UseWizardScanRunnerOptions) {
     const logs: string[] = [];
     latestLogsRef.current = logs;
     const targetDesc = opts.getTargetLabel();
-    const engineVer = opts.fallbackVersion || '4.9.0';
+    const engineVer = opts.fallbackVersion || PROJECT_INFO.versionNumber;
     appendLog(logs, `[Wizard Init] Target: ${targetDesc}`);
     appendLog(
       logs,
@@ -940,7 +941,7 @@ export function useWizardScanRunner(opts: UseWizardScanRunnerOptions) {
       } else if (opts.activeScenario === 'sanitize') {
         appendLog(
           logs,
-          `[NIST SP 800-88] Generating pattern (mode=${opts.wipeMode}) & auditing LBA #${opts.wipeTargetLba}...`
+          `[Single-LBA Check] Comparing pattern (mode=${opts.wipeMode}) against LBA #${opts.wipeTargetLba}...`
         );
         let audit = await runWizardSanitizeAuditReal(
           mediaTarget,
@@ -994,7 +995,7 @@ export function useWizardScanRunner(opts: UseWizardScanRunnerOptions) {
 
         const patternArtifact: RecoveredFileArtifact = {
           id: 'sanitize-pattern',
-          name: `NIST_WipePattern_LBA${opts.wipeTargetLba}.bin`,
+          name: `Pattern_LBA${opts.wipeTargetLba}.bin`,
           extension: 'bin',
           category: 'system',
           sizeBytes: audit.gen.bytes.length,
@@ -1009,16 +1010,16 @@ export function useWizardScanRunner(opts: UseWizardScanRunnerOptions) {
         };
         const certArtifact: RecoveredFileArtifact = {
           id: 'sanitize-cert',
-          name: `Sanitize_Audit_LBA${opts.wipeTargetLba}.json`,
+          name: `Single_LBA_Check_${opts.wipeTargetLba}.json`,
           extension: 'json',
           category: 'docs',
           sizeBytes: audit.certificateJson.length,
           sizeFormatted: formatByteSize(audit.certificateJson.length),
-          path: `Residual ${(residualRatio * 100).toFixed(1)}%`,
+          path: `Mismatch ${(residualRatio * 100).toFixed(1)}%`,
           offsetBytes: 0,
           startLba: opts.wipeTargetLba,
           confidencePct: successRate,
-          status: audit.verify.verifiedClean ? 'Sanitize Verified' : 'Residual Data Found',
+          status: audit.verify.verifiedClean ? 'Pattern Match' : 'Mismatch Found',
           sourceMethod: audit.verify.engineSource,
           extractPayload: async () => new TextEncoder().encode(audit.certificateJson)
         };
@@ -1033,7 +1034,7 @@ export function useWizardScanRunner(opts: UseWizardScanRunnerOptions) {
         }));
         appendLog(
           logs,
-          `[NIST SP 800-88] Pattern CRC32=0x${audit.gen.crc32.toString(16).toUpperCase().padStart(8, '0')}, Sanitized=${audit.verify.verifiedClean}, Residual=${(residualRatio * 100).toFixed(2)}%`
+          `[Single-LBA Check] Pattern CRC32=0x${audit.gen.crc32.toString(16).toUpperCase().padStart(8, '0')}, Match=${audit.verify.verifiedClean}, Mismatch=${(residualRatio * 100).toFixed(2)}%`
         );
         opts.setRecoveredArtifacts(artifacts);
         opts.setResultSummary({ type: 'sanitize', audit });

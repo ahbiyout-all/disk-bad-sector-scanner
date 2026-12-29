@@ -2,22 +2,15 @@ import { CustomSmartThresholdRule, DriveSmartAttribute, SavedScanRecord } from '
 import { PROJECT_INFO } from '../config/projectInfo';
 import { normalizeCustomSmartThresholdRules } from './smartThresholds';
 import { normalizeUserSmartAliases, UserSmartAliasRecord } from './smartAttributeCatalog';
-import {
-  ForecastRiskThresholds,
-  normalizeForecastRiskThresholds
-} from './smartFailureForecast';
 
 export interface MigrationUserSettings {
   isDarkMode: boolean;
-  isMuted: boolean;
-  volumePercent: number;
   notificationsAllowed: boolean;
   notificationPermissionState: NotificationPermission;
   scanSpeedMultiplier: number;
   isAutoRepairMode: boolean;
   customSmartThresholds?: CustomSmartThresholdRule[];
   customSmartAliases?: UserSmartAliasRecord[];
-  forecastRiskThresholds?: ForecastRiskThresholds;
 }
 
 export interface DiskSentinelMigrationBundle {
@@ -47,8 +40,6 @@ export function buildMigrationBundle(
     exportedAt: new Date().toISOString(),
     settings: {
       isDarkMode: Boolean(settings.isDarkMode),
-      isMuted: Boolean(settings.isMuted),
-      volumePercent: Math.max(0, Math.min(100, Math.round(settings.volumePercent))),
       notificationsAllowed: Boolean(settings.notificationsAllowed),
       notificationPermissionState: settings.notificationPermissionState,
       scanSpeedMultiplier: [1, 2, 5, 10].includes(settings.scanSpeedMultiplier)
@@ -66,13 +57,6 @@ export function buildMigrationBundle(
         ? {
             customSmartAliases: normalizeUserSmartAliases(
               settings.customSmartAliases
-            )
-          }
-        : {}),
-      ...(settings.forecastRiskThresholds && typeof settings.forecastRiskThresholds === 'object'
-        ? {
-            forecastRiskThresholds: normalizeForecastRiskThresholds(
-              settings.forecastRiskThresholds
             )
           }
         : {})
@@ -254,9 +238,6 @@ export function parseAndValidateMigrationJson(rawText: string): MigrationValidat
   const speedRaw = Number(rawSettings.scanSpeedMultiplier);
   const scanSpeedMultiplier = [1, 2, 5, 10].includes(speedRaw) ? speedRaw : 2;
 
-  const volRaw = Number(rawSettings.volumePercent);
-  const volumePercent = Number.isFinite(volRaw) ? Math.max(0, Math.min(100, Math.round(volRaw))) : 50;
-
   return {
     valid: true,
     skippedRecordsCount,
@@ -267,8 +248,6 @@ export function parseAndValidateMigrationJson(rawText: string): MigrationValidat
       exportedAt: typeof obj.exportedAt === 'string' ? obj.exportedAt : new Date().toISOString(),
       settings: {
         isDarkMode: typeof rawSettings.isDarkMode === 'boolean' ? rawSettings.isDarkMode : true,
-        isMuted: typeof rawSettings.isMuted === 'boolean' ? rawSettings.isMuted : false,
-        volumePercent,
         notificationsAllowed:
           typeof rawSettings.notificationsAllowed === 'boolean'
             ? rawSettings.notificationsAllowed
@@ -288,15 +267,6 @@ export function parseAndValidateMigrationJson(rawText: string): MigrationValidat
           ? {
               customSmartAliases: normalizeUserSmartAliases(
                 rawSettings.customSmartAliases
-              )
-            }
-          : {}),
-        ...(rawSettings.forecastRiskThresholds &&
-        typeof rawSettings.forecastRiskThresholds === 'object' &&
-        !Array.isArray(rawSettings.forecastRiskThresholds)
-          ? {
-              forecastRiskThresholds: normalizeForecastRiskThresholds(
-                rawSettings.forecastRiskThresholds as Partial<ForecastRiskThresholds>
               )
             }
           : {})

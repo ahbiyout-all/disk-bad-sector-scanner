@@ -22,7 +22,6 @@ export const EXPERT_WORKBENCH_CORE_TOOLS: ReadonlyArray<RecoveryToolTab> = [
 
 export const HARDWARE_MAINTENANCE_TOOLS: ReadonlyArray<HardwareToolTab> = [
   'integrity',
-  'remap',
   'sanitize'
 ];
 

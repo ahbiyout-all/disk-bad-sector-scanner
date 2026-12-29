@@ -73,6 +73,7 @@ export default function App() {
           readOnlyLocked={wizardCtrl.recoveryReadOnlyLock}
           onToggleReadOnlyLock={wizardCtrl.handleToggleRecoveryReadOnlyLock}
           presetScenario={wizardCtrl.standaloneWizardInitialScenario}
+          openUnlockOnLaunch={wizardCtrl.standaloneWizardOpenUnlockOnLaunch}
           launchNonce={wizardCtrl.standaloneWizardLaunchNonce}
           onOpenWorkbenchTool={ctrl.handlePersistStandaloneWorkbenchTool}
         />
@@ -119,8 +120,6 @@ export default function App() {
           onToggleMobileMenu={ctrl.handleOpenMobileSidebar}
           isDarkMode={isDarkMode}
           onToggleDarkMode={prefs.handleToggleDarkMode}
-          isMuted={prefs.isMuted}
-          onToggleMute={prefs.handleToggleMute}
           notificationPermission={prefs.notificationPermission}
           notificationsEnabled={prefs.notificationsEnabled}
           onRequestNotification={prefs.handleRequestNotification}
@@ -216,7 +215,6 @@ export default function App() {
               telemetry={scanEngine.telemetry}
               calculatedHealth={scanEngine.calculatedHealth}
               temperatureC={scanEngine.currentTemp}
-              lifespanSummary={scanEngine.activeDriveLifespan}
               onVerdictAction={ctrl.handleVerdictAction}
               scanMode={scanEngine.scanMode}
               onChangeScanMode={scanEngine.setScanMode}
@@ -292,7 +290,6 @@ export default function App() {
               isThermalPolling={hardware.isThermalPolling}
               onToggleThermalPolling={() => hardware.setIsThermalPolling(prev => !prev)}
               onPollTemperatures={() => void hardware.handlePollTemperatures()}
-              onRepairSectors={scanEngine.handleRepairSectors}
               onDegradationWarning={scanEngine.handleDegradationWarning}
               onStartQuickTaskFromConfig={() => {
                 scanEngine.createAndEnqueueTask(true);
@@ -330,14 +327,12 @@ export default function App() {
                 scanRecords: watchdogHistory.scanRecords,
                 smartSnapshots: watchdogHistory.smartSnapshots,
                 customSmartThresholds: watchdogHistory.customSmartThresholds,
-                forecastRiskThresholds: watchdogHistory.forecastRiskThresholds,
                 userSmartAliases: watchdogHistory.userSmartAliases,
                 onUpdateUserSmartAliases: watchdogHistory.handleUpdateUserSmartAliases,
                 onLinkSmartThresholdRule: watchdogHistory.handleLinkSmartThresholdRule,
                 onRecordSmartSnapshot: watchdogHistory.handleRecordSmartSnapshot,
                 onOpenThresholdSettings: () => ctrl.openSettingsPanel('options', 'smart_thresholds'),
                 onStartScan: ctrl.handleStartScanFromHealth,
-                onOpenVendorModal: () => ctrl.openHardwareTool('vendor'),
                 onOpenRemapModal: () => ctrl.openHardwareTool('remap'),
                 onOpenHardwareDetails: () => ctrl.openHardwareTool('specs'),
                 locale
@@ -346,10 +341,6 @@ export default function App() {
                 return (
                   <HealthSummaryDashboard
                     {...commonHealthProps}
-                    blocks={scanEngine.blocks}
-                    activeMethodId={scanEngine.selectedMethodId}
-                    scanMode={scanEngine.scanMode}
-                    onSelectBlock={ctrl.handleSelectBlockFromHealth}
                     onRefreshSmart={() => void hardware.handleRescanDrives()}
                     viewMode="health_only"
                   />
@@ -394,7 +385,6 @@ export default function App() {
                 locale={locale}
                 smartSnapshots={watchdogHistory.smartSnapshots}
                 scanRecords={watchdogHistory.scanRecords}
-                forecastRiskThresholds={watchdogHistory.forecastRiskThresholds}
                 isRescanning={hardware.isRescanningDrives}
                 onRescanDrives={hardware.handleRescanDrives}
                 onSelectDriveForScan={driveId => {
@@ -471,13 +461,9 @@ export default function App() {
                 watchdogRules={watchdogHistory.watchdogRules}
                 watchdogEvents={watchdogHistory.watchdogEvents}
                 userSmartAliases={watchdogHistory.userSmartAliases}
-                smartRemapTargetLba={ctrl.smartRemapTargetLba}
-                queuedRepairBlockIds={scanEngine.queuedRepairBlockIds}
                 readOnlyLocked={wizardCtrl.recoveryReadOnlyLock}
                 onToggleReadOnlyLock={wizardCtrl.handleToggleRecoveryReadOnlyLock}
                 onUnlockReadOnly={wizardCtrl.handleUnlockRecoveryReadOnlyLock}
-                onSyncRepairQueue={scanEngine.setQueuedRepairBlockIds}
-                onRepairSectors={scanEngine.handleRepairSectors}
                 onNotifyIntegrityAlert={(title, body, severity) =>
                   prefs.dispatchNotification(title, body, severity)
                 }
@@ -486,7 +472,6 @@ export default function App() {
                 onRescanDrives={hardware.handleRescanDrives}
                 isRescanning={hardware.isRescanningDrives}
                 onApplyUsbMatrixPolicy={ctrl.handleApplyUsbMatrixPolicy}
-                onBenchmarkComplete={hardware.handleBenchmarkComplete}
                 onTriggerNotification={prefs.dispatchNotification}
                 onUpdateWatchdogRules={watchdogHistory.handleUpdateWatchdogRules}
                 onClearWatchdogEvents={watchdogHistory.handleClearWatchdogEvents}
@@ -511,8 +496,6 @@ export default function App() {
                 locale={locale}
                 isDarkMode={isDarkMode}
                 onToggleDarkMode={prefs.handleToggleDarkMode}
-                isMuted={prefs.isMuted}
-                onToggleMute={prefs.handleToggleMute}
                 notificationPermission={prefs.notificationPermission}
                 notificationsEnabled={prefs.notificationsEnabled}
                 onRequestNotification={prefs.handleRequestNotification}
@@ -523,8 +506,6 @@ export default function App() {
                 onToggleAutoRepairMode={scanEngine.handleToggleAutoRepairMode}
                 customSmartThresholds={watchdogHistory.customSmartThresholds}
                 onUpdateCustomSmartThresholds={watchdogHistory.handleUpdateCustomSmartThresholds}
-                forecastRiskThresholds={watchdogHistory.forecastRiskThresholds}
-                onUpdateForecastRiskThresholds={watchdogHistory.handleUpdateForecastRiskThresholds}
                 customSmartAliases={watchdogHistory.userSmartAliases}
                 activeDriveSmartAttributes={hardware.activeDrive?.smartAttributes || []}
                 scanRecords={watchdogHistory.scanRecords}
@@ -560,7 +541,6 @@ export default function App() {
           selectedDriveId={hardware.selectedDriveId}
           smartSnapshots={watchdogHistory.smartSnapshots}
           scanRecords={watchdogHistory.scanRecords}
-          forecastRiskThresholds={watchdogHistory.forecastRiskThresholds}
           activeReportRecord={ctrl.activeReportRecord}
           onCloseReport={() => ctrl.setActiveReportRecord(null)}
           completedSummaryRecord={ctrl.completedSummaryRecord}

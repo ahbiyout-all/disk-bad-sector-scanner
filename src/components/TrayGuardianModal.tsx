@@ -34,7 +34,6 @@ import {
   WatchdogMatrixReport
 } from '../utils/integrityDllBridge';
 import { loadWatchdogBaselines } from '../utils/watchdogEngine';
-import { soundManager } from '../utils/audio';
 
 interface TrayGuardianModalProps {
   isOpen: boolean;
@@ -78,7 +77,6 @@ export const TrayGuardianModal: React.FC<TrayGuardianModalProps> = ({
   const [tempThreshold, setTempThreshold] = useState<number>(55);
   const [alertPending, setAlertPending] = useState<boolean>(true);
   const [isDaemonActive, setIsDaemonActive] = useState<boolean>(true);
-  const [soundAlert, setSoundAlert] = useState<boolean>(true);
 
   // New rule builder state
   const [newRuleName, setNewRuleName] = useState<string>('');
@@ -152,9 +150,6 @@ export const TrayGuardianModal: React.FC<TrayGuardianModalProps> = ({
         if (mounted) {
           setStatus(res);
           setLastCheckTime(new Date().toLocaleTimeString('ko-KR'));
-          if (res.criticalAlertTriggered && soundAlert && res.lastAlertMessage !== prevAlertMessageRef.current) {
-            soundManager.playWarningTone();
-          }
           prevAlertMessageRef.current = res.lastAlertMessage;
         }
       } catch (err) {
@@ -173,7 +168,7 @@ export const TrayGuardianModal: React.FC<TrayGuardianModalProps> = ({
       mounted = false;
       clearInterval(intervalId);
     };
-  }, [isOpen, isDaemonActive, pollInterval, tempThreshold, alertPending, soundAlert, hasBadSector, drives.length]);
+  }, [isOpen, isDaemonActive, pollInterval, tempThreshold, alertPending, hasBadSector, drives.length]);
 
   if (!isOpen) return null;
 
@@ -182,12 +177,9 @@ export const TrayGuardianModal: React.FC<TrayGuardianModalProps> = ({
   };
 
   const handleTestTrayAlert = () => {
-    const title = '🛡️ Disk Bad Sector Scanner 가디언 트레이 경보';
+    const title = '🛡️ Disk Bad Sector Scanner 인앱 워치독 알림 테스트';
     const tempDisplay = status.highestTempCelsius !== null ? `${status.highestTempCelsius}°C` : '센서 N/A';
     const body = `[정기 진단 완료] 전체 ${drives.length}대 드라이브 점검 (${effectiveDriveName}, 최고 온도: ${tempDisplay})`;
-    if (soundAlert) {
-      soundManager.playWarningTone();
-    }
     if (onTriggerNotification) {
       onTriggerNotification(title, body);
     }
@@ -270,21 +262,21 @@ export const TrayGuardianModal: React.FC<TrayGuardianModalProps> = ({
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                  시스템 트레이 경량 가디언 &amp; 이상 감시 워치독
+                  인앱 S.M.A.R.T. 워치독 &amp; 이상 감시
                 </h2>
                 <span className={`text-[10px] font-mono font-semibold ${
                   isDaemonActive
                     ? 'text-emerald-600 dark:text-emerald-400'
                     : 'text-slate-500'
                 }`}>
-                  · {isDaemonActive ? '실시간 상주 활성' : '일시 중지됨'}
+                  · {isDaemonActive ? '앱 실행 중 폴링 활성' : '일시 중지됨'}
                 </span>
                 <span className="text-[10px] font-mono font-semibold px-1.5 py-0.5 rounded border border-blue-500/30 bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300">
                   Fleet {matrixReport.fleetHealthIndex.toFixed(0)}% · {matrixReport.engineSource === 'native-cpp-dll' ? 'DSI DLL' : matrixReport.engineSource === 'rust-parity-fallback' ? 'Rust Parity' : 'TS Parity'}
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Win32 S.M.A.R.T. 임계치 상시 워치독, 경보 룰셋 및 정기 Quick Scan 스케줄러
+                앱이 열려 있을 때 주기적으로 S.M.A.R.T. 임계치를 점검합니다 (독립 OS 백그라운드 서비스 아님)
               </p>
             </div>
           </div>
@@ -477,16 +469,6 @@ export const TrayGuardianModal: React.FC<TrayGuardianModalProps> = ({
                       className="rounded text-emerald-600"
                     />
                     재할당 대기 섹터(C5h) 발생 시 즉시 긴급 알림
-                  </label>
-
-                  <label className="flex items-center gap-2 cursor-pointer text-[11px] text-slate-700 dark:text-slate-300">
-                    <input
-                      type="checkbox"
-                      checked={soundAlert}
-                      onChange={(e) => setSoundAlert(e.target.checked)}
-                      className="rounded text-emerald-600"
-                    />
-                    경보 발생 시 비프 사운드 재생
                   </label>
                 </div>
               </div>

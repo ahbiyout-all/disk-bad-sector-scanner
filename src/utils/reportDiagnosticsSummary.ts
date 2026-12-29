@@ -5,36 +5,10 @@ import {
   SmartHistorySnapshot,
 } from '../types';
 import {
-  WearTtfResult,
-  WearTtfRiskTier,
-  buildWearRegressionTtf,
-  formatTtfDuration,
-} from './wearRegressionEngine';
-import {
   FirmwareLogSummary,
   buildFirmwareDiagnosticStream,
   summarizeFirmwareDiagnosticStream,
 } from './firmwareDiagnosticLogEngine';
-
-export interface ReportWearTtfSummary {
-  supported: boolean;
-  reasonKo?: string;
-  metricLabelKo: string;
-  currentWearPct: number | null;
-  thresholdPct: number;
-  projectedTtfDays: number | null;
-  projectedTtfLabelKo: string;
-  projectedFailureDateIso: string | null;
-  earliestTtfDays: number | null;
-  latestTtfDays: number | null;
-  slopePerDay: number | null;
-  slopePer1000Hours: number | null;
-  rSquared: number | null;
-  sampleCount: number;
-  confidenceLevel: 'high' | 'medium' | 'low' | 'baseline' | null;
-  riskTier: WearTtfRiskTier;
-  riskTierLabelKo: string;
-}
 
 export interface ReportFirmwareErrorCodeCount {
   code: string;
@@ -52,7 +26,6 @@ export interface ReportFirmwareErrorSummary {
 }
 
 export interface ReportDiagnosticsSummary {
-  wear: ReportWearTtfSummary;
   firmware: ReportFirmwareErrorSummary;
 }
 
@@ -98,53 +71,14 @@ function buildSnapshotDrive(
   };
 }
 
-function formatRiskTierKo(tier: WearTtfRiskTier): string {
-  switch (tier) {
-    case 'critical':
-      return '위험 (교체 권고)';
-    case 'warning':
-      return '주의 (백업 권장)';
-    case 'moderate':
-      return '추적 관찰';
-    case 'healthy':
-      return '안정';
-    default:
-      return '데이터 부족';
-  }
-}
-
-function summarizeWear(result: WearTtfResult): ReportWearTtfSummary {
-  return {
-    supported: result.supported,
-    reasonKo: result.reasonKo,
-    metricLabelKo: result.metricLabelKo,
-    currentWearPct: result.currentWearPct,
-    thresholdPct: result.thresholdPct,
-    projectedTtfDays: result.projectedTtfDays,
-    projectedTtfLabelKo: formatTtfDuration(result.projectedTtfDays, 'ko'),
-    projectedFailureDateIso: result.projectedFailureDateIso,
-    earliestTtfDays: result.earliestTtfDays,
-    latestTtfDays: result.latestTtfDays,
-    slopePerDay: result.regression?.slopePerDay ?? null,
-    slopePer1000Hours: result.regression?.slopePer1000Hours ?? null,
-    rSquared: result.regression?.rSquared ?? null,
-    sampleCount: result.historyPoints.length,
-    confidenceLevel: result.regression?.confidenceLevel ?? null,
-    riskTier: result.riskTier,
-    riskTierLabelKo: formatRiskTierKo(result.riskTier),
-  };
-}
-
 /**
- * Computes report-ready wear Time-to-Failure (OLS regression) and firmware/surface
- * error summaries strictly from real scan record data, S.M.A.R.T. snapshots, and
- * captured bad-block entries.
+ * Computes report-ready firmware/surface error summaries strictly from real scan record data,
+ * S.M.A.R.T. snapshots, and captured bad-block entries.
  */
 export function buildReportDiagnosticsSummary(
   record: SavedScanRecord,
   badBlocks: SectorBlock[] = [],
-  smartSnapshots: SmartHistorySnapshot[] = [],
-  nowMs?: number
+  smartSnapshots: SmartHistorySnapshot[] = []
 ): ReportDiagnosticsSummary {
   const matchingSnapshots = smartSnapshots.filter(
     s =>
@@ -152,12 +86,6 @@ export function buildReportDiagnosticsSummary(
       (record.driveId && s.driveId === record.driveId)
   );
   const drive = buildSnapshotDrive(record, matchingSnapshots);
-
-  const wearResult = buildWearRegressionTtf({
-    drive,
-    smartSnapshots: matchingSnapshots,
-    nowMs: nowMs ?? (Number.isFinite(record.timestamp) && record.timestamp > 0 ? record.timestamp : Date.now()),
-  });
 
   const firmwareEntries = buildFirmwareDiagnosticStream({
     drive,
@@ -216,7 +144,6 @@ export function buildReportDiagnosticsSummary(
     .slice(0, 4);
 
   return {
-    wear: summarizeWear(wearResult),
     firmware: {
       counts,
       topIssues,

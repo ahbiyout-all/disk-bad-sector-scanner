@@ -10,7 +10,6 @@ import {
 } from '../utils/nativeDriveEngine';
 import {
   USB_SCAN_MATRIX_CATALOG,
-  isFakeCapacityTier2ProtectedOsDrive,
   resolveDriveUsbTopology,
   resolveUsbSurfaceScanPolicy,
   runFakeCapacityGuardScan
@@ -32,7 +31,6 @@ import {
   RefreshCw,
   Layers,
   Activity,
-  ShieldCheck,
   ShieldAlert,
   SlidersHorizontal
 } from 'lucide-react';
@@ -100,7 +98,6 @@ export const ExternalDeviceModal: React.FC<ExternalDeviceModalProps> = ({
 
   // USB Matrix & Fake-Capacity Guard state
   const [matrixFilter, setMatrixFilter] = useState<'all' | 'legacy' | 'usb3' | 'usb4' | 'flash_sd'>('all');
-  const [guardTier2Confirm, setGuardTier2Confirm] = useState<boolean>(false);
   const [isRunningGuard, setIsRunningGuard] = useState<boolean>(false);
   const [guardElapsedSec, setGuardElapsedSec] = useState<number>(0);
   const [guardReport, setGuardReport] = useState<FakeCapacityGuardReport | null>(null);
@@ -126,7 +123,6 @@ export const ExternalDeviceModal: React.FC<ExternalDeviceModalProps> = ({
 
   useEffect(() => {
     setGuardReport(null);
-    setGuardTier2Confirm(false);
   }, [selectedDriveId]);
 
   useEffect(() => {
@@ -156,11 +152,6 @@ export const ExternalDeviceModal: React.FC<ExternalDeviceModalProps> = ({
   const activeResolvedPolicy = useMemo(
     () => (selectedDrive ? resolveUsbSurfaceScanPolicy(selectedDrive, undefined, activeOverrideKey) : undefined),
     [selectedDrive, activeOverrideKey]
-  );
-
-  const tier2Safety = useMemo(
-    () => (selectedDrive ? isFakeCapacityTier2ProtectedOsDrive(selectedDrive) : { protected: true, reason: '대상 드라이브 없음' }),
-    [selectedDrive]
   );
 
   const filteredMatrixRows = useMemo(() => {
@@ -218,13 +209,13 @@ export const ExternalDeviceModal: React.FC<ExternalDeviceModalProps> = ({
     }
   };
 
-  const handleRunFakeCapacityGuard = async (tier: 'tier1_readonly_alias' | 'tier2_prng_roundtrip') => {
+  const handleRunFakeCapacityGuard = async () => {
     if (!selectedDrive) return;
     setIsRunningGuard(true);
     try {
       const report = await runFakeCapacityGuardScan(selectedDrive, {
-        tier,
-        allowDestructiveWrite: tier === 'tier2_prng_roundtrip' ? guardTier2Confirm : false
+        tier: 'tier1_readonly_alias',
+        allowDestructiveWrite: false
       });
       setGuardReport(report);
     } catch (err) {
@@ -795,63 +786,25 @@ export const ExternalDeviceModal: React.FC<ExternalDeviceModalProps> = ({
                 </div>
 
                 <div className="p-3.5 space-y-3">
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                    <div className="p-3 rounded border border-emerald-500/30 bg-emerald-50/30 dark:bg-emerald-950/15 space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold text-emerald-700 dark:text-emerald-300">
-                          Tier 1 · 비침습 읽기 에일리어싱 검사
-                        </span>
-                        <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">READ-ONLY</span>
-                      </div>
-                      <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-                        512MiB~1TiB 2의 거듭제곱 LBA와 99.5% 끝단 경계에서 데이터를 전혀 쓰지 않고 CRC32 충돌(주소 순환 Wraparound)과 읽기 불가를 탐지합니다.
-                      </p>
-                      <button
-                        onClick={() => void handleRunFakeCapacityGuard('tier1_readonly_alias')}
-                        disabled={!selectedDrive || isRunningGuard}
-                        className="w-full py-1.5 px-3 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold text-xs transition-colors cursor-pointer"
-                      >
-                        {isRunningGuard
-                          ? `경계 LBA 검사 실행 중 (${formatScanDuration(guardElapsedSec)})...`
-                          : 'Tier 1 안전 읽기 경계 검사 실행'}
-                      </button>
+                  <div className="p-3 rounded border border-emerald-500/30 bg-emerald-50/30 dark:bg-emerald-950/15 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="font-bold text-emerald-700 dark:text-emerald-300">
+                        Tier 1 · 비침습 읽기 에일리어싱 검사
+                      </span>
+                      <span className="font-mono text-[10px] text-emerald-600 dark:text-emerald-400">READ-ONLY</span>
                     </div>
-
-                    <div className="p-3 rounded border border-rose-500/30 bg-rose-50/30 dark:bg-rose-950/15 space-y-2">
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold text-rose-700 dark:text-rose-300">
-                          Tier 2 · Xoshiro256** PRNG 왕복 검증
-                        </span>
-                        <span className="font-mono text-[10px] text-rose-600 dark:text-rose-400">RAW R/W + RESTORE</span>
-                      </div>
-                      {tier2Safety.protected ? (
-                        <div className="text-[11px] text-rose-700 dark:text-rose-300 flex items-start gap-1.5">
-                          <Lock className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                          <span>{tier2Safety.reason}</span>
-                        </div>
-                      ) : (
-                        <>
-                          <label className="flex items-start gap-2 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={guardTier2Confirm}
-                              onChange={e => setGuardTier2Confirm(e.target.checked)}
-                              className="mt-0.5 rounded border-slate-400"
-                            />
-                            <span>
-                              외장 비시스템 드라이브의 경계 4KB 섹터 PRNG 쓰기-재판독-원본복원 테스트 위험을 확인했습니다.
-                            </span>
-                          </label>
-                          <button
-                            onClick={() => void handleRunFakeCapacityGuard('tier2_prng_roundtrip')}
-                            disabled={!selectedDrive || isRunningGuard || !guardTier2Confirm}
-                            className="w-full py-1.5 px-3 rounded bg-rose-600 hover:bg-rose-500 disabled:opacity-40 text-white font-semibold text-xs transition-colors cursor-pointer"
-                          >
-                            Tier 2 PRNG 왕복 실증 검증 실행
-                          </button>
-                        </>
-                      )}
-                    </div>
+                    <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                      512MiB~1TiB 2의 거듭제곱 LBA와 99.5% 끝단 경계에서 데이터를 전혀 쓰지 않고 CRC32 충돌(주소 순환 Wraparound)과 읽기 불가를 탐지합니다. (데이터 파괴 위험이 있는 쓰기 기반 Tier 2 검사는 제거되었습니다.)
+                    </p>
+                    <button
+                      onClick={() => void handleRunFakeCapacityGuard()}
+                      disabled={!selectedDrive || isRunningGuard}
+                      className="w-full py-1.5 px-3 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 text-white font-semibold text-xs transition-colors cursor-pointer"
+                    >
+                      {isRunningGuard
+                        ? `경계 LBA 검사 실행 중 (${formatScanDuration(guardElapsedSec)})...`
+                        : '안전 읽기 경계 검사 실행 (READ-ONLY)'}
+                    </button>
                   </div>
 
                   {guardReport && (

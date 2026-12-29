@@ -22,7 +22,6 @@ import {
   formatByteSize,
   MountedPatchOutcome,
   RawMediaTarget,
-  RealPartitionRecoveryResult,
   recommendScanDepthAndEta,
   RecoverabilityGrade,
   RecoveredFileArtifact,
@@ -737,7 +736,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       return `${currentDrive.model} (${currentDrive.hardwareSpecs?.devicePhysicalPath || currentDrive.mountPoint || currentDrive.id})`;
     }
     if (activeScenario === 'carving') return 'Custom Hex Stream';
-    if (activeScenario === 'sanitize') return 'NIST SP 800-88 Pattern Engine';
+    if (activeScenario === 'sanitize') return 'Single-LBA Pattern Check';
     return 'No Target Mounted';
   };
 
@@ -755,7 +754,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
               activeScenario === 'carving'
                 ? 'Custom Hex Stream'
                 : activeScenario === 'sanitize'
-                ? 'NIST SP 800-88 Pattern Engine'
+                ? 'Single-LBA Pattern Check'
                 : null,
             en
           }),
@@ -763,8 +762,8 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   );
 
   const canProceedFromStep2 = (): boolean => {
-    if (activeScenario === 'carving' || activeScenario === 'sanitize') {
-      return true; // Can analyze hex stream / wipe pattern even without block device
+    if (activeScenario === 'carving') {
+      return true; // Can analyze hex stream even without block device
     }
     return resolveMediaTarget() !== null;
   };

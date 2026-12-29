@@ -4,6 +4,21 @@ All notable changes to this project will be documented in this file. This projec
 
 ---
 
+## [v4.9.1] - 2026-12-29
+### Cleanup & Self-Reflection Deep Audit Fixes
+- **저가치·실제 미적용 기능 완전 제거**:
+  - **고정 상수 수명 예측 UI/유틸/리포트 정리**: `smartFailureForecast.ts`, `wearRegressionEngine.ts`, `WearRegressionTtfChart.tsx`, `ForecastRiskThresholdCard.tsx`, `PredictivePrognosticsPanel.tsx` 및 리포트(PDF/HTML/CSV)·플릿 비교 컬럼에서 참고용 고정 상수 Weibull/Arrhenius/Wear TTF 예측을 제거. (`DiskSentinelPredictive.dll` C ABI는 하위 호환 보존)
+  - **무음 오디오 설정 & 호환용 구형 모듈 제거**: `audio.ts`(`soundManager`) 및 `OptionsModal` 내 무동작 볼륨 슬라이더/테스트 버튼, 구형 `SmartRemapModal.tsx`, `DiskBenchmarkProfilerModal.tsx`, `VendorDiagnosticsModal` 미사용 `all_vendors` 탭, `ExternalDeviceModal` 파괴적 `tier2_prng` 쓰기 UI 트리거, `SanitizeTrimModal` 메모리 전용 NIST 자가 검증 폴백을 완전히 제거.
+- **자아성찰(Self-Reflection) 심층 감사 오류 수정**:
+  - **엄격 타입 체크(`tsc --noUnusedLocals --noUnusedParameters`) 0건 달성**: 전 컴포넌트/훅/복구 유틸에 잔존하던 미사용 import·지역 변수(`hasWarnInBatch` 등)·dead props(`HealthSummaryDashboard`, `SurfaceScanWorkspace`, `App.tsx`)를 전면 정리.
+  - **미배선 UI 액션 & 잘못된 라우팅/툴팁 수정**:
+    - `HighRiskSectorClusterWidget`: 미사용 `onSelectLba` prop을 각 클러스터 카드의 **`지도 보기`** 퀵점프 버튼으로 실제 배선.
+    - `HelpGuideModal`: 미사용 `onOpenVendorDiagnostics` prop을 상단 **`제조사 진단`** 퀵점프 버튼으로 실제 배선.
+    - `HardwareToolsWorkbench`: 삭제된 `'remap'` fallback 제거(`onOpenRemapModal` 직접 전달), `recoveryUiMode.ts` 목록 정리 및 Read-Only 잠금 툴팁 문구 교정.
+    - `OptionsModal` · `WizardStep1Scenario` · `AboutModal`: 삭제된 오디오 문구 정리, 복구 vs 하드웨어 유지보수 워크벤치 위치 안내 교정, 릴리스 필수 4종 패키지 명시.
+- **문서 및 전 계층 `v4.9.1` (`2026-12-29`) 버전 정합성 동기화**:
+  - `README.md`, `docs/*`(archive 제외), 매니페스트, Rust/WinPE Lite 크레이트, 6종 C++ DLL, 런처, TS 브리지, 빌드 스크립트, CI 워크플로 및 단위 테스트를 `v4.9.1`로 일괄 정렬.
+
 ## [v4.9.0] - 2026-12-28
 ### Added & Improved (Everyday UX Clarity & Guided Safety Workflows)
 - **전 앱 사용자 친화적 디스크명 일관 적용 (`src/utils/recoveryDisplayLabels.ts`)**:

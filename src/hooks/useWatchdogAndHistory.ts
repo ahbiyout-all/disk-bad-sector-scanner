@@ -21,12 +21,6 @@ import {
   UserSmartAliasRecord
 } from '../utils/smartAttributeCatalog';
 import {
-  ForecastRiskThresholds,
-  loadForecastRiskThresholds,
-  normalizeForecastRiskThresholds,
-  saveForecastRiskThresholds
-} from '../utils/smartFailureForecast';
-import {
   evaluateWatchdogRules,
   loadWatchdogBaselines,
   loadWatchdogEvents,
@@ -38,7 +32,6 @@ import {
 import { checkForGithubReleaseUpdate } from '../utils/updater';
 import { ReleaseInfo } from '../config/projectInfo';
 import { safeStorage } from '../utils/safeStorage';
-import { soundManager } from '../utils/audio';
 
 export interface UseWatchdogAndHistoryOptions {
   drives: DiskDrive[];
@@ -109,15 +102,6 @@ export function useWatchdogAndHistory({
   const handleUpdateCustomSmartThresholds = useCallback((nextRules: CustomSmartThresholdRule[]) => {
     setCustomSmartThresholds(nextRules);
     saveCustomSmartThresholds(nextRules);
-  }, []);
-
-  const [forecastRiskThresholds, setForecastRiskThresholds] = useState<ForecastRiskThresholds>(() =>
-    loadForecastRiskThresholds()
-  );
-  const handleUpdateForecastRiskThresholds = useCallback((next: ForecastRiskThresholds) => {
-    const normalized = normalizeForecastRiskThresholds(next);
-    setForecastRiskThresholds(normalized);
-    saveForecastRiskThresholds(normalized);
   }, []);
 
   const [userSmartAliases, setUserSmartAliases] = useState<UserSmartAliasRecord[]>(() =>
@@ -236,9 +220,6 @@ export function useWatchdogAndHistory({
       setErrorLogs(prev => [...alertLogs, ...prev].slice(0, 200));
 
       const hasCritical = evalRes.triggeredEvents.some(e => e.severity === 'critical');
-      if (hasCritical) {
-        soundManager.playWarningTone();
-      }
 
       const first = evalRes.triggeredEvents[0];
       dispatchNotification(
@@ -318,9 +299,6 @@ export function useWatchdogAndHistory({
     customSmartThresholds,
     setCustomSmartThresholds,
     handleUpdateCustomSmartThresholds,
-    forecastRiskThresholds,
-    setForecastRiskThresholds,
-    handleUpdateForecastRiskThresholds,
     userSmartAliases,
     setUserSmartAliases,
     handleUpdateUserSmartAliases,

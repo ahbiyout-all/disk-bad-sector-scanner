@@ -19,28 +19,19 @@ import {
 import {
   correlateWindowsRecycleBinArtifacts,
   deduplicateRecoveredArtifacts,
-  detectContainerExtensionFromMagic,
   enrichRecoveredArtifactOriginalNames,
-  extractEmbeddedOriginalFilenameFromBytes,
-  extractRecycleBinKey,
-  isBetterFilename,
-  isDosShortAlias,
   KnownFilenameHint,
-  parseRecycleBinIMetadata,
   RecycleBinIMetadata,
   ScanPauseController
 } from "../recoveryEnhancements";
 import {
-  ArtifactCollisionState,
   ArtifactEntryStatus,
   ArtifactValidationState,
   beginMediaIoMeter,
   classifyExtensionCategory,
   createScopedProgressReporter,
-  decodeUtf16LeSegment,
   EncryptedVolumeNotice,
   endMediaIoMeter,
-  findSequence,
   formatByteSize,
   getMediaSectorSize,
   getMediaTotalBytes,
@@ -50,10 +41,6 @@ import {
   RawMediaTarget,
   readFaultTolerantRange,
   readMediaByteRange,
-  readU16Le,
-  readU32Be,
-  readU32Le,
-  readU64Le,
   RecoveredFileArtifact,
   RecoveryProgressCallback,
   RecoveryProgressInfo,
@@ -64,18 +51,8 @@ import {
   ScanDepthCustomOverrides,
   ScanDepthMode,
   ScanStageCoverage,
-  streamByteSpansFaultTolerant,
-  validateRecoveredContainerBytes,
-  yieldToUi
+  streamByteSpansFaultTolerant
 } from "./recoveryMediaIo";
-import {
-  applyNtfsIndxUsaFixup,
-  DetailedNtfsMftRecord,
-  filetimeToIso,
-  NtfsI30IndexEntry,
-  parseDetailedNtfsRecord,
-  parseNtfsI30IndexNode
-} from "./ntfsMftBinary";
 import { scanLostPartitionsReal } from "./partitionScanner";
 import { scanSignatureCarvingReal } from "./signatureCarver";
 import {

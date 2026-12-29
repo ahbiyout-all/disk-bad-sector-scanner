@@ -3,17 +3,11 @@ import { SCAN_METHOD_DEFINITIONS, generateMediaSpecificDiagnosis } from './scanP
 import { PROJECT_INFO } from '../config/projectInfo';
 import { jsPDF } from 'jspdf';
 import { computeBatchWeightedThroughputMbSec } from './nativeDriveEngine';
-import {
-  buildForecastSummaryFromScanRecord,
-  ForecastReportSummary,
-  ForecastRiskThresholds
-} from './smartFailureForecast';
 import { buildReportDiagnosticsSummary } from './reportDiagnosticsSummary';
 
 export interface ReportForecastOptions {
   smartSnapshots?: SmartHistorySnapshot[];
   scanRecords?: SavedScanRecord[];
-  riskThresholds?: Partial<ForecastRiskThresholds>;
 }
 
 function escapeHtml(raw: unknown): string {
@@ -23,24 +17,6 @@ function escapeHtml(raw: unknown): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
-}
-
-function formatForecastRiskKo(riskLevel: ForecastReportSummary['riskLevel']): string {
-  switch (riskLevel) {
-    case 'critical': return '치명적 위험';
-    case 'elevated': return '고위험 주의';
-    case 'watch': return '추적 관찰';
-    case 'nominal': return '안정';
-    default: return '데이터 대기';
-  }
-}
-
-function formatForecastEta(days: number | null): string {
-  if (days === null) return '해당 없음';
-  if (days <= 0) return '도달함';
-  if (days >= 3650) return '10년+';
-  if (days >= 365) return `약 ${(days / 365).toFixed(1)}년`;
-  return `약 ${Math.round(days)}일`;
 }
 
 export function createScanRecordFromSession(
@@ -277,36 +253,9 @@ export function exportCsvReport(
     blockRows.push(['-', 'N/A', '-', '-', '-', '배드섹터 없음 (Healthy)', '-', '-', '-', '정상 (OK)']);
   }
 
-  const forecast = buildForecastSummaryFromScanRecord(
-    record,
-    forecastOptions?.smartSnapshots,
-    forecastOptions?.scanRecords,
-    forecastOptions?.riskThresholds
-  );
-  const forecastRows: string[][] = [];
-  if (forecast) {
-    forecastRows.push(['=== 참고용 위험 추세 분석 (Heuristic Risk Forecast) ===']);
-    forecastRows.push(['예측 모델', forecast.modelMode === 'hybrid_regression' ? 'OLS 회귀 + Weibull 휴리스틱 기준선' : 'Weibull 기준선 (고정 상수 휴리스틱)']);
-    forecastRows.push(['위험 등급', formatForecastRiskKo(forecast.riskLevel)]);
-    forecastRows.push(['관측 표본 수 / 기간', `${forecast.historyCount}건 / ${forecast.observationSpanDays.toFixed(1)}일`]);
-    forecastRows.push(['현재 참고 위험 지수 (90일)', forecast.currentProbPct !== null ? `${forecast.currentProbPct.toFixed(2)}%` : 'N/A']);
-    forecastRows.push(['참고 위험 지수 (30일 / 90일 / 365일)', `${forecast.forecast30dPct?.toFixed(2) ?? 'N/A'}% / ${forecast.forecast90dPct?.toFixed(2) ?? 'N/A'}% / ${forecast.forecast365dPct?.toFixed(2) ?? 'N/A'}%`]);
-    forecastRows.push(['회귀 기울기 / R²', forecast.slopePctPerDay !== null ? `${forecast.slopePctPerDay >= 0 ? '+' : ''}${forecast.slopePctPerDay.toFixed(3)}%/일 / ${forecast.rSquared?.toFixed(3) ?? 'N/A'}` : 'N/A (Weibull 기준선)']);
-    forecastRows.push([`임계치 도달 예상 (${forecast.thresholds.warningPct}% 주의 / ${forecast.thresholds.criticalPct}% 위험)`, `${formatForecastEta(forecast.daysToWarning20)} / ${formatForecastEta(forecast.daysToCritical50)}`]);
-    if (forecast.primaryDrivers.length > 0) {
-      forecastRows.push(['주요 위험 요인', forecast.primaryDrivers.map(d => `${d.labelKo} (${d.valueText})`).join(', ')]);
-    }
-    forecastRows.push([]);
-  }
-
   const diagnostics = buildReportDiagnosticsSummary(record, badBlocks, forecastOptions?.smartSnapshots);
   const diagnosticsRows: string[][] = [
-    ['=== 마모도 수명 예측 (Wear TTF) 및 펌웨어 오류 요약 ==='],
-    ['Wear TTF 상태', diagnostics.wear.riskTierLabelKo],
-    ['Wear TTF 지표', diagnostics.wear.metricLabelKo],
-    ['현재 마모도', diagnostics.wear.currentWearPct !== null ? `${diagnostics.wear.currentWearPct.toFixed(2)}%` : 'N/A'],
-    [`예상 임계치 도달 (${diagnostics.wear.thresholdPct}%)`, diagnostics.wear.supported ? diagnostics.wear.projectedTtfLabelKo : (diagnostics.wear.reasonKo || '산출 불가')],
-    ['회귀 기울기 / R²', diagnostics.wear.slopePerDay !== null ? `${diagnostics.wear.slopePerDay >= 0 ? '+' : ''}${diagnostics.wear.slopePerDay.toFixed(4)}%/일 / ${diagnostics.wear.rSquared?.toFixed(3) ?? 'N/A'}` : 'N/A'],
+    ['=== 펌웨어 오류 요약 ==='],
     ['펌웨어 로그 집계', `총 ${diagnostics.firmware.counts.total}건 (치명 ${diagnostics.firmware.counts.critical} / 오류 ${diagnostics.firmware.counts.error} / 주의 ${diagnostics.firmware.counts.warning} / 정보 ${diagnostics.firmware.counts.info} / LBA 매핑 ${diagnostics.firmware.counts.withLbaCount})`],
   ];
   if (diagnostics.firmware.topIssues.length > 0) {
@@ -319,7 +268,6 @@ export function exportCsvReport(
 
   const csvContent = '\uFEFF' + [
     ...metadataRows.map(r => r.map(csvCell).join(',')),
-    ...forecastRows.map(r => r.map(csvCell).join(',')),
     ...diagnosticsRows.map(r => r.map(csvCell).join(',')),
     ...smartRows.map(r => r.map(csvCell).join(',')),
     ...blockRows.map(r => r.map(csvCell).join(','))
@@ -652,156 +600,17 @@ export async function exportPdfReport(
 
   currentY += smartGridH + 30;
 
-  // --- Section 6: Predictive Failure Probability Forecast ---
-  const forecast = buildForecastSummaryFromScanRecord(
-    record,
-    forecastOptions?.smartSnapshots,
-    forecastOptions?.scanRecords,
-    forecastOptions?.riskThresholds
-  );
-  if (forecast && currentY + 185 < height - 95) {
-    ctx.fillStyle = '#1E293B';
-    ctx.font = 'bold 18px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif';
-    ctx.fillText('6. 예측 고장 확률 및 회귀 추세 요약 (Predictive Failure Forecast)', 50, currentY);
-    currentY += 14;
-
-    const cardH = 148;
-    const isHigh = forecast.riskLevel === 'critical' || forecast.riskLevel === 'elevated';
-    ctx.fillStyle = isHigh ? '#FFF7ED' : '#F8FAFC';
-    ctx.beginPath();
-    ctx.roundRect(50, currentY, 1140, cardH, 8);
-    ctx.fill();
-    ctx.strokeStyle = isHigh ? '#FDBA74' : '#CBD5E1';
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-
-    ctx.fillStyle = '#334155';
-    ctx.font = 'bold 12px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif';
-    const modeTitle =
-      forecast.modelMode === 'hybrid_regression'
-        ? `모델: OLS 회귀 + Weibull 휴리스틱 기준선 (표본 ${forecast.historyCount}건 / 관측 ${forecast.observationSpanDays.toFixed(1)}일)`
-        : `모델: 참고용 Weibull 기준선 — 고정 상수 휴리스틱 (관측 ${forecast.historyCount}건)`;
-    ctx.fillText(modeTitle, 70, currentY + 26);
-
-    const badgeColor =
-      forecast.riskLevel === 'critical'
-        ? '#DC2626'
-        : forecast.riskLevel === 'elevated'
-        ? '#EA580C'
-        : forecast.riskLevel === 'watch'
-        ? '#D97706'
-        : '#059669';
-    ctx.fillStyle = badgeColor;
-    ctx.font = 'bold 13px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif';
-    ctx.fillText(`위험 등급: ${formatForecastRiskKo(forecast.riskLevel)}`, 960, currentY + 26);
-
-    const kpis = [
-      { label: '현재 종합 위험 (90일)', val: forecast.currentProbPct !== null ? `${forecast.currentProbPct.toFixed(2)}%` : 'N/A' },
-      { label: '30일 예측', val: forecast.forecast30dPct !== null ? `${forecast.forecast30dPct.toFixed(2)}%` : 'N/A' },
-      { label: '90일 예측', val: forecast.forecast90dPct !== null ? `${forecast.forecast90dPct.toFixed(2)}%` : 'N/A' },
-      { label: '365일 예측', val: forecast.forecast365dPct !== null ? `${forecast.forecast365dPct.toFixed(2)}%` : 'N/A' },
-      {
-        label: `임계치 도달 (${forecast.thresholds.warningPct}% / ${forecast.thresholds.criticalPct}%)`,
-        val: `${formatForecastEta(forecast.daysToWarning20)} / ${formatForecastEta(forecast.daysToCritical50)}`
-      }
-    ];
-    const kw = 208;
-    kpis.forEach((k, idx) => {
-      const kx = 70 + idx * (kw + 15);
-      ctx.fillStyle = '#FFFFFF';
-      ctx.beginPath();
-      ctx.roundRect(kx, currentY + 42, kw, 62, 6);
-      ctx.fill();
-      ctx.strokeStyle = '#E2E8F0';
-      ctx.lineWidth = 1;
-      ctx.stroke();
-
-      ctx.fillStyle = '#64748B';
-      ctx.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif';
-      ctx.fillText(k.label, kx + 10, currentY + 64);
-
-      ctx.fillStyle = '#0F172A';
-      ctx.font = 'bold 14px -apple-system, BlinkMacSystemFont, "Segoe UI", monospace';
-      ctx.fillText(k.val, kx + 10, currentY + 89, kw - 16);
-    });
-
-    ctx.fillStyle = '#475569';
-    ctx.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif';
-    const slopeInfo =
-      forecast.slopePctPerDay !== null
-        ? `기울기: ${forecast.slopePctPerDay >= 0 ? '+' : ''}${forecast.slopePctPerDay.toFixed(3)}%/일 · R²=${forecast.rSquared?.toFixed(3) ?? 'N/A'}`
-        : '기울기: 회귀 추세선 산출 대기 (최소 1시간 간격 스냅샷 2건 필요)';
-    const driverInfo =
-      forecast.primaryDrivers.length > 0
-        ? ` | 주요 인자: ${forecast.primaryDrivers.map(d => `${d.labelKo}(${d.valueText})`).join(', ')}`
-        : '';
-    ctx.fillText(slopeInfo + driverInfo, 70, currentY + 130, 1100);
-    currentY += cardH + 26;
-  }
-
-  // --- Section 7: Wear-Level TTF Regression & Firmware Error Summary ---
+  // --- Section 6: Firmware Error Summary ---
   const diagnostics = buildReportDiagnosticsSummary(record, badBlocks, forecastOptions?.smartSnapshots);
   if (currentY + 185 < height - 92) {
     ctx.fillStyle = '#1E293B';
     ctx.font = 'bold 18px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif';
-    ctx.fillText('7. 마모도 수명 예측(Wear TTF) 및 펌웨어 오류 요약', 50, currentY);
+    ctx.fillText('6. 펌웨어 오류 요약 (Firmware Errors)', 50, currentY);
     currentY += 14;
 
-    const panelW = 558;
+    const panelW = 1140;
     const panelH = 152;
-
-    // Left panel: Wear TTF
-    ctx.fillStyle = '#F8FAFC';
-    ctx.beginPath();
-    ctx.roundRect(50, currentY, panelW, panelH, 8);
-    ctx.fill();
-    ctx.strokeStyle = '#CBD5E1';
-    ctx.lineWidth = 1.2;
-    ctx.stroke();
-
-    ctx.fillStyle = '#0E7490';
-    ctx.font = 'bold 13px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif';
-    ctx.fillText(`Wear TTF 회귀 예측 (${diagnostics.wear.riskTierLabelKo})`, 68, currentY + 26);
-
-    if (diagnostics.wear.supported) {
-      const wearKpis = [
-        { label: '현재 마모도', val: diagnostics.wear.currentWearPct !== null ? `${diagnostics.wear.currentWearPct.toFixed(1)}%` : 'N/A' },
-        { label: `예상 도달 (${diagnostics.wear.thresholdPct}%)`, val: diagnostics.wear.projectedTtfLabelKo },
-        { label: '기울기 (%/일)', val: diagnostics.wear.slopePerDay !== null ? `${diagnostics.wear.slopePerDay >= 0 ? '+' : ''}${diagnostics.wear.slopePerDay.toFixed(3)}` : '기준선' },
-      ];
-      wearKpis.forEach((wk, i) => {
-        const kx = 68 + i * 176;
-        ctx.fillStyle = '#FFFFFF';
-        ctx.beginPath();
-        ctx.roundRect(kx, currentY + 42, 166, 62, 6);
-        ctx.fill();
-        ctx.strokeStyle = '#E2E8F0';
-        ctx.lineWidth = 1;
-        ctx.stroke();
-
-        ctx.fillStyle = '#64748B';
-        ctx.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif';
-        ctx.fillText(wk.label, kx + 10, currentY + 64);
-
-        ctx.fillStyle = '#0F172A';
-        ctx.font = 'bold 14px -apple-system, BlinkMacSystemFont, "Segoe UI", monospace';
-        ctx.fillText(wk.val, kx + 10, currentY + 88, 146);
-      });
-
-      ctx.fillStyle = '#475569';
-      ctx.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif';
-      const metaWear = `지표: ${diagnostics.wear.metricLabelKo} | 표본 ${diagnostics.wear.sampleCount}건${
-        diagnostics.wear.rSquared !== null ? ` · R²=${diagnostics.wear.rSquared.toFixed(3)}` : ''
-      }${diagnostics.wear.projectedFailureDateIso ? ` · 목표일 ${diagnostics.wear.projectedFailureDateIso.slice(0, 10)}` : ''}`;
-      ctx.fillText(metaWear, 68, currentY + 130, panelW - 36);
-    } else {
-      ctx.fillStyle = '#475569';
-      ctx.font = '12px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif';
-      ctx.fillText(diagnostics.wear.reasonKo || '마모도 기반 OLS 회귀 속성이 기록에 없습니다.', 68, currentY + 76, panelW - 36);
-    }
-
-    // Right panel: Firmware Error Summary
-    const rightX = 50 + panelW + 24;
+    const rightX = 50;
     ctx.fillStyle = '#F8FAFC';
     ctx.beginPath();
     ctx.roundRect(rightX, currentY, panelW, panelH, 8);
@@ -821,10 +630,10 @@ export async function exportPdfReport(
       { label: 'LBA 매핑', val: String(diagnostics.firmware.counts.withLbaCount), color: '#0F172A' },
     ];
     fwCounts.forEach((fc, i) => {
-      const kx = rightX + 18 + i * 133;
+      const kx = rightX + 18 + i * 278;
       ctx.fillStyle = '#FFFFFF';
       ctx.beginPath();
-      ctx.roundRect(kx, currentY + 42, 123, 52, 6);
+      ctx.roundRect(kx, currentY + 42, 266, 52, 6);
       ctx.fill();
       ctx.strokeStyle = '#E2E8F0';
       ctx.lineWidth = 1;
@@ -836,14 +645,14 @@ export async function exportPdfReport(
 
       ctx.fillStyle = fc.color;
       ctx.font = 'bold 15px -apple-system, BlinkMacSystemFont, "Segoe UI", monospace';
-      ctx.fillText(fc.val, kx + 10, currentY + 82, 103);
+      ctx.fillText(fc.val, kx + 10, currentY + 82, 240);
     });
 
     ctx.fillStyle = '#475569';
     ctx.font = '11px -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans KR", sans-serif';
     if (diagnostics.firmware.topIssues.length > 0) {
       const topText = diagnostics.firmware.topIssues
-        .slice(0, 2)
+        .slice(0, 3)
         .map(it => `[${it.code}] ${it.summary} (${it.count}건)`)
         .join(' / ');
       ctx.fillText(`주요 오류: ${topText}`, rightX + 18, currentY + 124, panelW - 36);
@@ -911,80 +720,30 @@ export function buildHtmlReportDocument(
   badBlocks: SectorBlock[] = [],
   forecastOptions?: ReportForecastOptions
 ): string {
-  const forecast = buildForecastSummaryFromScanRecord(
-    record,
-    forecastOptions?.smartSnapshots,
-    forecastOptions?.scanRecords,
-    forecastOptions?.riskThresholds
-  );
   const isHealthy = record.badCount === 0;
-  const forecastSection = forecast
-    ? `<section class="card">
-        <h2>참고용 위험 추세 요약 (Heuristic Risk Forecast)</h2>
-        <p class="meta">모델: ${
-          forecast.modelMode === 'hybrid_regression'
-            ? `OLS 회귀 + Weibull 휴리스틱 기준선 (표본 ${forecast.historyCount}건 / 관측 ${forecast.observationSpanDays.toFixed(1)}일)`
-            : `참고용 Weibull 기준선 — 고정 상수 휴리스틱 (관측 ${forecast.historyCount}건)`
-        } · 위험 등급: <strong>${escapeHtml(formatForecastRiskKo(forecast.riskLevel))}</strong></p>
-        <div class="grid">
-          <div class="kpi"><span>현재 위험 (90일)</span><strong>${forecast.currentProbPct !== null ? `${forecast.currentProbPct.toFixed(2)}%` : 'N/A'}</strong></div>
-          <div class="kpi"><span>30일 예측</span><strong>${forecast.forecast30dPct !== null ? `${forecast.forecast30dPct.toFixed(2)}%` : 'N/A'}</strong></div>
-          <div class="kpi"><span>90일 예측</span><strong>${forecast.forecast90dPct !== null ? `${forecast.forecast90dPct.toFixed(2)}%` : 'N/A'}</strong></div>
-          <div class="kpi"><span>365일 예측</span><strong>${forecast.forecast365dPct !== null ? `${forecast.forecast365dPct.toFixed(2)}%` : 'N/A'}</strong></div>
-          <div class="kpi"><span>임계치 도달 (${escapeHtml(forecast.thresholds.warningPct)}% / ${escapeHtml(forecast.thresholds.criticalPct)}%)</span><strong>${escapeHtml(formatForecastEta(forecast.daysToWarning20))} / ${escapeHtml(formatForecastEta(forecast.daysToCritical50))}</strong></div>
-        </div>
-        <p class="meta">${
-          forecast.slopePctPerDay !== null
-            ? `회귀 기울기: ${forecast.slopePctPerDay >= 0 ? '+' : ''}${forecast.slopePctPerDay.toFixed(3)}%/일 · R²=${forecast.rSquared?.toFixed(3) ?? 'N/A'}`
-            : '회귀 추세선 산출 대기 (최소 1시간 간격 스냅샷 2건 필요)'
-        }${
-          forecast.primaryDrivers.length > 0
-            ? ` · 주요 요인: ${forecast.primaryDrivers.map(d => escapeHtml(`${d.labelKo} (${d.valueText})`)).join(', ')}`
-            : ''
-        }</p>
-      </section>`
-    : '';
-
   const diagnostics = buildReportDiagnosticsSummary(record, badBlocks, forecastOptions?.smartSnapshots);
-  const wearSection = `<section class="card">
-    <h2>마모도 기반 수명 예측 (Wear TTF) 및 펌웨어 오류 요약</h2>
-    <div class="split">
-      <div>
-        <p class="meta"><strong>Wear TTF</strong> · 상태: <strong>${escapeHtml(diagnostics.wear.riskTierLabelKo)}</strong> · 지표: ${escapeHtml(diagnostics.wear.metricLabelKo)}</p>
-        ${
-          diagnostics.wear.supported
-            ? `<div class="grid">
-                <div class="kpi"><span>현재 마모도</span><strong>${diagnostics.wear.currentWearPct !== null ? `${diagnostics.wear.currentWearPct.toFixed(1)}%` : 'N/A'}</strong></div>
-                <div class="kpi"><span>예상 도달 (${escapeHtml(diagnostics.wear.thresholdPct)}%)</span><strong>${escapeHtml(diagnostics.wear.projectedTtfLabelKo)}</strong></div>
-                <div class="kpi"><span>회귀 기울기</span><strong>${diagnostics.wear.slopePerDay !== null ? `${diagnostics.wear.slopePerDay >= 0 ? '+' : ''}${diagnostics.wear.slopePerDay.toFixed(3)}%/d` : '기준선'}</strong></div>
-              </div>
-              <p class="meta">표본 ${escapeHtml(diagnostics.wear.sampleCount)}건${diagnostics.wear.rSquared !== null ? ` · R²=${escapeHtml(diagnostics.wear.rSquared.toFixed(3))}` : ''}${diagnostics.wear.projectedFailureDateIso ? ` · 목표일 ${escapeHtml(diagnostics.wear.projectedFailureDateIso.slice(0, 10))}` : ''}</p>`
-            : `<p class="meta">${escapeHtml(diagnostics.wear.reasonKo || '마모도 기반 OLS 회귀 산출을 위한 S.M.A.R.T. 마모 속성이 없습니다.')}</p>`
-        }
-      </div>
-      <div>
-        <p class="meta"><strong>펌웨어 오류 요약</strong> · 총 ${escapeHtml(diagnostics.firmware.counts.total)}건 · 코드 ${escapeHtml(diagnostics.firmware.counts.uniqueCodes)}종</p>
-        <div class="grid">
-          <div class="kpi"><span>치명</span><strong>${escapeHtml(diagnostics.firmware.counts.critical)}</strong></div>
-          <div class="kpi"><span>오류</span><strong>${escapeHtml(diagnostics.firmware.counts.error)}</strong></div>
-          <div class="kpi"><span>주의</span><strong>${escapeHtml(diagnostics.firmware.counts.warning)}</strong></div>
-          <div class="kpi"><span>LBA 매핑</span><strong>${escapeHtml(diagnostics.firmware.counts.withLbaCount)}</strong></div>
-        </div>
-        ${
-          diagnostics.firmware.topIssues.length > 0
-            ? `<ul class="issue-list">${diagnostics.firmware.topIssues
-                .slice(0, 4)
-                .map(
-                  it =>
-                    `<li><code>${escapeHtml(it.code)}</code> ${escapeHtml(it.summary)} (${escapeHtml(it.count)}건${it.sampleLba !== null ? ` · #${escapeHtml(it.sampleLba.toLocaleString())}` : ''})</li>`
-                )
-                .join('')}</ul>`
-            : diagnostics.firmware.surfaceErrorCodes.length > 0
-            ? `<p class="meta">표면 오류 코드: ${diagnostics.firmware.surfaceErrorCodes.map(c => escapeHtml(`${c.code}(${c.count})`)).join(', ')}</p>`
-            : '<p class="meta">검출된 펌웨어 경고/오류 항목이 없습니다.</p>'
-        }
-      </div>
+  const firmwareSection = `<section class="card">
+    <h2>펌웨어 오류 요약</h2>
+    <p class="meta">총 ${escapeHtml(diagnostics.firmware.counts.total)}건 · 코드 ${escapeHtml(diagnostics.firmware.counts.uniqueCodes)}종</p>
+    <div class="grid">
+      <div class="kpi"><span>치명</span><strong>${escapeHtml(diagnostics.firmware.counts.critical)}</strong></div>
+      <div class="kpi"><span>오류</span><strong>${escapeHtml(diagnostics.firmware.counts.error)}</strong></div>
+      <div class="kpi"><span>주의</span><strong>${escapeHtml(diagnostics.firmware.counts.warning)}</strong></div>
+      <div class="kpi"><span>LBA 매핑</span><strong>${escapeHtml(diagnostics.firmware.counts.withLbaCount)}</strong></div>
     </div>
+    ${
+      diagnostics.firmware.topIssues.length > 0
+        ? `<ul class="issue-list">${diagnostics.firmware.topIssues
+            .slice(0, 4)
+            .map(
+              it =>
+                `<li><code>${escapeHtml(it.code)}</code> ${escapeHtml(it.summary)} (${escapeHtml(it.count)}건${it.sampleLba !== null ? ` · #${escapeHtml(it.sampleLba.toLocaleString())}` : ''})</li>`
+            )
+            .join('')}</ul>`
+        : diagnostics.firmware.surfaceErrorCodes.length > 0
+        ? `<p class="meta">표면 오류 코드: ${diagnostics.firmware.surfaceErrorCodes.map(c => escapeHtml(`${c.code}(${c.count})`)).join(', ')}</p>`
+        : '<p class="meta">검출된 펌웨어 경고/오류 항목이 없습니다.</p>'
+    }
   </section>`;
 
   const badRows =
@@ -1049,8 +808,7 @@ export function buildHtmlReportDocument(
       <div class="kpi"><span>배드섹터</span><strong>${escapeHtml(record.badCount)}</strong></div>
     </div>
   </section>
-  ${forecastSection}
-  ${wearSection}
+  ${firmwareSection}
   <section class="card">
     <h2>검출된 결함 목록</h2>
     <table><thead><tr><th>No.</th><th>LBA</th><th>상태</th><th>지연</th><th>코드</th></tr></thead><tbody>${badRows}</tbody></table>

@@ -9,14 +9,10 @@ import {
   HardDrive, 
   Cpu, 
   Usb,
-  Layers, 
   Sparkles, 
-  Download,
-  Terminal,
   FileCode2,
   ShieldCheck,
   Activity,
-  Lock,
   Scale
 } from 'lucide-react';
 
@@ -187,10 +183,10 @@ export const AboutModal: React.FC<AboutModalProps> = ({
               <div className="p-2.5 rounded bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-1 col-span-1 sm:col-span-2">
                 <div className="font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1 text-rose-500">
                   <ShieldCheck className="w-3.5 h-3.5" />
-                  S.M.A.R.T. 배드섹터 제로필 수복 & 하드웨어 예비 트랙 재할당(Remap) 엔진
+                  S.M.A.R.T. 배드섹터 제로필 수복 & 재검증 엔진
                 </div>
                 <p className="text-slate-500 dark:text-slate-400 leading-relaxed text-[10px]">
-                  단순 경고를 넘어 ATA WRITE DMA / NVMe Write Zeroes 제로필로 논리적 ECC 패리티/CRC 오류를 초기화 수복하고, 응답 불능 물리 섹터는 컨트롤러 레벨에서 Spare Reserve Track(ID 05h/C5h)으로 즉시 재할당 처리합니다.
+                  읽기 불가/불안정 구간에 제로필(0x00) 쓰기 및 재판독 검증을 수행하여 논리적 읽기 불량 섹터 복구 또는 CMR HDD의 예비 섹터 재할당을 시도합니다. (SMR·SSD·NVMe·USB 브릿지는 하드웨어 05h 치환을 보장하지 않습니다.)
                 </p>
               </div>
             </div>
@@ -237,7 +233,7 @@ export const AboutModal: React.FC<AboutModalProps> = ({
               </li>
               <li className="flex items-start gap-1.5">
                 <span className="text-emerald-500 font-bold">✓</span>
-                <span><strong>자동 인스톨러 패키징</strong>: GitHub Releases에 Windows 전용 독립 실행 파일(DiskBadSectorScanner.exe) 및 인스톨러 패키지 자동 첨부.</span>
+                <span><strong>필수 4종 자동 패키징</strong>: GitHub Releases에 Setup 인스톨러, 데스크톱 포터블 ZIP, WinPE Full All-in-One ZIP, WinPE Lite ZIP 4종 배포.</span>
               </li>
               <li className="flex items-start gap-1.5">
                 <span className="text-emerald-500 font-bold">✓</span>

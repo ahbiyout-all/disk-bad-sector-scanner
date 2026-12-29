@@ -13,8 +13,6 @@ import {
   RefreshCw,
   Sun,
   Usb,
-  Volume2,
-  VolumeX,
   Zap
 } from 'lucide-react';
 
@@ -26,8 +24,6 @@ export interface NavbarProps {
   onToggleMobileMenu: () => void;
   isDarkMode: boolean;
   onToggleDarkMode: () => void;
-  isMuted: boolean;
-  onToggleMute: () => void;
   notificationPermission: NotificationPermission;
   notificationsEnabled?: boolean;
   onRequestNotification: () => void;
@@ -50,8 +46,6 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
   onToggleMobileMenu,
   isDarkMode,
   onToggleDarkMode,
-  isMuted,
-  onToggleMute,
   notificationPermission,
   notificationsEnabled = true,
   onRequestNotification,
@@ -211,27 +205,6 @@ export const Navbar: React.FC<NavbarProps> = React.memo(({
 
         {/* Segmented Compact Controls Group */}
         <div className="flex items-center h-8 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090D16] divide-x divide-slate-200 dark:divide-slate-700 overflow-hidden">
-          <button
-            type="button"
-            onClick={onToggleMute}
-            title={
-              en
-                ? isMuted ? 'Unmute audio alerts' : 'Mute audio alerts'
-                : isMuted ? '오디오 알림 음소거 해제' : '오디오 알림 음소거'
-            }
-            aria-label={
-              en
-                ? isMuted ? 'Unmute audio alerts' : 'Mute audio alerts'
-                : isMuted ? '오디오 알림 음소거 해제' : '오디오 알림 음소거'
-            }
-            className="h-full px-2 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer flex items-center justify-center"
-          >
-            {isMuted ? (
-              <VolumeX className="w-3.5 h-3.5 text-slate-400" />
-            ) : (
-              <Volume2 className="w-3.5 h-3.5 text-emerald-500" />
-            )}
-          </button>
 
           <button
             type="button"

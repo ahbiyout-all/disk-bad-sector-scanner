@@ -19,6 +19,7 @@ import {
   Plus,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   StopCircle,
   Trash2,
   Unlock,
@@ -37,6 +38,7 @@ import {
   buildRepairReportJson,
   clampChunkSectors,
   collectUnreadableRangesFromSources,
+  computeOptimalSafeRepairProfile,
   estimateRepairWorkload,
   evaluateRepairWriteSafety,
   executeBadSectorRangeRepair,
@@ -54,6 +56,8 @@ import {
 import { AdaptiveScanTracker, formatScanDuration } from '../utils/scanSpeedAndEta';
 import { formatFriendlyDiskLabel } from '../utils/recoveryDisplayLabels';
 import { evaluateCloneBeforeRepairReadiness } from '../utils/postScanGuidance';
+import { isBrowserMountedDrive } from '../utils/browserImageMount';
+import { isTauriDesktopRuntime } from '../utils/nativeDriveEngine';
 import { ModalNoticeBanner } from './shared/ModalNoticeBanner';
 import { ModalEmptyState } from './shared/ModalEmptyState';
 import { CloneBeforeRepairGate } from './shared/CloneBeforeRepairGate';
@@ -130,12 +134,15 @@ export const BadSectorRepairPanel: React.FC<BadSectorRepairPanelProps> = ({
   const en = locale === 'en';
   const sectorSize = drive.hardwareSpecs?.logicalSectorSize || 512;
   const maxLba = drive.totalSectors > 0 ? drive.totalSectors - 1 : null;
+  const isNativePhysicalRepair = isTauriDesktopRuntime() && !isBrowserMountedDrive(drive);
 
   const [mode, setMode] = useState<RepairPipelineMode>('verify_only');
   const [pattern, setPattern] = useState<RepairPatternId>('zero_00');
   const [chunkSectors, setChunkSectors] = useState<number>(128);
   const [maxRetries, setMaxRetries] = useState<number>(2);
   const [verifyAfterWrite, setVerifyAfterWrite] = useState<boolean>(true);
+  const [preserveReadableSectors, setPreserveReadableSectors] = useState<boolean>(true);
+  const [bisectOnFailure, setBisectOnFailure] = useState<boolean>(true);
   const [stopOnError, setStopOnError] = useState<boolean>(false);
   const [includeCritical, setIncludeCritical] = useState<boolean>(false);
   const [mergeGap, setMergeGap] = useState<number>(0);
@@ -233,6 +240,25 @@ export const BadSectorRepairPanel: React.FC<BadSectorRepairPanelProps> = ({
         locale
       }),
     [drive, readOnlyLocked, mode, isScanning, locale]
+  );
+
+  const optimalProfile = useMemo(
+    () => computeOptimalSafeRepairProfile(drive),
+    [drive]
+  );
+
+  const destructiveSafety = useMemo(
+    () =>
+      mode === optimalProfile.mode
+        ? safety
+        : evaluateRepairWriteSafety({
+            drive,
+            readOnlyLocked,
+            mode: optimalProfile.mode,
+            isScanning,
+            locale
+          }),
+    [drive, readOnlyLocked, mode, optimalProfile.mode, safety, isScanning, locale]
   );
 
   const workload = useMemo(
@@ -380,17 +406,54 @@ export const BadSectorRepairPanel: React.FC<BadSectorRepairPanelProps> = ({
     abortRef.current?.abort();
   };
 
-  const handleRun = async () => {
-    if (isRunning || ranges.length === 0) return;
-    if (!safety.allowed) {
+  const handleRun = async (override?: {
+    targetRanges?: BadLbaRange[];
+    mode?: RepairPipelineMode;
+    pattern?: RepairPatternId;
+    chunkSectors?: number;
+    maxRetries?: number;
+    verifyAfterWrite?: boolean;
+    preserveReadableSectors?: boolean;
+    bisectOnFailure?: boolean;
+    backoffRetryMs?: number;
+    smartReallocUsed?: boolean;
+  }) => {
+    const activeRanges = override?.targetRanges ?? ranges;
+    const effMode = override?.mode ?? mode;
+    const effPattern = override?.pattern ?? pattern;
+    const effChunkSectors = clampChunkSectors(override?.chunkSectors ?? chunkSectors);
+    const effMaxRetries = override?.maxRetries ?? maxRetries;
+    const effVerify = override?.verifyAfterWrite ?? verifyAfterWrite;
+    const effPreserve = override?.preserveReadableSectors ?? preserveReadableSectors;
+    const effBisect = override?.bisectOnFailure ?? bisectOnFailure;
+    const effBackoff = override?.backoffRetryMs ?? (effMode === 'deep_realloc' ? optimalProfile.backoffRetryMs : 0);
+    const effSmart = Boolean(override?.smartReallocUsed);
+
+    if (isRunning || activeRanges.length === 0) return;
+
+    const effSafety =
+      effMode === mode
+        ? safety
+        : evaluateRepairWriteSafety({
+            drive,
+            readOnlyLocked,
+            mode: effMode,
+            isScanning,
+            locale
+          });
+
+    if (!effSafety.allowed) {
       setStatusMessage({
         tone: 'danger',
         title: en ? 'Operation blocked by safety guard' : '안전 보호 장치에 의해 차단되었습니다',
-        description: safety.reason
+        description: effSafety.reason
       });
       return;
     }
-    if (mode !== 'verify_only' && !confirmationSatisfied) {
+    const effConfirmOk =
+      !effSafety.requiresConfirmation ||
+      (backupConfirmed && confirmPhrase.trim().toUpperCase() === REPAIR_CONFIRMATION_PHRASE);
+    if (effMode !== 'verify_only' && !effConfirmOk) {
       setStatusMessage({
         tone: 'warning',
         title: en
@@ -400,9 +463,17 @@ export const BadSectorRepairPanel: React.FC<BadSectorRepairPanelProps> = ({
       return;
     }
     if (
-      mode !== 'verify_only' &&
+      effMode !== 'verify_only' &&
       onBeforeRecoveryAction &&
-      !onBeforeRecoveryAction(en ? 'Bad Sector Zero-Fill Repair' : '배드섹터 제로필 수복')
+      !onBeforeRecoveryAction(
+        effSmart
+          ? en
+            ? 'One-Click Safe Sector Recovery'
+            : '원클릭 안전 배드섹터 복구'
+          : en
+          ? 'Bad Sector Zero-Fill Repair'
+          : '배드섹터 제로필 수복'
+      )
     ) {
       return;
     }
@@ -413,15 +484,15 @@ export const BadSectorRepairPanel: React.FC<BadSectorRepairPanelProps> = ({
 
     setIsRunning(true);
     setProgressPct(0);
-    setActiveLba(ranges[0].startLba);
+    setActiveLba(activeRanges[0].startLba);
     setThroughputMbSec(0);
     setElapsedSec(0);
     setEtaSec(null);
     setLogs([]);
     setLastReport(null);
     setStatusMessage(null);
-    setRanges(prev =>
-      prev.map(r => ({
+    setRanges(
+      activeRanges.map(r => ({
         ...r,
         status: 'pending',
         sectorsAttempted: 0,
@@ -435,14 +506,18 @@ export const BadSectorRepairPanel: React.FC<BadSectorRepairPanelProps> = ({
     try {
       const report = await executeBadSectorRangeRepair(
         drive,
-        ranges,
+        activeRanges,
         blocks,
         {
-          mode,
-          pattern,
-          chunkSectors: clampChunkSectors(chunkSectors),
-          maxRetries,
-          verifyAfterWrite,
+          mode: effMode,
+          pattern: effPattern,
+          chunkSectors: effChunkSectors,
+          maxRetries: effMaxRetries,
+          verifyAfterWrite: effVerify,
+          preserveReadableSectors: effPreserve,
+          bisectOnFailure: effBisect,
+          backoffRetryMs: effBackoff,
+          smartReallocUsed: effSmart,
           stopOnError,
           locale
         },
@@ -478,9 +553,22 @@ export const BadSectorRepairPanel: React.FC<BadSectorRepairPanelProps> = ({
 
       if (!isMountedRef.current) return;
       setLastReport(report);
-      if (report.repairedBlockIds.length > 0 && mode !== 'verify_only' && !report.aborted) {
+      if (report.repairedBlockIds.length > 0 && effMode !== 'verify_only' && !report.aborted) {
         onRepairSectors(drive.id, report.repairedBlockIds, report.latencyByBlockId);
       }
+
+      const preservedNote =
+        report.preservedSectors && report.preservedSectors > 0
+          ? en
+            ? ` · ${report.preservedSectors.toLocaleString()} healthy sector(s) preserved`
+            : ` · 정상 섹터 ${report.preservedSectors.toLocaleString()}개 보존`
+          : '';
+      const isolatedNote =
+        report.isolatedBadLbas && report.isolatedBadLbas.length > 0
+          ? en
+            ? ` · ${report.isolatedBadLbas.length} exact bad LBA(s) isolated`
+            : ` · 손상 LBA ${report.isolatedBadLbas.length}개 정밀 분리`
+          : '';
 
       if (report.unsupportedReason) {
         setStatusMessage({
@@ -493,36 +581,38 @@ export const BadSectorRepairPanel: React.FC<BadSectorRepairPanelProps> = ({
           tone: 'warning',
           title: en ? 'Repair session aborted by user' : '작업이 사용자에 의해 중단되었습니다',
           description: en
-            ? `Processed ${report.rangesProcessed} range(s) before abort.`
-            : `중단 전 ${report.rangesProcessed}개 구간이 처리되었습니다.`
+            ? `Processed ${report.rangesProcessed} range(s) before abort.${preservedNote}`
+            : `중단 전 ${report.rangesProcessed}개 구간이 처리되었습니다.${preservedNote}`
         });
       } else if (report.sectorsFailed === 0) {
         setStatusMessage({
           tone: 'success',
           title:
-            mode === 'verify_only'
+            effMode === 'verify_only'
               ? en
                 ? `All ${report.sectorsVerified.toLocaleString()} sector(s) passed read verification`
                 : `총 ${report.sectorsVerified.toLocaleString()}개 섹터 읽기 검증 정상 완료`
               : en
-              ? `Repaired and verified ${report.sectorsRepaired.toLocaleString()} sector(s)`
-              : `총 ${report.sectorsRepaired.toLocaleString()}개 섹터 수복 및 검증 완료`,
+              ? `Safe recovery complete (${report.sectorsRepaired.toLocaleString()} repaired${preservedNote})`
+              : `안전 복구 완료 (수복 ${report.sectorsRepaired.toLocaleString()}개${preservedNote})`,
           description:
             report.bytesWritten > 0
               ? en
                 ? `Total written: ${formatBytesHuman(report.bytesWritten)}. Export the audit report if needed.`
                 : `총 기록량: ${formatBytesHuman(report.bytesWritten)}. 필요 시 감사 리포트를 내려받으세요.`
-              : undefined
+              : en
+              ? 'All targeted sectors were already readable; no destructive writes were performed.'
+              : '대상 섹터가 모두 정상 읽기가 가능하여 덮어쓰기를 생략하고 보존했습니다.'
         });
       } else {
         setStatusMessage({
           tone: 'warning',
           title: en
-            ? `Completed with ${report.sectorsFailed.toLocaleString()} failed sector(s)`
-            : `${report.sectorsFailed.toLocaleString()}개 실패 섹터가 남아 있습니다`,
+            ? `Completed with ${report.sectorsFailed.toLocaleString()} failed sector(s)${isolatedNote}`
+            : `${report.sectorsFailed.toLocaleString()}개 실패 섹터가 남아 있습니다${isolatedNote}`,
           description: en
-            ? 'Unrecoverable sectors likely indicate physical media damage. Clone remaining healthy data immediately and replace the drive.'
-            : '수복되지 않은 섹터는 물리적 매체 손상 가능성이 높습니다. 정상 데이터를 즉시 클로닝 후 드라이브 교체를 권장합니다.'
+            ? `Unrecoverable sectors likely indicate physical media damage.${preservedNote} Clone remaining healthy data immediately and replace the drive.`
+            : `수복되지 않은 섹터는 물리적 매체 손상 가능성이 높습니다.${preservedNote} 정상 데이터를 즉시 클로닝 후 드라이브 교체를 권장합니다.`
         });
       }
     } catch (err) {
@@ -540,6 +630,49 @@ export const BadSectorRepairPanel: React.FC<BadSectorRepairPanelProps> = ({
         setIsRunning(false);
       }
     }
+  };
+
+  const handleOneClickSafeRecovery = async () => {
+    const targetRanges =
+      ranges.length > 0
+        ? ranges
+        : collectUnreadableRangesFromSources({
+            drive,
+            blocks,
+            errorLogs,
+            scanRecords,
+            includeCritical,
+            maxMergeGap: mergeGap
+          });
+    if (targetRanges.length === 0) {
+      setStatusMessage({
+        tone: 'info',
+        title: en ? 'No detected bad sectors to recover' : '복구할 배드섹터가 없습니다',
+        description: en
+          ? 'Run a surface scan first or enter a target LBA range manually.'
+          : '먼저 표면 검사를 실행하거나 LBA 구간을 직접 추가해 주세요.'
+      });
+      return;
+    }
+    setMode(optimalProfile.mode);
+    setPattern(optimalProfile.pattern);
+    setChunkSectors(optimalProfile.chunkSectors);
+    setMaxRetries(optimalProfile.maxRetries);
+    setVerifyAfterWrite(optimalProfile.verifyAfterWrite);
+    setPreserveReadableSectors(optimalProfile.preserveReadableSectors);
+    setBisectOnFailure(optimalProfile.bisectOnFailure);
+    await handleRun({
+      targetRanges,
+      mode: optimalProfile.mode,
+      pattern: optimalProfile.pattern,
+      chunkSectors: optimalProfile.chunkSectors,
+      maxRetries: optimalProfile.maxRetries,
+      verifyAfterWrite: optimalProfile.verifyAfterWrite,
+      preserveReadableSectors: optimalProfile.preserveReadableSectors,
+      bisectOnFailure: optimalProfile.bisectOnFailure,
+      backoffRetryMs: optimalProfile.backoffRetryMs,
+      smartReallocUsed: true
+    });
   };
 
   const handleExportCsv = () => {
@@ -706,6 +839,78 @@ export const BadSectorRepairPanel: React.FC<BadSectorRepairPanelProps> = ({
               </span>
             </div>
 
+            {/* One-Click Adaptive Safe Recovery Card */}
+            <div className="rounded-md border border-blue-200 dark:border-blue-800/70 bg-blue-50/70 dark:bg-blue-950/25 p-3 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-xs font-bold text-blue-900 dark:text-blue-200">
+                  <Sparkles className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+                  <span>{en ? 'One-Click Adaptive Safe Recovery' : '원클릭 안전 복구 (자동 최적화)'}</span>
+                </div>
+                <button
+                  type="button"
+                  disabled={
+                    isRunning ||
+                    !destructiveSafety.allowed ||
+                    !backupConfirmed ||
+                    confirmPhrase.trim().toUpperCase() !== REPAIR_CONFIRMATION_PHRASE
+                  }
+                  onClick={() => void handleOneClickSafeRecovery()}
+                  className="h-8 px-3 rounded-md bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
+                >
+                  <Sparkles className="w-3.5 h-3.5 shrink-0" />
+                  <span>{en ? 'One-Click Safe Recover' : '원클릭 안전 복구 실행'}</span>
+                </button>
+              </div>
+              <p className="text-[11px] leading-relaxed text-blue-900/85 dark:text-blue-200/85">
+                {en ? optimalProfile.summaryEn : optimalProfile.summaryKo}
+              </p>
+              {!destructiveSafety.allowed ? (
+                <p className="text-[10px] font-medium text-amber-800 dark:text-amber-300">
+                  {destructiveSafety.reason}
+                </p>
+              ) : mode === 'verify_only' ? (
+                <div className="pt-1.5 border-t border-blue-200/70 dark:border-blue-800/60 space-y-1.5">
+                  <label className="flex items-start gap-2 text-[10px] text-slate-700 dark:text-slate-300 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={backupConfirmed}
+                      disabled={isRunning}
+                      onChange={e => setBackupConfirmed(e.target.checked)}
+                      className="mt-0.5 rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500"
+                    />
+                    <span>
+                      {en
+                        ? 'I have backed up/cloned unreadable ranges and understand overwritten sectors are erased.'
+                        : '읽기 불가 구간의 중요 파일을 백업/클로닝했으며 덮어쓴 섹터 데이터가 삭제됨을 확인합니다.'}
+                    </span>
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <label
+                      htmlFor="repair-oneclick-confirm-phrase"
+                      className="text-[10px] font-medium text-slate-600 dark:text-slate-400 whitespace-nowrap"
+                    >
+                      {en ? `Type ${REPAIR_CONFIRMATION_PHRASE}:` : `확인 문구(${REPAIR_CONFIRMATION_PHRASE}):`}
+                    </label>
+                    <input
+                      id="repair-oneclick-confirm-phrase"
+                      type="text"
+                      value={confirmPhrase}
+                      disabled={isRunning}
+                      onChange={e => setConfirmPhrase(e.target.value)}
+                      placeholder={REPAIR_CONFIRMATION_PHRASE}
+                      className="flex-1 h-7 px-2 rounded border border-blue-300 dark:border-blue-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 font-mono text-[11px] uppercase focus:outline-none focus:border-blue-500"
+                    />
+                  </div>
+                </div>
+              ) : (
+                <p className="text-[10px] text-slate-600 dark:text-slate-400">
+                  {en
+                    ? `Automatically imports detected bad LBAs, preserves healthy sectors, isolates exact bad LBAs, and runs 2-pass refresh + verify after backup confirmation (${REPAIR_CONFIRMATION_PHRASE}).`
+                    : `백업 확인 체크 및 "${REPAIR_CONFIRMATION_PHRASE}" 입력 후 클릭 한 번으로 배드섹터 자동 불러오기 → 정상 섹터 보존 → 이진 분할 분리 → 2패스 재할당·재판독까지 일괄 수행합니다.`}
+                </p>
+              )}
+            </div>
+
             {/* Pipeline Mode Selector */}
             <div className="space-y-1.5">
               <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
@@ -746,17 +951,18 @@ export const BadSectorRepairPanel: React.FC<BadSectorRepairPanelProps> = ({
                 <div className="grid grid-cols-3 gap-1.5">
                   {[
                     { id: 'zero_00' as const, label: '0x00 Zero', desc: en ? 'Standard' : '표준 제로필' },
-                    { id: 'ones_ff' as const, label: '0xFF Ones', desc: en ? 'High-Bit' : '전체 1 패턴' },
-                    { id: 'refresh_ff_00' as const, label: '0xFF → 0x00', desc: en ? 'Dual Pass' : '2회 교차' }
+                    { id: 'ones_ff' as const, label: '0xFF Ones', desc: en ? 'Image only' : '이미지 전용' },
+                    { id: 'refresh_ff_00' as const, label: '0xFF → 0x00', desc: en ? 'Image only' : '이미지 전용' }
                   ].map(opt => {
                     const active = pattern === opt.id;
+                    const patternDisabled = isRunning || (isNativePhysicalRepair && opt.id !== 'zero_00');
                     return (
                       <button
                         key={opt.id}
                         type="button"
-                        disabled={isRunning}
+                        disabled={patternDisabled}
                         onClick={() => setPattern(opt.id)}
-                        className={`px-2.5 py-2 rounded-md border text-left transition-colors cursor-pointer disabled:opacity-50 ${
+                        className={`px-2.5 py-2 rounded-md border text-left transition-colors cursor-pointer disabled:opacity-45 disabled:cursor-not-allowed ${
                           active
                             ? 'border-blue-600 bg-blue-600/10 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
                             : 'border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-700 dark:text-slate-300 hover:border-slate-300 dark:hover:border-slate-700'
@@ -768,6 +974,13 @@ export const BadSectorRepairPanel: React.FC<BadSectorRepairPanelProps> = ({
                     );
                   })}
                 </div>
+                {isNativePhysicalRepair && (
+                  <p className="text-[10px] text-amber-700 dark:text-amber-300">
+                    {en
+                      ? 'On Windows physical disks, native Win32 repair runs OS soft-repair/zeroing only; custom 0xFF patterns apply only to mounted disk images (.img/.dd).'
+                      : 'Windows 물리 디스크는 OS 소프트 수복·제로필만 실행하며, 0xFF 사용자 지정 패턴은 마운트된 디스크 이미지(.img/.dd)에서만 적용됩니다.'}
+                  </p>
+                )}
               </div>
             )}
 
@@ -813,17 +1026,39 @@ export const BadSectorRepairPanel: React.FC<BadSectorRepairPanelProps> = ({
             {/* Boolean Flags */}
             <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-xs text-slate-700 dark:text-slate-300">
               {mode !== 'verify_only' && (
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={verifyAfterWrite}
-                    disabled={isRunning}
-                    onChange={e => setVerifyAfterWrite(e.target.checked)}
-                    className="rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500"
-                  />
-                  <span>{en ? 'Read-back verify after write' : '쓰기 후 재판독 검증'}</span>
-                </label>
+                <>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={preserveReadableSectors}
+                      disabled={isRunning}
+                      onChange={e => setPreserveReadableSectors(e.target.checked)}
+                      className="rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500"
+                    />
+                    <span>{en ? 'Preserve readable sectors (pre-probe)' : '정상 섹터 보존 (쓰기 전 읽기 검사)'}</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={verifyAfterWrite}
+                      disabled={isRunning}
+                      onChange={e => setVerifyAfterWrite(e.target.checked)}
+                      className="rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500"
+                    />
+                    <span>{en ? 'Read-back verify after write' : '쓰기 후 재판독 검증'}</span>
+                  </label>
+                </>
               )}
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={bisectOnFailure}
+                  disabled={isRunning}
+                  onChange={e => setBisectOnFailure(e.target.checked)}
+                  className="rounded border-slate-300 dark:border-slate-600 text-blue-600 focus:ring-blue-500"
+                />
+                <span>{en ? 'Binary bisect failing chunks' : '실패 구간 이진 분할 정밀 추적'}</span>
+              </label>
               <label className="inline-flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"

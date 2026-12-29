@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   DiskDrive,
-  DiskHardwareSpecs,
   PartitionEntryRecord,
   SmartSelfTestState,
   SmartSelfTestType,
@@ -30,7 +29,6 @@ import {
 } from '../utils/browserImageMount';
 import { parsePartitionTableFromRawBytes } from '../utils/partitionParser';
 import { triggerBlobDownload } from '../utils/realRecoveryEngine';
-import { soundManager } from '../utils/audio';
 
 export interface BridgeDiagnosticsState {
   tauriAvailable: boolean;
@@ -239,7 +237,6 @@ export function useHardwareDrives({
       const updated = await checkNativeEngineConnection(true);
       setSelectedDriveId(mounted.id);
       onDriveAutoSelectedRef.current?.(mounted);
-      soundManager.playSuccess();
       dispatchNotification(
         '진단용 FAT32 디스크 이미지 마운트 완료',
         `${mounted.model} (${updated.length}개 장치 활성) — 표면 검사 및 복구 도구를 바로 실행할 수 있습니다.`
@@ -260,7 +257,6 @@ export function useHardwareDrives({
       drivesRef.current = updated;
       setSelectedDriveId(mounted.id);
       onDriveAutoSelectedRef.current?.(mounted);
-      soundManager.playClick();
       dispatchNotification(
         '배드섹터 체험용 데모 볼륨 마운트 완료',
         `${mounted.model} — 지연·위험·배드섹터 시뮬레이션 구간이 포함된 가상 이미지로, 실제 디스크와는 무관합니다.`
@@ -284,7 +280,6 @@ export function useHardwareDrives({
       await checkNativeEngineConnection(true);
       setSelectedDriveId(mounted.id);
       onDriveAutoSelectedRef.current?.(mounted);
-      soundManager.playSuccess();
       dispatchNotification(
         '로컬 디스크 이미지 마운트 완료',
         `${file.name} (${(file.size / (1024 * 1024)).toFixed(2)} MB) 장치가 연결되었습니다.`
@@ -301,7 +296,6 @@ export function useHardwareDrives({
     const exported = await exportMountedBrowserImageBlob(activeDrive.id);
     if (exported) {
       triggerBlobDownload(exported.blob, exported.fileName);
-      soundManager.playSuccess();
     }
   }, [activeDrive]);
 
@@ -309,7 +303,6 @@ export function useHardwareDrives({
     setIsRescanningDrives(true);
     try {
       const updated = await checkNativeEngineConnection(true);
-      soundManager.playClick();
       if (updated.length > 0) {
         dispatchNotification(
           '디스크 장치 재검색 완료',
@@ -548,25 +541,6 @@ export function useHardwareDrives({
     return () => clearInterval(timer);
   }, [hasRunningSmartSelfTest, handlePollSmartSelfTest]);
 
-  const handleBenchmarkComplete = useCallback(
-    (driveId: string, specsPatch: Partial<DiskHardwareSpecs>) => {
-      setDrives(prev =>
-        prev.map(d =>
-          d.id === driveId && d.hardwareSpecs
-            ? {
-                ...d,
-                hardwareSpecs: {
-                  ...d.hardwareSpecs,
-                  ...specsPatch
-                }
-              }
-            : d
-        )
-      );
-    },
-    []
-  );
-
   const handleTriggerLocalImagePicker = useCallback(() => {
     localImageInputRef.current?.click();
   }, []);
@@ -611,7 +585,6 @@ export function useHardwareDrives({
     handleDetectPartitionBounds,
     handlePollTemperatures,
     handlePollSmartSelfTest,
-    handleRunSmartSelfTest,
-    handleBenchmarkComplete
+    handleRunSmartSelfTest
   };
 }

@@ -571,23 +571,6 @@ export async function queryIntegrityEngineStatus(): Promise<IntegrityEngineStatu
   }
 }
 
-export async function computeBufferIntegrityDigest(
-  raw: Uint8Array | number[]
-): Promise<IntegrityDigestReport> {
-  const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw);
-  if (isTauriDesktopRuntime()) {
-    try {
-      const invoke = (window as any).__TAURI__.core.invoke;
-      return (await invoke('compute_integrity_digest', {
-        bytes: Array.from(bytes)
-      })) as IntegrityDigestReport;
-    } catch {
-      // Fallback to TypeScript mathematical parity
-    }
-  }
-  return computeBufferIntegrityDigestSync(bytes);
-}
-
 export async function evaluateExtentIntegrityNative(
   extents: IntegrityFileExtent[],
   badLbas: number[],

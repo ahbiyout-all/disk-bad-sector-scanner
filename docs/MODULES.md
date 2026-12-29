@@ -5,7 +5,7 @@
 - **소속**: [CISNet](https://www.cisnet.co.kr)
 - **공식 기술 블로그**: [ahbiyoutvibe.blogspot.com](https://ahbiyoutvibe.blogspot.com/)
 - **라이선스**: Apache-2.0
-- **버전**: v4.8.1 (USB 쓰기 금지 5계층 진단/복구 · 전 계층 심층 감사 안정화 & 문서/버전 정합성 완료)
+- **버전**: v4.9.1 (저가치/미적용 모듈 완전 정리 · 자아성찰 심층 감사 오류 수정 · 문서 및 전 계층 버전 정합성 완료)
 
 ---
 
@@ -23,9 +23,9 @@ Disk Bad Sector Scanner는 고성능 하드웨어 표면 정밀 진단 시스템
   - `src/utils/recovery/deletedFilesScanner.ts` (3,536줄 → 887줄, 재수출): `src/utils/recovery/deletedFiles/{scannerHelpers,scannerTypes,ext4Scanner,ntfsScanner,fat32Scanner,exfatScanner}.ts`.
   - `src/components/LbaFileTracerModal.tsx` (2,387줄 → 1,800줄, v4.7.9): `src/components/lbaTracer/{tracerTreeHelpers.ts,LbaFileHeatmapPanel.tsx,LbaTraceBulkRepairBanner.tsx,LbaTraceExtentTable.tsx}`.
   - `src/components/BadSectorRepairPanel.tsx` & `src/components/recoveryWizard/WizardSafetyGuidePanel.tsx`: 판독 불가 LBA 범위 제로필/재판독 검증 수복 도구 및 복구 마법사 단계별 안전 리매핑/파티션 복구 가이드.
-  - `src/components/HealthSummaryDashboard.tsx` & `src/components/health/*`: `HealthOverviewCards.tsx`, `PredictivePrognosticsPanel.tsx`, `SmartAttributesTablePanel.tsx`, `FirmwareDiagnosticLogStream.tsx`(벤더별 오류 로그 스트림 + Grid/Hex/Trace/Repair 크로스링크), `WearRegressionTtfChart.tsx`(마모도 OLS 회귀 TTF 예측 차트), `src/utils/{firmwareDiagnosticLogEngine,wearRegressionEngine}.ts`.
-  - `src/utils/smartFailureForecast.ts`, `src/utils/reportDiagnosticsSummary.ts`, `src/components/settings/ForecastRiskThresholdCard.tsx` & `src/utils/reportGenerator.ts` (v4.7.7 ~ v4.8.0): `ForecastRiskThresholds` 자동 경보 설정, `buildForecastSummaryFromScanRecord` 예측 고장 확률, `buildReportDiagnosticsSummary` 마모 수명 예측(Wear TTF) + 펌웨어 오류 요약을 `FleetOverviewDashboard`, `ReportModal`, A4 PDF(Section 6~7), 독립 HTML(`escapeHtml` XSS 방어), UTF-8 BOM CSV에 실시간 연동.
-  - `src/components/shared/{ModalNoticeBanner,ModalEmptyState}.tsx`: 5종 톤(`info`/`warning`/`danger`/`demo`/`success`) 공용 안내 배너 및 빈 상태 컴포넌트(`LbaFileTracerModal`, `LbaImageClonerModal`, `PartitionRecoveryWorkbench`, `DiskHardwareDetailsModal`, `ReportModal`, `SectorHexPartitionModal`, `SmartFailureForecastChart` 적용).
+  - `src/components/HealthSummaryDashboard.tsx` & `src/components/health/*`: `HealthOverviewCards.tsx`, `SmartAttributesTablePanel.tsx`, `FirmwareDiagnosticLogStream.tsx`(벤더별 오류 로그 스트림 + Grid/Hex/Trace/Repair 크로스링크), `src/utils/firmwareDiagnosticLogEngine.ts`. (고정 상수 기반 `PredictivePrognosticsPanel`, `WearRegressionTtfChart`, `ForecastRiskThresholdCard`, `wearRegressionEngine`, `smartFailureForecast`는 v4.9.1에서 제거)
+  - `src/utils/reportDiagnosticsSummary.ts` & `src/utils/reportGenerator.ts` (v4.8.0 ~ v4.9.1): `buildReportDiagnosticsSummary` 펌웨어/표면 오류 요약 집계를 `ReportModal`, A4 PDF, 독립 HTML(`escapeHtml` XSS 방어), UTF-8 BOM CSV에 실시간 연동.
+  - `src/components/shared/{ModalNoticeBanner,ModalEmptyState}.tsx`: 5종 톤(`info`/`warning`/`danger`/`demo`/`success`) 공용 안내 배너 및 빈 상태 컴포넌트(`LbaFileTracerModal`, `LbaImageClonerModal`, `PartitionRecoveryWorkbench`, `DiskHardwareDetailsModal`, `ReportModal`, `SectorHexPartitionModal` 적용).
   - `src/utils/usbWriteLockManager.ts` & `src/components/UsbWriteLockPanel.tsx` (`ExternalDeviceModal` 통합, v4.8.1): 샌드박스·디스크 읽기 전용·레지스트리 `WriteProtect`·볼륨 dirty 비트·하드웨어 EOL/물리 스위치 5계층 쓰기 금지 원인 분류, OS/부팅 드라이브 차단 가드 및 복구 명령어(`diskpart`/`reg`/`chkdsk`) 가이드 제공.
 - **복구 마법사 서브모듈 (`src/components/UserRecoveryWizardModal.tsx`, 7,714줄 → 2,128줄)**:
   - `src/hooks/useWizardWindowLayout.ts`: 모달 창 리사이즈/최대화/로컬 크기 영속화 및 워크벤치 패널 높이 계산.
@@ -83,6 +83,7 @@ Disk Bad Sector Scanner는 고성능 하드웨어 표면 정밀 진단 시스템
 | **23. USB 쓰기 금지 진단/복구 · 오류 경로 페일세이프 & 문서/버전 정합성 심층 감사 (v4.8.1)** | 표면 검사 배치 루프 예외 시 무한 재시도·수복 후 버킷/선택 블록 미동기화·재검사 stale 드라이브 덮어쓰기, 클론(`LbaImageClonerModal`) 브라우저/Tauri 예외 누락 및 OPFS 미영속화, 보고서 내보내기 무응답 실패, 마법사 네이티브 쓰기 실패 은닉, 파티션 탐색 stale 응답, 하드웨어 상세 재스캔 실패 초록 배너/IDENTIFY 예외 미포착, 클릭 억제 타이머 미정리, `VendorDiagnosticsModal` 오탈자 및 `MODULES.md` 과거 버전 라벨 잔존 | `useSurfaceScanEngine` 배치 `catch` 자동 일시정지·수복 버킷 재계산·재검사 stale 가드, `LbaImageClonerModal` `try/catch/finally`·OPFS 갱신, `ReportModal` 오류 배너, `useWizardExportAndDocuments` 실패 파일 집계, `useWizardScanRunner` 탐색 가드, `HistoryAndComparison` `.catch()`, `DiskHardwareDetailsModal`/`identifyAndFeatures` 오류 배너·구조화 반환, `useSectorGridInteractions` 타이머 정리, `VendorDiagnosticsModal` 오탈자 교정 및 전 계층 **`v4.8.1`**(`2026-12-27`) 동기화 |
 | **24. 삭제파일 복구 결과 친화적 디스크명 표시 · CSV 수식 주입 방어 & 버전 단일화 감사 (v4.8.1)** | 복구 결과 UI/CSV에서 원시 `\\.\PhysicalDriveN` 경로가 노출되거나 소스 디스크 맥락이 부족함, `useWizardExportAndDocuments` `loadedScanDocMeta` 타입 불일치, `formatFriendlyDiskLabel`의 중복 드라이브 문자/용량·원시 `PhysicalDriveN` 폴백, `wizardStep4Export.ts` `escapeCsvCell`의 수식 주입(`=`,`+`,`-`,`@`) 미중화, `UserRecoveryWizardModal` 하드코딩 `fallbackVersion` 및 `projectInfo.ts` 날짜 불일치(`2026-12-27`) | `formatFriendlyDiskLabel` 정규화 및 간편/전문가 모드·완료 요약(툴팁)·CSV `SourceDisk` 열(`sourceDiskName` 단일 원천) 적용, `escapeCsvCell` 수식 접두사 중화 구현, `PROJECT_INFO.versionNumber`/`buildDate`(`2026-12-28`) 단일화, `docs/*` 정합성 동기화 및 `tests/recoveryFriendlyDiskLabel.test.ts` 검증 |
 | **25. 일상 UX 명확화 · 원클릭 권장 단계 · 수복 전 복제 가이드 · 중복/잡파일 필터링 & `v4.9.0` 도약 (v4.9.0)** | 검사 완료 후 사용자가 복제·추적·보고서·수복 중 무엇을 먼저 해야 할지 직관성이 낮음, 제로필 수복 전 백업 유도 UI 부재, 복구 결과 내 중복 카빙/MFT 항목과 임시 잡파일 누적, 메인/플릿/이력/복제/추적/보고서 화면 간 디스크명 포맷 불일치 | `postScanGuidance.ts`·`ScanCompletionSummaryModal` 원클릭 복제 우선 안내, `CloneBeforeRepairGate`·`BadSectorRepairPanel` 3단계 가이드, `identifyDuplicateArtifactIds` + 간편/전문가 모드 중복·잡파일 숨김, 전 앱 `formatFriendlyDiskLabel` 통일 및 전 계층 **`v4.9.0`** 동기화 |
+| **26. 저가치/미적용 모듈 완전 정리 · 자아성찰 심층 감사 오류 수정 & `v4.9.1` 정합성 완료 (v4.9.1)** | 무음 오디오 설정(`audio.ts`/`OptionsModal`), 고정 상수 기반 수명 예측 UI/리포트(`smartFailureForecast`/`wearRegressionEngine`/`WearRegressionTtfChart`/`ForecastRiskThresholdCard`/`PredictivePrognosticsPanel`), 호환용 잔존 `SmartRemapModal`/벤치마크/`all_vendors`/파괴적 Tier 2 USB 쓰기 UI, 미배선 UI props(`HighRiskSectorClusterWidget` `onSelectLba`·`HelpGuideModal` `onOpenVendorDiagnostics`), `HardwareToolsWorkbench` dead `'remap'` 폴백, 전역 미사용 import/변수 잔존 | 저가치·미적용 UI/유틸 10종 완전 제거, `HighRiskSectorClusterWidget` `지도 보기` 및 `HelpGuideModal` `제조사 진단` 실배선, `HardwareToolsWorkbench`·`OptionsModal`·`WizardStep1Scenario`·`AboutModal` 수정, 엄격 타입 체크(`noUnusedLocals`/`noUnusedParameters`) 0건 해소 및 문서·전 계층 **`v4.9.1`** 동기화 |
 
 ### 2.3 3대 순수 창작 알고리즘 및 Zero-Copy I/O 동작 원리
 
@@ -108,7 +109,7 @@ Disk Bad Sector Scanner는 고성능 하드웨어 표면 정밀 진단 시스템
 ### 2.4 신규 순수 창작 포렌식·수리연산 DLL (`DiskSentinelForensics.dll`)
 - **개발 목적**: Windows 디바이스 핸들에 의존하지 않고 원시 바이트 버퍼와 텔레메트리 배열만으로 고성능 통계·포렌식·파티션 무결성 검증을 수행하는 독립 C ABI 라이브러리 (`docs/DiskSentinel_Forensics_DLL_Specification.md` 참조).
 - **탑재 6대 익스포트 API**:
-  1. `DSF_GetForensicsEngineInfo`: 엔진 버전(`4.8.1`), 기능 비트마스크 및 `"123456789"` 표준 CRC32(`0xCBF43926`) 자체 테스트 검증.
+  1. `DSF_GetForensicsEngineInfo`: 엔진 버전(`4.9.1`), 기능 비트마스크 및 `"123456789"` 표준 CRC32(`0xCBF43926`) 자체 테스트 검증.
   2. `DSF_AnalyzeSectorTelemetryZScore`: **Welford 단일 패스 분산** 기반 Z-Score 밴딩 및 `maxBlockIdGap`을 반영한 물리적 연속 열화 클러스터 탐지.
   3. `DSF_ComputeExtentBadDensityHeatmap`: **$O(N \log M)$ 이진 탐색** 기반 단편화 파일 익스텐트 배드섹터 밀도 히트맵 매핑.
   4. `DSF_ComputeSectorEntropyAndPattern`: **256-bin 섀넌 엔트로피($H = -\sum p \log_2 p$)**, All-0x00/0xFF 소거 NAND, 32비트 반복 패턴 및 IEEE CRC32 분석.
@@ -119,17 +120,17 @@ Disk Bad Sector Scanner는 고성능 하드웨어 표면 정밀 진단 시스템
 ### 2.5 순수 창작 위험 지표·지연 변동성 DLL (`DiskSentinelPredictive.dll`)
 - **개발 목적**: 커널 핸들 비의존 환경에서 S.M.A.R.T.·NVMe 마모·온도·연속 LBA 지연 샘플을 결합해 참고용 위험 지수(고정 상수 휴리스틱 RUL/열화 지표)와 읽기 지연 변동성을 연산하는 독립 C ABI 라이브러리 (`docs/DiskSentinel_Predictive_DLL_Specification.md` 참조).
 - **탑재 5대 익스포트 API & Tauri IPC 연동**:
-  1. `DSP_GetPredictiveEngineInfo`: 엔진 버전(`4.8.1`), 기능 마스크(`0x0F`) 및 Weibull($1 - e^{-1}$)·OLS($R^2 = 1.0$) 결정적 수학 자가 테스트 검증.
-  2. `DSP_ComputeWeibullRul`: 매체별(HDD/SATA SSD/NVMe/USB) 고정 기준 상수($\beta, \eta$) 기반 참고용 Weibull 조건부 위험 지수·중앙값 RUL(일) 산출. (제조사 필드 고장 데이터셋으로 보정된 실측 확률이 아님)
+  1. `DSP_GetPredictiveEngineInfo`: 엔진 버전(`4.9.1`), 기능 마스크(`0x0F`) 및 Weibull($1 - e^{-1}$)·OLS($R^2 = 1.0$) 결정적 수학 자가 테스트 검증.
+  2. `DSP_ComputeWeibullRul`: 매체별(HDD/SATA SSD/NVMe/USB) 고정 기준 상수($\beta, \eta$) 기반 참고용 Weibull 조건부 위험 지수·중앙값 RUL(일) 산출. *(C ABI 호환 유지용; TS UI/리포트 카드는 v4.9.1에서 제거)*
   3. `DSP_AnalyzeAcousticSeekProfile`: 연속 읽기 지연 **RMSSD 변동성 지터**, 순차 vs 스트라이드 지터 분리, FTL GC/헤드 재시도 마이크로 스톨 버스트 및 변동비 연산. (마이크/물리 음향 센서 계측이 아닌 I/O 지연 기반 지표)
-  4. `DSP_EvaluateThermalWearStress`: Arrhenius 열가속 방정식($E_a=0.7\text{eV}, T_{\text{ref}}=35^\circ\text{C}$) 기반 참고용 등가 노화 시간, 일일 TBW 쓰기율 및 잔여 연수 추정.
+  4. `DSP_EvaluateThermalWearStress`: Arrhenius 열가속 방정식($E_a=0.7\text{eV}, T_{\text{ref}}=35^\circ\text{C}$) 기반 참고용 등가 노화 시간, 일일 TBW 쓰기율 및 잔여 연수 추정. *(C ABI 호환 유지용)*
   5. `DSP_ProjectSmartDegradationTrend`: 중심화 2-Pass OLS 선형 회귀로 일 변화율, $R^2$, 30일 전망치 및 주의/위험 임계치 도달 예상 일수 산출.
-- **Tauri 통합**: `src-tauri/src/main.rs`가 Windows에서 `LoadLibraryW`로 `DiskSentinelPredictive.dll`을 동적 로드하고, Rust/TypeScript 동일 수리 패리티 fallback과 함께 `LatencyHistogramDashboard`, `HealthSummaryDashboard`, `SmartAttributeTrendChart`에 실시간 반영합니다.
+- **Tauri 통합**: `src-tauri/src/main.rs`가 Windows에서 `LoadLibraryW`로 `DiskSentinelPredictive.dll`을 동적 로드하고, Rust/TypeScript 동일 수리 패리티 fallback과 함께 `LatencyHistogramDashboard`와 `SmartAttributeTrendChart`에 실시간 반영합니다.
 
 ### 2.6 신규 순수 창작 데이터 복구·MFT·보안 소거 검증 DLL (`DiskSentinelRecovery.dll`)
 - **개발 목적**: 커널 디바이스 핸들 없이 순수 원시 섹터/MFT 버퍼와 ddrescue 도메인 구간을 고속 복구·해독·검증하는 독립 C ABI 라이브러리 (`docs/DiskSentinel_Recovery_DLL_Specification.md` 참조).
 - **탑재 7대 익스포트 API & Tauri IPC 연동**:
-  1. `DSR_GetRecoveryEngineInfo`: 엔진 버전(`4.8.1`), 기능 마스크(`0x0F`), 16-시그니처 규칙 수 및 CRC32(`0xCBF43926`)·`Xoshiro256**` 결정적 자가 테스트 검증.
+  1. `DSR_GetRecoveryEngineInfo`: 엔진 버전(`4.9.1`), 기능 마스크(`0x0F`), 16-시그니처 규칙 수 및 CRC32(`0xCBF43926`)·`Xoshiro256**` 결정적 자가 테스트 검증.
   2. `DSR_InspectRecoveryCarveBuffer`: JPEG/PNG/PDF/ZIP/MP4/RIFF/GIF/BMP/7z/RAR/GZIP/SQLite3/ELF/PE/NTFS `$Boot`/Text 16+ 포맷 헤더·푸터 EOF 판별 및 **Hamming Distance(1~2bit 반전)** 손상 헤더 복원.
   3. `DSR_ParseNtfsMftRecord`: 512B 섹터 말미 **USA Fixup** 인플레이스 복원, `$STANDARD_INFORMATION`/`$FILE_NAME`(Win32>POSIX>DOS 우선 UTF-16LE→UTF-8)·비거주 `$DATA` 가변 VarInt Runlist 디코딩.
   4. `DSR_ScanMftBufferForCluster`: 대용량 `$MFT` 배치 버퍼에서 특정 `targetLcn` 클러스터 및 `$MFT` 상주 `targetLba` 영향 파일 일괄 고속 스캔.
@@ -141,7 +142,7 @@ Disk Bad Sector Scanner는 고성능 하드웨어 표면 정밀 진단 시스템
 ### 2.7 신규 순수 창작 무결성·Bit-Rot·Diff·Watchdog DLL (`DiskSentinelIntegrity.dll`)
 - **개발 목적**: 커널 디바이스 핸들 없이 스트리밍 FIPS 180-4 SHA-256 다이제스트·IEEE CRC32·FNV-1a64, 물리 익스텐트 Bit-Rot/배드섹터 생존성 평가, 시점 간 S.M.A.R.T. 열화 속도(Diff), 플릿 Watchdog SLA 규칙 매트릭스를 단일 네이티브 C ABI 엔진으로 통합 연산하는 제5 순수 창작 라이브러리 (`docs/DiskSentinel_Integrity_DLL_Specification.md` 참조).
 - **탑재 8대 익스포트 API & 동작 원리**:
-  1. `DSI_GetIntegrityEngineInfo`: 엔진 버전(`4.8.1-integrity`), 기능 마스크(`0x0F`), 8개 익스포트 수 및 **4종 KAT 자가진단**(FIPS 180-4 SHA-256(`"abc"`), Slicing-by-8 CRC32(`"123456789"` == `0xCBF43926`), 익스텐트 이진 탐색 중첩 KAT, 스캔 Diff 열화 KAT) 즉시 검증.
+  1. `DSI_GetIntegrityEngineInfo`: 엔진 버전(`4.9.1-integrity`), 기능 마스크(`0x0F`), 8개 익스포트 수 및 **4종 KAT 자가진단**(FIPS 180-4 SHA-256(`"abc"`), Slicing-by-8 CRC32(`"123456789"` == `0xCBF43926`), 익스텐트 이진 탐색 중첩 KAT, 스캔 Diff 열화 KAT) 즉시 검증.
   2. `DSI_Sha256Init` / `DSI_Sha256Update` / `DSI_Sha256Final`: 112B `#pragma pack(push, 8)` 컨텍스트 기반 대용량 파일 64KB 청크 무제한 스트리밍 SHA-256 연산(Tauri `sha256_file_streaming`에서 Win32 DLL 직접 가속).
   3. `DSI_ComputeIntegrityDigest`: 단일 패스 메모리 버퍼에서 SHA-256 + Slicing-by-8 IEEE 802.3 CRC32 + FNV-1a64 다이제스트를 동시 산출.
   4. `DSI_EvaluateExtentIntegrity`: 배드섹터/고지연 LBA 배열 정렬·중복 제거 후 $O((E+B)\log B)$ `std::lower_bound` 구간 교차로 익스텐트 피해율, Bit-Rot 불일치 가중 위험도 및 최종 **생존성 점수(`survivabilityScore`, 0~100)** 산출.
@@ -156,9 +157,9 @@ Disk Bad Sector Scanner는 고성능 하드웨어 표면 정밀 진단 시스템
 ### 3.1 하드웨어 다이렉트 계층 (`src/services/nativeHostDrive.ts`)
 - 웹 브라우저 환경에서 실제 PC의 물리 드라이브 파일(`\\.\PhysicalDrive0`), 로컬 백업 이미지/VHD 파일(`createNativeDriveFromFile`)을 네이티브 DMA 방식으로 마운트하여 실시간 표면 블록 읽기 에뮬레이션 및 실제 I/O 프로토콜 처리.
 
-### 3.2 수복 워크플로우 엔진 (`src/components/SmartRemapModal.tsx`)
-- LBA 블록 대상 직접 Win32 제로필(`0x00`) 덮어쓰기, Read-Back 무결성 재판독 검증 및 전통적 CMR HDD 보류 섹터 재할당 요청 (SMR/SSD/NVMe/USB 브릿지에서는 물리 재할당 미보장 안내 명시).
-- 매체별(NVMe, SATA SSD, HDD, USB) 속도 프로필 기반 복구 예상 완료 시간 및 파일 시스템 손상 경고 2단계 안전 모달 탑재.
+### 3.2 수복 워크플로우 엔진 (`src/components/BadSectorRepairPanel.tsx`)
+- LBA 블록 대상 직접 Win32 제로필(`0x00`) 덮어쓰기, Read-Back 무결성 재판독 검증 및 전통적 CMR HDD 보류 섹터 재할당 요청 (SMR/SSD/NVMe/USB 브릿지에서는 물리 재할당 미보장 안내 및 수복 전 `CloneBeforeRepairGate` 3단계 가이드 명시).
+- 매체별(NVMe, SATA SSD, HDD, USB) 속도 프로필 기반 복구 예상 완료 시간 및 파일 시스템 손상·쓰기 잠금 해제 안전 절차를 제공합니다. *(레거시 독립 모달 `SmartRemapModal.tsx`는 v4.9.1에서 제거되어 복구 워크벤치 `배드섹터 수복` 탭으로 단일화되었습니다.)*
 
 ### 3.3 실시간 자동 업데이트 모듈 (`src/components/UpdateNotificationModal.tsx`)
 - GitHub Releases 최신 태그(`https://api.github.com/repos/AhBiYout-all/disk-bad-sector-scanner/releases/latest`)를 비동기 폴링하여 새 릴리스 감지 시 원클릭 업데이트 모달 표시.
@@ -179,8 +180,8 @@ Disk Bad Sector Scanner는 고성능 하드웨어 표면 정밀 진단 시스템
 - **네이티브 USB 토폴로지 & 동적 정책 API (`#26 DS_ProbeUsbTopology`, `#27 DS_ScanLbaBlockWithPolicy`)**:
   - Windows 레지스트리·PnP 트리(`cfgmgr32.dll`)·USB Hub IOCTL(`setupapi.dll`)을 통해 `bcdUSB`, 포트 Negotiated Speed(USB 1.1~USB4), 전송 드라이버(`USBSTOR` BOT / `UASPStor` UASP / `stornvme` PCIe 터널), 브릿지 칩셋 VID/PID를 실측해 C++·Rust·TypeScript 전 계층에 반영.
   - USB 버전(1.1 / 2.0 / 3.0 / 3.2 Gen2 / Gen2x2 / USB4) × 장치 클래스(Flash / SD UHS / External HDD / External SATA·NVMe SSD) 매트릭스에 따라 `chunkSectors`, `slowThresholdMs`, `criticalThresholdMs`, `maxRetries`, `cooldownEveryNBlocks`를 실시간 동적 튜닝하여 오탐(False Positive) 제거 및 과열/전압강하 방지.
-- **2단계 위조 용량 가드 (`probe_fake_capacity_checkpoints`, `runFakeCapacityGuardScan`)**:
-  - Tier 1 읽기 전용 2의 거듭제곱 LBA CRC32 앨리어싱 점검 + `PhysicalDrive0`/`C:` 영구 차단 보호가 적용된 선택적 Tier 2 `Xoshiro256**` 왕복 검증·원본 복원 지원 ([상세 명세서](USB_Surface_Scan_Matrix_Specification.md)).
+- **위조 용량 가드 (`probe_fake_capacity_checkpoints`, `runFakeCapacityGuardScan`)**:
+  - `ExternalDeviceModal` UI에서는 데이터 무손상 원칙에 따라 **Tier 1 읽기 전용** 2의 거듭제곱 LBA CRC32 앨리어싱·균일 패턴 점검(`tier1_readonly_alias`)을 수행합니다. *(파괴적 `tier2_prng` 쓰기 UI 트리거는 v4.9.1에서 제거되었으며, Rust/C++ 백엔드 가드는 하위 호환으로 유지됩니다)* ([상세 명세서](USB_Surface_Scan_Matrix_Specification.md)).
 
 ### 3.8 전체 디스크 플릿 비교 대시보드 (`src/components/FleetOverviewDashboard.tsx`)
 - 시스템에 장착된 모든 내·외장 물리 디스크의 건강 점수, 온도, 가동 시간, 링크 상태(`isLinkDowngraded`), 재할당/보류 섹터 카운트를 일목요연하게 비교하고 CSV/JSON 일괄 리포트를 생성합니다.
@@ -226,7 +227,7 @@ Disk Bad Sector Scanner는 고성능 하드웨어 표면 정밀 진단 시스템
 - `AdaptiveScanProgressTracker`는 일시정지/대기 시간(`pauseGapThresholdMs`)을 자동 제외하고 단기 EWMA + 중기 슬라이딩 윈도우·바이트/단계 보정 ETA를 결합해 진행률·속도 변동이 큰 작업에서도 안정적인 남은 시간을 제공합니다.
 
 ### 3.20 WinPE 스탠드얼론 · Full All-in-One 에디션 · 초경량 Lite & 데스크톱 실기능 보강 (`src-tauri/src/main.rs`, `src/native/rust/`, `src/native/winpe-lite/`, `build-winpe-lite.bat`, `scripts/package-winpe.mjs`)
-- **Full WinPE WebView2 & Full All-in-One 에디션(Mode 4)**: `HKLM\SYSTEM\CurrentControlSet\Control\MiniNT` 및 `X:\` 감지로 WinPE를 식별하고 Fixed Version WebView2(`--no-sandbox --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader`)·쓰기 가능한 `WebView2Data`·Explorer 미실행 트레이 바이패스를 적용합니다. `DiskBadSectorScanner-WinPE-Full-AllInOne-v4.8.1-x64.zip`은 Full WebView2-First 런처(`Start_DiskSentinel_WinPE_Full.cmd`), 번들 `WebView2Runtime`, MSVC 런타임, 6종 정적 CRT DLL, `WinPE_Lite` 자동 폴백 및 `Inject_WinPE_BootWim.ps1 -Edition FullAllInOne`(512MB scratch + 호스트 `mfplat.dll`/`d3d11.dll` System32 브릿지)을 통합해 WinPE에서도 데스크톱 전체 기능을 실행합니다.
+- **Full WinPE WebView2 & Full All-in-One 에디션(Mode 4)**: `HKLM\SYSTEM\CurrentControlSet\Control\MiniNT` 및 `X:\` 감지로 WinPE를 식별하고 Fixed Version WebView2(`--no-sandbox --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader`)·쓰기 가능한 `WebView2Data`·Explorer 미실행 트레이 바이패스를 적용합니다. `DiskBadSectorScanner-WinPE-Full-AllInOne-v4.9.1-x64.zip`은 Full WebView2-First 런처(`Start_DiskSentinel_WinPE_Full.cmd`), 번들 `WebView2Runtime`, MSVC 런타임, 6종 정적 CRT DLL, `WinPE_Lite` 자동 폴백 및 `Inject_WinPE_BootWim.ps1 -Edition FullAllInOne`(512MB scratch + 호스트 `mfplat.dll`/`d3d11.dll` System32 브릿지)을 통합해 WinPE에서도 데스크톱 전체 기능을 실행합니다.
 - **데스크톱 실기능 및 순수 Rust 폴백 완결성**: `src/native/rust/src/lib.rs`에 NVMe Admin Self-Test(`0x14` + Log Page `0x06`)와 ATA Security Erase(`0xF1->0xF3->0xF4` + `0xF6` 롤백)를 내장하고, `src-tauri/src/main.rs`는 `DiskSentinelDeepRecover.dll` 미배치 시 순수 Rust `DeepRecover` IPC 폴백(`rust-ipc-fallback`, NTFS `$MFT Resident` 인메모리 캐시 + 비정렬/`>2 TiB` `DiskSpans` 가드), Win32 대화상자 활성 오너 HWND(`get_active_dialog_owner_hwnd`), WinRT Toast + 6s NotifyIcon 폴백 및 백그라운드 `Tray Guardian` 상시 감시 스레드(`spawn_background_tray_guardian_monitor`)를 제공합니다.
 - **초경량 Pure-Rust WinPE Lite GUI (`DiskBadSectorScanner_WinPE_Lite.exe`, 목표 4~8 MB)**: WebView2 및 GPU 드라이버(OpenGL/DirectX) 없이 동작하도록 `src/native/winpe-lite/`에 `egui 0.29` 순수 CPU 소프트웨어 래스터라이저(`sw_rasterizer.rs`)와 Win32 `HWND` + `StretchDIBits` 호스트(`win32_host.rs`)를 구현했으며, `ui.rs`에 3종 복구 서브탭(`삭제/카빙 복구` · `LBA 파일 역추적` · `전문가 비트 카빙`), 취소 가능한 진행률 바, 필터/9컬럼 테이블, 2열 미리보기 서랍, BitLocker/LUKS 상태 연동 및 표면검사 지도 LBA 추적 바로가기를 탑재했습니다.
 - **공유 순수 Rust 코어(`src/native/rust/src/`)**: `speed_eta.rs`(SI 속도/일시정지 배제 ETA), `smart_db.rs`(13-계열 제조사 정규식 & 48비트 디코더), `volume_crypto.rs`(FIPS 197 AES/XTS/CBC/CCM BitLocker & LUKS v1/v2 휘발성 오버레이), `recovery_core.rs`(32-드라이브 탐색·50k LBA 검사·NTFS `$MFTMirr`/`$I30`/`$UsnJrnl`/`$LogFile`/`$Recycle.Bin`/`$Bitmap`·FAT32/exFAT/ext4 JBD2 깊이별 삭제 복구·28-시그니처 카빙·`trace_lba_owners`·`parse_hex_stream`/`inspect_carve_buffer_bytes`·`read_recovered_item_preview`·`0x00` 패딩/계층 추출·MBR/GPT 복원·3-Pass `ddrescue`·소프트 수복·NIST 소거 + 선택적 6-DLL 가속기)를 내장하며, WinPE 모드에서는 부팅 매체(`X:`)만 쓰기/소거/Tier-2 보호하고 오프라인 OS 디스크(`PhysicalDrive0`/`C:`)를 정상 해제합니다.
@@ -236,8 +237,8 @@ Disk Bad Sector Scanner는 고성능 하드웨어 표면 정밀 진단 시스템
 ## 4. 빌드 및 배포 자동화 파이프라인
 
 - **`build-dll.bat`**: MSVC (`cl.exe`) 및 MinGW (`g++.exe`)를 자동 감지하여 `DiskSentinelNativeCore.dll`, `DiskSentinelForensics.dll`, `DiskSentinelPredictive.dll`, `DiskSentinelRecovery.dll`, `DiskSentinelDeepRecover.dll`, `DiskSentinelIntegrity.dll` 6종을 원클릭 동시 빌드(`--winpe` 정적 CRT `/MT`·`-static` 지원).
-- **`build.bat`**: Vite 기반 웹 애플리케이션 프로덕션 패키징 및 Inno Setup 공식 인스톨러(`Output\DiskBadSectorScanner_Setup_v4.8.1.exe`) 자동 생성.
+- **`build.bat`**: Vite 기반 웹 애플리케이션 프로덕션 패키징 및 Inno Setup 공식 인스톨러(`Output\DiskBadSectorScanner_Setup_v4.9.1.exe`) 자동 생성.
 - **`build-winpe-lite.bat` & `build-winpe.bat` & `scripts/package-winpe.mjs`**: Mode 1(단일 무의존 Lite EXE), Mode 2(Lite EXE + 정적 CRT 6-DLL), Mode 3(Dual Lite-First + Full 공존), **Mode 4(Full All-in-One WinPE: `DiskBadSectorScanner_WinPE.exe` Full-First + Fixed `WebView2Runtime` + MSVC CRT + 6종 정적 CRT DLL + Lite 폴백)**, 통합 런처 및 DISM `-Edition Full|LiteSingle|LiteDll|Both|FullAllInOne` `boot.wim` 주입 스크립트(`Inject_WinPE_BootWim.ps1`) 일괄 스테이징.
 - **`setup.iss`**: Inno Setup 전용 무인 설치(`/VERYSILENT`), 폴더 풀림 개별 파일 설치, 기존 설치본 감지/덮어쓰기 질의, 6종 네이티브 바이너리 배포 및 Windows 방화벽 규칙 자동 등록.
-- **`.github/workflows/tauri-desktop.yml`**: Windows MSVC x64 환경에서 Microsoft Edge WebView2 Fixed Runtime을 자동 확보·검증하고 6종 `/MD` 및 `/MT` 순수 창작 DLL을 컴파일·스테이징한 뒤 Tauri v2 데스크톱 실행 파일(`--no-bundle`)과 필수 **4종 릴리스 패키지**만 생성·배포합니다: **공식 Inno Setup 인스톨러(`DiskBadSectorScanner_Setup_v4.8.1.exe`)**, **데스크톱 포터블 ZIP(`DiskBadSectorScanner-Desktop-Portable-v4.8.1-x64.zip`)**, **WinPE 전체 기능 올인원(`DiskBadSectorScanner-WinPE-Full-AllInOne-v4.8.1-x64.zip`)**, **WinPE 초경량(`DiskBadSectorScanner-WinPE-Lite-v4.8.1-x64.zip`)**.
+- **`.github/workflows/tauri-desktop.yml`**: Windows MSVC x64 환경에서 Microsoft Edge WebView2 Fixed Runtime을 자동 확보·검증하고 6종 `/MD` 및 `/MT` 순수 창작 DLL을 컴파일·스테이징한 뒤 Tauri v2 데스크톱 실행 파일(`--no-bundle`)과 필수 **4종 릴리스 패키지**만 생성·배포합니다: **공식 Inno Setup 인스톨러(`DiskBadSectorScanner_Setup_v4.9.1.exe`)**, **데스크톱 포터블 ZIP(`DiskBadSectorScanner-Desktop-Portable-v4.9.1-x64.zip`)**, **WinPE 전체 기능 올인원(`DiskBadSectorScanner-WinPE-Full-AllInOne-v4.9.1-x64.zip`)**, **WinPE 초경량(`DiskBadSectorScanner-WinPE-Lite-v4.9.1-x64.zip`)**.
 - **`git-push-auto.bat`**: 민감 정보 및 임시 파일을 자동 필터링하고 필수 소스만 GitHub에 안전 반영.

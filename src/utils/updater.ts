@@ -41,17 +41,16 @@ export function compareVersions(v1: string, v2: string): number {
 export async function checkForGithubReleaseUpdate(): Promise<UpdateCheckResult> {
   const currentVersion = PROJECT_INFO.version;
 
-  try {
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 5000);
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 5000);
 
+  try {
     const response = await fetch(PROJECT_INFO.repository.latestApiUrl, {
       signal: controller.signal,
       headers: {
         'Accept': 'application/vnd.github.v3+json'
       }
     });
-    clearTimeout(timeoutId);
 
     if (!response.ok) {
       return {
@@ -72,7 +71,7 @@ export async function checkForGithubReleaseUpdate(): Promise<UpdateCheckResult> 
     const parsedAssets: ReleaseAsset[] = rawAssets.map((asset: any) => {
       let platform: ReleaseAsset['platform'] = 'Universal Desktop';
       const lowerName = (asset.name || '').toLowerCase();
-      if (lowerName.includes('setup') || lowerName.includes('installer')) {
+      if (lowerName.includes('setup') || lowerName.includes('installer') || lowerName.endsWith('.msi')) {
         platform = 'Windows Installer';
       } else if (lowerName.endsWith('.exe')) {
         platform = 'Windows Standalone (.exe)';
@@ -118,5 +117,7 @@ export async function checkForGithubReleaseUpdate(): Promise<UpdateCheckResult> 
       source: 'error',
       errorMessage: error instanceof Error ? error.message : 'GitHub 릴리스 서버 연결 실패'
     };
+  } finally {
+    clearTimeout(timeoutId);
   }
 }

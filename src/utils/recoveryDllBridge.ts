@@ -576,25 +576,6 @@ export function inspectCarveBufferSync(raw: Uint8Array | number[]): RecoveryCarv
   };
 }
 
-export async function getRecoveryDllStatus(): Promise<RecoveryDllStatus> {
-  const native = await invokeTauriRecovery<RecoveryDllStatus>('inspect_recovery_dll_status');
-  if (native) return native;
-
-  const crc = dsrCrc32Ieee([49, 50, 51, 52, 53, 54, 55, 56, 57]);
-  const rng = new DsrXoshiro256StarStar(0x20260406n, 0n);
-  const sample = rng.next64();
-  return {
-    nativeDllLoaded: false,
-    dllPath: null,
-    version: '4.9.0-ts-parity',
-    capabilityMask: 0x0f,
-    selfTestPassed: crc === 0xcbf43926,
-    signatureRuleCount: 16,
-    selfTestCrc32: crc,
-    selfTestPrngSample: sample.toString()
-  };
-}
-
 export async function runRecoveryCarveInspection(
   bytes: Uint8Array | number[]
 ): Promise<RecoveryCarveInspectionReport | null> {

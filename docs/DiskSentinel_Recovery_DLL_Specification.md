@@ -6,7 +6,7 @@
 - **소속**: [CISNet](https://www.cisnet.co.kr)
 - **공식 기술 블로그**: [ahbiyoutvibe.blogspot.com](https://ahbiyoutvibe.blogspot.com/)
 - **라이선스**: Apache-2.0 (100% 독립 창작 알고리즘 및 소스 코드)
-- **엔진 버전**: v4.9.0 (ABI v1)
+- **엔진 버전**: v4.9.1 (ABI v1)
 - **대상 플랫폼**: Windows 10/11 x64·ARM64 (`DiskSentinelRecovery.dll`), Tauri v2 Rust `LoadLibraryW` 동적 로드 및 POSIX/Linux 크로스 플랫폼 C ABI 호환
 
 ---
@@ -22,7 +22,7 @@ Disk Bad Sector Scanner의 **Hexa-DLL(6-DLL) 순수 창작 아키텍처**에서:
 
 순수 창작 라이브러리인 **`DiskSentinelRecovery.dll`**은 커널 디바이스 핸들(`HANDLE`)에 일절 의존하지 않는 순수 바이트 버퍼 및 도메인 구간 연산 엔진으로서, **실제 손상 섹터 복구·NTFS 구조 역추적·보안 소거 검증·멀티패스 이미지 백업 스케줄링**의 4대 핵심 파이프라인을 네이티브 속도와 64비트 메모리 안전성으로 처리합니다.
 
-Penta-DLL 분업 체계 내 고유 역할:
+Hexa-DLL 분업 체계 내 고유 역할:
 1. **고정밀 다중 시그니처 카빙 & 비트 반전 내성**: 16종 이상의 파일 헤더 및 푸터/트레일러(EOF) 경계를 탐색해 절단 여부를 판별하고, 1~2비트 헤더 반전 손상을 **Hamming Distance(해밍 거리)**로 구출합니다.
 2. **NTFS `$MFT` 레코드 USA Fixup & 가변 부호 Runlist 디코딩**: 1024B/4096B MFT 레코드의 Update Sequence Array(USA) 섹터 말미 태그를 인플레이스 복원하고, `$STANDARD_INFORMATION`, `$FILE_NAME`(UTF-16LE→UTF-8 우선순위 네임스페이스), 비거주 `$DATA` 가변 부호 델타 Runlist를 단일 패스로 고속 해독합니다.
 3. **NIST SP 800-88 / DoD 5220.22-M 결정적 소거 패턴 & Read-Back 감사**: SplitMix64 시딩 기반 `Xoshiro256**` PRNG와 LBA 오프셋 바인딩으로 재현 가능한 소거 버퍼를 생성하고, Read-Back 섹터에서 단 1바이트의 잔존 데이터(`firstMismatchOffset`)도 즉시 검출합니다.
@@ -87,7 +87,7 @@ Penta-DLL 분업 체계 내 고유 역할:
 
 ```cpp
 extern "C" {
-  // 1. 엔진 버전(4.9.0), 기능 비트마스크(0x0F), 16-Signature 개수 및 CRC32/Xoshiro256** 자가 검증
+  // 1. 엔진 버전(4.9.1), 기능 비트마스크(0x0F), 16-Signature 개수 및 CRC32/Xoshiro256** 자가 검증
   DSR_API bool DSR_CALL DSR_GetRecoveryEngineInfo(DSREngineInfo* outInfo);
 
   // 2. 16+ 포맷 파일 카빙, EOF 트레일러 확인, Hamming 1~2bit 헤더 복원, 엔트로피/CRC32 산출

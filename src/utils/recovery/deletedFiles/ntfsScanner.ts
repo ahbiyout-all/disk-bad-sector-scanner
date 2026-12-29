@@ -8,7 +8,6 @@
 
 import {
   ArtifactCollisionState,
-  ArtifactEntryStatus,
   ArtifactValidationState,
   classifyExtensionCategory,
   decodeUtf16LeSegment,
@@ -18,7 +17,6 @@ import {
   readFaultTolerantRange,
   readMediaByteRange,
   readU16Le,
-  readU32Be,
   readU32Le,
   readU64Le,
   streamByteSpansFaultTolerant,
@@ -26,8 +24,6 @@ import {
   yieldToUi
 } from '../recoveryMediaIo';
 import {
-  detectContainerExtensionFromMagic,
-  extractEmbeddedOriginalFilenameFromBytes,
   extractRecycleBinKey,
   isBetterFilename,
   isDosShortAlias,
@@ -45,12 +41,10 @@ import {
   NumericSpan,
   findBadSectorOverlap,
   formatCollisionLabel,
-  looksLikeExfatDirCluster,
-  looksLikeFat32DirCluster,
   mergeNumericSpans,
   pointInMergedSpans
 } from './scannerHelpers';
-import type { FilesystemPartitionScanContext, VbrFilesystemScanContext } from './scannerTypes';
+import type { VbrFilesystemScanContext } from './scannerTypes';
 
 export async function scanNtfsPartitionDeletedFiles(ctx: VbrFilesystemScanContext): Promise<void> {
   const {
@@ -61,7 +55,6 @@ export async function scanNtfsPartitionDeletedFiles(ctx: VbrFilesystemScanContex
     depth,
     depthProfile,
     includeJournal,
-    includeCarve,
     filter,
     options,
     continuationFrom,
@@ -80,7 +73,6 @@ export async function scanNtfsPartitionDeletedFiles(ctx: VbrFilesystemScanContex
     emitProgressWithLiveFiles,
     vbr,
     vbrInfo,
-    bps,
     spc,
     clusterBytes
   } = ctx;

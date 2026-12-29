@@ -142,20 +142,15 @@ function makeSnapshots(): SmartHistorySnapshot[] {
   ];
 }
 
-test('buildReportDiagnosticsSummary computes wear TTF regression and firmware error breakdown from real history', () => {
+test('buildReportDiagnosticsSummary computes firmware error breakdown from real history', () => {
   const record = makeRecord();
   const badBlocks: SectorBlock[] = [
     { id: 42, lba: 42000, endLba: 42999, status: 'bad', responseTimeMs: -1, errorCode: 'UNC' },
     { id: 43, lba: 43000, endLba: 43999, status: 'critical', responseTimeMs: 620, errorCode: 'IDNF' },
   ];
 
-  const summary = buildReportDiagnosticsSummary(record, badBlocks, makeSnapshots(), BASE_MS);
-  assert.equal(summary.wear.supported, true);
-  assert.ok(summary.wear.currentWearPct !== null && summary.wear.currentWearPct >= 44);
-  assert.ok(summary.wear.slopePerDay !== null && summary.wear.slopePerDay > 0);
-  assert.ok(summary.wear.projectedTtfDays !== null && summary.wear.projectedTtfDays > 0);
-  assert.equal(summary.wear.sampleCount, 3);
-
+  const summary = buildReportDiagnosticsSummary(record, badBlocks, makeSnapshots());
+  assert.equal('wear' in summary, false);
   assert.ok(summary.firmware.counts.total > 0);
   assert.ok(summary.firmware.counts.critical + summary.firmware.counts.error + summary.firmware.counts.warning > 0);
   assert.ok(summary.firmware.surfaceErrorCodes.some(c => c.code === 'UNC' && c.count === 1));
@@ -173,15 +168,15 @@ test('buildReportDiagnosticsSummary handles clean record without smart snapshots
     healthScore: 100,
     smartSnapshot: [],
   });
-  const summary = buildReportDiagnosticsSummary(cleanRecord, [], [], BASE_MS);
-  assert.equal(summary.wear.supported, false);
+  const summary = buildReportDiagnosticsSummary(cleanRecord, [], []);
+  assert.equal('wear' in summary, false);
   assert.equal(summary.firmware.counts.critical, 0);
   assert.equal(summary.firmware.counts.error, 0);
   assert.equal(summary.firmware.topIssues.length, 0);
   assert.equal(summary.firmware.totalSurfaceFaults, 0);
 });
 
-test('buildHtmlReportDocument renders Wear TTF and firmware error summary and escapes untrusted fields', () => {
+test('buildHtmlReportDocument renders firmware error summary without Wear TTF and escapes untrusted fields', () => {
   const record = makeRecord({
     driveModel: 'Unsafe <script>alert(1)</script> SSD',
   });
@@ -190,9 +185,9 @@ test('buildHtmlReportDocument renders Wear TTF and firmware error summary and es
   ];
 
   const html = buildHtmlReportDocument(record, badBlocks, { smartSnapshots: makeSnapshots() });
-  assert.ok(html.includes('Wear TTF'));
+  assert.ok(!html.includes('Wear TTF'));
   assert.ok(html.includes('펌웨어 오류 요약'));
-  assert.ok(html.includes('4.9.0'));
+  assert.ok(html.includes('4.9.1'));
   assert.ok(!html.includes('<script>alert(1)</script>'));
   assert.ok(!html.includes('<img src=x onerror=alert(1)>'));
   assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
@@ -212,7 +207,7 @@ test('ReportModal and SectorGrid render cleanly under React SSR', () => {
       onClose: () => {},
     })
   );
-  assert.ok(reportHtml.includes('Wear TTF'));
+  assert.ok(!reportHtml.includes('Wear TTF'));
   assert.ok(reportHtml.includes('펌웨어 오류 요약'));
   assert.ok(reportHtml.includes('REC-V480-001'));
 
@@ -234,7 +229,7 @@ test('ReportModal and SectorGrid render cleanly under React SSR', () => {
   assert.ok(gridHtml.length > 100);
 });
 
-test('SectorGrid hook extraction, v4.9.0 manifest parity, and zero email leak guards pass', () => {
+test('SectorGrid hook extraction, v4.9.1 manifest parity, and zero email leak guards pass', () => {
   const root = process.cwd();
   const sectorGridSource = fs.readFileSync(path.join(root, 'src/components/SectorGrid.tsx'), 'utf8');
   const canvasHookPath = path.join(root, 'src/hooks/useSectorGridCanvas.ts');
@@ -256,11 +251,11 @@ test('SectorGrid hook extraction, v4.9.0 manifest parity, and zero email leak gu
   const projectInfo = fs.readFileSync(path.join(root, 'src/config/projectInfo.ts'), 'utf8');
   const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
 
-  assert.equal(pkg.version, '4.9.0');
-  assert.equal(pkgLock.version, '4.9.0');
-  assert.equal(pkgLock.packages?.['']?.version, '4.9.0');
-  assert.ok(projectInfo.includes("versionNumber: '4.9.0'"));
-  assert.ok(projectInfo.includes("buildDate: '2026-12-28'"));
+  assert.equal(pkg.version, '4.9.1');
+  assert.equal(pkgLock.version, '4.9.1');
+  assert.equal(pkgLock.packages?.['']?.version, '4.9.1');
+  assert.ok(projectInfo.includes("versionNumber: '4.9.1'"));
+  assert.ok(projectInfo.includes("buildDate: '2026-12-29'"));
   assert.ok(!projectInfo.includes('4.7.9'));
   assert.ok(!readme.includes('4.7.9'));
 

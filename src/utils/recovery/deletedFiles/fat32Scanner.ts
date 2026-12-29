@@ -8,78 +8,47 @@
 
 import {
   ArtifactCollisionState,
-  ArtifactEntryStatus,
-  ArtifactValidationState,
   classifyExtensionCategory,
-  decodeUtf16LeSegment,
-  findSequence,
   formatByteSize,
   matchesCategoryFilter,
   readFaultTolerantRange,
   readMediaByteRange,
   readU16Le,
-  readU32Be,
   readU32Le,
-  readU64Le,
   RecoveredFileArtifact,
   streamByteSpansFaultTolerant,
   validateRecoveredContainerBytes,
   yieldToUi
 } from '../recoveryMediaIo';
 import {
-  detectContainerExtensionFromMagic,
-  extractEmbeddedOriginalFilenameFromBytes,
-  extractRecycleBinKey,
-  isBetterFilename,
-  isDosShortAlias,
-  parseRecycleBinIMetadata
-} from '../../recoveryEnhancements';
-import {
-  applyNtfsIndxUsaFixup,
-  DetailedNtfsMftRecord,
-  filetimeToIso,
-  NtfsI30IndexEntry,
-  parseDetailedNtfsRecord,
-  parseNtfsI30IndexNode
-} from '../ntfsMftBinary';
-import {
   findBadSectorOverlap,
   formatCollisionLabel,
-  looksLikeExfatDirCluster,
-  looksLikeFat32DirCluster,
-  mergeNumericSpans,
-  pointInMergedSpans
+  looksLikeFat32DirCluster
 } from './scannerHelpers';
-import type { FilesystemPartitionScanContext, VbrFilesystemScanContext } from './scannerTypes';
+import type { VbrFilesystemScanContext } from './scannerTypes';
 
 export async function scanFat32PartitionDeletedFiles(ctx: VbrFilesystemScanContext): Promise<void> {
   const {
     target,
     part,
     sectorSize,
-    totalBytes,
     depth,
     depthProfile,
-    includeJournal,
-    includeCarve,
     filter,
     options,
     continuationFrom,
     priorArtifacts,
     recovered,
-    recycleBinIMap,
     knownNameHints,
     discoveredOffsets,
     activeByteSpansRaw,
     partitionCursors,
-    maxMftRecordsCap,
     maxDirQueueCap,
     activeFilesPerFsCap,
     upsertStageCoverage,
     buildCoverageReport,
     emitProgressWithLiveFiles,
     vbr,
-    vbrInfo,
     bps,
     spc,
     clusterBytes

@@ -8,7 +8,6 @@ import {
 } from '../types';
 import { DiskSentinelMigrationBundle } from '../utils/dataMigration';
 import { UserSmartAliasRecord } from '../utils/smartAttributeCatalog';
-import { ForecastRiskThresholds } from '../utils/smartFailureForecast';
 import { HelpCircle, Info, Settings } from 'lucide-react';
 import { OptionsModal, OptionsModalSubTab } from './OptionsModal';
 import { HelpGuideModal } from './HelpGuideModal';
@@ -21,8 +20,6 @@ export interface SettingsWorkbenchProps {
   locale: AppLocale;
   isDarkMode: boolean;
   onToggleDarkMode: () => void;
-  isMuted: boolean;
-  onToggleMute: () => void;
   notificationPermission: NotificationPermission;
   notificationsEnabled: boolean;
   onRequestNotification: () => void;
@@ -33,8 +30,6 @@ export interface SettingsWorkbenchProps {
   onToggleAutoRepairMode: () => void;
   customSmartThresholds: CustomSmartThresholdRule[];
   onUpdateCustomSmartThresholds: (rules: CustomSmartThresholdRule[]) => void;
-  forecastRiskThresholds?: ForecastRiskThresholds;
-  onUpdateForecastRiskThresholds?: (next: ForecastRiskThresholds) => void;
   customSmartAliases?: UserSmartAliasRecord[];
   activeDriveSmartAttributes: DriveSmartAttribute[];
   scanRecords: SavedScanRecord[];
@@ -59,8 +54,6 @@ export const SettingsWorkbench: React.FC<SettingsWorkbenchProps> = ({
   locale,
   isDarkMode,
   onToggleDarkMode,
-  isMuted,
-  onToggleMute,
   notificationPermission,
   notificationsEnabled,
   onRequestNotification,
@@ -71,8 +64,6 @@ export const SettingsWorkbench: React.FC<SettingsWorkbenchProps> = ({
   onToggleAutoRepairMode,
   customSmartThresholds,
   onUpdateCustomSmartThresholds,
-  forecastRiskThresholds,
-  onUpdateForecastRiskThresholds,
   customSmartAliases = [],
   activeDriveSmartAttributes,
   scanRecords,
@@ -150,8 +141,6 @@ export const SettingsWorkbench: React.FC<SettingsWorkbenchProps> = ({
             initialSubTab={optionsInitialSubTab}
             isDarkMode={isDarkMode}
             onToggleDarkMode={onToggleDarkMode}
-            isMuted={isMuted}
-            onToggleMute={onToggleMute}
             notificationPermission={notificationPermission}
             notificationsEnabled={notificationsEnabled}
             onRequestNotification={onRequestNotification}
@@ -162,8 +151,6 @@ export const SettingsWorkbench: React.FC<SettingsWorkbenchProps> = ({
             onToggleAutoRepairMode={onToggleAutoRepairMode}
             customSmartThresholds={customSmartThresholds}
             onUpdateCustomSmartThresholds={onUpdateCustomSmartThresholds}
-            forecastRiskThresholds={forecastRiskThresholds}
-            onUpdateForecastRiskThresholds={onUpdateForecastRiskThresholds}
             customSmartAliases={customSmartAliases}
             activeDriveSmartAttributes={activeDriveSmartAttributes}
             scanRecords={scanRecords}

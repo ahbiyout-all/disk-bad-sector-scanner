@@ -7,7 +7,7 @@
 ; =====================================================================
 
 #ifndef AppVersion
-#define AppVersion "4.9.0"
+#define AppVersion "4.9.1"
 #endif
 
 [Setup]
@@ -75,8 +75,10 @@ Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Disk Bad Se
 Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Disk Bad Sector Scanner v{#AppVersion}"" dir=in action=allow program=""{app}\DiskBadSectorScanner.exe"" enable=yes"; Flags: runhidden; Check: PrimaryExeExists; StatusMsg: "Registering firewall rule (Disk Bad Sector Scanner v{#AppVersion})..."
 Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Disk Bad Sector Scanner (Outbound)"" dir=out action=allow program=""{app}\DiskBadSectorScanner.exe"" enable=yes"; Flags: runhidden; Check: PrimaryExeExists; StatusMsg: "Registering outbound firewall rule..."
 Filename: "netsh"; Parameters: "advfirewall firewall add rule name=""Disk Bad Sector Scanner v{#AppVersion} (Outbound)"" dir=out action=allow program=""{app}\DiskBadSectorScanner.exe"" enable=yes"; Flags: runhidden; Check: PrimaryExeExists; StatusMsg: "Registering versioned outbound firewall rule..."
-; Launch application after installation (skipped in /SILENT or /VERYSILENT unattended installs)
-Filename: "{app}\DiskBadSectorScanner.exe"; Description: "{cm:LaunchProgram,Disk Bad Sector Scanner}"; Flags: nowait postinstall skipifsilent; Check: PrimaryExeExists
+; Launch application after installation (skipped in /SILENT or /VERYSILENT unattended installs).
+; Use shellexec + runascurrentuser because DiskBadSectorScanner.exe embeds requireAdministrator;
+; default postinstall (runasoriginaluser + CreateProcess) fails with Win32 Error 740.
+Filename: "{app}\DiskBadSectorScanner.exe"; WorkingDir: "{app}"; Description: "{cm:LaunchProgram,Disk Bad Sector Scanner}"; Flags: nowait postinstall skipifsilent shellexec runascurrentuser; Check: PrimaryExeExists
 
 [UninstallRun]
 ; Clean up all firewall rules on uninstall with unique RunOnceId identifiers

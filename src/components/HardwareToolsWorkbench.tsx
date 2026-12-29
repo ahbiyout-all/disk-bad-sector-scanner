@@ -2,7 +2,6 @@ import React from 'react';
 import {
   AppLocale,
   DiskDrive,
-  DiskHardwareSpecs,
   ErrorLogItem,
   HardwareToolTab,
   ScanTelemetry,
@@ -19,7 +18,6 @@ import {
   Cpu,
   Eraser,
   FolderLock,
-  Gauge,
   Layers,
   Lock,
   RefreshCw,
@@ -27,18 +25,15 @@ import {
   ShieldCheck,
   Sliders,
   Unlock,
-  Usb,
-  Wrench
+  Usb
 } from 'lucide-react';
 import { DiskHardwareDetailsModal } from './DiskHardwareDetailsModal';
-import { DiskBenchmarkProfilerModal } from './DiskBenchmarkProfilerModal';
 import { ExternalDeviceModal, ExternalDeviceModalTab } from './ExternalDeviceModal';
 import { ParallelDriveScanModal } from './ParallelDriveScanModal';
 import { TrayGuardianModal } from './TrayGuardianModal';
 import { DriveFeaturesModal } from './DriveFeaturesModal';
 import { VendorDiagnosticsModal } from './VendorDiagnosticsModal';
 import { FolderLbaIntegrityPanel } from './FolderLbaIntegrityPanel';
-import { SmartRemapModal } from './SmartRemapModal';
 import { SanitizeTrimModal } from './SanitizeTrimModal';
 
 export interface HardwareToolsWorkbenchProps {
@@ -59,17 +54,9 @@ export interface HardwareToolsWorkbenchProps {
   watchdogRules: WatchdogRule[];
   watchdogEvents: WatchdogTriggerEvent[];
   userSmartAliases?: UserSmartAliasRecord[];
-  smartRemapTargetLba?: number | null;
-  queuedRepairBlockIds?: number[];
   readOnlyLocked?: boolean;
   onToggleReadOnlyLock?: () => void;
   onUnlockReadOnly?: () => void;
-  onSyncRepairQueue?: (blockIds: number[]) => void;
-  onRepairSectors: (
-    driveId: string,
-    repairedBlockIds: number[],
-    latencyByBlockId?: Record<number, number>
-  ) => void;
   onNotifyIntegrityAlert?: (title: string, body: string, severity: 'warning' | 'critical') => void;
   onSelectDrive: (id: string) => void;
   onEjectDrive: (id: string) => Promise<{ success: boolean; message: string }> | void;
@@ -80,7 +67,6 @@ export interface HardwareToolsWorkbenchProps {
     profileKey: string | null,
     recommendedMethodId?: SpecializedScanMethodId
   ) => void;
-  onBenchmarkComplete: (driveId: string, specsPatch: Partial<DiskHardwareSpecs>) => void;
   onTriggerNotification: (
     title: string,
     body: string,
@@ -116,20 +102,15 @@ export const HardwareToolsWorkbench: React.FC<HardwareToolsWorkbenchProps> = ({
   watchdogRules,
   watchdogEvents,
   userSmartAliases = [],
-  smartRemapTargetLba = null,
-  queuedRepairBlockIds = [],
   readOnlyLocked = true,
   onToggleReadOnlyLock,
   onUnlockReadOnly,
-  onSyncRepairQueue,
-  onRepairSectors,
   onNotifyIntegrityAlert,
   onSelectDrive,
   onEjectDrive,
   onRescanDrives,
   isRescanning = false,
   onApplyUsbMatrixPolicy,
-  onBenchmarkComplete,
   onTriggerNotification,
   onUpdateWatchdogRules,
   onClearWatchdogEvents,
@@ -156,12 +137,6 @@ export const HardwareToolsWorkbench: React.FC<HardwareToolsWorkbenchProps> = ({
       id: 'specs',
       label: en ? 'Specs & Link' : '스펙·링크',
       icon: <Cpu className="w-3.5 h-3.5 shrink-0" />,
-      driveRequired: true
-    },
-    {
-      id: 'benchmark',
-      label: en ? 'I/O Benchmark' : 'I/O 벤치마크',
-      icon: <Gauge className="w-3.5 h-3.5 shrink-0" />,
       driveRequired: true
     },
     {
@@ -211,14 +186,6 @@ export const HardwareToolsWorkbench: React.FC<HardwareToolsWorkbenchProps> = ({
       label: t(locale, 'tab.integrity'),
       icon: <FolderLock className="w-3.5 h-3.5 shrink-0" />,
       driveRequired: false
-    },
-    {
-      id: 'remap',
-      label: en ? 'SMART Remap' : 'SMART 리맵',
-      icon: <Wrench className="w-3.5 h-3.5 shrink-0" />,
-      driveRequired: true,
-      badge: queuedRepairBlockIds.length > 0 ? String(queuedRepairBlockIds.length) : undefined,
-      badgeTone: 'red'
     },
     {
       id: 'sanitize',
@@ -281,8 +248,8 @@ export const HardwareToolsWorkbench: React.FC<HardwareToolsWorkbenchProps> = ({
               title={
                 readOnlyLocked
                   ? en
-                    ? 'Forensic Read-Only Lock active: SMART Remap & Sanitize writes are blocked until unlocked'
-                    : '읽기 전용 잠금 활성: SMART 리맵 및 Sanitize 쓰기 실행이 잠겨 있습니다'
+                    ? 'Forensic Read-Only Lock active: Bad Sector Repair (Zero-Fill) & Sanitize writes are blocked until unlocked'
+                    : '읽기 전용 잠금 활성: 배드섹터 수복(제로필) 및 Sanitize 쓰기 실행이 잠겨 있습니다'
                   : en
                   ? 'Write-enabled mode: click to re-enable Read-Only Protection Lock'
                   : '쓰기 허용 상태: 클릭하면 읽기 전용 잠금을 다시 켭니다'
@@ -371,18 +338,7 @@ export const HardwareToolsWorkbench: React.FC<HardwareToolsWorkbenchProps> = ({
               drive={activeDrive}
               userSmartAliases={userSmartAliases}
               onRescanHardware={onRescanDrives}
-              onOpenBenchmarkProfiler={() => onSelectTool('benchmark')}
               onOpenHexInspector={onOpenHexInspector}
-            />
-          )}
-
-          {activeTool === 'benchmark' && activeDrive && (
-            <DiskBenchmarkProfilerModal
-              isOpen={true}
-              isInline={true}
-              onClose={() => {}}
-              drive={activeDrive}
-              onBenchmarkComplete={onBenchmarkComplete}
             />
           )}
 
@@ -452,13 +408,7 @@ export const HardwareToolsWorkbench: React.FC<HardwareToolsWorkbenchProps> = ({
               activeDrive={activeDrive}
               telemetry={telemetry}
               onOpenUsbModal={() => onSelectTool('usb')}
-              onOpenRemapModal={() => {
-                if (onOpenRemapModal) {
-                  onOpenRemapModal();
-                } else {
-                  onSelectTool('remap');
-                }
-              }}
+              onOpenRemapModal={onOpenRemapModal}
               onRefreshSmart={() => {
                 void onRescanDrives();
               }}
@@ -477,22 +427,6 @@ export const HardwareToolsWorkbench: React.FC<HardwareToolsWorkbenchProps> = ({
               onOpenHexInspector={lba => onOpenHexInspector(lba)}
               onOpenLbaCloner={onOpenLbaCloner}
               onOpenFileTracer={onOpenFileTracer}
-            />
-          )}
-
-          {activeTool === 'remap' && activeDrive && (
-            <SmartRemapModal
-              isOpen={true}
-              isInline={true}
-              onClose={() => {}}
-              activeDrive={activeDrive}
-              blocks={blocks}
-              initialQueuedBlockIds={queuedRepairBlockIds}
-              initialTargetLba={smartRemapTargetLba}
-              onSyncRepairQueue={onSyncRepairQueue}
-              onRepairSectors={onRepairSectors}
-              readOnlyLocked={readOnlyLocked}
-              onUnlockReadOnly={onUnlockReadOnly}
             />
           )}
 

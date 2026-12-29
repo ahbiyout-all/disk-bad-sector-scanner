@@ -10,7 +10,6 @@ import type {
   ScanTelemetry,
   SmartHistorySnapshot
 } from '../src/types';
-import { buildForecastSummaryFromScanRecord } from '../src/utils/smartFailureForecast';
 import { buildHtmlReportDocument } from '../src/utils/reportGenerator';
 import { FleetOverviewDashboard } from '../src/components/FleetOverviewDashboard';
 import { ReportModal } from '../src/components/ReportModal';
@@ -122,44 +121,7 @@ function makeTelemetry(): ScanTelemetry {
   };
 }
 
-test('buildForecastSummaryFromScanRecord returns null without telemetry, weibull_baseline on single record, and hybrid_regression with history', () => {
-  const emptyRecord = makeScanRecord({
-    id: 'scan-empty',
-    healthScore: null,
-    badCount: 0,
-    smartSnapshot: []
-  });
-  assert.equal(buildForecastSummaryFromScanRecord(emptyRecord, [], []), null);
-
-  const singleRecord = makeScanRecord({
-    id: 'scan-single',
-    badCount: 1,
-    smartSnapshot: [
-      { id: 5, name: 'Reallocated Sector Count', current: 98, worst: 98, threshold: 140, raw: '3', status: 'warning', description: 'Reallocated sectors' },
-      { id: 197, name: 'Current Pending Sector Count', current: 99, worst: 99, threshold: 0, raw: '1', status: 'warning', description: 'Pending sectors' }
-    ]
-  });
-  const baseline = buildForecastSummaryFromScanRecord(singleRecord, [], [singleRecord]);
-  assert.ok(baseline !== null);
-  assert.equal(baseline.modelMode, 'weibull_baseline');
-  assert.equal(baseline.historyCount, 1);
-
-  const snaps = [
-    makeSnapshot(1, 30, 0, 0, 98, 38),
-    makeSnapshot(2, 20, 2, 1, 91, 41),
-    makeSnapshot(3, 10, 6, 2, 84, 43),
-    makeSnapshot(4, 3, 10, 3, 79, 45)
-  ];
-  const latestRecord = makeScanRecord();
-  const hybrid = buildForecastSummaryFromScanRecord(latestRecord, snaps, [latestRecord]);
-  assert.ok(hybrid !== null);
-  assert.equal(hybrid.modelMode, 'hybrid_regression');
-  assert.ok(hybrid.historyCount >= 5);
-  assert.ok(hybrid.slopePctPerDay !== null && hybrid.slopePctPerDay > 0);
-  assert.ok(hybrid.forecast90dPct !== null);
-});
-
-test('buildHtmlReportDocument includes predictive forecast summary and escapes XSS payloads', () => {
+test('buildHtmlReportDocument includes firmware summary and escapes XSS payloads', () => {
   const snaps = [
     makeSnapshot(1, 24, 0, 0, 97, 38),
     makeSnapshot(2, 12, 4, 2, 86, 42),
@@ -185,8 +147,9 @@ test('buildHtmlReportDocument includes predictive forecast summary and escapes X
     { smartSnapshots: snaps, scanRecords: [xssRecord] }
   );
 
-  assert.match(html, /참고용 위험 추세 요약/);
-  assert.match(html, /OLS 회귀 \+ Weibull 휴리스틱 기준선/);
+  assert.match(html, /펌웨어 오류 요약/);
+  assert.doesNotMatch(html, /참고용 위험 추세 요약/);
+  assert.doesNotMatch(html, /Wear TTF/);
   assert.doesNotMatch(html, /<script>alert\("xss"\)<\/script>/);
   assert.match(html, /&lt;script&gt;alert\(&quot;xss&quot;\)&lt;\/script&gt;/);
   assert.doesNotMatch(html, /<img src=x onerror=alert\(1\)>/);
@@ -194,7 +157,7 @@ test('buildHtmlReportDocument includes predictive forecast summary and escapes X
   assert.match(html, /UNC&quot;&lt;script&gt;/);
 });
 
-test('FleetOverviewDashboard renders 90d forecast risk KPI and sortable forecast column via React SSR', () => {
+test('FleetOverviewDashboard renders cleanly without Weibull forecast column via React SSR', () => {
   const drive = makeDrive();
   const snaps = [
     makeSnapshot(1, 24, 0, 0, 97, 38),
@@ -216,12 +179,12 @@ test('FleetOverviewDashboard renders 90d forecast risk KPI and sortable forecast
     })
   );
 
-  assert.match(html, /90일 고장 고위험/);
-  assert.match(html, /90일 예측 위험/);
-  assert.match(html, /회귀/);
+  assert.doesNotMatch(html, /90일 예측 위험/);
+  assert.doesNotMatch(html, /예상 수명/);
+  assert.match(html, /SSD 사용률/);
 });
 
-test('ReportModal renders predictive failure forecast card and HTML export action via React SSR', () => {
+test('ReportModal renders firmware error summary and HTML export action via React SSR', () => {
   const record = makeScanRecord();
   const snaps = [
     makeSnapshot(1, 24, 0, 0, 97, 38),
@@ -238,9 +201,10 @@ test('ReportModal renders predictive failure forecast card and HTML export actio
     })
   );
 
-  assert.match(html, /예측 고장 확률 요약/);
+  assert.match(html, /펌웨어 오류 요약/);
   assert.match(html, /HTML/);
-  assert.match(html, /OLS 회귀 \+ Weibull/);
+  assert.doesNotMatch(html, /예측 고장 확률 요약/);
+  assert.doesNotMatch(html, /Wear TTF/);
 });
 
 test('HealthSummaryDashboard composes split health panels cleanly via React SSR', () => {
@@ -260,7 +224,7 @@ test('HealthSummaryDashboard composes split health panels cleanly via React SSR'
     })
   );
 
-  assert.match(html, /S\.M\.A\.R\.T\. 고장 확률 예측 차트/);
+  assert.doesNotMatch(html, /S\.M\.A\.R\.T\. 고장 확률 예측 차트/);
   assert.match(html, /Reallocated Sectors Count/);
 });
 
@@ -274,7 +238,6 @@ test('HealthSummaryDashboard is cleanly split into focused panels under src/comp
 
   const expectedPanels = [
     'HealthOverviewCards.tsx',
-    'PredictivePrognosticsPanel.tsx',
     'SmartAttributesTablePanel.tsx'
   ];
   for (const file of expectedPanels) {

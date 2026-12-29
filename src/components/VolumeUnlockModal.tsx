@@ -417,6 +417,15 @@ export const VolumeUnlockModal: React.FC<VolumeUnlockModalProps> = ({
             </button>
           </div>
 
+          <div className="p-2.5 rounded-md border border-blue-200 dark:border-blue-800/60 bg-blue-50/70 dark:bg-blue-950/25 text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
+            {en
+              ? 'Offline helper for raw images using recovery keys or standard passphrases. For TPM-protected BitLocker or LUKS2 Argon2id volumes, OS-native tools are faster and more reliable: '
+              : '복구 키·표준 암호 기반 오프라인 이미지(.img/.dd) 보조 해제용입니다. TPM 연동 BitLocker나 LUKS2 Argon2id 볼륨은 OS 기본 도구가 훨씬 빠르고 안정적입니다: '}
+            <span className="font-mono text-[10px] text-blue-700 dark:text-blue-300">
+              manage-bde -unlock E: -RecoveryPassword … / cryptsetup open …
+            </span>
+          </div>
+
           {inspectError && (
             <div className="p-2.5 rounded border border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300">
               {inspectError}

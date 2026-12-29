@@ -13,7 +13,6 @@ import {
 import type { OptionsModalSubTab } from '../components/OptionsModal';
 import type { ExternalDeviceModalTab } from '../components/ExternalDeviceModal';
 import type { GuidedGoalId } from '../components/GuidedGoalCards';
-import { soundManager } from '../utils/audio';
 import { createScanRecordFromSession } from '../utils/reportGenerator';
 import { saveCustomSmartThresholds } from '../utils/smartThresholds';
 import { saveUserSmartAliases } from '../utils/smartAttributeCatalog';
@@ -156,7 +155,6 @@ export function useDiskScannerController() {
   const [repairTargetRange, setRepairTargetRange] = useState<{ startLba: number; endLba: number } | null>(null);
   const [fileTracerTargetLba, setFileTracerTargetLba] = useState<number>(0);
   const [optionsModalInitialTab, setOptionsModalInitialTab] = useState<OptionsModalSubTab>('general');
-  const [smartRemapTargetLba, setSmartRemapTargetLba] = useState<number | null>(null);
   const [focusLbaSignal, setFocusLbaSignal] = useState<{ lba: number; seq: number } | null>(null);
 
   const setSelectedMethodIdBridgeRef = useRef<(id: SpecializedScanMethodId) => void>(() => {});
@@ -294,12 +292,15 @@ export function useDiskScannerController() {
       if (tool === 'remap') {
         const tLba =
           typeof extTabOrOpts === 'object' && extTabOrOpts !== null ? extTabOrOpts.targetLba : undefined;
-        setSmartRemapTargetLba(typeof tLba === 'number' ? tLba : null);
+        openRecoveryTool('repair', {
+          range: typeof tLba === 'number' ? { startLba: tLba, endLba: tLba } : null
+        });
+        return;
       }
       setActiveHardwareTool(tool);
       setActiveTab('tools');
     },
-    []
+    [openRecoveryTool]
   );
 
   const openExternalDeviceModal = useCallback((tab: ExternalDeviceModalTab = 'connected') => {
@@ -335,9 +336,6 @@ export function useDiskScannerController() {
   const handleImportMigration = useCallback(
     (bundle: DiskSentinelMigrationBundle, strategy: 'merge' | 'replace') => {
       prefs.setIsDarkMode(bundle.settings.isDarkMode);
-      prefs.setIsMuted(bundle.settings.isMuted);
-      soundManager.setMuted(bundle.settings.isMuted);
-      soundManager.setVolume(bundle.settings.volumePercent / 100);
       scanEngine.setScanSpeedMultiplier(bundle.settings.scanSpeedMultiplier);
       scanEngine.setIsAutoRepairMode(bundle.settings.isAutoRepairMode);
 
@@ -366,9 +364,6 @@ export function useDiskScannerController() {
       if (Array.isArray(bundle.settings.customSmartAliases)) {
         watchdogHistory.setUserSmartAliases(bundle.settings.customSmartAliases);
         saveUserSmartAliases(bundle.settings.customSmartAliases);
-      }
-      if (bundle.settings.forecastRiskThresholds) {
-        watchdogHistory.handleUpdateForecastRiskThresholds(bundle.settings.forecastRiskThresholds);
       }
     },
     [prefs, scanEngine, watchdogHistory]
@@ -598,14 +593,6 @@ export function useDiskScannerController() {
     setActiveTab('scan');
     scanEngine.handleStartScan();
   }, [scanEngine]);
-  const handleSelectBlockFromHealth = useCallback(
-    (block: SectorBlock) => {
-      scanEngine.setSelectedBlock(block);
-      setSurfaceScanSubTab('map');
-      setActiveTab('scan');
-    },
-    [scanEngine]
-  );
 
   return {
     prefs,
@@ -645,7 +632,6 @@ export function useDiskScannerController() {
     repairTargetRange,
     fileTracerTargetLba,
     optionsModalInitialTab,
-    smartRemapTargetLba,
     focusLbaSignal,
 
     // Orchestration handlers
@@ -676,7 +662,6 @@ export function useDiskScannerController() {
     handleOpenUpdateModal,
     handleDismissAlertBanner,
     handleRefreshSmartWithLogs,
-    handleStartScanFromHealth,
-    handleSelectBlockFromHealth
+    handleStartScanFromHealth
   };
 }

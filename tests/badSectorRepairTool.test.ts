@@ -7,6 +7,7 @@ import {
   buildRepairReportCsv,
   buildRepairReportJson,
   collectUnreadableRangesFromSources,
+  computeOptimalSafeRepairProfile,
   estimateRepairWorkload,
   evaluateRepairWriteSafety,
   executeBadSectorRangeRepair,
@@ -16,7 +17,11 @@ import {
   RepairSessionReport,
   splitRangeIntoChunks
 } from '../src/utils/badSectorRepairEngine';
-import { BAD_SECTOR_DEMO_DRIVE_ID } from '../src/utils/demoScanScenario';
+import {
+  createAndMountBadSectorDemoDrive,
+  unmountBrowserImageDrive
+} from '../src/utils/browserImageMount';
+import { BAD_SECTOR_DEMO_DRIVE_ID, resetDemoRepairedRanges } from '../src/utils/demoScanScenario';
 import { EXPERT_WORKBENCH_CORE_TOOLS } from '../src/utils/recoveryUiMode';
 import { BadSectorRepairPanel } from '../src/components/BadSectorRepairPanel';
 import { RecoveryWorkbench } from '../src/components/RecoveryWorkbench';
@@ -377,5 +382,139 @@ describe('Bad Sector Repair & Zero-Fill Engine', () => {
     assert.match(workbenchHtml, /Sector Repair/);
     assert.match(workbenchHtml, /Bad Sector Repair &amp; Zero-Fill/);
     assert.match(workbenchHtml, /Unreadable LBA Range Queue/);
+  });
+
+  it('selects controller-aware optimal safe repair profiles for HDD, SSD/NVMe, and USB media', () => {
+    const hddProfile = computeOptimalSafeRepairProfile(
+      makeDrive({ type: 'HDD', isExternal: false, hardwareSpecs: { busType: 'SATA', physicalSectorSize: 512 } as DiskDrive['hardwareSpecs'] })
+    );
+    assert.equal(hddProfile.mode, 'deep_realloc');
+    assert.equal(hddProfile.pattern, 'refresh_ff_00');
+    assert.equal(hddProfile.preserveReadableSectors, true);
+    assert.equal(hddProfile.bisectOnFailure, true);
+    assert.equal(hddProfile.maxRetries, 3);
+    assert.ok(hddProfile.backoffRetryMs >= 50);
+
+    const nvme4kProfile = computeOptimalSafeRepairProfile(
+      makeDrive({ type: 'NVMe', isExternal: false, hardwareSpecs: { busType: 'NVMe', physicalSectorSize: 4096 } as DiskDrive['hardwareSpecs'] })
+    );
+    assert.equal(nvme4kProfile.chunkSectors, 128);
+    assert.equal(nvme4kProfile.maxRetries, 2);
+    assert.ok(nvme4kProfile.backoffRetryMs < hddProfile.backoffRetryMs);
+
+    const usb512Profile = computeOptimalSafeRepairProfile(
+      makeDrive({ type: 'SSD', isExternal: true, hardwareSpecs: { busType: 'USB', physicalSectorSize: 512 } as DiskDrive['hardwareSpecs'] })
+    );
+    assert.equal(usb512Profile.chunkSectors, 32);
+
+    const usb4kProfile = computeOptimalSafeRepairProfile(
+      makeDrive({ type: 'HDD', isExternal: true, hardwareSpecs: { busType: 'USB', physicalSectorSize: 4096 } as DiskDrive['hardwareSpecs'] })
+    );
+    assert.equal(usb4kProfile.chunkSectors, 64);
+  });
+
+  it('preserves healthy sibling sectors, bisects mixed spans, and isolates exact bad LBAs on mounted demo image', async () => {
+    resetDemoRepairedRanges();
+    const demoDrive = await createAndMountBadSectorDemoDrive();
+    try {
+      // 1) Non-destructive verify_only with bisection over mixed range 10750..10753 (2 healthy + 2 bad)
+      const verifyReport = await executeBadSectorRangeRepair(
+        demoDrive,
+        [{ id: 'mix-verify', startLba: 10750, endLba: 10753, sectorCount: 4, source: 'demo', status: 'pending' }],
+        [],
+        {
+          mode: 'verify_only',
+          pattern: 'zero_00',
+          chunkSectors: 4,
+          maxRetries: 0,
+          verifyAfterWrite: true,
+          bisectOnFailure: true,
+          stopOnError: false,
+          locale: 'en'
+        }
+      );
+      assert.ok((verifyReport.bisectionSplits ?? 0) > 0);
+      assert.equal(verifyReport.sectorsVerified, 2);
+      assert.equal(verifyReport.sectorsFailed, 2);
+      assert.equal(verifyReport.bytesWritten, 0);
+      assert.deepEqual(verifyReport.isolatedBadLbas, [10752, 10753]);
+
+      // 2) Adaptive One-Click deep_realloc over 10744..10759 (8 healthy + 8 bad)
+      const repairReport = await executeBadSectorRangeRepair(
+        demoDrive,
+        [{ id: 'mix-repair', startLba: 10744, endLba: 10759, sectorCount: 16, source: 'demo', status: 'pending' }],
+        [],
+        {
+          mode: 'deep_realloc',
+          pattern: 'refresh_ff_00',
+          chunkSectors: 16,
+          maxRetries: 1,
+          backoffRetryMs: 0,
+          verifyAfterWrite: true,
+          preserveReadableSectors: true,
+          bisectOnFailure: true,
+          smartReallocUsed: true,
+          stopOnError: false,
+          locale: 'ko'
+        }
+      );
+      assert.equal(repairReport.smartReallocUsed, true);
+      assert.ok((repairReport.bisectionSplits ?? 0) >= 1);
+      assert.equal(repairReport.preservedSectors, 8);
+      assert.equal(repairReport.sectorsRepaired, 8);
+      assert.equal(repairReport.sectorsVerified, 16);
+      assert.equal(repairReport.sectorsFailed, 0);
+      // Only the 8 bad sectors should be overwritten (2 passes * 8 * 512 = 8192 bytes)
+      assert.equal(repairReport.bytesWritten, 8 * 512 * 2);
+    } finally {
+      await unmountBrowserImageDrive(demoDrive.id);
+      resetDemoRepairedRanges();
+    }
+  });
+
+  it('SSR-renders One-Click Adaptive Safe Recovery controls and enforces inline safety gate', async () => {
+    const demoDrive = await createAndMountBadSectorDemoDrive();
+    try {
+      const writableDemoHtml = renderToStaticMarkup(
+        React.createElement(BadSectorRepairPanel, {
+          drive: demoDrive,
+          blocks: [makeBlock(1, 10752, 11263, 'bad')],
+          errorLogs: [],
+          scanRecords: [],
+          locale: 'ko',
+          readOnlyLocked: false,
+          onRepairSectors: () => {},
+          onOpenHexInspector: () => {},
+          onOpenLbaCloner: () => {}
+        })
+      );
+      assert.match(writableDemoHtml, /원클릭 안전 복구 \(자동 최적화\)/);
+      assert.match(writableDemoHtml, /원클릭 안전 복구 실행/);
+      assert.match(writableDemoHtml, /사전 읽기 보존 \+ 이진 분할/);
+      assert.match(writableDemoHtml, /실패 구간 이진 분할 정밀 추적/);
+      assert.match(writableDemoHtml, /repair-oneclick-confirm-phrase/);
+      assert.match(writableDemoHtml, /ZERO-FILL/);
+
+      const lockedEnHtml = renderToStaticMarkup(
+        React.createElement(BadSectorRepairPanel, {
+          drive: makeDrive(),
+          blocks: [makeBlock(1, 500, 627, 'bad')],
+          errorLogs: [],
+          scanRecords: [],
+          locale: 'en',
+          readOnlyLocked: true,
+          onRepairSectors: () => {},
+          onOpenHexInspector: () => {},
+          onOpenLbaCloner: () => {}
+        })
+      );
+      assert.match(lockedEnHtml, /One-Click Adaptive Safe Recovery/);
+      assert.match(lockedEnHtml, /Binary bisect failing chunks/);
+      assert.match(lockedEnHtml, /Forensic Read-Only Lock is active/);
+      assert.doesNotMatch(lockedEnHtml, /repair-oneclick-confirm-phrase/);
+    } finally {
+      await unmountBrowserImageDrive(demoDrive.id);
+      resetDemoRepairedRanges();
+    }
   });
 });

@@ -1,5 +1,5 @@
-import React, { useState, useEffect, useRef, useMemo } from 'react';
-import { CliBatchAction, DiskDrive, FleetMatrixRow } from '../types';
+import React, { useState, useEffect, useRef } from 'react';
+import { DiskDrive } from '../types';
 import {
   DSMultiDriveScanTarget,
   DSMultiDriveScanSummary,
@@ -16,13 +16,7 @@ import {
   Cpu,
   Zap,
   HardDrive,
-  ShieldCheck,
-  Terminal,
-  Download,
-  Copy,
-  Check,
-  ArrowUpDown,
-  Search
+  ShieldCheck
 } from 'lucide-react';
 
 interface ParallelDriveScanModalProps {
@@ -57,16 +51,6 @@ export const ParallelDriveScanModal: React.FC<ParallelDriveScanModalProps> = ({
   const [aggregateEtaSeconds, setAggregateEtaSeconds] = useState<number | null>(null);
   const [summaries, setSummaries] = useState<DSMultiDriveScanSummary[] | null>(null);
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(0);
-  const [activeView, setActiveView] = useState<'scan' | 'fleet'>('scan');
-  const [fleetSearch, setFleetSearch] = useState<string>('');
-  const [fleetStatusFilter, setFleetStatusFilter] = useState<'ALL' | 'HEALTHY' | 'WARNING' | 'CRITICAL'>('ALL');
-  const [fleetSortKey, setFleetSortKey] = useState<'driveIndex' | 'healthScore' | 'temperatureC' | 'reallocatedOrMediaErrors' | 'pendingSectors'>('driveIndex');
-  const [fleetSortAsc, setFleetSortAsc] = useState<boolean>(true);
-  const [cliAction, setCliAction] = useState<CliBatchAction>('smart-snapshot');
-  const [cliFormat, setCliFormat] = useState<'json' | 'csv'>('json');
-  const [cliOutPath, setCliOutPath] = useState<string>('C:\\DiskSentinel\\reports\\fleet_audit.json');
-  const [cliFailOnBad, setCliFailOnBad] = useState<boolean>(true);
-  const [copiedSnippet, setCopiedSnippet] = useState<'cli' | 'schtasks' | null>(null);
   const [scanError, setScanError] = useState<string | null>(null);
   const abortedRef = useRef<boolean>(false);
   const isMountedRef = useRef<boolean>(true);
@@ -74,7 +58,6 @@ export const ParallelDriveScanModal: React.FC<ParallelDriveScanModalProps> = ({
   isOpenRef.current = isOpen;
   const scanRunIdRef = useRef<number>(0);
   const elapsedTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const copyTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const parallelTrackerRef = useRef<AdaptiveScanTracker>(new AdaptiveScanTracker({ windowMs: 3000 }));
 
   useEffect(() => {
@@ -86,10 +69,6 @@ export const ParallelDriveScanModal: React.FC<ParallelDriveScanModalProps> = ({
       if (elapsedTimerRef.current) {
         clearInterval(elapsedTimerRef.current);
         elapsedTimerRef.current = null;
-      }
-      if (copyTimeoutRef.current) {
-        clearTimeout(copyTimeoutRef.current);
-        copyTimeoutRef.current = null;
       }
     };
   }, []);
@@ -106,99 +85,6 @@ export const ParallelDriveScanModal: React.FC<ParallelDriveScanModalProps> = ({
       setScanError(null);
     }
   }, [isOpen]);
-
-  const fleetRows: FleetMatrixRow[] = useMemo(() => {
-    return drives.map((d, idx) => {
-      const parsedIdx = parseInt(d.id.replace('drive-tauri-physical-', ''), 10);
-      const driveIndex = Number.isNaN(parsedIdx) ? idx : parsedIdx;
-      const reallocAttr = d.smartAttributes.find(a => a.id === 5 || a.id === 196);
-      const pendingAttr = d.smartAttributes.find(a => a.id === 197 || a.id === 198);
-      const parseSmartInt = (raw?: string) => {
-        if (!raw) return 0;
-        const n = parseInt(String(raw).split(/[\s(]/)[0], 10);
-        return Number.isFinite(n) && n > 0 ? n : 0;
-      };
-      const reallocatedOrMediaErrors =
-        (d.hardwareSpecs?.mediaErrors ?? 0) > 0
-          ? Number(d.hardwareSpecs?.mediaErrors ?? 0)
-          : parseSmartInt(reallocAttr?.raw);
-      const pendingSectors = parseSmartInt(pendingAttr?.raw);
-      const temp = d.temperatureC ?? d.hardwareSpecs?.currentTempC ?? null;
-      const health = d.healthScore ?? null;
-
-      let overallStatus: FleetMatrixRow['overallStatus'] = 'UNKNOWN';
-      if (
-        (health !== null && health < 60) ||
-        reallocatedOrMediaErrors > 0 ||
-        pendingSectors > 0 ||
-        (temp !== null && temp >= 65)
-      ) {
-        overallStatus = 'CRITICAL';
-      } else if (
-        (health !== null && health < 85) ||
-        (temp !== null && temp >= 55)
-      ) {
-        overallStatus = 'WARNING';
-      } else if (health !== null || d.smartAttributes.length > 0) {
-        overallStatus = 'HEALTHY';
-      }
-
-      return {
-        driveId: d.id,
-        driveIndex,
-        model: d.model,
-        serialNumber: d.serialNumber || 'N/A',
-        busType: d.hardwareSpecs?.busType || d.type || d.interface,
-        capacityGb: d.capacityGb,
-        mountPoint: d.mountPoint || '-',
-        healthScore: health,
-        temperatureC: temp,
-        powerOnHours: d.powerOnHours ?? d.hardwareSpecs?.powerOnHours ?? null,
-        reallocatedOrMediaErrors,
-        pendingSectors,
-        trimSupported: d.hardwareSpecs?.trimSupported ?? null,
-        overallStatus
-      };
-    });
-  }, [drives]);
-
-  const filteredFleetRows = useMemo(() => {
-    const q = fleetSearch.trim().toLowerCase();
-    const list = fleetRows.filter(row => {
-      if (fleetStatusFilter !== 'ALL' && row.overallStatus !== fleetStatusFilter) return false;
-      if (!q) return true;
-      return (
-        row.model.toLowerCase().includes(q) ||
-        row.serialNumber.toLowerCase().includes(q) ||
-        row.mountPoint.toLowerCase().includes(q) ||
-        `physicaldrive${row.driveIndex}`.includes(q)
-      );
-    });
-    return [...list].sort((a, b) => {
-      const av = a[fleetSortKey] ?? -1;
-      const bv = b[fleetSortKey] ?? -1;
-      return fleetSortAsc ? Number(av) - Number(bv) : Number(bv) - Number(av);
-    });
-  }, [fleetRows, fleetSearch, fleetStatusFilter, fleetSortKey, fleetSortAsc]);
-
-  const selectedDriveIndices = useMemo(() => {
-    return selectedDriveIds
-      .map(id => fleetRows.find(r => r.driveId === id)?.driveIndex)
-      .filter((n): n is number => n !== undefined)
-      .sort((a, b) => a - b);
-  }, [selectedDriveIds, fleetRows]);
-
-  const cliCommandString = useMemo(() => {
-    const driveArg =
-      selectedDriveIndices.length === drives.length || selectedDriveIndices.length === 0
-        ? 'all'
-        : selectedDriveIndices.join(',');
-    return `DiskBadSectorScanner.exe --batch --action ${cliAction} --drives ${driveArg} --format ${cliFormat} --out "${cliOutPath}"${cliFailOnBad ? ' --fail-on-bad' : ''}`;
-  }, [cliAction, cliFormat, cliOutPath, cliFailOnBad, selectedDriveIndices, drives.length]);
-
-  const schtasksSnippet = useMemo(() => {
-    return `schtasks /Create /TN "DiskSentinel_FleetAudit" /TR "${cliCommandString.replace(/"/g, '\\"')}" /SC DAILY /ST 03:00 /RL HIGHEST /F`;
-  }, [cliCommandString]);
 
   useEffect(() => {
     if (isScanning) return;
@@ -398,88 +284,6 @@ export const ParallelDriveScanModal: React.FC<ParallelDriveScanModalProps> = ({
   const completedSummaries = summaries ? summaries.filter(s => s.isCompleted) : [];
   const hasAnyUnsupported = summaries ? summaries.some(s => !s.isCompleted) : false;
 
-  const toggleFleetSort = (key: typeof fleetSortKey) => {
-    if (fleetSortKey === key) {
-      setFleetSortAsc(prev => !prev);
-    } else {
-      setFleetSortKey(key);
-      setFleetSortAsc(key === 'driveIndex');
-    }
-  };
-
-  const handleExportFleetCsv = () => {
-    const headers = [
-      'PhysicalDrive',
-      'Model',
-      'Serial',
-      'BusType',
-      'CapacityGB',
-      'Mount',
-      'HealthPct',
-      'TempC',
-      'PowerOnHours',
-      'ReallocatedOrMediaErrors',
-      'PendingSectors',
-      'TrimSupported',
-      'OverallStatus'
-    ];
-    const rows = fleetRows.map(r =>
-      [
-        `\\\\.\\PhysicalDrive${r.driveIndex}`,
-        `"${r.model.replace(/"/g, '""')}"`,
-        `"${r.serialNumber.replace(/"/g, '""')}"`,
-        r.busType,
-        r.capacityGb ?? '',
-        `"${r.mountPoint.replace(/"/g, '""')}"`,
-        r.healthScore ?? '',
-        r.temperatureC ?? '',
-        r.powerOnHours ?? '',
-        r.reallocatedOrMediaErrors,
-        r.pendingSectors,
-        r.trimSupported === null ? '' : r.trimSupported ? 'YES' : 'NO',
-        r.overallStatus
-      ].join(',')
-    );
-    const csv = '\uFEFF' + [headers.join(','), ...rows].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `disk_fleet_matrix_${new Date().toISOString().slice(0, 10)}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const handleExportFleetJson = () => {
-    const payload = {
-      generatedAt: new Date().toISOString(),
-      totalDrives: fleetRows.length,
-      fleet: fleetRows
-    };
-    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `disk_fleet_matrix_${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  const copyCommand = async (kind: 'cli' | 'schtasks', text: string) => {
-    try {
-      await navigator.clipboard.writeText(text);
-      if (!isMountedRef.current) return;
-      setCopiedSnippet(kind);
-      if (copyTimeoutRef.current) clearTimeout(copyTimeoutRef.current);
-      copyTimeoutRef.current = setTimeout(() => {
-        copyTimeoutRef.current = null;
-        if (isMountedRef.current) setCopiedSnippet(null);
-      }, 1800);
-    } catch {
-      // Clipboard fallback ignored
-    }
-  };
-
   return (
     <div
       className={
@@ -505,45 +309,19 @@ export const ParallelDriveScanModal: React.FC<ParallelDriveScanModalProps> = ({
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-white">
-                  다중 디스크 병렬 스캐너 &amp; Fleet 건강 매트릭스
+                  다중 디스크 병렬 스캐너
                 </h2>
                 <span className="text-[10px] font-mono font-semibold text-orange-600 dark:text-orange-400 tabular-nums">
                   · {drives.length} Drives
                 </span>
               </div>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                동시 다중 물리 드라이브 I/O 검사, 전체 스토리지 Fleet 상태 매트릭스 및 헤드리스 CLI 배치 프로파일 생성
+                동시 다중 물리 드라이브 검사 (주의: 같은 USB 허브/컨트롤러 동시 스캔 시 대역폭 경합으로 지연 오탐 발생 가능 · 전체 현황은 Fleet 대시보드 사용)
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 self-end sm:self-auto">
-            <div className="inline-flex p-0.5 rounded-md bg-slate-200/80 dark:bg-slate-800 border border-slate-300/70 dark:border-slate-700 text-[11px] font-bold">
-              <button
-                type="button"
-                onClick={() => setActiveView('scan')}
-                className={`px-2.5 py-1 rounded transition-colors cursor-pointer whitespace-nowrap ${
-                  activeView === 'scan'
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                실시간 병렬 스캔
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveView('fleet')}
-                className={`px-2.5 py-1 rounded transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap ${
-                  activeView === 'fleet'
-                    ? 'bg-white dark:bg-slate-900 text-blue-600 dark:text-blue-400'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                }`}
-              >
-                <Terminal className="w-3 h-3" />
-                <span>Fleet 건강 매트릭스 &amp; CLI</span>
-              </button>
-            </div>
-
             {!isInline && (
               <button
                 onClick={onClose}
@@ -557,8 +335,6 @@ export const ParallelDriveScanModal: React.FC<ParallelDriveScanModalProps> = ({
 
         {/* Content Body */}
         <div className="p-5 overflow-y-auto space-y-4">
-          {activeView === 'scan' ? (
-            <>
           {/* Controls Bar */}
           <div className="p-3.5 rounded-lg border bg-slate-50 dark:bg-slate-900/60 border-slate-200 dark:border-slate-800 flex flex-col md:flex-row items-start md:items-center justify-between gap-3">
             <div className="flex items-center gap-2 flex-wrap">
@@ -842,277 +618,6 @@ export const ParallelDriveScanModal: React.FC<ParallelDriveScanModalProps> = ({
               </div>
             </div>
           )}
-            </>
-          ) : (
-            /* Fleet Health Matrix & CLI Automation View */
-            <div className="space-y-4">
-              {/* Summary Strip + Filters + Export */}
-              <div className="p-3.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-                <div className="flex items-center gap-2 flex-wrap text-xs">
-                  <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={fleetSearch}
-                      onChange={e => setFleetSearch(e.target.value)}
-                      placeholder="모델 / 시리얼 / 마운트 검색"
-                      className="pl-7 pr-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-900 dark:text-slate-100 focus:outline-none focus:border-blue-500 w-52"
-                    />
-                  </div>
-
-                  <div className="inline-flex rounded border border-slate-300 dark:border-slate-700 overflow-hidden text-[11px] font-mono">
-                    {(['ALL', 'HEALTHY', 'WARNING', 'CRITICAL'] as const).map(st => (
-                      <button
-                        key={st}
-                        type="button"
-                        onClick={() => setFleetStatusFilter(st)}
-                        className={`px-2 py-1 cursor-pointer ${
-                          fleetStatusFilter === st
-                            ? 'bg-blue-600 text-white font-bold'
-                            : 'bg-white dark:bg-slate-950 text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-                        }`}
-                      >
-                        {st}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={fleetRows.length === 0}
-                    onClick={handleExportFleetCsv}
-                    className="px-2.5 py-1.5 rounded border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300 text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-40"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Fleet CSV</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={fleetRows.length === 0}
-                    onClick={handleExportFleetJson}
-                    className="px-2.5 py-1.5 rounded border border-blue-500/40 bg-blue-50 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300 text-[11px] font-bold flex items-center gap-1 cursor-pointer disabled:opacity-40"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    <span>Fleet JSON</span>
-                  </button>
-                </div>
-              </div>
-
-              {/* Multi-Drive Matrix Table */}
-              <div className="rounded-lg border border-slate-200 dark:border-slate-800 overflow-x-auto bg-white dark:bg-slate-950">
-                <table className="w-full text-left text-[11px] font-mono tabular-nums">
-                  <thead className="bg-slate-50 dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                    <tr>
-                      <th className="py-2 px-2.5">
-                        <button type="button" onClick={() => toggleFleetSort('driveIndex')} className="inline-flex items-center gap-1 font-bold hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer">
-                          <span>장치</span>
-                          <ArrowUpDown className="w-3 h-3" />
-                        </button>
-                      </th>
-                      <th className="py-2 px-2.5">모델 / 시리얼</th>
-                      <th className="py-2 px-2.5">버스 / 용량</th>
-                      <th className="py-2 px-2.5 text-center">
-                        <button type="button" onClick={() => toggleFleetSort('healthScore')} className="inline-flex items-center gap-1 font-bold hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer">
-                          <span>건강</span>
-                          <ArrowUpDown className="w-3 h-3" />
-                        </button>
-                      </th>
-                      <th className="py-2 px-2.5 text-center">
-                        <button type="button" onClick={() => toggleFleetSort('temperatureC')} className="inline-flex items-center gap-1 font-bold hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer">
-                          <span>온도</span>
-                          <ArrowUpDown className="w-3 h-3" />
-                        </button>
-                      </th>
-                      <th className="py-2 px-2.5 text-center">POH</th>
-                      <th className="py-2 px-2.5 text-center">
-                        <button type="button" onClick={() => toggleFleetSort('reallocatedOrMediaErrors')} className="inline-flex items-center gap-1 font-bold hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer">
-                          <span>05h/Err</span>
-                          <ArrowUpDown className="w-3 h-3" />
-                        </button>
-                      </th>
-                      <th className="py-2 px-2.5 text-center">
-                        <button type="button" onClick={() => toggleFleetSort('pendingSectors')} className="inline-flex items-center gap-1 font-bold hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer">
-                          <span>C5h</span>
-                          <ArrowUpDown className="w-3 h-3" />
-                        </button>
-                      </th>
-                      <th className="py-2 px-2.5 text-center">TRIM</th>
-                      <th className="py-2 px-2.5 text-right">상태</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/80">
-                    {filteredFleetRows.length === 0 ? (
-                      <tr>
-                        <td colSpan={10} className="py-8 text-center text-slate-500 font-sans">
-                          조건에 맞는 물리 드라이브가 없습니다.
-                        </td>
-                      </tr>
-                    ) : (
-                      filteredFleetRows.map(row => (
-                        <tr key={row.driveId} className="hover:bg-slate-50 dark:hover:bg-slate-900/60">
-                          <td className="py-2 px-2.5 font-bold text-blue-600 dark:text-blue-400 whitespace-nowrap">
-                            PD{row.driveIndex} <span className="text-slate-400 font-normal">({row.mountPoint})</span>
-                          </td>
-                          <td className="py-2 px-2.5 max-w-[230px]">
-                            <div className="font-sans font-bold text-slate-900 dark:text-slate-100 truncate">{row.model}</div>
-                            <div className="text-[10px] text-slate-500 truncate">S/N: {row.serialNumber}</div>
-                          </td>
-                          <td className="py-2 px-2.5 text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                            {row.busType} · {row.capacityGb !== null ? `${row.capacityGb} GB` : 'N/A'}
-                          </td>
-                          <td className={`py-2 px-2.5 text-center font-bold ${
-                            row.healthScore === null
-                              ? 'text-slate-400'
-                              : row.healthScore >= 80
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : row.healthScore >= 60
-                              ? 'text-amber-600 dark:text-amber-400'
-                              : 'text-red-600 dark:text-red-400'
-                          }`}>
-                            {row.healthScore !== null ? `${row.healthScore}%` : 'N/A'}
-                          </td>
-                          <td className={`py-2 px-2.5 text-center font-semibold ${
-                            row.temperatureC === null
-                              ? 'text-slate-400'
-                              : row.temperatureC >= 60
-                              ? 'text-red-500'
-                              : row.temperatureC >= 50
-                              ? 'text-amber-500'
-                              : 'text-slate-700 dark:text-slate-300'
-                          }`}>
-                            {row.temperatureC !== null ? `${row.temperatureC}°C` : 'N/A'}
-                          </td>
-                          <td className="py-2 px-2.5 text-center text-slate-600 dark:text-slate-400">
-                            {row.powerOnHours !== null ? `${row.powerOnHours.toLocaleString()}h` : '-'}
-                          </td>
-                          <td className={`py-2 px-2.5 text-center font-bold ${
-                            row.reallocatedOrMediaErrors > 0 ? 'text-red-500' : 'text-slate-500'
-                          }`}>
-                            {row.reallocatedOrMediaErrors}
-                          </td>
-                          <td className={`py-2 px-2.5 text-center font-bold ${
-                            row.pendingSectors > 0 ? 'text-amber-500' : 'text-slate-500'
-                          }`}>
-                            {row.pendingSectors}
-                          </td>
-                          <td className="py-2 px-2.5 text-center">
-                            {row.trimSupported === null ? '-' : row.trimSupported ? 'ON' : 'OFF'}
-                          </td>
-                          <td className="py-2 px-2.5 text-right">
-                            <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
-                              row.overallStatus === 'CRITICAL'
-                                ? 'bg-red-50 dark:bg-red-950/50 text-red-600 dark:text-red-400 border-red-500/30'
-                                : row.overallStatus === 'WARNING'
-                                ? 'bg-amber-50 dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 border-amber-500/30'
-                                : row.overallStatus === 'HEALTHY'
-                                ? 'bg-emerald-50 dark:bg-emerald-950/50 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
-                                : 'bg-slate-100 dark:bg-slate-800 text-slate-500 border-slate-300 dark:border-slate-700'
-                            }`}>
-                              {row.overallStatus}
-                            </span>
-                          </td>
-                        </tr>
-                      ))
-                    )}
-                  </tbody>
-                </table>
-              </div>
-
-              {/* CLI Batch Automation Builder & Windows Task Scheduler Snippet */}
-              <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                  <div>
-                    <h3 className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
-                      <Terminal className="w-4 h-4 text-blue-500" />
-                      <span>CLI 헤드리스 배치 자동화 빌더 (--batch)</span>
-                    </h3>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      GUI 실행 없이 Windows 작업 스케줄러 또는 CI 서버 스크립트에서 SMART 감사·섹터 검증을 실행하고 종료 코드(0/10/20)를 반환합니다
-                    </p>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-xs">
-                  <label className="space-y-1">
-                    <span className="text-[10px] font-bold text-slate-500 uppercase">배치 작업 (--action)</span>
-                    <select
-                      value={cliAction}
-                      onChange={e => setCliAction(e.target.value as CliBatchAction)}
-                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono font-semibold text-slate-900 dark:text-slate-100"
-                    >
-                      <option value="smart-snapshot">smart-snapshot (S.M.A.R.T. 수집)</option>
-                      <option value="quick-verify">quick-verify (경계 LBA 고속 검증)</option>
-                      <option value="full-audit">full-audit (SMART + 표면 감사)</option>
-                    </select>
-                  </label>
-
-                  <label className="space-y-1">
-                    <span className="text-[10px] font-bold text-slate-500 uppercase">출력 형식 (--format)</span>
-                    <select
-                      value={cliFormat}
-                      onChange={e => {
-                        const fmt = e.target.value as 'json' | 'csv';
-                        setCliFormat(fmt);
-                        setCliOutPath(prev => prev.replace(/\.(json|csv)$/i, `.${fmt}`));
-                      }}
-                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono font-semibold text-slate-900 dark:text-slate-100"
-                    >
-                      <option value="json">JSON (.json)</option>
-                      <option value="csv">CSV (.csv)</option>
-                    </select>
-                  </label>
-
-                  <label className="space-y-1 sm:col-span-2">
-                    <span className="text-[10px] font-bold text-slate-500 uppercase">리포트 경로 (--out)</span>
-                    <input
-                      type="text"
-                      value={cliOutPath}
-                      onChange={e => setCliOutPath(e.target.value)}
-                      className="w-full px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-mono text-slate-900 dark:text-slate-100"
-                    />
-                  </label>
-                </div>
-
-                <label className="inline-flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={cliFailOnBad}
-                    onChange={e => setCliFailOnBad(e.target.checked)}
-                    className="rounded border-slate-300 text-blue-600"
-                  />
-                  <span>배드섹터·재할당 경고 감지 시 비정상 종료 코드 반환 (--fail-on-bad: Warning=10, Bad=20)</span>
-                </label>
-
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-mono text-emerald-300">
-                    <code className="overflow-x-auto whitespace-nowrap">{cliCommandString}</code>
-                    <button
-                      type="button"
-                      onClick={() => void copyCommand('cli', cliCommandString)}
-                      className="shrink-0 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center gap-1 cursor-pointer"
-                    >
-                      {copiedSnippet === 'cli' ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                      <span>{copiedSnippet === 'cli' ? '복사됨' : '복사'}</span>
-                    </button>
-                  </div>
-
-                  <div className="flex items-center justify-between gap-2 p-2.5 rounded-lg bg-slate-950 border border-slate-800 text-[11px] font-mono text-sky-300">
-                    <code className="overflow-x-auto whitespace-nowrap">{schtasksSnippet}</code>
-                    <button
-                      type="button"
-                      onClick={() => void copyCommand('schtasks', schtasksSnippet)}
-                      className="shrink-0 px-2 py-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-200 flex items-center gap-1 cursor-pointer"
-                    >
-                      {copiedSnippet === 'schtasks' ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
-                      <span>{copiedSnippet === 'schtasks' ? '복사됨' : '작업 스케줄러 복사'}</span>
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
         </div>
 
         {/* Footer Actions */}
@@ -1123,7 +628,7 @@ export const ParallelDriveScanModal: React.FC<ParallelDriveScanModalProps> = ({
           </div>
 
           <div className="flex items-center gap-2">
-            {activeView === 'scan' && (isScanning ? (
+            {isScanning ? (
               <button
                 onClick={handleAbort}
                 className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 transition-colors shadow-xs cursor-pointer"
@@ -1140,7 +645,7 @@ export const ParallelDriveScanModal: React.FC<ParallelDriveScanModalProps> = ({
                 <Play className="w-3.5 h-3.5 fill-current" />
                 {selectedDriveIds.length}대 드라이브 일괄 동시 검사 시작
               </button>
-            ))}
+            )}
             {!isInline && (
               <button
                 onClick={onClose}

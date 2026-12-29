@@ -4,15 +4,12 @@ import {
   Settings,
   Moon,
   Sun,
-  Volume2,
-  VolumeX,
   Bell,
   BellOff,
   Zap,
   Check,
   Sliders,
   ShieldCheck,
-  Play,
   Database,
   Download,
   Upload,
@@ -27,7 +24,6 @@ import {
   Info,
   ChevronDown
 } from 'lucide-react';
-import { soundManager } from '../utils/audio';
 import {
   AppLocale,
   CustomSmartThresholdRule,
@@ -55,15 +51,9 @@ import {
   validateThresholdPair
 } from '../utils/smartThresholds';
 import { UserSmartAliasRecord } from '../utils/smartAttributeCatalog';
-import {
-  DEFAULT_FORECAST_RISK_THRESHOLDS,
-  ForecastRiskThresholds
-} from '../utils/smartFailureForecast';
-import { ForecastRiskThresholdCard } from './settings/ForecastRiskThresholdCard';
 
 export type OptionsModalSubTab =
   | 'general'
-  | 'audio'
   | 'notification'
   | 'diagnostic'
   | 'smart_thresholds'
@@ -76,8 +66,6 @@ export interface OptionsModalProps {
   initialSubTab?: OptionsModalSubTab;
   isDarkMode: boolean;
   onToggleDarkMode: () => void;
-  isMuted: boolean;
-  onToggleMute: () => void;
   notificationPermission: NotificationPermission;
   notificationsEnabled: boolean;
   onRequestNotification: () => void;
@@ -88,8 +76,6 @@ export interface OptionsModalProps {
   onToggleAutoRepairMode?: () => void;
   customSmartThresholds?: CustomSmartThresholdRule[];
   onUpdateCustomSmartThresholds?: (rules: CustomSmartThresholdRule[]) => void;
-  forecastRiskThresholds?: ForecastRiskThresholds;
-  onUpdateForecastRiskThresholds?: (next: ForecastRiskThresholds) => void;
   customSmartAliases?: UserSmartAliasRecord[];
   activeDriveSmartAttributes?: DriveSmartAttribute[];
   scanRecords: SavedScanRecord[];
@@ -113,8 +99,6 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
   initialSubTab = 'general',
   isDarkMode,
   onToggleDarkMode,
-  isMuted,
-  onToggleMute,
   notificationPermission,
   notificationsEnabled,
   onRequestNotification,
@@ -125,8 +109,6 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
   onToggleAutoRepairMode,
   customSmartThresholds = [],
   onUpdateCustomSmartThresholds,
-  forecastRiskThresholds = DEFAULT_FORECAST_RISK_THRESHOLDS,
-  onUpdateForecastRiskThresholds,
   customSmartAliases = [],
   activeDriveSmartAttributes = [],
   scanRecords,
@@ -140,7 +122,6 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
   onTestNativeOsNotification
 }) => {
   const [activeSubTab, setActiveSubTab] = useState<OptionsModalSubTab>(initialSubTab);
-  const [volume, setVolume] = useState<number>(() => Math.round(soundManager.getVolume() * 100));
 
   useEffect(() => {
     if (isOpen && initialSubTab) {
@@ -175,17 +156,6 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
 
   if (!isOpen) return null;
 
-  const handleVolumeChange = (newVol: number) => {
-    setVolume(newVol);
-    soundManager.setVolume(newVol / 100);
-  };
-
-  const handleTestSound = (type: 'bad' | 'warn' | 'complete') => {
-    if (type === 'bad') soundManager.playBadSectorAlert();
-    else if (type === 'warn') soundManager.playWarningTone();
-    else soundManager.playCompletionChime();
-  };
-
   const handleTestNotification = () => {
     if (
       typeof window !== 'undefined' &&
@@ -214,15 +184,12 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
       const bundle = buildMigrationBundle(
         {
           isDarkMode,
-          isMuted,
-          volumePercent: volume,
           notificationsAllowed: effectiveNotificationsAllowed,
           notificationPermissionState: notificationPermission,
           scanSpeedMultiplier,
           isAutoRepairMode,
           customSmartThresholds,
-          customSmartAliases,
-          forecastRiskThresholds
+          customSmartAliases
         },
         scanRecords
       );
@@ -282,7 +249,6 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
   const handleApplyMigration = () => {
     if (!pendingImport) return;
     onImportMigration(pendingImport.bundle, importStrategy);
-    setVolume(pendingImport.bundle.settings.volumePercent);
     const notifBlockedNote =
       pendingImport.bundle.settings.notificationsAllowed && notificationPermission === 'denied'
         ? ' (참고: 브라우저에서 알림이 차단되어 있어 푸시 알림은 브라우저 사이트 설정에서 직접 허용해야 활성화됩니다.)'
@@ -681,17 +647,6 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
             <span>일반 & 테마</span>
           </button>
           <button
-            onClick={() => setActiveSubTab('audio')}
-            className={`py-2.5 border-b-2 transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-              activeSubTab === 'audio'
-                ? 'border-blue-600 text-blue-600 dark:text-blue-400'
-                : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-            }`}
-          >
-            <Volume2 className="w-3.5 h-3.5" />
-            <span>오디오 & 사운드</span>
-          </button>
-          <button
             onClick={() => setActiveSubTab('notification')}
             className={`py-2.5 border-b-2 transition-colors cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
               activeSubTab === 'notification'
@@ -848,90 +803,7 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
             </div>
           )}
 
-          {/* TAB 2: Audio & Sound */}
-          {activeSubTab === 'audio' && (
-            <div className="space-y-4">
-              <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-3">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                      {!isMuted ? (
-                        <Volume2 className="w-4 h-4 text-emerald-500" />
-                      ) : (
-                        <VolumeX className="w-4 h-4 text-slate-400" />
-                      )}
-                      <span>배드섹터 및 지연 감지 경고음</span>
-                    </h3>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      검사 중 결함 섹터 발견 시 고주파 비프 알림음을 출력합니다.
-                    </p>
-                  </div>
-
-                  <button
-                    onClick={onToggleMute}
-                    className={`px-3.5 py-2 rounded-lg font-bold transition-all cursor-pointer shadow-xs flex items-center gap-1.5 shrink-0 ${
-                      !isMuted
-                        ? 'bg-emerald-600 hover:bg-emerald-500 text-white'
-                        : 'bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-200'
-                    }`}
-                  >
-                    {!isMuted ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
-                    <span>{!isMuted ? '음소거하기' : '소리 켜기'}</span>
-                  </button>
-                </div>
-
-                {/* Volume Slider */}
-                <div className="pt-3 border-t border-slate-200/60 dark:border-slate-700/60 space-y-2">
-                  <div className="flex items-center justify-between text-xs font-semibold">
-                    <span>마스터 경고 음량</span>
-                    <span className="font-mono text-blue-600 dark:text-blue-400">{volume}%</span>
-                  </div>
-                  <input
-                    type="range"
-                    min="0"
-                    max="100"
-                    value={volume}
-                    onChange={e => handleVolumeChange(Number(e.target.value))}
-                    disabled={isMuted}
-                    className="w-full h-1.5 bg-slate-200 dark:bg-slate-700 rounded-lg appearance-none cursor-pointer accent-blue-600 disabled:opacity-40"
-                  />
-                </div>
-
-                {/* Sound Test Buttons */}
-                <div className="pt-3 border-t border-slate-200/60 dark:border-slate-700/60 flex items-center gap-2 flex-wrap">
-                  <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                    사운드 테스트:
-                  </span>
-                  <button
-                    onClick={() => handleTestSound('bad')}
-                    disabled={isMuted}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-red-100 dark:bg-red-950/60 text-red-700 dark:text-red-300 border border-red-500/30 text-[11px] font-bold hover:bg-red-200 cursor-pointer disabled:opacity-40"
-                  >
-                    <Play className="w-3 h-3" />
-                    <span>배드섹터 비프음</span>
-                  </button>
-                  <button
-                    onClick={() => handleTestSound('warn')}
-                    disabled={isMuted}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-500/30 text-[11px] font-bold hover:bg-amber-200 cursor-pointer disabled:opacity-40"
-                  >
-                    <Play className="w-3 h-3" />
-                    <span>지연 주의음</span>
-                  </button>
-                  <button
-                    onClick={() => handleTestSound('complete')}
-                    disabled={isMuted}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 text-[11px] font-bold hover:bg-emerald-200 cursor-pointer disabled:opacity-40"
-                  >
-                    <Play className="w-3 h-3" />
-                    <span>검사 완료음</span>
-                  </button>
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* TAB 3: Desktop Notifications */}
+          {/* TAB 2: Desktop Notifications */}
           {activeSubTab === 'notification' && (
             <div className="space-y-4">
               <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-3">
@@ -1074,7 +946,7 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                       <span>자동 복구 모드 (Auto-Repair Zero-Fill)</span>
                     </h3>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      검사 중 논리 배드섹터(UNC) 발견 시 사용자 확인 없이 즉시 S.M.A.R.T. Zero-Fill 05h 예비 트랙 재할당을 자동 실행합니다.
+                      검사 중 논리 배드섹터(UNC) 발견 시 확인 절차 없이 제로필(0x00) 쓰기·재판독 검증을 자동 실행합니다. (SMR·SSD/NVMe·USB 브릿지는 하드웨어 05h 치환을 보장하지 않습니다.)
                     </p>
                   </div>
 
@@ -1093,8 +965,8 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                 </div>
                 <div className="text-[11px] text-slate-500 dark:text-slate-400">
                   {isAutoRepairMode
-                    ? '✨ 배드섹터 발견 시 알림 출력과 함께 즉시 S.M.A.R.T. Write DMA 제로필 및 05h 치환이 자동으로 진행됩니다.'
-                    : 'ℹ️ 배드섹터 발견 시 화면 경고음과 배너를 표시하고 사용자의 수동 수복 조치 명령을 대기합니다.'}
+                    ? '✨ 배드섹터 발견 시 경고 배너·오류 로그 출력과 함께 자동 제로필(0x00) 쓰기 및 재판독 검증이 진행됩니다.'
+                    : 'ℹ️ 배드섹터 발견 시 경고 배너와 오류 로그를 표시하고 사용자의 수동 수복 조치를 대기합니다.'}
                 </div>
               </div>
             </div>
@@ -1180,14 +1052,6 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                     </div>
                   </div>
                 </div>
-              )}
-
-              {/* Predictive Failure Forecast Automated Risk Thresholds */}
-              {onUpdateForecastRiskThresholds && (
-                <ForecastRiskThresholdCard
-                  thresholds={forecastRiskThresholds}
-                  onChange={onUpdateForecastRiskThresholds}
-                />
               )}
 
               {/* Quick Sensitivity Presets */}
@@ -1787,14 +1651,6 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                         자동 수복:{' '}
                         <strong>
                           {pendingImport.bundle.settings.isAutoRepairMode ? 'ON' : 'OFF'}
-                        </strong>
-                      </div>
-                      <div>
-                        오디오:{' '}
-                        <strong>
-                          {pendingImport.bundle.settings.isMuted
-                            ? '음소거'
-                            : `${pendingImport.bundle.settings.volumePercent}%`}
                         </strong>
                       </div>
                       <div>

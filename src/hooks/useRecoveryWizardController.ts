@@ -103,6 +103,11 @@ export function useRecoveryWizardController({
     const parsed = readStandalonePayload();
     return typeof parsed?.savedAt === 'number' ? parsed.savedAt : 0;
   });
+  const [standaloneWizardOpenUnlockOnLaunch, setStandaloneWizardOpenUnlockOnLaunch] = useState<boolean>(() => {
+    if (!isWizardStandaloneEntry) return false;
+    const parsed = readStandalonePayload();
+    return Boolean(parsed?.openVolumeUnlock);
+  });
 
   useEffect(() => {
     const handleUiModeSync = (ev: StorageEvent) => {
@@ -119,7 +124,8 @@ export function useRecoveryWizardController({
             parsed.tool === 'hex' ||
             parsed.tool === 'cloner' ||
             parsed.tool === 'carving' ||
-            parsed.tool === 'tracer'
+            parsed.tool === 'tracer' ||
+            parsed.tool === 'repair'
           ) {
             setRecoveryUiMode('expert');
             saveRecoveryUiMode('expert');
@@ -156,6 +162,7 @@ export function useRecoveryWizardController({
           setRecoveryReadOnlyLock(parsed.readOnlyLocked);
         }
         setStandaloneWizardInitialScenario(parsed.presetScenario ?? null);
+        setStandaloneWizardOpenUnlockOnLaunch(Boolean(parsed.openVolumeUnlock));
         if (typeof parsed.savedAt === 'number') {
           setStandaloneWizardLaunchNonce(parsed.savedAt);
         }
@@ -270,6 +277,7 @@ export function useRecoveryWizardController({
     standaloneWizardBadRanges,
     standaloneWizardInitialDriveId,
     standaloneWizardInitialScenario,
+    standaloneWizardOpenUnlockOnLaunch,
     standaloneWizardLaunchNonce,
     wizardBadSectorRanges,
     handleOpenRecoveryWizard,

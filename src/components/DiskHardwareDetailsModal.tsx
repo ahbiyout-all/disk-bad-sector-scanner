@@ -25,7 +25,6 @@ import {
   Search,
   Copy,
   Check,
-  Gauge,
   AlertTriangle
 } from 'lucide-react';
 
@@ -35,7 +34,6 @@ interface DiskHardwareDetailsModalProps {
   drive: DiskDrive;
   userSmartAliases?: UserSmartAliasRecord[];
   onRescanHardware?: () => Promise<void>;
-  onOpenBenchmarkProfiler?: () => void;
   onOpenHexInspector?: (lba?: number) => void;
   isInline?: boolean;
 }
@@ -46,7 +44,6 @@ export const DiskHardwareDetailsModal: React.FC<DiskHardwareDetailsModalProps> =
   drive,
   userSmartAliases,
   onRescanHardware,
-  onOpenBenchmarkProfiler,
   onOpenHexInspector,
   isInline = false
 }) => {
@@ -894,20 +891,6 @@ export const DiskHardwareDetailsModal: React.FC<DiskHardwareDetailsModalProps> =
                       <Play className={`w-3.5 h-3.5 ${isBenchmarking ? 'animate-spin' : 'fill-current'}`} />
                       <span>{isBenchmarking ? '실시간 계측 중...' : '실측 벤치마크 즉시 실행'}</span>
                     </button>
-                    {onOpenBenchmarkProfiler && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onClose();
-                          onOpenBenchmarkProfiler();
-                        }}
-                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-emerald-500/40 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-xs font-bold transition-colors cursor-pointer"
-                        title="디스크 전체 LBA 0~100% 구간 속도 커브 및 4K 랜덤 IOPS 프로파일러 열기"
-                      >
-                        <Gauge className="w-3.5 h-3.5" />
-                        <span>전체 구간 커브 프로파일러...</span>
-                      </button>
-                    )}
                     {onRescanHardware && (
                       <button
                         onClick={handleRescanClick}

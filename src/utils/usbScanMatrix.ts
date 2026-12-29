@@ -319,7 +319,7 @@ export const USB_SCAN_MATRIX_CATALOG: UsbMatrixProfileSpec[] = [
     cooldownEveryNBlocks: 8,
     cooldownMs: 15,
     thermalCapC: 62,
-    rationale: '512MB~1TB 2의 거듭제곱 경계 LBA 에일리어싱(CRC32 충돌) 및 Xoshiro256** PRNG 왕복 검증으로 위조 컨트롤러를 적발합니다.',
+    rationale: '512MB~1TB 2의 거듭제곱 경계 LBA 에일리어싱(CRC32 중복) 비침습 읽기 검사로 위조 컨트롤러를 탐지합니다.',
   },
 ];
 

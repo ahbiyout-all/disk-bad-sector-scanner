@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { ErrorLogItem } from '../types';
-import { Terminal, Copy, Check, Trash2, ArrowDown, AlertOctagon, AlertTriangle, ShieldCheck, Download, FileSearch, Binary, HardDriveDownload } from 'lucide-react';
+import { Terminal, Copy, Check, Trash2, ArrowDown, ShieldCheck, Download, FileSearch, Binary, HardDriveDownload } from 'lucide-react';
 
 interface ErrorLogStreamProps {
   logs: ErrorLogItem[];

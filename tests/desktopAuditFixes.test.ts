@@ -113,7 +113,7 @@ describe('Desktop Audit Fixes — Protocol, IPC Fallbacks, Dialogs & Honest Labe
               return {
                 nativeDllLoaded: false,
                 dllPath: null,
-                version: '4.9.0-rust-core',
+                version: '4.9.1-rust-core',
                 capabilityMask: 0x1ff,
                 selfTestPassed: true,
                 supportedSignatureCount: 24,
@@ -213,13 +213,9 @@ describe('Desktop Audit Fixes — Protocol, IPC Fallbacks, Dialogs & Honest Labe
     assert.ok(logs.some(line => line.includes('DeepRecover Rust Engine')));
   });
 
-  it('uses honest behavior-aligned copy in BitCarvingRecoveryModal and SmartRemapModal', () => {
+  it('uses honest behavior-aligned copy in BitCarvingRecoveryModal and removes obsolete SmartRemapModal', () => {
     const bitCarveSrc = fs.readFileSync(
       path.join(rootDir, 'src', 'components', 'BitCarvingRecoveryModal.tsx'),
-      'utf8'
-    );
-    const smartRemapSrc = fs.readFileSync(
-      path.join(rootDir, 'src', 'components', 'SmartRemapModal.tsx'),
       'utf8'
     );
 
@@ -227,12 +223,11 @@ describe('Desktop Audit Fixes — Protocol, IPC Fallbacks, Dialogs & Honest Labe
     assert.match(bitCarveSrc, /result\.eccRecoveredBits > 0 \?/);
     assert.match(bitCarveSrc, /헤더 시그니처 &amp; EOF 경계 스캔/);
 
-    // SmartRemapModal removes claims of software-level ECC parity check / direct 05h remap
-    assert.doesNotMatch(smartRemapSrc, /심층 3단계 ECC 정합/);
-    assert.doesNotMatch(smartRemapSrc, /05h 예비 트랙 재할당 \(Remap\)/);
-    assert.doesNotMatch(smartRemapSrc, /ECC 패리티 & 0x00 무결성 검증/);
-    assert.match(smartRemapSrc, /프로브 \+ 0x00 재판독 검증/);
-    assert.match(smartRemapSrc, /이중 덮어쓰기 재할당 유도/);
+    // Obsolete duplicate SmartRemapModal was removed in favor of BadSectorRepairPanel
+    assert.equal(
+      fs.existsSync(path.join(rootDir, 'src', 'components', 'SmartRemapModal.tsx')),
+      false
+    );
   });
 
   it('caches NTFS Resident payloads, guards unaligned/>2TiB DiskSpans, separates Win32 error 50/19, and disables Conveyance on NVMe', () => {

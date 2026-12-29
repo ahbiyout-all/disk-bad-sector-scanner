@@ -11,7 +11,6 @@ import {
 } from '../types';
 import { PROJECT_INFO, ReleaseInfo } from '../config/projectInfo';
 import type { WizardScenario } from '../utils/scanResultDocument';
-import type { ForecastRiskThresholds } from '../utils/smartFailureForecast';
 import { UserRecoveryWizardModal } from './UserRecoveryWizardModal';
 import { WinpePowerConfirmModal } from './WinpePowerConfirmModal';
 
@@ -34,7 +33,6 @@ export interface AppModalsProps {
   selectedDriveId: string;
   smartSnapshots?: SmartHistorySnapshot[];
   scanRecords?: SavedScanRecord[];
-  forecastRiskThresholds?: Partial<ForecastRiskThresholds>;
   activeReportRecord: SavedScanRecord | null;
   onCloseReport: () => void;
   completedSummaryRecord: SavedScanRecord | null;
@@ -79,7 +77,6 @@ export function AppModals({
   selectedDriveId,
   smartSnapshots = EMPTY_SMART_SNAPSHOTS,
   scanRecords = EMPTY_SCAN_RECORDS,
-  forecastRiskThresholds,
   activeReportRecord,
   onCloseReport,
   completedSummaryRecord,
@@ -126,7 +123,6 @@ export function AppModals({
             badBlocks={resolveBadBlocksForRecord(activeReportRecord)}
             smartSnapshots={smartSnapshots}
             scanRecords={scanRecords}
-            forecastRiskThresholds={forecastRiskThresholds}
             onClose={onCloseReport}
           />
         )}
@@ -152,7 +148,7 @@ export function AppModals({
             badBlocks={resolveBadBlocksForRecord(exportTargetRecord)}
             smartSnapshots={smartSnapshots}
             scanRecords={scanRecords}
-            forecastRiskThresholds={forecastRiskThresholds}
+            onOpenPrintReport={onOpenReportFromSummary}
             onClose={onCloseExport}
           />
         )}

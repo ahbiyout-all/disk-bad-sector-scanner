@@ -251,31 +251,6 @@ export function isNativeBridgeRuntime(): boolean {
   return cachedNativeBridgeStatus?.available === true;
 }
 
-/**
- * Queries DiskSentinelForensics.dll (via local Win32 Native Bridge /api/native/forensics/entropy)
- * for Shannon entropy, erased-NAND 0xFF ratio, poison pattern detection, and IEEE 802.3 CRC32.
- */
-export async function queryNativeForensicsEntropy(
-  driveIndex: number,
-  lba: number,
-  size = 512
-): Promise<NativeForensicsEntropyResponse | null> {
-  if (!isNativeBridgeRuntime()) return null;
-  try {
-    const res = await fetch('/api/native/forensics/entropy', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ driveIndex, lba, size })
-    });
-    if (!res.ok) return null;
-    const data = await res.json();
-    if (!data || typeof data.ok !== 'boolean') return null;
-    return data as NativeForensicsEntropyResponse;
-  } catch {
-    return null;
-  }
-}
-
 export function isNativeHardwareRuntime(): boolean {
   return isTauriDesktopRuntime();
 }

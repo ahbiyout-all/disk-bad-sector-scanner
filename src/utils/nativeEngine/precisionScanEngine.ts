@@ -11,7 +11,6 @@ import {
   SpecializedScanMethodId,
   SectorBlock,
   SurfacePrecisionOptions,
-  SurfaceScanPrecisionLevel,
   SurfaceTestType,
   UsbSurfaceScanPolicy
 } from '../../types';

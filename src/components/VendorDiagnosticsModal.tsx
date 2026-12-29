@@ -1,36 +1,23 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { DiskDrive, ScanTelemetry } from '../types';
 import { 
   detectVendor, 
   getVendorProfile, 
   getDriveMediaAnalysis, 
   getTailoredActionMethods,
-  classifyFutureDriveStandards,
-  StorageVendor,
-  VendorProfileInfo
+  classifyFutureDriveStandards
 } from '../utils/vendorDiagnostics';
 import { 
   X, 
   Cpu, 
   ShieldCheck, 
-  ShieldAlert, 
   Wrench, 
   Zap, 
-  HardDrive, 
-  Usb, 
-  ExternalLink, 
   CheckCircle2, 
   AlertTriangle, 
-  BatteryWarning, 
-  Flame, 
-  Download, 
-  Info, 
-  Sliders, 
   Layers, 
   ArrowRight,
-  Sparkles,
-  RefreshCw,
-  FolderLock
+  Sparkles
 } from 'lucide-react';
 
 interface VendorDiagnosticsModalProps {
@@ -44,24 +31,6 @@ interface VendorDiagnosticsModalProps {
   isInline?: boolean;
 }
 
-const ALL_VENDORS: StorageVendor[] = [
-  'samsung',
-  'seagate',
-  'wd',
-  'sandisk',
-  'sk_hynix',
-  'solidigm',
-  'crucial',
-  'toshiba',
-  'kingston',
-  'lexar',
-  'corsair',
-  'sabrent',
-  'adata',
-  'apple',
-  'generic'
-];
-
 export const VendorDiagnosticsModal: React.FC<VendorDiagnosticsModalProps> = ({
   isOpen,
   onClose,
@@ -72,12 +41,7 @@ export const VendorDiagnosticsModal: React.FC<VendorDiagnosticsModalProps> = ({
   onRefreshSmart,
   isInline = false
 }) => {
-  const [activeTab, setActiveTab] = useState<'actions' | 'profile' | 'comparison' | 'all_vendors'>('actions');
-  const [selectedBrowseVendor, setSelectedBrowseVendor] = useState<StorageVendor>(detectVendor(activeDrive));
-
-  useEffect(() => {
-    setSelectedBrowseVendor(detectVendor(activeDrive));
-  }, [activeDrive.id]);
+  const [activeTab, setActiveTab] = useState<'actions' | 'profile' | 'comparison'>('actions');
 
   if (!isOpen) return null;
 
@@ -86,8 +50,6 @@ export const VendorDiagnosticsModal: React.FC<VendorDiagnosticsModalProps> = ({
   const futureClassification = classifyFutureDriveStandards(activeDrive);
   const mediaAnalysis = getDriveMediaAnalysis(activeDrive);
   const tailoredActions = getTailoredActionMethods(activeDrive, telemetry);
-
-  const browseVendorProfile = getVendorProfile(selectedBrowseVendor);
 
   const getPriorityBadge = (priority: string) => {
     switch (priority) {
@@ -189,18 +151,6 @@ export const VendorDiagnosticsModal: React.FC<VendorDiagnosticsModalProps> = ({
           >
             <Layers className="w-3.5 h-3.5" />
             내부 vs 외부 매체 매트릭스
-          </button>
-
-          <button
-            onClick={() => setActiveTab('all_vendors')}
-            className={`pb-2 px-3 border-b-2 transition-colors flex items-center gap-1.5 shrink-0 cursor-pointer ${
-              activeTab === 'all_vendors'
-                ? 'border-blue-600 text-blue-600 dark:text-blue-400 font-bold'
-                : 'border-transparent text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
-            }`}
-          >
-            <Sparkles className="w-3.5 h-3.5 text-blue-500" />
-            전체 제조사 DB 탐색
           </button>
         </div>
 
@@ -468,88 +418,6 @@ export const VendorDiagnosticsModal: React.FC<VendorDiagnosticsModalProps> = ({
                     </tr>
                   </tbody>
                 </table>
-              </div>
-            </div>
-          )}
-
-          {/* TAB 4: ALL VENDORS KNOWLEDGE DB */}
-          {activeTab === 'all_vendors' && (
-            <div className="space-y-3.5">
-              <div className="flex items-center gap-2 overflow-x-auto pb-1">
-                {ALL_VENDORS.map((v) => {
-                  const prof = getVendorProfile(v);
-                  const isSel = selectedBrowseVendor === v;
-                  return (
-                    <button
-                      key={v}
-                      onClick={() => setSelectedBrowseVendor(v)}
-                      className={`px-3 py-1.5 rounded-lg border text-xs font-semibold shrink-0 cursor-pointer transition-all ${
-                        isSel
-                          ? 'bg-blue-600 text-white border-blue-600 shadow-xs'
-                          : 'bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-blue-400'
-                      }`}
-                    >
-                      {prof.nameKo.split(' ')[0]}
-                    </button>
-                  );
-                })}
-              </div>
-
-              {/* Browse Selected Vendor Card */}
-              <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
-                <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
-                  <div>
-                    <h3 className="text-sm font-bold text-slate-900 dark:text-white flex items-center gap-2">
-                      <span>{browseVendorProfile.nameKo}</span>
-                      <span className={`px-2 py-0.5 rounded text-[10px] ${browseVendorProfile.badgeColor}`}>
-                        {browseVendorProfile.vendor.toUpperCase()}
-                      </span>
-                    </h3>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5 font-mono">
-                      컨트롤러 칩셋: {browseVendorProfile.controllerFamily}
-                    </p>
-                  </div>
-                  <div className="text-right">
-                    <span className="text-[10px] text-slate-400 uppercase font-semibold">공식 소프트웨어</span>
-                    <div className="font-bold text-blue-600 dark:text-blue-400 text-xs">
-                      {browseVendorProfile.officialToolName}
-                    </div>
-                  </div>
-                </div>
-
-                <div className="space-y-2 text-xs">
-                  <div className="p-3 rounded bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
-                    <div className="font-bold text-slate-800 dark:text-slate-200 mb-1">
-                      핵심 기술 명세
-                    </div>
-                    <ul className="space-y-1">
-                      {browseVendorProfile.coreTechHighlights.map((t, i) => (
-                        <li key={i} className="flex items-center gap-1.5 text-slate-600 dark:text-slate-300 text-[11px]">
-                          <CheckCircle2 className="w-3.5 h-3.5 text-blue-500 shrink-0" />
-                          <span>{t}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-
-                  <div className="p-3 rounded bg-amber-50/40 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/60">
-                    <div className="font-bold text-amber-900 dark:text-amber-300 mb-1">
-                      하드웨어 특성 & 주의사항
-                    </div>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                      {browseVendorProfile.knownHardwareTraits}
-                    </p>
-                  </div>
-
-                  <div className="p-3 rounded bg-blue-50/50 dark:bg-blue-950/20 border border-blue-200 dark:border-blue-800/60">
-                    <div className="font-bold text-blue-900 dark:text-blue-300 mb-1">
-                      권장 조치 프로토콜
-                    </div>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                      {browseVendorProfile.recommendedRemediation}
-                    </p>
-                  </div>
-                </div>
               </div>
             </div>
           )}

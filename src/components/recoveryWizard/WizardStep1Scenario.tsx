@@ -221,7 +221,7 @@ export const WizardStep1Scenario: React.FC<WizardStep1ScenarioProps> = ({
                 ? 'Showing the 3 most common file and partition recovery workflows. Switch to Expert Tools for low-level forensic inspection.'
                 : '일반 사용자가 가장 자주 사용하는 3가지 복구 기능만 모았습니다. Hex·클로닝·카빙·추적·배드섹터 수복은 전문가 모드에서 실행하세요.'
               : en
-              ? 'Run guided recovery below or jump directly into the 5 forensic & repair tools in the main Recovery Workbench. Maintenance tools (SMART Remap, Sanitize, Archive Check) live in Hardware & Watchdog.'
+              ? 'Run guided recovery below or jump directly into the 5 forensic & repair tools in the main Recovery Workbench. Sanitize & Archive Bit-Rot Check live in Hardware & Watchdog.'
               : '아래 3가지 마법사 복구를 실행하거나, 메인 워크벤치의 전문가 도구 5종(Hex & GPT·ddrescue·카빙·파일 추적·배드섹터 수복)으로 바로 이동할 수 있습니다.'}
           </p>
         </div>
@@ -338,8 +338,8 @@ export const WizardStep1Scenario: React.FC<WizardStep1ScenarioProps> = ({
 
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
               {en
-                ? 'Note: Destructive maintenance & monitoring tools (SMART Remap, Sanitize & TRIM, Archive Bit-Rot Check) are organized under Hardware & Watchdog Tools.'
-                : '참고: 파괴적·유지보수 도구(SMART 리맵, Sanitize & TRIM) 및 상시 감시(보관 폴더 손상 점검)는 메인 창의 [하드웨어·감시 도구] 탭에 분리 배치되어 있습니다.'}
+                ? 'Note: Destructive erase & continuous monitoring tools (Sanitize & TRIM, Archive Bit-Rot Check) are organized under Hardware & Watchdog Tools.'
+                : '참고: 완전 소거·상시 감시 도구(Sanitize & TRIM, 보관 폴더 손상 점검)는 메인 창의 [하드웨어·감시 도구] 탭에 분리 배치되어 있습니다.'}
             </p>
           </div>
         </div>

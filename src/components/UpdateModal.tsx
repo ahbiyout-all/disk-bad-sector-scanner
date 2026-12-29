@@ -40,6 +40,7 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
 }) => {
   const [downloadingAsset, setDownloadingAsset] = useState<string | null>(null);
   const [downloadSuccess, setDownloadSuccess] = useState<string | null>(null);
+  const [downloadError, setDownloadError] = useState<string | null>(null);
   const downloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -56,6 +57,8 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   const handleDownloadAsset = (asset: ReleaseAsset) => {
     if (!release) return;
     setDownloadingAsset(asset.name);
+    setDownloadError(null);
+    let launched = false;
     try {
       const link = document.createElement('a');
       link.href = asset.downloadUrl || release.htmlUrl;
@@ -64,10 +67,12 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
       document.body.appendChild(link);
       link.click();
       document.body.removeChild(link);
+      launched = true;
     } catch {
-      // Ignore popup block
+      setDownloadError(`"${asset.name}" 다운로드 창을 열지 못했습니다. 하단의 GitHub 릴리스 웹 보기를 이용해 주세요.`);
     }
     setDownloadingAsset(null);
+    if (!launched) return;
     setDownloadSuccess(asset.name);
     if (downloadTimerRef.current) {
       clearTimeout(downloadTimerRef.current);
@@ -207,6 +212,15 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
                     크로스 플랫폼 설치 패키지 (Release Assets)
                   </h3>
                 </div>
+
+                {downloadError && (
+                  <div
+                    role="alert"
+                    className="p-2.5 rounded-md border border-rose-300 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-200 text-[11px]"
+                  >
+                    {downloadError}
+                  </div>
+                )}
 
                 {release.assets.length === 0 ? (
                   <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 text-[11px]">

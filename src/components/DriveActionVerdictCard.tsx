@@ -4,7 +4,6 @@ import {
   DriveVerdictActionId,
   evaluateDriveActionVerdict
 } from '../utils/driveVerdict';
-import { DriveLifespanPrediction } from '../utils/predictiveAnalyticsBridge';
 import { formatFriendlyDiskLabel } from '../utils/recoveryDisplayLabels';
 import {
   AlertTriangle,
@@ -32,7 +31,6 @@ export interface DriveActionVerdictCardProps {
   >;
   calculatedHealth: number | null;
   temperatureC: number | null;
-  lifespanSummary?: DriveLifespanPrediction | null;
   locale: AppLocale;
   onAction: (actionId: DriveVerdictActionId) => void;
 }
@@ -42,7 +40,6 @@ export const DriveActionVerdictCard: React.FC<DriveActionVerdictCardProps> = Rea
   telemetry,
   calculatedHealth,
   temperatureC,
-  lifespanSummary,
   locale,
   onAction
 }) => {
@@ -56,10 +53,9 @@ export const DriveActionVerdictCard: React.FC<DriveActionVerdictCardProps> = Rea
         telemetry,
         calculatedHealth,
         temperatureC,
-        lifespanSummary,
         locale
       }),
-    [drive, telemetry, calculatedHealth, temperatureC, lifespanSummary, locale]
+    [drive, telemetry, calculatedHealth, temperatureC, locale]
   );
 
   const friendlyDisk = useMemo(
@@ -142,10 +138,14 @@ export const DriveActionVerdictCard: React.FC<DriveActionVerdictCardProps> = Rea
                       </span>
                     </>
                   )}
-                  <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
-                  <span className="text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
-                    {en ? 'Est. Lifespan' : '예상 수명'}: <strong className="text-slate-800 dark:text-slate-200">{verdict.lifespanLabel}</strong>
-                  </span>
+                  {verdict.wearPercentUsed !== null && (
+                    <>
+                      <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+                      <span className="text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                        {en ? 'Wear Used' : '사용률'}: <strong className="text-slate-800 dark:text-slate-200">{verdict.wearPercentUsed}%</strong>
+                      </span>
+                    </>
+                  )}
                   {calculatedHealth !== null && (
                     <>
                       <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
