@@ -187,7 +187,7 @@ test('buildHtmlReportDocument renders firmware error summary without Wear TTF an
   const html = buildHtmlReportDocument(record, badBlocks, { smartSnapshots: makeSnapshots() });
   assert.ok(!html.includes('Wear TTF'));
   assert.ok(html.includes('펌웨어 오류 요약'));
-  assert.ok(html.includes('4.9.2'));
+  assert.ok(html.includes('4.9.3'));
   assert.ok(!html.includes('<script>alert(1)</script>'));
   assert.ok(!html.includes('<img src=x onerror=alert(1)>'));
   assert.ok(html.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
@@ -229,7 +229,7 @@ test('ReportModal and SectorGrid render cleanly under React SSR', () => {
   assert.ok(gridHtml.length > 100);
 });
 
-test('SectorGrid hook extraction, v4.9.2 manifest parity, benchmark honesty, and zero email leak guards pass', () => {
+test('SectorGrid hook extraction, v4.9.3 manifest parity, benchmark honesty, and zero email leak guards pass', () => {
   const root = process.cwd();
   const sectorGridSource = fs.readFileSync(path.join(root, 'src/components/SectorGrid.tsx'), 'utf8');
   const canvasHookPath = path.join(root, 'src/hooks/useSectorGridCanvas.ts');
@@ -255,10 +255,10 @@ test('SectorGrid hook extraction, v4.9.2 manifest parity, benchmark honesty, and
   const projectInfo = fs.readFileSync(path.join(root, 'src/config/projectInfo.ts'), 'utf8');
   const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf8');
 
-  assert.equal(pkg.version, '4.9.2');
-  assert.equal(pkgLock.version, '4.9.2');
-  assert.equal(pkgLock.packages?.['']?.version, '4.9.2');
-  assert.ok(projectInfo.includes("versionNumber: '4.9.2'"));
+  assert.equal(pkg.version, '4.9.3');
+  assert.equal(pkgLock.version, '4.9.3');
+  assert.equal(pkgLock.packages?.['']?.version, '4.9.3');
+  assert.ok(projectInfo.includes("versionNumber: '4.9.3'"));
   assert.ok(projectInfo.includes("buildDate: '2026-12-29'"));
   assert.ok(!projectInfo.includes('4.7.9'));
   assert.ok(!readme.includes('4.7.9'));

@@ -1,7 +1,7 @@
 # Disk Bad Sector Scanner - Project Implementation Roadmap (ROADMAP.md)
 
 - **Application**: Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기)
-- **Current Version**: v4.9.2 (Self-Reflection Deep Audit Honesty Fixes, Docs Path Verification & Full Version Parity)
+- **Current Version**: v4.9.3 (Original Filename & Directory Path Recovery Maximization & Full Version Parity)
 - **Author**: AhBiYout (GitHub: [AhBiYout-all](https://github.com/AhBiYout-all))
 - **Affiliation**: CISNet (https://www.cisnet.co.kr)
 - **Official Blog**: https://ahbiyoutvibe.blogspot.com/
@@ -880,5 +880,24 @@
   - 14-target CI manifest/native `4.9.2` parity + `package-lock.json` parity + zero-email hygiene audit: PASS
 - **Current Status**: `VERIFIED`
 - **Remaining Blockers**: None (Windows-only Rust/C++/Inno Setup binaries not compiled inside Linux sandbox)
+
+---
+
+### [TASK-ORIGINAL-FILENAMES-45] Original Filename & Directory Path Recovery Maximization (v4.9.3)
+- **Description**: 삭제/카빙 파일 복구 시 64KB 초과 ZIP/압축 OOXML·ODF(`docProps/core.xml`/`meta.xml`), PDF/MP4/ID3v1 EOF 트레일러, OLE2/TAR/FLAC/EML 메타데이터, FAT32 `NTRes`·필터 무관 `$I`/`$R`, exFAT 삭제 하위 폴더 원본명 보존, ext4 멀티블록 디렉토리 전수 탐색·슬랙 보호, NTFS `USN_RECORD_V3`(TS + Rust V3 오프셋 수정 포함)·`$LogFile` 부모 경로 보완을 통합하고, `DiskSentinelDeepRecover.cpp` 및 `tests/recoveryOriginalFilenames.test.ts`를 추가하여 **`v4.9.3`**(`2026-12-29`) 전 계층 정합성을 달성.
+- **Priority**: P0
+- **Dependencies**: `[TASK-DEEP-AUDIT-HONESTY-44]`
+- **Target Files**:
+  - `src/utils/recoveryEnhancements.ts`, `src/utils/recovery/{signatureCarver.ts,deletedFilesScanner.ts}`
+  - `src/utils/recovery/deletedFiles/{fat32Scanner.ts,exfatScanner.ts,ext4Scanner.ts,ntfsScanner.ts}`
+  - `src/native/DiskSentinelDeepRecover.cpp`, `src/native/rust/src/recovery_core.rs`
+  - `tests/recoveryOriginalFilenames.test.ts`, `docs/*`, `README.md`, `package.json`, `package-lock.json`, `src/config/projectInfo.ts`, `src-tauri/*`
+- **Validation**:
+  - `npx tsc --noEmit --noUnusedLocals --noUnusedParameters`: PASS (0 errors)
+  - `npm test` (including `recoveryOriginalFilenames.test.ts`) & `npm run lint` & `npm run build`: PASS
+  - 14-target CI manifest/native `4.9.3` parity + `package-lock.json` parity + zero-email hygiene audit: PASS
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None (Windows-only Rust/C++/Inno Setup binaries not compiled inside Linux sandbox)
+
 
 

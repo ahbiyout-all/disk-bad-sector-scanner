@@ -482,23 +482,44 @@ static std::string extract_embedded_name_cpp(const uint8_t* p, size_t len, const
                 return clean.size() > 3 && clean.substr(clean.size() - 3) == ".gz" ? clean : (clean + ".gz");
             }
         }
+    } else if (ext == "tar" && len >= 265 && std::memcmp(p + 257, "ustar", 5) == 0) {
+        size_t end = 0;
+        while (end < 100 && p[end] != 0) ++end;
+        if (end > 0) {
+            std::string entry(reinterpret_cast<const char*>(p), end);
+            size_t slash = entry.find('/');
+            std::string rootSeg = (slash == std::string::npos) ? entry : entry.substr(0, slash);
+            if (!rootSeg.empty() && rootSeg != "." && rootSeg != "..") {
+                size_t dot = rootSeg.rfind('.');
+                std::string stem = (dot != std::string::npos && dot > 0) ? rootSeg.substr(0, dot) : rootSeg;
+                std::string clean = sanitize_carved_filename_cpp(stem);
+                if (clean.size() >= 2) return clean + ".tar";
+            }
+        }
     } else if (ext == "pdf" && len >= 64 && std::memcmp(p, "%PDF-", 5) == 0) {
-        size_t scan = std::min<size_t>(len, 16384U);
-        for (size_t k = 5; k + 8 < scan; ++k) {
-            if (std::memcmp(p + k, "/Title", 6) == 0) {
-                size_t lp = k + 6;
-                while (lp < scan && lp < k + 24 && p[lp] != '(') ++lp;
-                if (lp < scan && p[lp] == '(') {
-                    size_t rp = lp + 1;
-                    while (rp < scan && rp - lp < 120 && p[rp] != ')') ++rp;
-                    if (rp > lp + 2 && rp < scan && !(static_cast<uint8_t>(p[lp + 1]) == 0xFE && static_cast<uint8_t>(p[lp + 2]) == 0xFF)) {
-                        std::string raw(reinterpret_cast<const char*>(p + lp + 1), rp - (lp + 1));
-                        std::string clean = sanitize_carved_filename_cpp(raw);
-                        if (clean.size() >= 3) return clean + ".pdf";
+        auto scanPdfTitleRange = [&](size_t startOff, size_t endOff) -> std::string {
+            for (size_t k = startOff; k + 8 < endOff; ++k) {
+                if (std::memcmp(p + k, "/Title", 6) == 0) {
+                    size_t lp = k + 6;
+                    while (lp < endOff && lp < k + 24 && p[lp] != '(') ++lp;
+                    if (lp < endOff && p[lp] == '(') {
+                        size_t rp = lp + 1;
+                        while (rp < endOff && rp - lp < 160 && p[rp] != ')') ++rp;
+                        if (rp > lp + 2 && rp < endOff && !(static_cast<uint8_t>(p[lp + 1]) == 0xFE && static_cast<uint8_t>(p[lp + 2]) == 0xFF)) {
+                            std::string raw(reinterpret_cast<const char*>(p + lp + 1), rp - (lp + 1));
+                            std::string clean = sanitize_carved_filename_cpp(raw);
+                            if (clean.size() >= 3) return clean + ".pdf";
+                        }
                     }
                 }
-                break;
             }
+            return "";
+        };
+        std::string headHit = scanPdfTitleRange(5, std::min<size_t>(len, 65536U));
+        if (!headHit.empty()) return headHit;
+        if (len > 65536U) {
+            std::string tailHit = scanPdfTitleRange(len > 131072U ? len - 131072U : 5U, len);
+            if (!tailHit.empty()) return tailHit;
         }
     }
     return "";
@@ -1356,7 +1377,7 @@ static bool extract_ext4_inode_runs(
 DSDR_API bool DSDR_CALL DSDR_GetEngineInfo(DSDREngineInfo* outInfo) {
     if (!outInfo) return false;
     std::memset(outInfo, 0, sizeof(*outInfo));
-    dsdr_strcpy(outInfo->version, "4.9.2-deep-recover", sizeof(outInfo->version));
+    dsdr_strcpy(outInfo->version, "4.9.3-deep-recover", sizeof(outInfo->version));
     outInfo->capabilityMask =
         DSDR_CAP_DIRECT_MEDIA_IO |
         DSDR_CAP_NTFS_DEEP |
@@ -2232,19 +2253,24 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                         uint32_t fClus = (static_cast<uint32_t>(u16le(dirBytes.data(), e + 20)) << 16) | u16le(dirBytes.data(), e + 26);
                         bool isDir = (attr & 0x10U) != 0U;
 
-                        auto trim83 = [&](size_t start, size_t len, bool replaceDel) {
+                        auto trim83 = [&](size_t start, size_t len, bool replaceDel, bool lowerCase) {
                             std::string s;
                             for (size_t k = 0; k < len; ++k) {
                                 uint8_t ch = dirBytes[e + start + k];
                                 if (k == 0 && replaceDel) ch = '_';
-                                if (ch != ' ') s.push_back(static_cast<char>(ch));
+                                else if (k == 0 && !replaceDel && ch == 0x05U) ch = 0xE5U;
+                                if (ch != ' ') {
+                                    if (lowerCase && ch >= 'A' && ch <= 'Z') ch = static_cast<uint8_t>(ch + 32);
+                                    s.push_back(static_cast<char>(ch));
+                                }
                             }
                             return s;
                         };
+                        uint8_t ntRes = dirBytes[e + 12];
 
                         if (fb != 0xE5U) {
-                            std::string actNm = trim83(0, 8, false);
-                            std::string actExt3 = trim83(8, 3, false);
+                            std::string actNm = trim83(0, 8, false, (ntRes & 0x08U) != 0U);
+                            std::string actExt3 = trim83(8, 3, false, (ntRes & 0x10U) != 0U);
                             std::string actShort = actExt3.empty() ? actNm : (actNm + "." + actExt3);
                             std::string actFull = !lfnParts.empty() ? [&]() {
                                 std::string out;
@@ -2292,10 +2318,11 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                             continue;
                         }
 
-                        std::string sName = trim83(0, 8, true);
-                        std::string sExt = trim83(8, 3, false);
+                        std::string sName = trim83(0, 8, true, (ntRes & 0x08U) != 0U);
+                        std::string sExt = trim83(8, 3, false, (ntRes & 0x10U) != 0U);
+                        bool hasLfnMatch = !lfnParts.empty();
                         std::string name;
-                        if (!lfnParts.empty()) {
+                        if (hasLfnMatch) {
                             for (const auto& lp : lfnParts) name += lp;
                         } else {
                             name = sExt.empty() ? sName : (sName + "." + sExt);
@@ -2307,7 +2334,8 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                                 uint64_t probeOff = (part.startLba + heapStart + static_cast<uint64_t>(fClus - 2) * spc) * bps;
                                 std::vector<uint8_t> dProbe;
                                 if (sess->read_range(probeOff, bps, dProbe) && looks_like_fat32_dir_cluster(dProbe)) {
-                                    q.push({fClus, job.prefix + "\\__Deleted_" + name, true});
+                                    std::string dirLabel = (hasLfnMatch || is_recycle_bin_entry_name(name)) ? name : ("__Deleted_" + name);
+                                    q.push({fClus, job.prefix + "\\" + dirLabel, true});
                                 }
                             }
                             continue;
@@ -2481,7 +2509,7 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                                     uint64_t probeOff = (part.startLba + heapOffSec + static_cast<uint64_t>(firstClus - 2) * spc) * bps;
                                     std::vector<uint8_t> dProbe;
                                     if (sess->read_range(probeOff, bps, dProbe) && looks_like_exfat_dir_cluster(dProbe)) {
-                                        q.push({firstClus, job.prefix + "\\__Deleted_" + fullName, noFatChain, true});
+                                        q.push({firstClus, job.prefix + "\\" + fullName, noFatChain, true});
                                     }
                                 }
                             }

@@ -231,7 +231,7 @@ describe('UserRecoveryWizardModal Step 4 Extraction', () => {
     assert.equal(manifestItem.startLba, 10752);
 
     const json = buildRecoveryManifestJson({
-      engineLabel: 'Web Parity Engine (4.9.2)',
+      engineLabel: 'Web Parity Engine (4.9.3)',
       scenario: 'deleted_files',
       preserveFolderStructure: true,
       totalRetries: 2,

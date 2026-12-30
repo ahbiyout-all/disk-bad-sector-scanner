@@ -109,6 +109,9 @@ This document specifies the protocols used to ensure that no confidential data, 
 - **v4.9.2 Self-Reflection Honesty Audit, Documentation Verification & Version Parity**:
   - Removed synthetic `0.85x` write-throughput estimation in read-only browser image benchmarks (`src/utils/nativeDriveEngine.ts`), aligned `DiskHardwareDetailsModal.tsx` burst read telemetry copy with actual behavior, updated `reportGenerator.ts` JSDoc comments, and corrected stale documentation paths in `docs/MODULES.md` and `docs/Native_EXE_Packaging_Guide.md`.
   - Synchronized all 14 CI parity targets, `package-lock.json`, C++/Rust native sources, packaging scripts, workflows, tests, `README.md`, and active `docs/*` to **`v4.9.2`** (`2026-12-29`) with zero exposed personal emails or credentials.
+- **v4.9.3 Original Filename Recovery Enhancement, Rust USN V3 Alignment & Version Parity**:
+  - Bounded tail reads (`readTailBytes`), ZIP Central Directory & `DecompressionStream('deflate-raw')` OOXML/ODF inflation (capped at 512 KB, 600 inspections), and ext4 multi-block directory loop bounds (`32` blocks/extent, `64` dir blocks total) preserve safety without fabricating low-signal filenames, while correcting NTFS `USN_RECORD_V3` field offsets in Rust (`src/native/rust/src/recovery_core.rs`).
+  - Verified with `tests/recoveryOriginalFilenames.test.ts` and synchronized all 14 CI parity targets, `package-lock.json`, C++/Rust native sources, packaging scripts, workflows, tests, `README.md`, and active `docs/*` to **`v4.9.3`** (`2026-12-29`) with zero exposed personal emails or credentials.
 
 5. **Security Scan Checklist**:
    - [x] No personal API keys or OAuth tokens in code.

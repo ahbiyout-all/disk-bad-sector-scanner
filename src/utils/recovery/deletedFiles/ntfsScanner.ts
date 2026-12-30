@@ -467,6 +467,29 @@ export async function scanNtfsPartitionDeletedFiles(ctx: VbrFilesystemScanContex
               pos += recLen;
               continue;
             }
+          } else if (recLen >= 76 && recLen <= 2048 && recLen % 8 === 0 && majVer === 3 && minVer === 0 && pos + recLen <= buf.length) {
+            const nameLen = readU16Le(buf, pos + 72);
+            const nameOff = readU16Le(buf, pos + 74);
+            if (nameLen >= 2 && nameOff >= 76 && nameOff + nameLen <= recLen) {
+              const mftRec = readU32Le(buf, pos + 8);
+              const pRec = readU32Le(buf, pos + 24);
+              const tsIso = filetimeToIso(readU64Le(buf, pos + 40));
+              const reason = readU32Le(buf, pos + 48);
+              const fn = decodeUtf16LeSegment(buf, pos + nameOff, nameLen / 2, pos + recLen);
+              if (fn && mftRec > 0) {
+                const prev = usnHits.get(mftRec);
+                const isDelReason = (reason & 0x00009000) !== 0;
+                if (!prev || isBetterFilename(fn, prev.name) || (isDelReason && (prev.reason & 0x00009000) === 0)) {
+                  usnHits.set(mftRec, { name: fn, parent: pRec, tsIso, reason });
+                }
+                const cached = nameCache.get(mftRec);
+                if (!cached || isBetterFilename(fn, cached.name)) {
+                  nameCache.set(mftRec, { name: fn, parent: pRec, inUse: !isDelReason });
+                }
+              }
+              pos += recLen;
+              continue;
+            }
           }
           pos += 8;
         }
@@ -504,12 +527,31 @@ export async function scanNtfsPartitionDeletedFiles(ctx: VbrFilesystemScanContex
                 if (
                   decoded &&
                   decoded.length === nameLen &&
-                  decoded.includes('.') &&
+                  decoded.length >= 3 &&
                   !/[\x00-\x1f\\/:*?"<>|]/.test(decoded) &&
                   !decoded.startsWith('$')
                 ) {
+                  let parentDirPath: string | undefined;
+                  if (pRefLo === 5) {
+                    parentDirPath = '\\';
+                  } else {
+                    const pParts: string[] = [];
+                    const seenP = new Set<number>();
+                    let curP: number | undefined = pRefLo;
+                    while (curP !== undefined && curP > 5 && !seenP.has(curP) && pParts.length < 16) {
+                      seenP.add(curP);
+                      const ce = nameCache.get(curP);
+                      if (!ce) break;
+                      if (ce.name && ce.name !== '.') pParts.unshift(ce.name);
+                      curP = ce.parent;
+                    }
+                    if (curP === 5 && pParts.length > 0) {
+                      parentDirPath = `\\${pParts.join('\\')}`;
+                    }
+                  }
                   knownNameHints.push({
                     name: decoded,
+                    parentPath: parentDirPath,
                     sizeBytes: realSz,
                     deletedTimestampIso: filetimeToIso(readU64Le(logFileBuf, p + 24)),
                     sourceLabel: 'NTFS $LogFile RCRD 트랜잭션'
@@ -621,7 +663,19 @@ export async function scanNtfsPartitionDeletedFiles(ctx: VbrFilesystemScanContex
     const category = classifyExtensionCategory(ext);
     if (!matchesCategoryFilter(category, filter)) continue;
 
-    const pathRes = resolvePath(rec.recordNumber, effParent, effName);
+    let pathRes = resolvePath(rec.recordNumber, effParent, effName);
+    if (pathRes.isOrphan) {
+      const altParent = i30Hit?.parentRef ?? usnHit?.parent;
+      if (altParent && altParent !== effParent && nameCache.has(altParent)) {
+        const altPathRes = resolvePath(altParent, nameCache.get(altParent)!.parent, '');
+        if (!altPathRes.isOrphan) {
+          pathRes = {
+            path: `${altPathRes.path.replace(/\\+$/, '')}\\${effName}`,
+            isOrphan: false
+          };
+        }
+      }
+    }
     const firstRun = rec.dataRuns[0];
     const firstRunOffset = firstRun ? part.startLba * sectorSize + firstRun.lcnStart * clusterBytes : 0;
     if (effName && !effName.startsWith('MFT_') && !effName.startsWith('$')) {

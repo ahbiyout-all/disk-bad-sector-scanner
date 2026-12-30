@@ -763,7 +763,7 @@ pub fn build_winpe_diagnostic_report_text(
 ) -> String {
     let mut lines = Vec::new();
     lines.push("======================================================================".to_string());
-    lines.push("  Disk Bad Sector Scanner v4.9.2 - WinPE Offline Diagnostic Report".to_string());
+    lines.push("  Disk Bad Sector Scanner v4.9.3 - WinPE Offline Diagnostic Report".to_string());
     lines.push("======================================================================".to_string());
     lines.push(format!(
         "Timestamp(Unix): {} | Mode: {} | SystemDrive: {} | Firmware: {}",
@@ -4039,15 +4039,26 @@ fn scan_ntfs_recovery(
                         continue;
                     }
                     let maj = r_u16_le(&jbytes, pos + 4);
-                    if maj == 2 || maj == 3 {
+                    if (maj == 2 && rec_len >= 60) || (maj == 3 && rec_len >= 76) {
                         let fref = r_u64_le(&jbytes, pos + 8) & 0x0000_FFFF_FFFF_FFFF;
-                        let ts_ft = r_u64_le(&jbytes, pos + 32);
-                        let reason = r_u32_le(&jbytes, pos + 40);
+                        let ts_ft = if maj == 3 {
+                            r_u64_le(&jbytes, pos + 40)
+                        } else {
+                            r_u64_le(&jbytes, pos + 32)
+                        };
+                        let reason = if maj == 3 {
+                            r_u32_le(&jbytes, pos + 48)
+                        } else {
+                            r_u32_le(&jbytes, pos + 40)
+                        };
                         // USN_REASON_FILE_DELETE (0x200) or DATA_OVERWRITE/EXTEND
                         if (reason & 0x200) != 0 {
-                            let fn_len = r_u16_le(&jbytes, pos + 56) as usize;
-                            let fn_off = r_u16_le(&jbytes, pos + 58) as usize;
-                            if fn_off + fn_len <= rec_len && fn_len >= 2 {
+                            let (fn_len, fn_off, min_hdr) = if maj == 3 {
+                                (r_u16_le(&jbytes, pos + 72) as usize, r_u16_le(&jbytes, pos + 74) as usize, 76usize)
+                            } else {
+                                (r_u16_le(&jbytes, pos + 56) as usize, r_u16_le(&jbytes, pos + 58) as usize, 60usize)
+                            };
+                            if fn_off >= min_hdr && fn_off + fn_len <= rec_len && fn_len >= 2 {
                                 let nm = decode_utf16_le(&jbytes[pos + fn_off..pos + fn_off + fn_len]);
                                 if !nm.is_empty() && !nm.starts_with('$') {
                                     let t_str = decode_ntfs_filetime_str(ts_ft);
@@ -4491,12 +4502,17 @@ fn scan_fat32_recovery(
                 }
                 String::from_utf16_lossy(&all_u16).trim().to_string()
             } else {
+                let nt_res = ent[12];
                 let mut base: Vec<u8> = ent[..8].to_vec();
                 if base[0] == 0xE5 {
                     base[0] = b'_';
+                } else if base[0] == 0x05 {
+                    base[0] = 0xE5;
                 }
-                let bstr = String::from_utf8_lossy(&base).trim().to_string();
-                let estr = String::from_utf8_lossy(&ent[8..11]).trim().to_string();
+                let raw_b = String::from_utf8_lossy(&base).trim().to_string();
+                let bstr = if (nt_res & 0x08) != 0 { raw_b.to_ascii_lowercase() } else { raw_b };
+                let raw_e = String::from_utf8_lossy(&ent[8..11]).trim().to_string();
+                let estr = if (nt_res & 0x10) != 0 { raw_e.to_ascii_lowercase() } else { raw_e };
                 if estr.is_empty() {
                     bstr
                 } else {
@@ -7022,7 +7038,7 @@ pub fn run_headless_batch_verify_json(drive_filter: Option<u32>) -> String {
     }
 
     format!(
-        "{{\n  \"version\": \"4.9.2\",\n  \"winpe\": {},\n  \"driveCount\": {},\n  \"drives\": [\n{}\n  ]\n}}",
+        "{{\n  \"version\": \"4.9.3\",\n  \"winpe\": {},\n  \"driveCount\": {},\n  \"drives\": [\n{}\n  ]\n}}",
         in_pe,
         entries.len(),
         entries.join(",\n")

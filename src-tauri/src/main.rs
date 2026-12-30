@@ -14,7 +14,7 @@ extern "system" {
 
 #[tauri::command]
 fn get_native_engine_version() -> String {
-    "4.9.2".to_string()
+    "4.9.3".to_string()
 }
 
 static WINPE_DETECTED_CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -5012,7 +5012,7 @@ async fn inspect_predictive_dll_status() -> Result<serde_json::Value, String> {
         "engineSource": "rust-parity-fallback",
         "loadedPath": null,
         "engineName": "DiskSentinelPredictive Rust Parity Engine",
-        "version": "4.9.2",
+        "version": "4.9.3",
         "abiVersion": 1,
         "capabilitiesMask": 0b1111,
         "selfTestPassed": weibull_err < 1e-9 && (slope - 2.0).abs() < 1e-6 && r2 > 0.999999,
@@ -5858,7 +5858,7 @@ async fn inspect_forensics_dll_status() -> Result<serde_json::Value, String> {
         "engineSource": "rust-parity-fallback",
         "loadedPath": null,
         "engineName": "DiskSentinelForensics Rust Parity Engine",
-        "version": "4.9.2",
+        "version": "4.9.3",
         "capabilitiesMask": 0b11111,
         "crc32SelfTestValue": check_crc,
         "crc32SelfTestPassed": check_crc == 0xCBF43926
@@ -7072,7 +7072,7 @@ async fn inspect_recovery_dll_status() -> Result<serde_json::Value, String> {
     serde_json::json!({
         "nativeDllLoaded": false,
         "dllPath": serde_json::Value::Null,
-        "version": "4.9.2-rust-parity",
+        "version": "4.9.3-rust-parity",
         "capabilityMask": 0x0F,
         "selfTestPassed": crc == 0xCBF4_3926,
         "signatureRuleCount": 16,
@@ -9093,7 +9093,7 @@ async fn inspect_integrity_dll_status() -> Result<serde_json::Value, String> {
     serde_json::json!({
         "nativeDllLoaded": false,
         "dllPath": serde_json::Value::Null,
-        "version": "4.9.2-rust-parity",
+        "version": "4.9.3-rust-parity",
         "capabilityMask": 0x0F,
         "selfTestPassed": sha_ok && crc_ok,
         "sha256KatPassed": sha_ok,
@@ -10804,7 +10804,7 @@ async fn inspect_deep_recover_dll_status() -> Result<serde_json::Value, String> 
     serde_json::json!({
         "nativeDllLoaded": false,
         "dllPath": serde_json::Value::Null,
-        "version": "4.9.2-rust-parity",
+        "version": "4.9.3-rust-parity",
         "capabilityMask": 0x1FF,
         "selfTestPassed": crc == 0xCBF4_3926,
         "supportedSignatureCount": 24,

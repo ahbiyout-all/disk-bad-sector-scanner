@@ -451,6 +451,19 @@ async function scanDeletedFilesRealImpl(
                 return artifact.extractPayload();
               }
               return null;
+            },
+            readTailBytes: async artifact => {
+              if (artifact.offsetBytes > 0 && artifact.sizeBytes > 65536 && target.kind === 'tauri_drive') {
+                try {
+                  const tailLen = Math.min(131072, artifact.sizeBytes);
+                  const tailOff = artifact.offsetBytes + (artifact.sizeBytes - tailLen);
+                  const tail = await readMediaByteRange(target, tailOff, tailLen);
+                  if (tail && tail.length >= 16) return tail;
+                } catch {
+                  // ignore tail read error
+                }
+              }
+              return null;
             }
           });
           const finalNative = deduplicateRecoveredArtifacts(enrichedNative, options.onLog);
@@ -815,6 +828,19 @@ async function scanDeletedFilesRealImpl(
       }
       if (artifact.sizeBytes <= 8 * 1024 * 1024) {
         return artifact.extractPayload();
+      }
+      return null;
+    },
+    readTailBytes: async artifact => {
+      if (artifact.offsetBytes > 0 && artifact.sizeBytes > 65536) {
+        try {
+          const tailLen = Math.min(131072, artifact.sizeBytes);
+          const tailOff = artifact.offsetBytes + (artifact.sizeBytes - tailLen);
+          const tail = await readMediaByteRange(target, tailOff, tailLen);
+          if (tail && tail.length >= 16) return tail;
+        } catch {
+          // ignore tail read error
+        }
       }
       return null;
     }

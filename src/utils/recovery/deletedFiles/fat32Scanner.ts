@@ -25,6 +25,10 @@ import {
   formatCollisionLabel,
   looksLikeFat32DirCluster
 } from './scannerHelpers';
+import {
+  extractRecycleBinKey,
+  parseRecycleBinIMetadata
+} from '../../recoveryEnhancements';
 import type { VbrFilesystemScanContext } from './scannerTypes';
 
 export async function scanFat32PartitionDeletedFiles(ctx: VbrFilesystemScanContext): Promise<void> {
@@ -39,6 +43,7 @@ export async function scanFat32PartitionDeletedFiles(ctx: VbrFilesystemScanConte
     continuationFrom,
     priorArtifacts,
     recovered,
+    recycleBinIMap,
     knownNameHints,
     discoveredOffsets,
     activeByteSpansRaw,
@@ -133,9 +138,10 @@ export async function scanFat32PartitionDeletedFiles(ctx: VbrFilesystemScanConte
       : [{ cluster: rootCluster, pathPrefix: '', fromDeletedDir: false }];
   const visitedDirs = new Set<number>(fatCursor?.visitedDirClusters ?? []);
 
-  const decodeFatShortSegment = (slice: Uint8Array, replaceFirstDeleted: boolean): string => {
+  const decodeFatShortSegment = (slice: Uint8Array, replaceFirstDeleted: boolean, lowerCase = false): string => {
     const bytes = slice.slice();
     if (replaceFirstDeleted && bytes.length > 0) bytes[0] = 0x5f; // '_'
+    else if (!replaceFirstDeleted && bytes.length > 0 && bytes[0] === 0x05) bytes[0] = 0xe5; // FAT 0x05 -> literal 0xE5
     let trimmedLen = bytes.length;
     while (trimmedLen > 0 && bytes[trimmedLen - 1] === 0x20) trimmedLen--;
     if (trimmedLen === 0) return '';
@@ -148,7 +154,8 @@ export async function scanFat32PartitionDeletedFiles(ctx: VbrFilesystemScanConte
         // fallback below
       }
     }
-    return String.fromCharCode(...Array.from(clean)).trim();
+    const rawStr = String.fromCharCode(...Array.from(clean)).trim();
+    return lowerCase ? rawStr.toLowerCase() : rawStr;
   };
 
   const computeFat83Checksum = (raw11: Uint8Array): number => {
@@ -236,10 +243,11 @@ export async function scanFat32PartitionDeletedFiles(ctx: VbrFilesystemScanConte
         const isSubDir = (attr & 0x10) !== 0;
 
         if (firstByte !== 0xe5) {
+          const ntRes = dirBytes[eOff + 12];
           const raw83Checksum = computeFat83Checksum(dirBytes.subarray(eOff, eOff + 11));
           const lfnValid = lfnParts.length > 0 && (lfnChecksum === null || lfnChecksum === raw83Checksum);
-          const activeShort8 = decodeFatShortSegment(dirBytes.subarray(eOff, eOff + 8), false);
-          const activeExt3 = decodeFatShortSegment(dirBytes.subarray(eOff + 8, eOff + 11), false);
+          const activeShort8 = decodeFatShortSegment(dirBytes.subarray(eOff, eOff + 8), false, (ntRes & 0x08) !== 0);
+          const activeExt3 = decodeFatShortSegment(dirBytes.subarray(eOff + 8, eOff + 11), false, (ntRes & 0x10) !== 0);
           const activeShort = activeExt3 ? `${activeShort8}.${activeExt3}` : activeShort8;
           const activeFull = lfnValid ? lfnParts.join('') : activeShort;
           lfnParts = [];
@@ -262,10 +270,30 @@ export async function scanFat32PartitionDeletedFiles(ctx: VbrFilesystemScanConte
               if (nxt < 2 || nxt >= 0x0ffffff8) break;
               curC = nxt;
             }
+            const rbKey = extractRecycleBinKey(activeFull);
+            if (rbKey.kind === 'I' && rbKey.key && !recycleBinIMap.has(rbKey.key) && fSize >= 28 && fSize <= 8192) {
+              const iBytes = await extractFat32FilePayload(firstCluster, fSize);
+              const parsedI = parseRecycleBinIMetadata(iBytes, activeFull);
+              if (parsedI) recycleBinIMap.set(rbKey.key, parsedI);
+            }
             if (fSize > 0 && activeFull && activeShort8 !== '.' && activeShort8 !== '..' && pendingActiveFat.length < activeFilesPerFsCap) {
               const actExt = (activeFull.includes('.') ? activeFull.split('.').pop() : activeExt3)?.toLowerCase() || 'bin';
               const actCat = classifyExtensionCategory(actExt);
-              if (matchesCategoryFilter(actCat, filter)) {
+              if (rbKey.kind === 'R') {
+                const dataOffset = (part.startLba + fatHeapStartSec + (firstCluster - 2) * spc) * bps;
+                pendingFat.push({
+                  id: `fat32-rb-${part.startLba}-${dClus}-${entryGlobalIdx}`,
+                  name: activeFull,
+                  ext: actExt,
+                  category: actCat,
+                  fileSize: fSize,
+                  path: `${dir.pathPrefix}\\${activeFull}`,
+                  dataOffset,
+                  firstCluster,
+                  idx: entryGlobalIdx,
+                  fromDeletedDir: dir.fromDeletedDir
+                });
+              } else if (rbKey.kind !== 'I' && matchesCategoryFilter(actCat, filter)) {
                 const dataOffset = (part.startLba + fatHeapStartSec + (firstCluster - 2) * spc) * bps;
                 pendingActiveFat.push({
                   id: `fat32-act-${part.startLba}-${dClus}-${entryGlobalIdx}`,
@@ -285,8 +313,9 @@ export async function scanFat32PartitionDeletedFiles(ctx: VbrFilesystemScanConte
           continue;
         }
 
-        const shortName = decodeFatShortSegment(dirBytes.subarray(eOff, eOff + 8), true);
-        const shortExt = decodeFatShortSegment(dirBytes.subarray(eOff + 8, eOff + 11), false);
+        const delNtRes = dirBytes[eOff + 12];
+        const shortName = decodeFatShortSegment(dirBytes.subarray(eOff, eOff + 8), true, (delNtRes & 0x08) !== 0);
+        const shortExt = decodeFatShortSegment(dirBytes.subarray(eOff + 8, eOff + 11), false, (delNtRes & 0x10) !== 0);
         const hasLfnMatch = lfnParts.length > 0;
         const reconstructedName = hasLfnMatch
           ? lfnParts.join('')
@@ -301,9 +330,10 @@ export async function scanFat32PartitionDeletedFiles(ctx: VbrFilesystemScanConte
             const subOff = (part.startLba + fatHeapStartSec + (firstCluster - 2) * spc) * bps;
             const subProbe = await readMediaByteRange(target, subOff, bps);
             if (looksLikeFat32DirCluster(subProbe)) {
+              const isRbFolder = extractRecycleBinKey(reconstructedName).kind === 'R';
               dirQueue.push({
                 cluster: firstCluster,
-                pathPrefix: `${dir.pathPrefix}\\${hasLfnMatch ? reconstructedName : `__Deleted_${reconstructedName}`}`,
+                pathPrefix: `${dir.pathPrefix}\\${hasLfnMatch || isRbFolder ? reconstructedName : `__Deleted_${reconstructedName}`}`,
                 fromDeletedDir: true
               });
             }
@@ -314,9 +344,17 @@ export async function scanFat32PartitionDeletedFiles(ctx: VbrFilesystemScanConte
         const fileSize = readU32Le(dirBytes, eOff + 28);
         if (firstCluster < 2 || fileSize === 0) continue;
 
+        const delRbKey = extractRecycleBinKey(reconstructedName);
+        if (delRbKey.kind === 'I' && delRbKey.key && !recycleBinIMap.has(delRbKey.key) && fileSize >= 28 && fileSize <= 8192) {
+          const iBytes = await extractFat32FilePayload(firstCluster, fileSize);
+          const parsedI = parseRecycleBinIMetadata(iBytes, reconstructedName);
+          if (parsedI) recycleBinIMap.set(delRbKey.key, parsedI);
+          continue;
+        }
+
         const ext = (reconstructedName.includes('.') ? reconstructedName.split('.').pop() : shortExt)?.toLowerCase() || 'bin';
         const category = classifyExtensionCategory(ext);
-        if (!matchesCategoryFilter(category, filter)) continue;
+        if (delRbKey.kind !== 'R' && !matchesCategoryFilter(category, filter)) continue;
 
         const dataOffset = (part.startLba + fatHeapStartSec + (firstCluster - 2) * spc) * bps;
         if (hasLfnMatch) {

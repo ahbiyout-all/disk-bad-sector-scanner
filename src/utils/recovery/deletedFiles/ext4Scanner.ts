@@ -20,7 +20,10 @@ import {
   validateRecoveredContainerBytes,
   yieldToUi
 } from '../recoveryMediaIo';
-import { detectContainerExtensionFromMagic } from '../../recoveryEnhancements';
+import {
+  detectContainerExtensionFromMagic,
+  isBetterFilename
+} from '../../recoveryEnhancements';
 import {
   findBadSectorOverlap,
   formatCollisionLabel
@@ -230,8 +233,15 @@ export async function scanExt4PartitionDeletedFiles(ctx: FilesystemPartitionScan
           const actualLen = nameLen > 0 && 8 + nameLen <= recLen ? Math.max(8, (8 + nameLen + 3) & ~3) : 8;
           if (deInode > 0 && nameLen > 0 && 8 + nameLen <= recLen) {
             const nm = new TextDecoder().decode(blkBuf.subarray(pos + 8, pos + 8 + nameLen)).replace(/\0/g, '').trim();
-            if (nm && nm !== '.' && nm !== '..' && !ext4DirNames.has(deInode)) {
-              ext4DirNames.set(deInode, { name: nm, parent: parentInode, isSlack: false });
+            if (nm && nm !== '.' && nm !== '..') {
+              const prev = ext4DirNames.get(deInode);
+              if (!prev || prev.isSlack || (prev.parent === 2 && parentInode > 2) || isBetterFilename(nm, prev.name)) {
+                ext4DirNames.set(deInode, {
+                  name: nm,
+                  parent: parentInode > 2 || !prev ? parentInode : prev.parent,
+                  isSlack: false
+                });
+              }
             }
           }
           // Check directory entry slack space beyond actualLen up to pos + recLen
@@ -253,7 +263,10 @@ export async function scanExt4PartitionDeletedFiles(ctx: FilesystemPartitionScan
                 const nm = new TextDecoder().decode(blkBuf.subarray(sPos + 8, sPos + 8 + sNameLen)).replace(/\0/g, '').trim();
                 const printable = nm.length === sNameLen && !/[\x00-\x1f]/.test(nm);
                 if (printable && nm !== '.' && nm !== '..') {
-                  ext4DirNames.set(sInode, { name: nm, parent: parentInode, isSlack: true });
+                  const prev = ext4DirNames.get(sInode);
+                  if (!prev || (prev.isSlack && isBetterFilename(nm, prev.name))) {
+                    ext4DirNames.set(sInode, { name: nm, parent: parentInode, isSlack: true });
+                  }
                   sPos += Math.max(12, sRecLen >= 12 && sRecLen <= pos + recLen - sPos ? sRecLen : (8 + sNameLen + 3) & ~3);
                   continue;
                 }
@@ -321,9 +334,15 @@ export async function scanExt4PartitionDeletedFiles(ctx: FilesystemPartitionScan
 
           if (isDir) {
             const dRuns = await extractExt4InodeRuns(inBuf, off);
+            let dirBlksScanned = 0;
             for (const dr of dRuns.slice(0, 16)) {
-              const blkBytes = await readMediaByteRange(target, part.startLba * sectorSize + dr.lcnStart * blockSize, blockSize);
-              scanExt4DirectoryBlock(blkBytes, ino);
+              const runBlks = Math.min(dr.clusterCount, 32, 64 - dirBlksScanned);
+              if (runBlks <= 0) break;
+              const runBytes = await readMediaByteRange(target, part.startLba * sectorSize + dr.lcnStart * blockSize, runBlks * blockSize);
+              for (let bi = 0; (bi + 1) * blockSize <= runBytes.length; bi++) {
+                scanExt4DirectoryBlock(runBytes.subarray(bi * blockSize, (bi + 1) * blockSize), ino);
+                dirBlksScanned++;
+              }
             }
           } else if (isReg && (links === 0 || dtime > 0) && ino >= 11) {
             const fileSize = sizeHi * 4294967296 + sizeLo;
@@ -475,7 +494,7 @@ export async function scanExt4PartitionDeletedFiles(ctx: FilesystemPartitionScan
           }
         }
 
-        // Pass 2: correlate/recover deleted inodes inside JBD2 logged inode-table blocks
+        // Pass 2: correlate/recover deleted file & directory inodes inside JBD2 logged inode-table blocks
         for (let jbIdx = 0; jbIdx < jAllBlocks.length; jbIdx++) {
           const blk = jAllBlocks[jbIdx];
           if (readU32Be(blk, 0) === 0xc03b3998) continue;
@@ -483,9 +502,25 @@ export async function scanExt4PartitionDeletedFiles(ctx: FilesystemPartitionScan
           for (let slot = 0; slot + inodeSize <= blockSize; slot += inodeSize) {
             const sMode = readU16Le(blk, slot);
             const sDtime = readU32Le(blk, slot + 0x14);
-            const sSz = readU32Le(blk, slot + 0x04);
-            if ((sMode & 0xf000) === 0x8000 && sSz > 0 && readU16Le(blk, slot + 0x28) === 0xf30a) {
-              const runs = await extractExt4InodeRuns(blk, slot);
+            const sSzLo = readU32Le(blk, slot + 0x04);
+            const sSzHi = readU32Le(blk, slot + 0x6c);
+            const sSz = sSzHi * 4294967296 + sSzLo;
+            const isJReg = (sMode & 0xf000) === 0x8000;
+            const isJDir = (sMode & 0xf000) === 0x4000;
+            if (isJDir && mappedFsBlk !== undefined) {
+              const dirIno = resolveInoFromFsBlock(mappedFsBlk, slot);
+              if (dirIno && dirIno >= 2) {
+                const dRuns = await extractExt4InodeRuns(blk, slot, 16);
+                for (const dr of dRuns.slice(0, 4)) {
+                  const runBlks = Math.min(dr.clusterCount, 8);
+                  const dBytes = await readMediaByteRange(target, part.startLba * sectorSize + dr.lcnStart * blockSize, runBlks * blockSize);
+                  for (let bi = 0; (bi + 1) * blockSize <= dBytes.length; bi++) {
+                    scanExt4DirectoryBlock(dBytes.subarray(bi * blockSize, (bi + 1) * blockSize), dirIno);
+                  }
+                }
+              }
+            } else if (isJReg && sSz > 0 && sSz <= 256 * 1024 * 1024) {
+              const runs = await extractExt4InodeRuns(blk, slot, Math.max(1, Math.ceil(sSz / blockSize)));
               if (runs.length > 0) {
                 for (const [, existing] of ext4DeletedInodes) {
                   if (existing.runs[0]?.lcnStart === runs[0].lcnStart) {

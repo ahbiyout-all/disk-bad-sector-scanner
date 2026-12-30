@@ -27,6 +27,10 @@ import {
   formatCollisionLabel,
   looksLikeExfatDirCluster
 } from './scannerHelpers';
+import {
+  extractRecycleBinKey,
+  parseRecycleBinIMetadata
+} from '../../recoveryEnhancements';
 import type { VbrFilesystemScanContext } from './scannerTypes';
 
 export async function scanExfatPartitionDeletedFiles(ctx: VbrFilesystemScanContext): Promise<void> {
@@ -41,6 +45,8 @@ export async function scanExfatPartitionDeletedFiles(ctx: VbrFilesystemScanConte
     continuationFrom,
     priorArtifacts,
     recovered,
+    recycleBinIMap,
+    knownNameHints,
     discoveredOffsets,
     activeByteSpansRaw,
     partitionCursors,
@@ -248,7 +254,7 @@ export async function scanExfatPartitionDeletedFiles(ctx: VbrFilesystemScanConte
                 if (looksLikeExfatDirCluster(subProbe)) {
                   dirQueue.push({
                     cluster: streamFirstCluster,
-                    pathPrefix: `${dir.pathPrefix}\\__Deleted_${nameStr}`,
+                    pathPrefix: `${dir.pathPrefix}\\${nameStr}`,
                     fromDeletedDir: true,
                     noFatChain
                   });
@@ -261,13 +267,64 @@ export async function scanExfatPartitionDeletedFiles(ctx: VbrFilesystemScanConte
                 const cOff = (part.startLba + clusterHeapSec + (streamFirstCluster + k - 2) * spc) * bps;
                 activeByteSpansRaw.push({ start: cOff, end: cOff + clusterBytes });
               }
-              if (pendingActiveEx.length < activeFilesPerFsCap) {
+              const rbKey = extractRecycleBinKey(nameStr);
+              if (rbKey.kind === 'I' && rbKey.key && !recycleBinIMap.has(rbKey.key) && streamDataLen >= 28 && streamDataLen <= 8192) {
+                const iBytes = await extractExfatFilePayload(streamFirstCluster, streamDataLen, noFatChain);
+                const parsedI = parseRecycleBinIMetadata(iBytes, nameStr);
+                if (parsedI) recycleBinIMap.set(rbKey.key, parsedI);
+              }
+              const ext = (nameStr.includes('.') ? nameStr.split('.').pop() : 'bin')?.toLowerCase() || 'bin';
+              const category = classifyExtensionCategory(ext);
+              const dataOffset = (part.startLba + clusterHeapSec + (streamFirstCluster - 2) * spc) * bps;
+              if (rbKey.kind === 'R') {
+                pendingEx.push({
+                  id: `exfat-rb-${part.startLba}-${dir.cluster}-${dirBytesReadTotal}-${idx}`,
+                  name: nameStr,
+                  ext,
+                  category,
+                  streamDataLen,
+                  path: `${dir.pathPrefix}\\${nameStr}`,
+                  dataOffset,
+                  firstCluster: streamFirstCluster,
+                  noFatChain,
+                  fromDeletedDir: dir.fromDeletedDir
+                });
+              } else if (rbKey.kind !== 'I' && pendingActiveEx.length < activeFilesPerFsCap && matchesCategoryFilter(category, filter)) {
+                pendingActiveEx.push({
+                  id: `exfat-act-${part.startLba}-${dir.cluster}-${dirBytesReadTotal}-${idx}`,
+                  name: nameStr,
+                  ext,
+                  category,
+                  streamDataLen,
+                  path: `${dir.pathPrefix}\\${nameStr}`,
+                  dataOffset,
+                  firstCluster: streamFirstCluster,
+                  noFatChain,
+                  fromDeletedDir: dir.fromDeletedDir
+                });
+              }
+            } else if (isDeleted && !isSubDir && streamDataLen > 0) {
+              const delRbKey = extractRecycleBinKey(nameStr);
+              if (delRbKey.kind === 'I' && delRbKey.key && !recycleBinIMap.has(delRbKey.key) && streamDataLen >= 28 && streamDataLen <= 8192) {
+                const iBytes = await extractExfatFilePayload(streamFirstCluster, streamDataLen, noFatChain);
+                const parsedI = parseRecycleBinIMetadata(iBytes, nameStr);
+                if (parsedI) recycleBinIMap.set(delRbKey.key, parsedI);
+              } else {
                 const ext = (nameStr.includes('.') ? nameStr.split('.').pop() : 'bin')?.toLowerCase() || 'bin';
                 const category = classifyExtensionCategory(ext);
-                if (matchesCategoryFilter(category, filter)) {
-                  const dataOffset = (part.startLba + clusterHeapSec + (streamFirstCluster - 2) * spc) * bps;
-                  pendingActiveEx.push({
-                    id: `exfat-act-${part.startLba}-${dir.cluster}-${dirBytesReadTotal}-${idx}`,
+                const dataOffset = (part.startLba + clusterHeapSec + (streamFirstCluster - 2) * spc) * bps;
+                if (delRbKey.kind !== 'R') {
+                  knownNameHints.push({
+                    name: nameStr,
+                    parentPath: dir.pathPrefix || '\\',
+                    offsetBytes: dataOffset,
+                    sizeBytes: streamDataLen,
+                    sourceLabel: 'exFAT 0x05 UTF-16LE 파일명'
+                  });
+                }
+                if (delRbKey.kind === 'R' || matchesCategoryFilter(category, filter)) {
+                  pendingEx.push({
+                    id: `exfat-del-${part.startLba}-${dir.cluster}-${dirBytesReadTotal}-${idx}`,
                     name: nameStr,
                     ext,
                     category,
@@ -279,24 +336,6 @@ export async function scanExfatPartitionDeletedFiles(ctx: VbrFilesystemScanConte
                     fromDeletedDir: dir.fromDeletedDir
                   });
                 }
-              }
-            } else if (isDeleted && !isSubDir && streamDataLen > 0) {
-              const ext = (nameStr.includes('.') ? nameStr.split('.').pop() : 'bin')?.toLowerCase() || 'bin';
-              const category = classifyExtensionCategory(ext);
-              if (matchesCategoryFilter(category, filter)) {
-                const dataOffset = (part.startLba + clusterHeapSec + (streamFirstCluster - 2) * spc) * bps;
-                pendingEx.push({
-                  id: `exfat-del-${part.startLba}-${dir.cluster}-${dirBytesReadTotal}-${idx}`,
-                  name: nameStr,
-                  ext,
-                  category,
-                  streamDataLen,
-                  path: `${dir.pathPrefix}\\${nameStr}`,
-                  dataOffset,
-                  firstCluster: streamFirstCluster,
-                  noFatChain,
-                  fromDeletedDir: dir.fromDeletedDir
-                });
               }
             }
           }

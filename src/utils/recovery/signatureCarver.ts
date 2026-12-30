@@ -16,7 +16,7 @@ import {
   WipePatternMode
 } from "../recoveryDllBridge";
 import {
-  extractEmbeddedOriginalFilenameFromBytes,
+  extractAsyncContainerOriginalFilename,
   ScanPauseController
 } from "../recoveryEnhancements";
 import { computeCrc32Ieee } from "../storedZip";
@@ -473,7 +473,17 @@ async function scanSignatureCarvingRealImpl(
             return acc;
           }, 0);
           const validation = validateRecoveredContainerBytes(payloadView, match.ext, overlapSectors, match.footerVerified);
-          const embeddedMatch = extractEmbeddedOriginalFilenameFromBytes(payloadView, match.ext, '');
+          const tailSlice =
+            payloadView.length > 256 * 1024
+              ? payloadView.subarray(Math.max(0, payloadView.length - 131072))
+              : undefined;
+          const embeddedMatch = await extractAsyncContainerOriginalFilename(
+            payloadView,
+            match.ext,
+            '',
+            tailSlice,
+            payloadView.length
+          );
           const resolvedExt = embeddedMatch?.extension || match.ext;
           const syntheticName = `Carved_${String(fileIdx).padStart(3, '0')}_LBA${lba}.${resolvedExt}`;
           let finalName = embeddedMatch?.fileName || syntheticName;

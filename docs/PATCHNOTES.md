@@ -4,6 +4,18 @@ All notable changes to this project will be documented in this file. This projec
 
 ---
 
+## [v4.9.3] - 2026-12-29
+### Added & Improved (Original Filename & Directory Path Recovery Maximization)
+- **컨테이너 · 저널 · 테일러 기반 원본 파일명/제목 복원 확장 (`src/utils/recoveryEnhancements.ts`, `signatureCarver.ts`, `deletedFilesScanner.ts`)**:
+  - `enrichRecoveredArtifactOriginalNames`에 파일 끝(tail) 탐색 콜백(`readTailBytes`)·`byStartLba` 인덱스·`.bin`/무확장자/대문자 DOS 8.3(`isPureUpperDos83Name` → 동일 확장자·접두어 보존 롱네임 승격)·대소문자 무관 FAT32 `0xE5` 망글링(`_eport.pdf`) 정규화를 추가하고 바이너리 검사 한도를 `600`건으로 확대.
+  - `parseZipCentralDirectoryPreview`의 끝단(`tailBytes`) EOCD/Central Directory(`PK\x01\x02`) 파싱 지원(64KB 이상 ZIP/OOXML 지원), Web Streams `DecompressionStream('deflate-raw')` 기반 OOXML `docProps/core.xml` / ODF `meta.xml` 압축 해제 추출(`extractAsyncContainerOriginalFilename`), PDF EOF 트레일러 & UTF-16BE Hex(`<FEFF...>`) & 8진 이스케이프, TAR `ustar` 루트 엔트리명, OLE2(`.doc`/`.xls`/`.ppt`/`.hwp`) `SummaryInformation` PID 2 제목, FLAC/OGG Vorbis `TITLE=`, EML MIME Base64 `Subject:`, MP3 ID3v1 tail `TAG`, MP4 `©nam` tail, JPEG/WEBP XMP `<dc:title>` 추출을 구현.
+- **4대 파일시스템 & 네이티브 엔진 원본 파일명·경로 복원 강화 (`fat32Scanner.ts`, `exfatScanner.ts`, `ext4Scanner.ts`, `ntfsScanner.ts`, `DiskSentinelDeepRecover.cpp`, `recovery_core.rs`)**:
+  - **FAT32**: Short 8.3 `NTRes`(`0x08` 파일명 / `0x10` 확장자 소문자 비트) 및 `0x05`→`0xE5` 리드 바이트 복원, 카테고리 필터(`photos`/`videos` 등) 무관 `$I*`/`_I*` 파싱 및 `$R*`/`_R*` 보존.
+  - **exFAT**: 삭제된(`0x05`) 하위 폴더의 강제 `__Deleted_` 접두어 제거로 원본 폴더 경로 유지, 카테고리 필터 무관 `$I`/`$R` 상관 매칭 및 힌트 등록.
+  - **ext4**: 멀티 블록 디렉토리 익스텐트 전체 블록(`runBlks`) 탐색으로 블록 0 이후 파일명 누락 해결, 슬랙 엔트리가 현존 파일명을 덮어쓰지 않도록 보호, JBD2 저널 내 삭제 디렉토리/`sizeHi`/직접 블록 지원 강화.
+  - **NTFS**: `$UsnJrnl:$J` `USN_RECORD_V3` 디코딩 추가(TypeScript 및 Rust `recovery_core.rs` V3 오프셋 교정), `$LogFile` `RCRD` `pRefLo` 부모 폴더 경로 역추적, 고아 경로(`isOrphan`) 대상 `$I30`/`$UsnJrnl` 부모 경로 보완.
+  - **테스트·문서·전 계층 `v4.9.3` 동기화**: `tests/recoveryOriginalFilenames.test.ts` 신설(7종 유닛/바이너리 디스크 이미지 통합 테스트) 및 전 매니페스트·6종 C++ DLL·Rust/WinPE Lite·빌드/패키징 스크립트·CI·테스트·`docs/*`(archive 제외)·`README.md` **`v4.9.3`** 동기화.
+
 ## [v4.9.2] - 2026-12-29
 ### Fixed & Synchronized (Self-Reflection Deep Audit, Docs Path Verification & Version Parity)
 - **읽기 전용 벤치마크 정직화 & UI 레이블 교정**:
