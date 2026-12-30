@@ -8,6 +8,7 @@
 
 import { LbaFileTraceResult } from '../types';
 import {
+  DetectedPartitionSummary,
   EncryptedVolumeNotice,
   formatByteSize,
   getMediaSectorSize,
@@ -52,6 +53,7 @@ export type WizardResultSummary =
       type: 'deleted_files' | 'formatted_drive';
       files: RecoveredFileArtifact[];
       detectedFilesystem?: string;
+      detectedPartitions?: DetectedPartitionSummary[];
       scannedCount: number;
       encryptedVolumes?: EncryptedVolumeNotice[];
       coverageReport?: ScanCoverageReport;
@@ -127,6 +129,7 @@ export type SerializedResultSummary =
   | {
       type: 'deleted_files' | 'formatted_drive';
       detectedFilesystem?: string;
+      detectedPartitions?: DetectedPartitionSummary[];
       scannedCount: number;
       encryptedVolumes?: EncryptedVolumeNotice[];
       coverageReport?: ScanCoverageReport;
@@ -290,6 +293,9 @@ export async function serializeScanDocument(
       serializedSummary = {
         type: rs.type,
         detectedFilesystem: rs.detectedFilesystem,
+        ...(rs.detectedPartitions && rs.detectedPartitions.length > 0
+          ? { detectedPartitions: rs.detectedPartitions }
+          : {}),
         scannedCount: rs.scannedCount,
         ...(rs.coverageReport ? { coverageReport: rs.coverageReport } : {}),
         ...(rs.encryptedVolumes && rs.encryptedVolumes.length > 0
@@ -585,6 +591,9 @@ export function hydrateResultSummaryFromScanDocument(
       type: rs.type,
       files: hydratedArtifacts,
       detectedFilesystem: rs.detectedFilesystem,
+      ...(rs.detectedPartitions && rs.detectedPartitions.length > 0
+        ? { detectedPartitions: rs.detectedPartitions }
+        : {}),
       scannedCount: rs.scannedCount,
       ...(rs.coverageReport ? { coverageReport: rs.coverageReport } : {}),
       ...(rs.encryptedVolumes && rs.encryptedVolumes.length > 0

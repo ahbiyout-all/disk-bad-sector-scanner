@@ -693,6 +693,7 @@ export function useWizardScanRunner(opts: UseWizardScanRunnerOptions) {
           type: 'deleted_files',
           files: res.files,
           detectedFilesystem: res.detectedFilesystem,
+          detectedPartitions: res.detectedPartitions,
           scannedCount: res.totalEntriesScanned,
           encryptedVolumes: res.encryptedVolumes,
           coverageReport: res.coverageReport
@@ -1219,6 +1220,7 @@ export function useWizardScanRunner(opts: UseWizardScanRunnerOptions) {
         type: 'deleted_files',
         files: res.files,
         detectedFilesystem: res.detectedFilesystem,
+        detectedPartitions: res.detectedPartitions ?? (prev?.type === 'deleted_files' ? prev.detectedPartitions : undefined),
         scannedCount: res.totalEntriesScanned,
         encryptedVolumes: res.encryptedVolumes ?? (prev?.type === 'deleted_files' ? prev.encryptedVolumes : undefined),
         coverageReport: res.coverageReport
@@ -1402,6 +1404,7 @@ export function useWizardScanRunner(opts: UseWizardScanRunnerOptions) {
         type: 'deleted_files',
         files: res.files,
         detectedFilesystem: res.detectedFilesystem,
+        detectedPartitions: res.detectedPartitions,
         scannedCount: res.totalEntriesScanned,
         coverageReport: res.coverageReport
       });

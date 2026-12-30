@@ -30,6 +30,7 @@ import {
   beginMediaIoMeter,
   classifyExtensionCategory,
   createScopedProgressReporter,
+  DetectedPartitionSummary,
   EncryptedVolumeNotice,
   endMediaIoMeter,
   formatByteSize,
@@ -57,14 +58,21 @@ import { scanLostPartitionsReal } from "./partitionScanner";
 import { scanSignatureCarvingReal } from "./signatureCarver";
 import {
   NumericSpan,
+  buildDetectedPartitionSummaries,
+  createArtifactHeaderTailReaders,
+  createPartitionProgressMapper,
   findBadSectorOverlap,
   formatCollisionLabel,
+  formatMultiFilesystemSummary,
+  formatPartitionLabel,
   looksLikeExfatDirCluster,
   looksLikeFat32DirCluster,
   mapNativeCollisionCode,
+  mapNativeFsKindToLabel,
   mapNativeJournalSource,
   mergeNumericSpans,
-  pointInMergedSpans
+  pointInMergedSpans,
+  resolveCandidatePartitions
 } from "./deletedFiles/scannerHelpers";
 
 export {
@@ -82,7 +90,7 @@ import { scanExt4PartitionDeletedFiles } from "./deletedFiles/ext4Scanner";
 import { scanNtfsPartitionDeletedFiles } from "./deletedFiles/ntfsScanner";
 import { scanFat32PartitionDeletedFiles } from "./deletedFiles/fat32Scanner";
 import { scanExfatPartitionDeletedFiles } from "./deletedFiles/exfatScanner";
-import type { FilesystemPartitionScanContext } from "./deletedFiles/scannerTypes";
+import type { CandidatePartitionSpan, FilesystemPartitionScanContext } from "./deletedFiles/scannerTypes";
 
 export type ScanDeletedFilesRealOptions = {
   fileFilterType?: string;
@@ -105,6 +113,7 @@ export interface ScanDeletedFilesRealResult {
   files: RecoveredFileArtifact[];
   totalEntriesScanned: number;
   detectedFilesystem: string;
+  detectedPartitions?: DetectedPartitionSummary[];
   encryptedVolumes?: EncryptedVolumeNotice[];
   coverageReport: ScanCoverageReport;
   continuationState?: ScanContinuationState;
@@ -143,8 +152,7 @@ async function scanDeletedFilesRealImpl(
   const priorArtifacts = options.priorArtifacts || [];
   const continuationFrom = options.continuationFrom;
   const recovered: RecoveredFileArtifact[] = [];
-  const recycleBinIMap = new Map<string, RecycleBinIMetadata>();
-  const knownNameHints: KnownFilenameHint[] = [];
+  const detectedFsList: string[] = [];
   const encryptedVolumeMap = new Map<number, EncryptedVolumeNotice>();
   const recordDeletedEncrypted = (v: EncryptedVolumeNotice) => {
     if (!encryptedVolumeMap.has(v.startLba)) {
@@ -154,6 +162,12 @@ async function scanDeletedFilesRealImpl(
   let encryptedPartitionHits = 0;
   let totalEntriesScanned = continuationFrom?.priorTotalEntriesScanned ?? 0;
   let detectedFs = continuationFrom?.detectedFilesystem || 'Raw / Signature Scan';
+  let highestEmittedPct = 0;
+  const emitMonotonicProgress = (info: RecoveryProgressInfo) => {
+    const safePct = Math.min(100, Math.max(highestEmittedPct, info.percent));
+    highestEmittedPct = safePct;
+    options.onProgress?.({ ...info, percent: safePct });
+  };
 
   const stageCoverageMap = new Map<ScanCoverageStageId, ScanStageCoverage>();
   const partitionCursors: PartitionContinuationCursor[] = [];
@@ -210,41 +224,6 @@ async function scanDeletedFilesRealImpl(
     };
   };
 
-  let lastPartialEmitTs = 0;
-  let lastPartialEmitCount = 0;
-  const emitProgressWithLiveFiles = (
-    percent: number,
-    statusText: string,
-    processedUnits?: number,
-    totalUnits?: number,
-    forceSnapshot = false,
-    extra?: Partial<RecoveryProgressInfo>
-  ) => {
-    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    const shouldEmit =
-      forceSnapshot ||
-      (recovered.length > lastPartialEmitCount && (now - lastPartialEmitTs >= 200 || recovered.length - lastPartialEmitCount >= 20));
-    if (shouldEmit) {
-      lastPartialEmitTs = now;
-      lastPartialEmitCount = recovered.length;
-    }
-    const snapshotList = shouldEmit
-      ? priorArtifacts.length > 0
-        ? [...priorArtifacts, ...recovered]
-        : recovered.slice()
-      : undefined;
-    options.onProgress?.({
-      ...extra,
-      percent,
-      statusText,
-      processedUnits,
-      totalUnits,
-      foundCount: priorArtifacts.length + recovered.length,
-      coverageReport: buildCoverageReport(),
-      partialFiles: snapshotList
-    });
-  };
-
   // Fast Path: Native Windows DiskSentinelDeepRecover.dll when targeting a real Tauri physical drive
   // (bypassed when resuming incrementally or applying custom per-parameter overrides so TS continuation/caps govern cleanly)
   if (
@@ -295,10 +274,30 @@ async function scanDeletedFilesRealImpl(
           !options.signal?.aborted
         ) {
           const isDllAccelerated = nativeRes.engineSource === 'native-deep-recover-dll';
+          const nativePartMetaByLba = new Map<number, DetectedPartitionSummary>();
+          const nativeFsLabels: string[] = [];
+          const nativeGroupedByPart = new Map<number, RecoveredFileArtifact[]>();
           for (const na of nativeRes.artifacts) {
             const ext = na.extension || (na.fileName.includes('.') ? na.fileName.split('.').pop()!.toLowerCase() : 'bin');
             const category = classifyExtensionCategory(ext);
             if (!matchesCategoryFilter(category, filter)) continue;
+
+            const partStartLba = na.partitionStartLba ?? 0;
+            let partMeta = nativePartMetaByLba.get(partStartLba);
+            if (!partMeta) {
+              const partFs = mapNativeFsKindToLabel(na.fsKind);
+              if (!nativeFsLabels.includes(partFs) && partFs !== 'Unknown') nativeFsLabels.push(partFs);
+              const nextIdx = nativePartMetaByLba.size + 1;
+              partMeta = {
+                index: nextIdx,
+                startLba: partStartLba,
+                endLba: partStartLba,
+                filesystem: partFs,
+                label: formatPartitionLabel(nextIdx, partFs),
+                scheme: 'DIRECT'
+              };
+              nativePartMetaByLba.set(partStartLba, partMeta);
+            }
 
             const clusSectors = Math.max(1, na.sectorsPerCluster || 8);
             const bps = Math.max(512, na.bytesPerSector || sectorSize);
@@ -314,6 +313,10 @@ async function scanDeletedFilesRealImpl(
                       endLba: na.startLba + Math.max(0, Math.ceil(na.sizeBytes / bps) - 1)
                     }
                   ];
+
+            for (const rng of ranges) {
+              if (rng.endLba > partMeta.endLba) partMeta.endLba = rng.endLba;
+            }
 
             let cState = mapNativeCollisionCode(na.collisionState);
             let cPct = na.conflictPct ?? 0;
@@ -358,7 +361,7 @@ async function scanDeletedFilesRealImpl(
               : isCarvedOrigin
               ? 'carved'
               : 'deleted';
-            recovered.push({
+            const builtArtifact: RecoveredFileArtifact = {
               id: `dsdr-${na.fsKind}-${na.artifactIndex}-${na.startLba}`,
               name: na.fileName,
               extension: ext,
@@ -394,6 +397,10 @@ async function scanDeletedFilesRealImpl(
                   : mapNativeJournalSource(na.journalFlags, na.fsKind),
               isOrphanPath: entryStatus === 'existing' ? false : Boolean((na.journalFlags ?? 0) & 0x38),
               clusterRanges: ranges,
+              partitionIndex: partMeta.index,
+              partitionLabel: partMeta.label,
+              partitionStartLba: partMeta.startLba,
+              partitionScheme: partMeta.scheme,
                 extractPayload: async () => {
                   const viaReport = await readArtifactReportViaDeepRecoverDllNative({
                     targetPath: physPath,
@@ -430,54 +437,39 @@ async function scanDeletedFilesRealImpl(
                     streamOpts
                   );
                 }
-              });
+              };
+            recovered.push(builtArtifact);
+            const grp = nativeGroupedByPart.get(partStartLba) || [];
+            grp.push(builtArtifact);
+            nativeGroupedByPart.set(partStartLba, grp);
           }
 
-          const correlatedNative = await correlateWindowsRecycleBinArtifacts(recovered, recycleBinIMap, options.onLog);
-          const enrichedNative = await enrichRecoveredArtifactOriginalNames(correlatedNative, {
-            knownHints: knownNameHints,
-            onLog: options.onLog,
-            signal: options.signal,
-            readHeaderBytes: async artifact => {
-              if (artifact.offsetBytes > 0 && artifact.sizeBytes > 0 && target.kind === 'tauri_drive') {
-                try {
-                  const head = await readMediaByteRange(target, artifact.offsetBytes, Math.min(65536, artifact.sizeBytes));
-                  if (head && head.length >= 8) return head;
-                } catch {
-                  // fallback to extractPayload below
-                }
-              }
-              if (artifact.sizeBytes <= 8 * 1024 * 1024) {
-                return artifact.extractPayload();
-              }
-              return null;
-            },
-            readTailBytes: async artifact => {
-              if (artifact.offsetBytes > 0 && artifact.sizeBytes > 65536 && target.kind === 'tauri_drive') {
-                try {
-                  const tailLen = Math.min(131072, artifact.sizeBytes);
-                  const tailOff = artifact.offsetBytes + (artifact.sizeBytes - tailLen);
-                  const tail = await readMediaByteRange(target, tailOff, tailLen);
-                  if (tail && tail.length >= 16) return tail;
-                } catch {
-                  // ignore tail read error
-                }
-              }
-              return null;
-            }
-          });
-          const finalNative = deduplicateRecoveredArtifacts(enrichedNative, options.onLog);
-
-          const fsLabel =
-            nativeRes.artifacts.some(a => a.fsKind === 1)
-              ? 'NTFS'
-              : nativeRes.artifacts.some(a => a.fsKind === 5)
-              ? 'ext4'
-              : nativeRes.artifacts.some(a => a.fsKind === 2)
-              ? 'FAT32'
-              : nativeRes.artifacts.some(a => a.fsKind === 3)
-              ? 'exFAT'
-              : 'Native Multi-FS';
+          const enrichedNativeAll: RecoveredFileArtifact[] = [];
+          const nativeReaders = createArtifactHeaderTailReaders(target, true);
+          for (const [, partArtifacts] of nativeGroupedByPart.entries()) {
+            const correlatedPart = await correlateWindowsRecycleBinArtifacts(
+              partArtifacts,
+              new Map<string, RecycleBinIMetadata>(),
+              options.onLog
+            );
+            const enrichedPart = await enrichRecoveredArtifactOriginalNames(correlatedPart, {
+              knownHints: [],
+              onLog: options.onLog,
+              signal: options.signal,
+              ...nativeReaders
+            });
+            enrichedNativeAll.push(...enrichedPart);
+          }
+          const finalNative = deduplicateRecoveredArtifacts(enrichedNativeAll, options.onLog);
+          const nativePartitions = Array.from(nativePartMetaByLba.values()).map(pm => ({
+            ...pm,
+            fileCount: finalNative.filter(f => f.partitionStartLba === pm.startLba).length
+          }));
+          const fsLabel = formatMultiFilesystemSummary(
+            nativeFsLabels,
+            nativePartitions.length,
+            'Native Multi-FS'
+          );
           const estNativeBytes = Math.max(
             nativeRes.scannedUnits * Math.max(sectorSize, 1024),
             finalNative.reduce((acc, a) => acc + Math.min(a.sizeBytes, 4096), 0)
@@ -517,6 +509,7 @@ async function scanDeletedFilesRealImpl(
             files: finalNative,
             totalEntriesScanned: nativeRes.scannedUnits,
             detectedFilesystem: fsLabel,
+            detectedPartitions: nativePartitions.length > 0 ? nativePartitions : undefined,
             coverageReport: nativeCoverage
           };
         }
@@ -540,7 +533,7 @@ async function scanDeletedFilesRealImpl(
     target,
     options.onLog,
     p => {
-      options.onProgress?.({
+      emitMonotonicProgress({
         percent: 4 + Math.round(p.percent * 0.14),
         statusText: p.statusText,
         processedUnits: p.processedUnits,
@@ -571,30 +564,127 @@ async function scanDeletedFilesRealImpl(
     }
   }
 
-  let candidatePartitions: Array<{ startLba: number; endLba: number; name: string }> =
-    ptRes && ptRes.partitions.length > 0
-      ? ptRes.partitions.map(p => ({ startLba: p.startLba, endLba: p.endLba, name: p.filesystem }))
-      : [{ startLba: 0, endLba: totalSectors - 1, name: 'Direct Volume' }];
+  const candidatePartitions: CandidatePartitionSpan[] = resolveCandidatePartitions({
+    partitions: ptRes?.partitions,
+    totalSectors,
+    hasLbaScope,
+    lbaBoundStart,
+    lbaBoundEnd
+  });
 
-  if (hasLbaScope) {
-    const scopeEnd = lbaBoundEnd > 0 ? lbaBoundEnd : totalSectors - 1;
-    const filtered = candidatePartitions.filter(p => p.startLba <= scopeEnd && p.endLba >= lbaBoundStart);
-    candidatePartitions = filtered.length > 0
-      ? filtered
-      : [{ startLba: lbaBoundStart, endLba: scopeEnd, name: 'Custom LBA Window' }];
+  const isMultiPartitionScan = candidatePartitions.length > 1;
+  const detectedPartitionsMeta: DetectedPartitionSummary[] =
+    buildDetectedPartitionSummaries(candidatePartitions);
+
+  if (isMultiPartitionScan) {
+    const overlapCount = candidatePartitions.filter(p => p.hasOverlapConflict).length;
+    options.onLog?.(
+      `[Multi-Partition] Detected ${candidatePartitions.length} partitions — isolating $Recycle.Bin, filename hints, and progress per partition${
+        overlapCount > 0 ? ` (${overlapCount} overlapping candidate(s) retained for recovery)` : ''
+      }.`
+    );
   }
+
+  const nameEnrichReaders = createArtifactHeaderTailReaders(target, false);
 
   for (let pIdx = 0; pIdx < candidatePartitions.length; pIdx++) {
     if (options.pauseController && !(await options.pauseController.waitIfPaused(options.signal))) break;
     if (options.signal?.aborted) break;
     const part = candidatePartitions[pIdx];
+    const partMeta = detectedPartitionsMeta[pIdx];
+    const partIndex1 = pIdx + 1;
+    const partScheme = part.scheme || 'DIRECT';
     if ((part.startLba + 1) * sectorSize > totalBytes) continue;
+
+    // Monotonic progress slice within [18..85] across partitions
+    const sliceStart = 18 + Math.round((pIdx / candidatePartitions.length) * 67);
+    const sliceEnd = 18 + Math.round(((pIdx + 1) / candidatePartitions.length) * 67);
+    const partPrefix = isMultiPartitionScan
+      ? `[파티션 ${partIndex1}/${candidatePartitions.length} · ${partMeta.label}] `
+      : '';
+
+    const partRecovered: RecoveredFileArtifact[] = [];
+    const partRecycleBinIMap = new Map<string, RecycleBinIMetadata>();
+    const partKnownNameHints: KnownFilenameHint[] = [];
+    const tagArtifactWithPartition = (a: RecoveredFileArtifact): RecoveredFileArtifact => ({
+      ...a,
+      partitionIndex: partIndex1,
+      partitionLabel: partMeta.label,
+      partitionStartLba: part.startLba,
+      partitionScheme: partScheme
+    });
+
+    const mapPartProgress = createPartitionProgressMapper({
+      isMultiPartition: isMultiPartitionScan,
+      partPrefix,
+      sliceStart,
+      sliceEnd,
+      getFoundCount: () => priorArtifacts.length + recovered.length + partRecovered.length
+    });
+
+    const partOptions: ScanDeletedFilesRealOptions = {
+      ...options,
+      onProgress: options.onProgress
+        ? info => {
+            emitMonotonicProgress(mapPartProgress(info));
+          }
+        : undefined
+    };
+
+    let partLastEmitTs = 0;
+    let partLastEmitCount = 0;
+    const partEmitProgressWithLiveFiles = (
+      percent: number,
+      statusText: string,
+      processedUnits?: number,
+      totalUnits?: number,
+      forceSnapshot = false,
+      extra?: Partial<RecoveryProgressInfo>
+    ) => {
+      const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      const shouldEmit =
+        forceSnapshot ||
+        (partRecovered.length > partLastEmitCount &&
+          (now - partLastEmitTs >= 200 || partRecovered.length - partLastEmitCount >= 20));
+      if (shouldEmit) {
+        partLastEmitTs = now;
+        partLastEmitCount = partRecovered.length;
+      }
+      const snapshotList = shouldEmit
+        ? [
+            ...priorArtifacts,
+            ...recovered,
+            ...partRecovered.map(tagArtifactWithPartition)
+          ]
+        : undefined;
+      emitMonotonicProgress(
+        mapPartProgress({
+          ...extra,
+          percent,
+          statusText,
+          processedUnits,
+          totalUnits,
+          foundCount: priorArtifacts.length + recovered.length + partRecovered.length,
+          coverageReport: buildCoverageReport(),
+          partialFiles: snapshotList
+        })
+      );
+    };
+
+    const recordPartFs = (fs: string) => {
+      const clean = (fs || '').trim();
+      if (!clean) return;
+      if (!detectedFsList.includes(clean)) detectedFsList.push(clean);
+      partMeta.filesystem = clean;
+      partMeta.label = formatPartitionLabel(partIndex1, clean, part.volumeLabel);
+    };
+
     const vbr = await readMediaByteRange(target, part.startLba * sectorSize, sectorSize);
     const vbrInfo: VbrBootInfo | null = detectVbrBootInfo(Array.from(vbr));
 
     const baseCtx: FilesystemPartitionScanContext = {
       target,
-      part,
+      part: { ...part, index: partIndex1, label: partMeta.label },
       sectorSize,
       totalBytes,
       depth,
@@ -602,12 +692,12 @@ async function scanDeletedFilesRealImpl(
       includeJournal,
       includeCarve,
       filter,
-      options,
+      options: partOptions,
       continuationFrom,
       priorArtifacts,
-      recovered,
-      recycleBinIMap,
-      knownNameHints,
+      recovered: partRecovered,
+      recycleBinIMap: partRecycleBinIMap,
+      knownNameHints: partKnownNameHints,
       discoveredOffsets,
       activeByteSpansRaw,
       partitionCursors,
@@ -616,23 +706,21 @@ async function scanDeletedFilesRealImpl(
       activeFilesPerFsCap,
       getTotalEntriesScanned: () => totalEntriesScanned,
       addEntriesScanned: (delta: number) => { totalEntriesScanned += delta; },
-      setDetectedFs: (fs: string) => { detectedFs = fs; },
+      setDetectedFs: recordPartFs,
       upsertStageCoverage,
       buildCoverageReport,
-      emitProgressWithLiveFiles
+      emitProgressWithLiveFiles: partEmitProgressWithLiveFiles
     };
 
     // Check Linux ext4 Superblock at partition byte offset + 1024 (magic 0xEF53 at +0x38)
     if (!vbrInfo) {
       await scanExt4PartitionDeletedFiles(baseCtx);
-      continue;
-    }
-
-    if (vbrInfo.encryptedKind === 'BitLocker' || vbrInfo.encryptedKind === 'LUKS') {
+    } else if (vbrInfo.encryptedKind === 'BitLocker' || vbrInfo.encryptedKind === 'LUKS') {
       const encWarn =
         vbrInfo.encryptedNote ||
         `${vbrInfo.encryptedKind} 암호화 볼륨이 감지되었습니다. 복호화 잠금 해제 후 스캔하세요.`;
-      detectedFs = vbrInfo.encryptedKind;
+      recordPartFs(vbrInfo.encryptedKind);
+      partMeta.encryptedKind = vbrInfo.encryptedKind;
       encryptedPartitionHits++;
       recordDeletedEncrypted({
         startLba: part.startLba,
@@ -643,28 +731,51 @@ async function scanDeletedFilesRealImpl(
       options.onLog?.(
         `[Encrypted Volume · LBA #${part.startLba.toLocaleString()}] ${encWarn} (원시 암호문 섹터에서 $MFT/FAT 파싱을 건너뜁니다)`
       );
-      options.onProgress?.({
-        percent: 55,
-        statusText: `${vbrInfo.encryptedKind} 암호화 볼륨 감지 — 잠금 해제(복구 키) 후 스캔 필요`,
-        foundCount: recovered.length
-      });
+      emitMonotonicProgress(
+        mapPartProgress({
+          percent: 55,
+          statusText: `${vbrInfo.encryptedKind} 암호화 볼륨 감지 — 잠금 해제(복구 키) 후 스캔 필요`,
+          foundCount: priorArtifacts.length + recovered.length
+        })
+      );
       continue;
+    } else {
+      recordPartFs(vbrInfo.filesystem);
+      const bps = vbrInfo.bytesPerSector || sectorSize;
+      const spc = Math.max(1, vbrInfo.sectorsPerCluster);
+      const clusterBytes = spc * bps;
+
+      const vbrCtx = { ...baseCtx, vbr, vbrInfo, bps, spc, clusterBytes };
+      if (vbrInfo.filesystem === 'NTFS') {
+        await scanNtfsPartitionDeletedFiles(vbrCtx);
+      } else if (vbrInfo.filesystem === 'FAT32') {
+        await scanFat32PartitionDeletedFiles(vbrCtx);
+      } else if (vbrInfo.filesystem === 'exFAT') {
+        await scanExfatPartitionDeletedFiles(vbrCtx);
+      }
     }
 
-    detectedFs = vbrInfo.filesystem;
-    const bps = vbrInfo.bytesPerSector || sectorSize;
-    const spc = Math.max(1, vbrInfo.sectorsPerCluster);
-    const clusterBytes = spc * bps;
-
-    const vbrCtx = { ...baseCtx, vbr, vbrInfo, bps, spc, clusterBytes };
-    if (vbrInfo.filesystem === 'NTFS') {
-      await scanNtfsPartitionDeletedFiles(vbrCtx);
-    } else if (vbrInfo.filesystem === 'FAT32') {
-      await scanFat32PartitionDeletedFiles(vbrCtx);
-    } else if (vbrInfo.filesystem === 'exFAT') {
-      await scanExfatPartitionDeletedFiles(vbrCtx);
+    // Strictly isolate $Recycle.Bin correlation and journal filename hints inside this partition
+    if (partRecovered.length > 0) {
+      const taggedPartArtifacts = partRecovered.map(tagArtifactWithPartition);
+      const partCorrelated = await correlateWindowsRecycleBinArtifacts(
+        taggedPartArtifacts,
+        partRecycleBinIMap,
+        options.onLog
+      );
+      const partEnriched = await enrichRecoveredArtifactOriginalNames(partCorrelated, {
+        knownHints: partKnownNameHints,
+        onLog: options.onLog,
+        signal: options.signal,
+        ...nameEnrichReaders
+      });
+      for (const art of partEnriched) {
+        recovered.push(tagArtifactWithPartition(art));
+      }
     }
   }
+
+  detectedFs = formatMultiFilesystemSummary(detectedFsList, candidatePartitions.length, detectedFs);
 
   const detectedEncryptedList = Array.from(encryptedVolumeMap.values());
   const allTargetsEncrypted =
@@ -719,7 +830,7 @@ async function scanDeletedFilesRealImpl(
               });
             }
           }
-          options.onProgress?.({
+          emitMonotonicProgress({
             percent: Math.min(99, 86 + Math.round(p.percent * 0.13)),
             statusText: p.statusText,
             processedUnits: p.processedUnits,
@@ -735,7 +846,7 @@ async function scanDeletedFilesRealImpl(
             partialFiles: liveMerged
           });
         } else {
-          options.onProgress?.({
+          emitMonotonicProgress({
             percent: Math.min(99, 86 + Math.round(p.percent * 0.13)),
             statusText: p.statusText,
             processedUnits: p.processedUnits,
@@ -773,6 +884,7 @@ async function scanDeletedFilesRealImpl(
         : undefined
     });
     let carvedAdded = 0;
+    const carvedPending: RecoveredFileArtifact[] = [];
     for (const cf of carveRes.files) {
       if (discoveredOffsets.has(cf.offsetBytes) || pointInMergedSpans(activeMerged, cf.offsetBytes)) {
         continue;
@@ -786,7 +898,7 @@ async function scanDeletedFilesRealImpl(
       ];
       const badOverlap = findBadSectorOverlap(carveRange, options.badSectorRanges);
       const zeroPad = cf.zeroPaddedSectors ?? (badOverlap.overlaps ? 1 : 0);
-      recovered.push({
+      carvedPending.push({
         ...cf,
         path: `\\__Unallocated_Carved\\${cf.name}`,
         entryStatus: 'carved',
@@ -805,48 +917,27 @@ async function scanDeletedFilesRealImpl(
       });
       carvedAdded++;
     }
+    if (carvedPending.length > 0) {
+      const carvedEnriched = await enrichRecoveredArtifactOriginalNames(carvedPending, {
+        knownHints: [],
+        onLog: options.onLog,
+        signal: options.signal,
+        ...nameEnrichReaders
+      });
+      recovered.push(...carvedEnriched);
+    }
     if (carvedAdded > 0) {
       options.onLog?.(`[Unallocated Carver] Merged ${carvedAdded} unique carved artifact(s) into \\__Unallocated_Carved.`);
     }
   }
 
-  // Post-scan Correlation: $Recycle.Bin ($I/$R) restoration, genuine original-filename resolver (journals + headers),
-  // deduplication (merged with prior artifacts on escalated/continued scans), and 4-axis A-F Recoverability Grading
-  const recycleCorrelated = await correlateWindowsRecycleBinArtifacts(recovered, recycleBinIMap, options.onLog);
-  const nameEnriched = await enrichRecoveredArtifactOriginalNames(recycleCorrelated, {
-    knownHints: knownNameHints,
-    onLog: options.onLog,
-    signal: options.signal,
-    readHeaderBytes: async artifact => {
-      if (artifact.offsetBytes > 0 && artifact.sizeBytes > 0) {
-        try {
-          const head = await readMediaByteRange(target, artifact.offsetBytes, Math.min(65536, artifact.sizeBytes));
-          if (head && head.length >= 8) return head;
-        } catch {
-          // fallback below
-        }
-      }
-      if (artifact.sizeBytes <= 8 * 1024 * 1024) {
-        return artifact.extractPayload();
-      }
-      return null;
-    },
-    readTailBytes: async artifact => {
-      if (artifact.offsetBytes > 0 && artifact.sizeBytes > 65536) {
-        try {
-          const tailLen = Math.min(131072, artifact.sizeBytes);
-          const tailOff = artifact.offsetBytes + (artifact.sizeBytes - tailLen);
-          const tail = await readMediaByteRange(target, tailOff, tailLen);
-          if (tail && tail.length >= 16) return tail;
-        } catch {
-          // ignore tail read error
-        }
-      }
-      return null;
-    }
-  });
-  const combinedForDedup = priorArtifacts.length > 0 ? [...priorArtifacts, ...nameEnriched] : nameEnriched;
+  // Post-scan deduplication (per-partition $Recycle.Bin & original-filename enrichment already completed above)
+  const combinedForDedup = priorArtifacts.length > 0 ? [...priorArtifacts, ...recovered] : recovered;
   const finalRecovered = deduplicateRecoveredArtifacts(combinedForDedup, options.onLog);
+  const finalizedPartitions = detectedPartitionsMeta.map(pm => ({
+    ...pm,
+    fileCount: finalRecovered.filter(f => f.partitionStartLba === pm.startLba).length
+  }));
   const coverageReport = buildCoverageReport();
 
   const hasContinuationNeed =
@@ -868,7 +959,7 @@ async function scanDeletedFilesRealImpl(
       }
     : undefined;
 
-  options.onProgress?.({
+  emitMonotonicProgress({
     percent: 100,
     statusText: `삭제 파일 분석 완료 (${totalEntriesScanned.toLocaleString()}개 엔트리 검사 · ${finalRecovered.length}건 추출 준비)`,
     processedUnits: totalEntriesScanned,
@@ -882,6 +973,7 @@ async function scanDeletedFilesRealImpl(
     files: finalRecovered,
     totalEntriesScanned,
     detectedFilesystem: detectedFs,
+    detectedPartitions: finalizedPartitions.length > 0 ? finalizedPartitions : undefined,
     encryptedVolumes: detectedEncryptedList.length > 0 ? detectedEncryptedList : undefined,
     coverageReport,
     continuationState

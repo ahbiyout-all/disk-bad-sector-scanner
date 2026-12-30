@@ -24,6 +24,7 @@ export interface WizardStep4ArtifactTableProps {
   showFolderTree: boolean;
   workbenchPaneHeightPx: number;
   sourceDiskInfo?: FriendlyDiskLabel | null;
+  showPartitionBadge?: boolean;
   filteredArtifacts: RecoveredFileArtifact[];
   visibleRowLimit: number;
   onShowMoreRows: () => void;
@@ -42,6 +43,7 @@ export const WizardStep4ArtifactTable: React.FC<WizardStep4ArtifactTableProps> =
   showFolderTree,
   workbenchPaneHeightPx,
   sourceDiskInfo,
+  showPartitionBadge = false,
   filteredArtifacts,
   visibleRowLimit,
   onShowMoreRows,
@@ -292,14 +294,25 @@ export const WizardStep4ArtifactTable: React.FC<WizardStep4ArtifactTableProps> =
                           ? '[Deleted]'
                           : '[복구·삭제]'}
                       </span>
-                      {sourceDiskInfo && (
+                      {showPartitionBadge && f.partitionLabel ? (
+                        <span
+                          title={
+                            f.partitionStartLba !== undefined
+                              ? `${f.partitionLabel} · LBA #${f.partitionStartLba.toLocaleString()}`
+                              : f.partitionLabel
+                          }
+                          className="text-indigo-700 dark:text-indigo-300 not-italic font-semibold mr-1"
+                        >
+                          [{f.partitionLabel}]
+                        </span>
+                      ) : sourceDiskInfo ? (
                         <span
                           title={sourceDiskInfo.detail}
                           className="text-blue-600 dark:text-blue-400 not-italic font-semibold mr-1"
                         >
                           [{sourceDiskInfo.shortBadge}]
                         </span>
-                      )}
+                      ) : null}
                       {f.path}
                       {f.recycleBinRecovered
                         ? en

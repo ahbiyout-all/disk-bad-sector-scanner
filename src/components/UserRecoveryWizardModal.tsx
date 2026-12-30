@@ -277,6 +277,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
   const [artifactExtFilter, setArtifactExtFilter] = useState<string>('all');
   const [artifactCollisionFilter, setArtifactCollisionFilter] = useState<string>('all');
   const [artifactValidationFilter, setArtifactValidationFilter] = useState<string>('all');
+  const [partitionFilter, setPartitionFilter] = useState<'all' | 'carved' | number>('all');
   const [selectedFolderPath, setSelectedFolderPath] = useState<string>('__ALL__');
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(() => new Set(['\\']));
   const [showFolderTree, setShowFolderTree] = useState<boolean>(true);
@@ -530,9 +531,73 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     [gradedArtifacts]
   );
 
-  const folderTree = useMemo<FolderTreeNode>(
-    () => buildRecoveryFolderTree(gradedArtifacts),
+  const partitionTabs = useMemo(() => {
+    const countByLba = new Map<number, number>();
+    for (const a of gradedArtifacts) {
+      if (a.partitionStartLba !== undefined) {
+        countByLba.set(a.partitionStartLba, (countByLba.get(a.partitionStartLba) || 0) + 1);
+      }
+    }
+    const summaryParts =
+      resultSummary?.type === 'deleted_files' || resultSummary?.type === 'formatted_drive'
+        ? resultSummary.detectedPartitions
+        : undefined;
+    if (summaryParts && summaryParts.length > 0) {
+      return summaryParts.map(p => ({
+        ...p,
+        count: countByLba.get(p.startLba) ?? 0
+      }));
+    }
+    const derived = new Map<number, { index: number; startLba: number; endLba: number; filesystem: string; label: string; scheme: 'MBR' | 'GPT' | 'VBR_ORPHAN' | 'DIRECT'; count: number }>();
+    for (const a of gradedArtifacts) {
+      if (a.partitionStartLba === undefined) continue;
+      const existing = derived.get(a.partitionStartLba);
+      if (existing) {
+        existing.count++;
+        if (a.startLba > existing.endLba) existing.endLba = a.startLba;
+      } else {
+        const idx = a.partitionIndex ?? derived.size + 1;
+        derived.set(a.partitionStartLba, {
+          index: idx,
+          startLba: a.partitionStartLba,
+          endLba: a.startLba,
+          filesystem: (a.partitionLabel || '').replace(/^P\d+\s*/i, '') || 'Volume',
+          label: a.partitionLabel || `P${idx}`,
+          scheme: a.partitionScheme || 'DIRECT',
+          count: 1
+        });
+      }
+    }
+    return Array.from(derived.values()).sort((a, b) => a.index - b.index || a.startLba - b.startLba);
+  }, [gradedArtifacts, resultSummary]);
+
+  const unassignedCarvedCount = useMemo(
+    () =>
+      gradedArtifacts.filter(
+        a =>
+          a.partitionStartLba === undefined &&
+          (a.entryStatus === 'carved' || a.collisionState === 'carved_unallocated')
+      ).length,
     [gradedArtifacts]
+  );
+
+  const hasMultiPartitions = partitionTabs.length > 1;
+
+  const partitionScopedArtifacts = useMemo(() => {
+    if (partitionFilter === 'all') return gradedArtifacts;
+    if (partitionFilter === 'carved') {
+      return gradedArtifacts.filter(
+        a =>
+          a.partitionStartLba === undefined &&
+          (a.entryStatus === 'carved' || a.collisionState === 'carved_unallocated')
+      );
+    }
+    return gradedArtifacts.filter(a => a.partitionStartLba === partitionFilter);
+  }, [gradedArtifacts, partitionFilter]);
+
+  const folderTree = useMemo<FolderTreeNode>(
+    () => buildRecoveryFolderTree(partitionScopedArtifacts),
+    [partitionScopedArtifacts]
   );
 
   const compiledSearch = useMemo(
@@ -561,7 +626,8 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
           artifactCollisionFilter,
           artifactValidationFilter,
           sortField,
-          sortDir
+          sortDir,
+          partitionFilter
         },
         compiledSearch.matcher
       ),
@@ -584,7 +650,8 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       artifactCollisionFilter,
       artifactValidationFilter,
       sortField,
-      sortDir
+      sortDir,
+      partitionFilter
     ]
   );
 
@@ -797,6 +864,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     setArtifactExtFilter('all');
     setArtifactCollisionFilter('all');
     setArtifactValidationFilter('all');
+    setPartitionFilter('all');
     setSelectedFolderPath('__ALL__');
     setExpandedFolders(new Set(['\\']));
   };
@@ -820,6 +888,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     setArtifactExtFilter('all');
     setArtifactCollisionFilter('all');
     setArtifactValidationFilter('all');
+    setPartitionFilter('all');
   };
 
   const handlePreviewArtifact = async (artifact: RecoveredFileArtifact) => {
@@ -1262,6 +1331,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       setArtifactExtFilter('all');
       setArtifactCollisionFilter('all');
       setArtifactValidationFilter('all');
+      setPartitionFilter('all');
       setHideNoiseArtifacts(false);
       setHideDuplicateArtifacts(false);
     }
@@ -1273,6 +1343,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     setArtifactCategoryFilter('all');
     setArtifactSearchQuery('');
     setTriagePreset('all');
+    setPartitionFilter('all');
     setHideNoiseArtifacts(false);
     setHideDuplicateArtifacts(false);
   };
@@ -1947,6 +2018,14 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                           previewDerived={previewDerived}
                           previewMode={previewMode}
                           onChangePreviewMode={setPreviewMode}
+                          partitionTabs={partitionTabs}
+                          unassignedCarvedCount={unassignedCarvedCount}
+                          partitionFilter={partitionFilter}
+                          onChangePartitionFilter={next => {
+                            setPartitionFilter(next);
+                            setSelectedFolderPath('__ALL__');
+                          }}
+                          showPartitionBadge={hasMultiPartitions}
                         />
                       ) : (
                       <div className="space-y-2">
@@ -2002,6 +2081,13 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                           setHideDuplicateArtifacts={setHideDuplicateArtifacts}
                           resultSummary={resultSummary}
                           sourceDiskInfo={sourceDiskInfo}
+                          partitionTabs={partitionTabs}
+                          unassignedCarvedCount={unassignedCarvedCount}
+                          partitionFilter={partitionFilter}
+                          setPartitionFilter={next => {
+                            setPartitionFilter(next);
+                            setSelectedFolderPath('__ALL__');
+                          }}
                         />
 
                         {/* Split Grid: Folder Tree (optional) + Artifact Table + Rich Multi-Format Preview Pane */}
@@ -2033,6 +2119,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                             showFolderTree={showFolderTree}
                             workbenchPaneHeightPx={workbenchPaneHeightPx}
                             sourceDiskInfo={sourceDiskInfo}
+                            showPartitionBadge={hasMultiPartitions}
                             filteredArtifacts={filteredArtifacts}
                             visibleRowLimit={visibleRowLimit}
                             onShowMoreRows={() => setVisibleRowLimit(prev => prev + 200)}

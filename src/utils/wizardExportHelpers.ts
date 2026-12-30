@@ -58,9 +58,21 @@ export function extractArtifactParentFolder(artifact: RecoveredFileArtifact): st
   return normalized.startsWith('\\') ? normalized : `\\${normalized}`;
 }
 
+export function formatPartitionExportFolderName(artifact: RecoveredFileArtifact): string | null {
+  if (artifact.partitionStartLba === undefined || artifact.partitionIndex === undefined) {
+    return null;
+  }
+  const rawLabel = (artifact.partitionLabel || `P${artifact.partitionIndex}`)
+    .replace(/^P\d+\s*/i, '')
+    .trim();
+  const fsPart = sanitizeExportSegment(rawLabel.replace(/\s+/g, '_') || 'Volume') || 'Volume';
+  return sanitizeExportSegment(`P${artifact.partitionIndex}_${fsPart}_LBA${artifact.partitionStartLba}`);
+}
+
 export function buildRelativeExportSegments(
   artifact: RecoveredFileArtifact,
-  preserveFolders: boolean
+  preserveFolders: boolean,
+  options?: { separatePartitions?: boolean }
 ): { subSegments: string[]; relFolder: string } {
   if (!preserveFolders) {
     return { subSegments: [], relFolder: '' };
@@ -72,6 +84,12 @@ export function buildRelativeExportSegments(
     .filter(p => p.length > 0 && p !== '.' && p !== '..' && !/^[A-Za-z]:$/.test(p))
     .map(sanitizeExportSegment)
     .filter(Boolean);
+  if (options?.separatePartitions) {
+    const partFolder = formatPartitionExportFolderName(artifact);
+    if (partFolder) {
+      parts.unshift(partFolder);
+    }
+  }
   return {
     subSegments: parts,
     relFolder: parts.join('/')
@@ -96,12 +114,13 @@ export function getGradeBadgeClasses(grade: RecoverabilityGrade | undefined): st
 export function resolveUniqueExportPath(
   artifact: RecoveredFileArtifact,
   preserveFolders: boolean,
-  usedRelPaths: Set<string>
+  usedRelPaths: Set<string>,
+  options?: { separatePartitions?: boolean }
 ): { subSegments: string[]; relFolder: string; safeName: string; exportRelPath: string } {
-  const { subSegments, relFolder } = buildRelativeExportSegments(artifact, preserveFolders);
+  const { subSegments, relFolder } = buildRelativeExportSegments(artifact, preserveFolders, options);
   const baseName = sanitizeExportSegment(artifact.name || 'recovered.bin') || 'recovered.bin';
   let safeName = baseName;
-  let exportRelPath = relFolder ? `${relFolder}/${safeName}` : safeName;
+  let exportRelPath = relFolder ? `${relFolder}/${safeName}` : baseName;
   let relKey = exportRelPath.toLowerCase();
 
   if (usedRelPaths.has(relKey)) {

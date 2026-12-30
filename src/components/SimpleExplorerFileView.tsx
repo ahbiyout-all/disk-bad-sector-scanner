@@ -9,6 +9,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   Archive,
   ChevronDown,
   ChevronRight,
@@ -29,6 +30,7 @@ import {
   Image as ImageIcon,
   LayoutGrid,
   List as ListIcon,
+  Lock,
   RotateCcw,
   Search,
   Sparkles,
@@ -36,6 +38,7 @@ import {
 } from 'lucide-react';
 import {
   ArtifactValidationState,
+  DetectedPartitionSummary,
   formatByteSize,
   RecoveredFileArtifact
 } from '../utils/realRecoveryEngine';
@@ -145,6 +148,11 @@ export interface SimpleExplorerFileViewProps {
   previewDerived: SimplePreviewDerived | null;
   previewMode: 'auto' | 'hex';
   onChangePreviewMode: (mode: 'auto' | 'hex') => void;
+  partitionTabs?: Array<DetectedPartitionSummary & { count: number }>;
+  unassignedCarvedCount?: number;
+  partitionFilter?: 'all' | 'carved' | number;
+  onChangePartitionFilter?: (value: 'all' | 'carved' | number) => void;
+  showPartitionBadge?: boolean;
 }
 
 function getFileTypeVisual(extRaw: string, category: string) {
@@ -295,7 +303,12 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
   previewValidation,
   previewDerived,
   previewMode,
-  onChangePreviewMode
+  onChangePreviewMode,
+  partitionTabs = [],
+  unassignedCarvedCount = 0,
+  partitionFilter = 'all',
+  onChangePartitionFilter,
+  showPartitionBadge = false
 }) => {
   const [explorerLayout, setExplorerLayout] = useState<'grid' | 'list'>('grid');
   const [showTechDetails, setShowTechDetails] = useState<boolean>(false);
@@ -535,6 +548,68 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
 
   return (
     <div className="space-y-2.5">
+      {partitionTabs.length > 1 && onChangePartitionFilter && (
+        <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-indigo-200/80 dark:border-indigo-500/30 bg-indigo-50/60 dark:bg-indigo-950/20 text-xs">
+          <span className="inline-flex items-center gap-1 font-semibold text-indigo-800 dark:text-indigo-200 mr-1 shrink-0">
+            <HardDrive className="w-3.5 h-3.5 shrink-0" />
+            <span>
+              {en
+                ? `Partitions (${partitionTabs.length}):`
+                : `검출된 파티션 (${partitionTabs.length}개):`}
+            </span>
+          </span>
+          <button
+            type="button"
+            onClick={() => onChangePartitionFilter('all')}
+            className={`px-2 py-0.5 rounded border font-semibold cursor-pointer transition-colors whitespace-nowrap tabular-nums text-[11px] ${
+              partitionFilter === 'all'
+                ? 'border-indigo-600 bg-indigo-600 text-white'
+                : 'border-indigo-200 dark:border-indigo-700/60 bg-white dark:bg-[#0D1322] text-slate-700 dark:text-slate-200 hover:bg-indigo-100/70'
+            }`}
+          >
+            {en ? `All (${gradedArtifacts.length})` : `전체 (${gradedArtifacts.length})`}
+          </button>
+          {partitionTabs.map(pt => {
+            const active = partitionFilter === pt.startLba;
+            return (
+              <button
+                key={`${pt.index}-${pt.startLba}`}
+                type="button"
+                title={`LBA #${pt.startLba.toLocaleString()}–#${pt.endLba.toLocaleString()} · ${pt.scheme}${pt.hasOverlapConflict ? (en ? ' · Overlap conflict' : ' · 구간 중첩') : ''}`}
+                onClick={() => onChangePartitionFilter(pt.startLba)}
+                className={`px-2 py-0.5 rounded border font-medium cursor-pointer transition-colors whitespace-nowrap inline-flex items-center gap-1 tabular-nums text-[11px] ${
+                  active
+                    ? 'border-blue-600 bg-blue-600 text-white font-semibold'
+                    : pt.hasOverlapConflict
+                    ? 'border-amber-400/70 bg-amber-50/80 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 hover:bg-amber-100/70'
+                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1322] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                }`}
+              >
+                {pt.encryptedKind && <Lock className="w-3 h-3 shrink-0" />}
+                {pt.hasOverlapConflict && !active && (
+                  <AlertTriangle className="w-3 h-3 text-amber-500 shrink-0" />
+                )}
+                <span>{pt.label}</span>
+                {pt.sizeFormatted && <span className="opacity-70 text-[10px]">· {pt.sizeFormatted}</span>}
+                <span className="opacity-80">({pt.count})</span>
+              </button>
+            );
+          })}
+          {unassignedCarvedCount > 0 && (
+            <button
+              type="button"
+              onClick={() => onChangePartitionFilter('carved')}
+              className={`px-2 py-0.5 rounded border font-medium cursor-pointer transition-colors whitespace-nowrap tabular-nums text-[11px] ${
+                partitionFilter === 'carved'
+                  ? 'border-amber-600 bg-amber-600 text-white font-semibold'
+                  : 'border-amber-300/70 dark:border-amber-600/40 bg-white dark:bg-[#0D1322] text-amber-800 dark:text-amber-300 hover:bg-amber-50'
+              }`}
+            >
+              {en ? `Carved (${unassignedCarvedCount})` : `비할당 카빙 (${unassignedCarvedCount})`}
+            </button>
+          )}
+        </div>
+      )}
       {/* Row 1: Fixed 2-Tier Filters + Selection & Recovery Actions (Prevents wrap jitter during live scan) */}
       <div className="p-2.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#090D16] flex flex-col gap-2">
         {/* Tier 1: Status & Category Filters + Auto-Select Healthy */}
@@ -1082,6 +1157,11 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
                             <div className={`inline-flex items-center gap-1 text-[10px] font-medium truncate leading-3.5 ${originInfo.textClass}`}>
                               <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${originInfo.dotClass}`} />
                               <span className="truncate">{originInfo.label}</span>
+                              {showPartitionBadge && f.partitionLabel && (
+                                <span className="text-indigo-700 dark:text-indigo-300 font-semibold shrink-0">
+                                  · {f.partitionLabel}
+                                </span>
+                              )}
                             </div>
                           </div>
                         </div>
@@ -1153,6 +1233,14 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
                             <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${originInfo.dotClass}`} />
                             <span>{originInfo.label}</span>
                           </span>
+                          {showPartitionBadge && f.partitionLabel && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="text-indigo-700 dark:text-indigo-300 font-semibold">
+                                {f.partitionLabel}
+                              </span>
+                            </>
+                          )}
                           <span aria-hidden="true">·</span>
                           <span className={`inline-flex items-center gap-1 ${gradeInfo.textClass}`}>
                             <span className={`w-1.5 h-1.5 rounded-full ${gradeInfo.dotClass}`} />

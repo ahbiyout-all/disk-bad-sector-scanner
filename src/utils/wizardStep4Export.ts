@@ -60,6 +60,7 @@ export interface RecoveryArtifactFilterState {
   artifactValidationFilter: string;
   sortField: RecoverySortField;
   sortDir: 'asc' | 'desc';
+  partitionFilter?: 'all' | 'carved' | number;
 }
 
 export function computeGradeSummaryCounts(
@@ -145,6 +146,16 @@ export function filterAndSortRecoveryArtifacts(
     if (filters.gradeFilter !== 'all' && g !== filters.gradeFilter) return false;
     if (filters.hideNoiseArtifacts && isLowValueSystemNoise(a)) return false;
     if (duplicateIds && duplicateIds.has(a.id)) return false;
+    if (filters.partitionFilter !== undefined && filters.partitionFilter !== 'all') {
+      if (filters.partitionFilter === 'carved') {
+        const isUnassignedCarved =
+          a.partitionStartLba === undefined &&
+          (a.entryStatus === 'carved' || a.collisionState === 'carved_unallocated');
+        if (!isUnassignedCarved) return false;
+      } else if (a.partitionStartLba !== filters.partitionFilter) {
+        return false;
+      }
+    }
 
     if (filters.sourceFilter !== 'all') {
       const isCarved =
@@ -272,7 +283,10 @@ export function buildRecoveryManifestItem(
     recycleBinRecovered: Boolean(item.recycleBinRecovered),
     damageReport: item.damageReport || null,
     journalSource: item.journalSource || item.sourceMethod,
-    deletedTimestampIso: item.deletedTimestampIso || null
+    deletedTimestampIso: item.deletedTimestampIso || null,
+    ...(item.partitionIndex !== undefined ? { partitionIndex: item.partitionIndex } : {}),
+    ...(item.partitionLabel ? { partitionLabel: item.partitionLabel } : {}),
+    ...(item.partitionStartLba !== undefined ? { partitionStartLba: item.partitionStartLba } : {})
   };
 }
 
@@ -320,8 +334,10 @@ export function buildArtifactCsv(
   sourceDiskName?: string
 ): string {
   const includeDisk = Boolean(sourceDiskName && sourceDiskName.trim());
+  const includePartition = artifacts.some(a => a.partitionLabel || a.partitionStartLba !== undefined);
   const header = [
     ...(includeDisk ? ['SourceDisk'] : []),
+    ...(includePartition ? ['Partition'] : []),
     'Name',
     'Path',
     'Extension',
@@ -339,6 +355,7 @@ export function buildArtifactCsv(
     lines.push(
       [
         ...(includeDisk ? [diskCell] : []),
+        ...(includePartition ? [a.partitionLabel || (a.entryStatus === 'carved' ? 'Carved' : '')] : []),
         a.name,
         a.recycleBinOriginalPath || a.path,
         a.extension || '',

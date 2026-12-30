@@ -26,6 +26,15 @@ export interface CandidatePartitionSpan {
   startLba: number;
   endLba: number;
   name: string;
+  index?: number;
+  label?: string;
+  volumeLabel?: string;
+  scheme?: 'MBR' | 'GPT' | 'VBR_ORPHAN' | 'DIRECT';
+  sizeFormatted?: string;
+  grade?: 'A' | 'B' | 'C' | 'D' | 'F';
+  confidenceScore?: number;
+  hasOverlapConflict?: boolean;
+  recommendedSelected?: boolean;
 }
 
 export interface FilesystemPartitionScanContext {

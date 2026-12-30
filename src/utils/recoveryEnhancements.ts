@@ -619,6 +619,15 @@ export function deduplicateRecoveredArtifacts(
       byKey.set(dedupKey, item);
       continue;
     }
+    // Never collapse distinct physical byte offsets if both are explicitly populated
+    if (
+      item.offsetBytes > 0 &&
+      existing.offsetBytes > 0 &&
+      item.offsetBytes !== existing.offsetBytes
+    ) {
+      byKey.set(`${entryBucket}:id:${item.id}`, item);
+      continue;
+    }
 
     collapsed++;
     const keepNew = sourcePriorityScore(item) > sourcePriorityScore(existing);
@@ -768,7 +777,7 @@ export function identifyDuplicateArtifactIds(artifacts: RecoveredFileArtifact[])
     if (a.sizeBytes <= 0 || a.startLba <= 0) continue;
     claimKey(`lba:${a.startLba}:${a.sizeBytes}`, a.id);
   }
-  // Pass 3: non-generic filename + size (skipped if verified CRCs disagree)
+  // Pass 3: non-generic filename + size within same partition (skipped if verified CRCs disagree)
   for (const a of artifacts) {
     if (a.sizeBytes <= 0) continue;
     const cleanName = (a.name || '').trim().toLowerCase();
@@ -776,7 +785,8 @@ export function identifyDuplicateArtifactIds(artifacts: RecoveredFileArtifact[])
       cleanName &&
       !/^(carved|file|recovered|sector|unalloc)[_-]?\d+/i.test(cleanName)
     ) {
-      claimKey(`name:${cleanName}:${a.sizeBytes}`, a.id);
+      const partScope = a.partitionStartLba !== undefined ? String(a.partitionStartLba) : 'u';
+      claimKey(`name:${partScope}:${cleanName}:${a.sizeBytes}`, a.id);
     }
   }
 

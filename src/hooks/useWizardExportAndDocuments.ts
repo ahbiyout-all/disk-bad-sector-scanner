@@ -318,11 +318,22 @@ export function useWizardExportAndDocuments(opts: UseWizardExportAndDocumentsOpt
       const entries: Array<{ name: string; bytes: Uint8Array }> = [];
       const manifestItems: Array<Record<string, unknown>> = [];
       const usedRelPaths = new Set<string>();
+      const separatePartitions =
+        new Set(
+          targets
+            .map(t => t.partitionStartLba)
+            .filter((v): v is number => v !== undefined)
+        ).size > 1;
 
       for (const item of targets) {
         const bytes = await item.extractPayload();
         if (bytes.length > 0) {
-          const { exportRelPath } = resolveUniqueExportPath(item, opts.preserveFolderStructure, usedRelPaths);
+          const { exportRelPath } = resolveUniqueExportPath(
+            item,
+            opts.preserveFolderStructure,
+            usedRelPaths,
+            { separatePartitions }
+          );
           entries.push({ name: exportRelPath, bytes });
           const crc = computeCrc32Ieee(bytes);
           manifestItems.push(buildRecoveryManifestItem(item, exportRelPath, bytes.length, crc));
@@ -446,6 +457,12 @@ export function useWizardExportAndDocuments(opts: UseWizardExportAndDocumentsOpt
         }
 
         const usedRelPaths = new Set<string>();
+        const separatePartitions =
+          new Set(
+            targets
+              .map(t => t.partitionStartLba)
+              .filter((v): v is number => v !== undefined)
+          ).size > 1;
         let savedCount = 0;
         const failedNativeFiles: string[] = [];
 
@@ -455,7 +472,8 @@ export function useWizardExportAndDocuments(opts: UseWizardExportAndDocumentsOpt
           const { relFolder, safeName, exportRelPath } = resolveUniqueExportPath(
             item,
             opts.preserveFolderStructure,
-            usedRelPaths
+            usedRelPaths,
+            { separatePartitions }
           );
 
           let writtenBytes = 0;
@@ -683,6 +701,12 @@ export function useWizardExportAndDocuments(opts: UseWizardExportAndDocumentsOpt
           }
 
           const usedRelPaths = new Set<string>();
+          const separatePartitions =
+            new Set(
+              targets
+                .map(t => t.partitionStartLba)
+                .filter((v): v is number => v !== undefined)
+            ).size > 1;
           let savedCount = 0;
 
           for (let idx = 0; idx < targets.length; idx++) {
@@ -691,7 +715,8 @@ export function useWizardExportAndDocuments(opts: UseWizardExportAndDocumentsOpt
             const { subSegments, safeName, exportRelPath } = resolveUniqueExportPath(
               item,
               opts.preserveFolderStructure,
-              usedRelPaths
+              usedRelPaths,
+              { separatePartitions }
             );
             let targetDir = rootDirHandle;
             for (const seg of subSegments) {

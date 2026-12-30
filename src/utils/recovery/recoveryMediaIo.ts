@@ -501,6 +501,14 @@ export interface RecoveredFileArtifact {
   isFragmented?: boolean;
   fragmentCount?: number;
   mergedDuplicateCount?: number;
+  /** 1-based partition index from which this artifact originated (set when scanned across partitions). */
+  partitionIndex?: number;
+  /** Concise human-readable origin label such as "P1 NTFS" or "P2 FAT32 (USB)". */
+  partitionLabel?: string;
+  /** Physical starting LBA of the owning partition. */
+  partitionStartLba?: number;
+  /** Partition table scheme of the owning partition. */
+  partitionScheme?: 'MBR' | 'GPT' | 'VBR_ORPHAN' | 'DIRECT';
   /** Extracts recovered binary bytes into memory (safe cap for previews / ZIP / scan doc) */
   extractPayload: () => Promise<Uint8Array>;
   /** Memory-safe chunked streaming extraction for multi-GB files directly to disk */
@@ -512,6 +520,23 @@ export interface RecoveredFileArtifact {
       onProgress?: (writtenBytes: number, totalBytes: number) => void;
     }
   ) => Promise<StreamingExtractionResult>;
+}
+
+export interface DetectedPartitionSummary {
+  index: number;
+  startLba: number;
+  endLba: number;
+  filesystem: string;
+  label: string;
+  scheme: 'MBR' | 'GPT' | 'VBR_ORPHAN' | 'DIRECT';
+  volumeLabel?: string;
+  sizeFormatted?: string;
+  grade?: RecoverabilityGrade;
+  confidenceScore?: number;
+  hasOverlapConflict?: boolean;
+  recommendedSelected?: boolean;
+  encryptedKind?: 'BitLocker' | 'LUKS';
+  fileCount?: number;
 }
 
 export interface RecoveredPartitionArtifact {

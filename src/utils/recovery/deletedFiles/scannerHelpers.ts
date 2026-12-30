@@ -5,7 +5,16 @@
  * @license Apache-2.0
  */
 
-import type { ArtifactCollisionState } from '../recoveryMediaIo';
+import {
+  readMediaByteRange,
+  type ArtifactCollisionState,
+  type DetectedPartitionSummary,
+  type RawMediaTarget,
+  type RecoveredFileArtifact,
+  type RecoveredPartitionArtifact,
+  type RecoveryProgressInfo
+} from '../recoveryMediaIo';
+import type { CandidatePartitionSpan } from './scannerTypes';
 
 export interface NumericSpan {
   start: number;
@@ -118,3 +127,161 @@ export function formatCollisionLabel(state: ArtifactCollisionState, conflictPct 
   if (state === 'carved_unallocated') return 'Carved (Unallocated)';
   return 'Recoverable (Intact)';
 }
+
+export function formatPartitionLabel(index1Based: number, filesystem: string, volumeLabel?: string): string {
+  const cleanFs = (filesystem || 'Volume').trim() || 'Volume';
+  const cleanVol = (volumeLabel || '').trim();
+  return cleanVol ? `P${index1Based} ${cleanFs} (${cleanVol})` : `P${index1Based} ${cleanFs}`;
+}
+
+export function mapNativeFsKindToLabel(fsKind: number): string {
+  if (fsKind === 1) return 'NTFS';
+  if (fsKind === 2) return 'FAT32';
+  if (fsKind === 3) return 'exFAT';
+  if (fsKind === 5) return 'ext4';
+  return 'Unknown';
+}
+
+export function mapPartitionProgressPct(rawPct: number, sliceStart: number, sliceEnd: number): number {
+  const clamped = Math.max(0, Math.min(100, rawPct));
+  const normalized = clamped >= 20 && clamped <= 82 ? (clamped - 20) / 62 : clamped / 100;
+  return Math.round(sliceStart + normalized * Math.max(1, sliceEnd - sliceStart));
+}
+
+export function formatMultiFilesystemSummary(fsList: string[], partitionCount: number, fallback: string): string {
+  const unique: string[] = [];
+  for (const fs of fsList) {
+    const clean = (fs || '').trim();
+    if (clean && !unique.includes(clean)) unique.push(clean);
+  }
+  if (unique.length === 0) return fallback;
+  return partitionCount > 1 ? `${unique.join(' + ')} (${partitionCount}개 파티션)` : unique[0];
+}
+
+export function buildDetectedPartitionSummaries(candidates: CandidatePartitionSpan[]): DetectedPartitionSummary[] {
+  return candidates.map((p, idx) => ({
+    index: idx + 1,
+    startLba: p.startLba,
+    endLba: p.endLba,
+    filesystem: p.name,
+    label: p.label || formatPartitionLabel(idx + 1, p.name, p.volumeLabel),
+    scheme: p.scheme || 'DIRECT',
+    volumeLabel: p.volumeLabel,
+    sizeFormatted: p.sizeFormatted,
+    grade: p.grade,
+    confidenceScore: p.confidenceScore,
+    hasOverlapConflict: p.hasOverlapConflict,
+    recommendedSelected: p.recommendedSelected
+  }));
+}
+
+export function createPartitionProgressMapper(params: {
+  isMultiPartition: boolean;
+  partPrefix: string;
+  sliceStart: number;
+  sliceEnd: number;
+  getFoundCount: () => number;
+}): (info: RecoveryProgressInfo) => RecoveryProgressInfo {
+  return (info: RecoveryProgressInfo) => ({
+    ...info,
+    percent: params.isMultiPartition
+      ? mapPartitionProgressPct(info.percent, params.sliceStart, params.sliceEnd)
+      : info.percent,
+    statusText:
+      params.partPrefix && info.statusText && !info.statusText.startsWith('[파티션 ')
+        ? `${params.partPrefix}${info.statusText}`
+        : info.statusText,
+    foundCount: params.getFoundCount()
+  });
+}
+
+export function createArtifactHeaderTailReaders(target: RawMediaTarget, onlyTauriDrive = false): {
+  readHeaderBytes: (artifact: RecoveredFileArtifact) => Promise<Uint8Array | null>;
+  readTailBytes: (artifact: RecoveredFileArtifact) => Promise<Uint8Array | null>;
+} {
+  const canDirectRead = () => !onlyTauriDrive || target.kind === 'tauri_drive';
+  return {
+    readHeaderBytes: async artifact => {
+      if (artifact.offsetBytes > 0 && artifact.sizeBytes > 0 && canDirectRead()) {
+        try {
+          const head = await readMediaByteRange(target, artifact.offsetBytes, Math.min(65536, artifact.sizeBytes));
+          if (head && head.length >= 8) return head;
+        } catch {
+          // fallback below
+        }
+      }
+      return artifact.sizeBytes <= 8 * 1024 * 1024 ? artifact.extractPayload() : null;
+    },
+    readTailBytes: async artifact => {
+      if (artifact.offsetBytes > 0 && artifact.sizeBytes > 65536 && canDirectRead()) {
+        try {
+          const tailLen = Math.min(131072, artifact.sizeBytes);
+          const tail = await readMediaByteRange(target, artifact.offsetBytes + (artifact.sizeBytes - tailLen), tailLen);
+          if (tail && tail.length >= 16) return tail;
+        } catch {
+          // ignore tail read error
+        }
+      }
+      return null;
+    }
+  };
+}
+
+export function resolveCandidatePartitions(params: {
+  partitions: RecoveredPartitionArtifact[] | undefined;
+  totalSectors: number;
+  hasLbaScope: boolean;
+  lbaBoundStart: number;
+  lbaBoundEnd: number;
+}): CandidatePartitionSpan[] {
+  const { partitions, totalSectors, hasLbaScope, lbaBoundStart, lbaBoundEnd } = params;
+  let list: CandidatePartitionSpan[] =
+    partitions && partitions.length > 0
+      ? partitions.map((p, idx) => ({
+          startLba: p.startLba,
+          endLba: p.endLba,
+          name: p.filesystem,
+          index: idx + 1,
+          label: formatPartitionLabel(idx + 1, p.filesystem, p.volumeLabel),
+          volumeLabel: p.volumeLabel,
+          scheme: p.scheme,
+          sizeFormatted: p.sizeFormatted,
+          grade: p.grade,
+          confidenceScore: p.confidenceScore,
+          hasOverlapConflict: p.hasOverlapConflict,
+          recommendedSelected: p.recommendedSelected
+        }))
+      : [
+          {
+            startLba: 0,
+            endLba: totalSectors - 1,
+            name: 'Direct Volume',
+            index: 1,
+            label: formatPartitionLabel(1, 'Direct Volume'),
+            scheme: 'DIRECT'
+          }
+        ];
+  if (hasLbaScope) {
+    const scopeEnd = lbaBoundEnd > 0 ? lbaBoundEnd : totalSectors - 1;
+    const filtered = list.filter(p => p.startLba <= scopeEnd && p.endLba >= lbaBoundStart);
+    list =
+      filtered.length > 0
+        ? filtered.map((p, idx) => ({
+            ...p,
+            index: idx + 1,
+            label: formatPartitionLabel(idx + 1, p.name, p.volumeLabel)
+          }))
+        : [
+            {
+              startLba: lbaBoundStart,
+              endLba: scopeEnd,
+              name: 'Custom LBA Window',
+              index: 1,
+              label: formatPartitionLabel(1, 'Custom LBA Window'),
+              scheme: 'DIRECT'
+            }
+          ];
+  }
+  return list;
+}
+
