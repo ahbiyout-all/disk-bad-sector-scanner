@@ -1,5 +1,9 @@
 # Disk Bad Sector Scanner - Developer Work Log (작업 로그)
 
+### 2026-12-29 (v4.9.2 자아성찰 심층 감사 오류 수정 · 문서 경로/정확도 교정 · 전 계층 버전 동기화)
+- **코드 정직화 & 주석 정비**: `nativeDriveEngine.ts`(`measureNativeDriveIoBenchmark` 브라우저 마운트 이미지 분기)의 가상 쓰기 속도 계산(`readMbSec * 0.85`)을 `null`로 제거하고, `DiskHardwareDetailsModal.tsx`의 고정 `64KB`/`4KB 랜덤 레이턴시`/`추정 IOPS` 문구를 실제 매체 맞춤 LBA 버스트 읽기 지표로 교정했으며, `reportGenerator.ts` 잔존 예측 JSDoc을 실제 펌웨어 오류 요약 기준으로 갱신.
+- **문서·코드 경로 검증 & `v4.9.2` 전 계층 동기화**: `docs/MODULES.md`(실경로 `nativeDriveEngine.ts`·`browserImageMount.ts`·`UpdateModal.tsx`, `제6 순수 창작 라이브러리`, 최신 라인 수, 감사 항목 `#27`), `docs/Native_EXE_Packaging_Guide.md`(`src/native/rust/src/main.rs`), `docs/ROADMAP.md`, `docs/PATCHNOTES.md`, `docs/SECURITY_REPORT.md`, 명세서 9종, `README.md`(`archive/` 불변 유지)와 14개 CI 패리티 대상·6종 C++ DLL·Rust/WinPE Lite·빌드/패키징 스크립트·회귀 테스트(`tests/sectorGridHooksAndReportSummary.test.ts` 포함)를 **`v4.9.2`**(`2026-12-29`)로 동기화. (Windows 전용 Rust/C++/Inno Setup 바이너리는 Linux 샌드박스 환경 제약으로 미컴파일 명시)
+
 ### 2026-12-29 (v4.9.1 저가치/미적용 기능 완전 제거 · 자아성찰 심층 감사 오류 수정 · `docs/` 및 전 계층 버전 동기화)
 - **저가치·미적용 기능 완전 제거**: `audio.ts`/`soundManager`(무음 설정 슬라이더 포함), `DiskBenchmarkProfilerModal.tsx`, `SmartRemapModal.tsx`, `smartFailureForecast.ts`, `wearRegressionEngine.ts`, `WearRegressionTtfChart.tsx`, `ForecastRiskThresholdCard.tsx`, `PredictivePrognosticsPanel.tsx`, `all_vendors` 탭, 파괴적 `tier2_prng` USB 쓰기 UI 및 메모리 전용 NIST 자가 검증 폴백을 정리하고 관련 테스트/브리지 참조를 정렬.
 - **자아성찰 심층 감사 & 오류 수정**: `npx tsc --noEmit --noUnusedLocals --noUnusedParameters` 기준 전수 감사로 미사용 변수(`useSurfaceScanEngine` `hasWarnInBatch` 등)와 dead props(`HealthSummaryDashboard`/`SurfaceScanWorkspace`) 제거, `HighRiskSectorClusterWidget` `지도 보기`(`onSelectLba`) 및 `HelpGuideModal` `제조사 진단`(`onOpenVendorDiagnostics`) 실제 배선, `HardwareToolsWorkbench` dead `'remap'` 분기·잠금 툴팁 수정, `OptionsModal`/`WizardStep1Scenario`/`AboutModal` 안내 문구 정확도 보정 및 fallback 버전 `PROJECT_INFO.versionNumber` 단일화.

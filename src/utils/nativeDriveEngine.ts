@@ -782,7 +782,7 @@ export async function measureNativeDriveIoBenchmark(drive: DiskDrive): Promise<N
       return {
         supported: true,
         benchmarkReadMbSec: readMbSec,
-        benchmarkWriteMbSec: Number((readMbSec * 0.85).toFixed(1)),
+        benchmarkWriteMbSec: null,
         measuredLatencyMs: Number(avgLat.toFixed(3)),
         measuredLatencyUs: latencyUs,
         measuredRandom4kIops: iops4k,

@@ -878,7 +878,7 @@ export const DiskHardwareDetailsModal: React.FC<DiskHardwareDetailsModalProps> =
                       <span>Tauri Win32 Direct IOCTL 실측 대역폭</span>
                     </h3>
                     <p className="text-[11px] text-slate-400 mt-0.5">
-                      실제 물리 디스크 LBA 버스트 읽기(64KB) 커널 응답 지연율 및 전송 대역폭을 직접 계측한 결과입니다.
+                      실제 디스크 매체별 LBA 버스트 읽기 응답 지연율 및 전송 대역폭을 직접 계측한 결과입니다.
                     </p>
                   </div>
                   <div className="flex items-center gap-1.5 flex-wrap">
@@ -934,7 +934,7 @@ export const DiskHardwareDetailsModal: React.FC<DiskHardwareDetailsModalProps> =
                   </div>
 
                   <div className="p-3.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs">
-                    <div className="text-[10px] text-slate-400 uppercase font-semibold">4KB 랜덤 블록 레이턴시</div>
+                    <div className="text-[10px] text-slate-400 uppercase font-semibold">LBA 버스트 평균 레이턴시</div>
                     <div className="text-2xl font-bold font-mono text-sky-600 dark:text-sky-400 mt-1">
                       {specs.measuredKernelLatencyUs !== null ? (
                         <>
@@ -945,7 +945,7 @@ export const DiskHardwareDetailsModal: React.FC<DiskHardwareDetailsModalProps> =
                       )}
                     </div>
                     <div className="text-[10px] text-slate-400 mt-1">
-                      {specs.measuredRandom4kReadIops !== null ? `추정 ${specs.measuredRandom4kReadIops.toLocaleString()} IOPS` : 'IOPS N/A'}
+                      {specs.measuredRandom4kReadIops !== null ? `버스트 기준 ${specs.measuredRandom4kReadIops.toLocaleString()} req/s` : '응답 빈도 N/A'}
                     </div>
                   </div>
                 </div>

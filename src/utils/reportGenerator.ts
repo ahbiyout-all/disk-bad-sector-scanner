@@ -713,7 +713,7 @@ export function exportJsonReport(record: SavedScanRecord) {
 
 /**
  * Generates a standalone printable HTML diagnostic certificate including the
- * predictive S.M.A.R.T. failure probability forecast summary.
+ * S.M.A.R.T. snapshot telemetry and firmware/surface diagnostic error summary.
  */
 export function buildHtmlReportDocument(
   record: SavedScanRecord,

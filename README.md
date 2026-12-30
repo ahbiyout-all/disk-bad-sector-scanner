@@ -1,4 +1,4 @@
-# Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기 v4.9.1)
+# Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기 v4.9.2)
 
 > **고성능 물리 스토리지 정밀 진단 · HDDScan 방식 4종 표면 검사 · D3 레이턴시 히스토그램 · 자동 수복 엔진**  
 > **Official Repository**: [https://github.com/AhBiYout-all/disk-bad-sector-scanner](https://github.com/AhBiYout-all/disk-bad-sector-scanner)  
@@ -90,6 +90,9 @@
 - **저가치/실제 미적용 모듈 완전 정리 · 자아성찰 심층 감사 오류 수정 (`v4.9.1`)**:
   - **불필요·고정 상수 추정 모듈 제거**: 무음 처리된 Web Audio 유틸(`audio.ts`)·설정 슬라이더, 고정 상수 기반 수명 예측 유틸/차트(`smartFailureForecast.ts`, `wearRegressionEngine.ts`, `WearRegressionTtfChart`, `ForecastRiskThresholdCard`, `PredictivePrognosticsPanel`), 구형 `SmartRemapModal`·`DiskBenchmarkProfilerModal`·`all_vendors` 미사용 탭·파괴적 `tier2_prng` USB 쓰기 UI·메모리 자체 NIST 검증 폴백을 완전히 제거했습니다.
   - **자아성찰 심층 감사 & 엄격 타입 검증 (`tsc --noUnusedLocals --noUnusedParameters`)**: `HighRiskSectorClusterWidget` `지도 보기` 점프 버튼·`HelpGuideModal` `제조사 진단` 퀵점프 연결, `HardwareToolsWorkbench` dead `'remap'` 폴백 및 툴팁 정정, `OptionsModal`/`WizardStep1Scenario`/`AboutModal` 문구 정확도 보정, 전 프로젝트 미사용 import/변수/dead props 0건 정비를 완료했습니다.
+- **자아성찰 심층 감사 정직화 · 문서 경로 교정 & `v4.9.2` 버전 정합성 완료 (`v4.9.2`)**:
+  - **읽기 전용 벤치마크 정직화 & UI 레이블 교정 (`nativeDriveEngine.ts`, `DiskHardwareDetailsModal.tsx`, `reportGenerator.ts`)**: 브라우저 마운트 이미지 실측 벤치마크에서 쓰기 속도를 가짜 추정(`readMbSec * 0.85`)하던 결함을 제거해 실제 `N/A`(`null`)를 반환하도록 수정하고, `DiskHardwareDetailsModal`의 고정 `64KB`/`4KB 랜덤 레이턴시`/`추정 IOPS` 문구를 실제 미디어 맞춤 LBA 버스트 읽기 지표에 맞게 교정했습니다.
+  - **문서·코드 경로 검증 및 전 계층 `v4.9.2` 동기화**: `docs/MODULES.md`(실제 파일 경로 `nativeDriveEngine.ts`·`browserImageMount.ts`·`UpdateModal.tsx`, 라인 수, `제6 순수 창작 라이브러리`)와 `docs/Native_EXE_Packaging_Guide.md`(`src/native/rust/src/main.rs`)의 오기재를 교정하고, 전 매니페스트·6종 C++ DLL·Rust/WinPE Lite·런처·스크립트·CI·테스트·문서를 **`v4.9.2`**(`2026-12-29`)로 정렬했습니다.
 
 ---
 
@@ -132,7 +135,7 @@
 - **Node.js**: **v22 LTS / v24 권장** (Node.js 20 EOL 공식 지원 종료 대응)
 - **npm**: v10.0.0 이상
 - **Windows OS**: Windows 10 / 11 (네이티브 런처 컴파일 시 .NET Framework 4.0+ `csc.exe` 내장)
-- *(인스톨러 컴파일 시)* **Inno Setup 6**: `setup.iss`를 통해 `Output\DiskBadSectorScanner_Setup_v4.9.1.exe` 생성
+- *(인스톨러 컴파일 시)* **Inno Setup 6**: `setup.iss`를 통해 `Output\DiskBadSectorScanner_Setup_v4.9.2.exe` 생성
 
 ### 2. 의존성 설치 및 검증
 ```bash
@@ -144,11 +147,11 @@ npm run build
 
 ### 3. Windows 원클릭 인스톨러 빌드 파이프라인 (`build.bat`)
 프로젝트 루트에서 `build.bat`을 실행하면 다음 단계가 전자동으로 실행됩니다:
-1. `package.json`에서 최신 버전(`4.9.1`) 동적 파싱 및 Node.js 점검
+1. `package.json`에서 최신 버전(`4.9.2`) 동적 파싱 및 Node.js 점검
 2. `npm run lint` TypeScript 정적 타입 검증 & `npm run build`
 3. 네이티브 엔진 6종(`DiskSentinelNativeCore.dll`, `DiskSentinelForensics.dll`, `DiskSentinelPredictive.dll`, `DiskSentinelRecovery.dll`, `DiskSentinelDeepRecover.dll`, `DiskSentinelIntegrity.dll`) 및 데스크톱 실행 파일(`DiskBadSectorScanner.exe`) 컴파일
 4. `package-cross-platform.mjs`로 불필요한 문서·포터블 파일·임시 파일 제거 감사 및 Unpacked 스테이징 검증
-5. `ISCC.exe /DAppVersion=%APP_VERSION% setup.iss` 컴파일 → **`Output\DiskBadSectorScanner_Setup_v4.9.1.exe`** 단일 공식 인스톨러 생성
+5. `ISCC.exe /DAppVersion=%APP_VERSION% setup.iss` 컴파일 → **`Output\DiskBadSectorScanner_Setup_v4.9.2.exe`** 단일 공식 인스톨러 생성
 
 ### 4. WinPE 스탠드얼론 · Full All-in-One & 초경량 Lite 에디션 빌드 (`build-winpe-lite.bat`, `build-winpe.bat`)
 Windows PE 복구 USB / `boot.wim` 환경에서 MSVC 재배포 패키지나 시스템 Edge WebView2 없이 단독 실행 가능한 **4가지 WinPE 패키지(Mode 1 ~ Mode 4)** 를 생성합니다:
@@ -160,12 +163,12 @@ build-winpe-lite.bat
 build-winpe.bat
 npm run package:winpe-full
 ```
-- **Mode 1 (`DiskBadSectorScanner-WinPE-Lite-Single-v4.9.1/`)**: WebView2·외부 DLL 의존성이 전혀 없는 단일 `DiskBadSectorScanner_WinPE_Lite.exe`(4~8 MB 목표) + `Inject_WinPE_BootWim.ps1` (`-Edition LiteSingle`).
-- **Mode 2 (`DiskBadSectorScanner-WinPE-Lite-v4.9.1/`)**: `DiskBadSectorScanner_WinPE_Lite.exe` + 정적 CRT(`/MT`, `-static`) 6종 네이티브 C++ DLL + `Start_DiskSentinel_WinPE.cmd` + `Inject_WinPE_BootWim.ps1` (`-Edition LiteDll`).
-- **Mode 3 (`DiskBadSectorScanner-WinPE-v4.9.1/`)**: `DiskBadSectorScanner_WinPE.exe` + `DiskBadSectorScanner_WinPE_Lite.exe` + 6종 정적 CRT DLL + `WebView2Runtime` Fixed Runtime + `Start_DiskSentinel_WinPE.cmd`(`Lite-First`, `--full`/`--lite`/`--cli` 지원) + `Inject_WinPE_BootWim.ps1` (`-Edition Both`).
-- **Mode 4 (`DiskBadSectorScanner-WinPE-Full-AllInOne-v4.9.1/` — 전체 기능 탑재 풀 버전)**: **용량 제한 없이 WinPE에서도 모든 데스크톱 기능을 바로 사용할 수 있는 완전 일체형 패키지**입니다. `Start_DiskSentinel_WinPE_Full.cmd`(Full WebView2-First 기본 실행 + SwiftShader VGA 소프트웨어 렌더링), 동봉 `WebView2Runtime` 전체 런타임, MSVC C++ 런타임(`vcruntime140*`/`msvcp140`/`concrt140`), 6종 정적 CRT C++ DLL, 비상용 `DiskBadSectorScanner_WinPE_Lite.exe` 자동 폴백 및 `Inject_WinPE_BootWim.ps1 -Edition FullAllInOne`(512MB 스크래치 + 호스트 `mfplat.dll`/`d3d11.dll` 브릿지)을 포함합니다.
+- **Mode 1 (`DiskBadSectorScanner-WinPE-Lite-Single-v4.9.2/`)**: WebView2·외부 DLL 의존성이 전혀 없는 단일 `DiskBadSectorScanner_WinPE_Lite.exe`(4~8 MB 목표) + `Inject_WinPE_BootWim.ps1` (`-Edition LiteSingle`).
+- **Mode 2 (`DiskBadSectorScanner-WinPE-Lite-v4.9.2/`)**: `DiskBadSectorScanner_WinPE_Lite.exe` + 정적 CRT(`/MT`, `-static`) 6종 네이티브 C++ DLL + `Start_DiskSentinel_WinPE.cmd` + `Inject_WinPE_BootWim.ps1` (`-Edition LiteDll`).
+- **Mode 3 (`DiskBadSectorScanner-WinPE-v4.9.2/`)**: `DiskBadSectorScanner_WinPE.exe` + `DiskBadSectorScanner_WinPE_Lite.exe` + 6종 정적 CRT DLL + `WebView2Runtime` Fixed Runtime + `Start_DiskSentinel_WinPE.cmd`(`Lite-First`, `--full`/`--lite`/`--cli` 지원) + `Inject_WinPE_BootWim.ps1` (`-Edition Both`).
+- **Mode 4 (`DiskBadSectorScanner-WinPE-Full-AllInOne-v4.9.2/` — 전체 기능 탑재 풀 버전)**: **용량 제한 없이 WinPE에서도 모든 데스크톱 기능을 바로 사용할 수 있는 완전 일체형 패키지**입니다. `Start_DiskSentinel_WinPE_Full.cmd`(Full WebView2-First 기본 실행 + SwiftShader VGA 소프트웨어 렌더링), 동봉 `WebView2Runtime` 전체 런타임, MSVC C++ 런타임(`vcruntime140*`/`msvcp140`/`concrt140`), 6종 정적 CRT C++ DLL, 비상용 `DiskBadSectorScanner_WinPE_Lite.exe` 자동 폴백 및 `Inject_WinPE_BootWim.ps1 -Edition FullAllInOne`(512MB 스크래치 + 호스트 `mfplat.dll`/`d3d11.dll` 브릿지)을 포함합니다.
 
-> **GitHub Actions 릴리스 정책**: GitHub Releases에는 중복 빌드(NSIS/MSI, 개별 EXE, Lite-Single, 중복 Dual 544MB)를 제외하고 꼭 필요한 **4종 패키지**만 생성·첨부합니다: **공식 Inno Setup 인스톨러(`DiskBadSectorScanner_Setup_v4.9.1.exe`)**, **데스크톱 포터블(`DiskBadSectorScanner-Desktop-Portable-v4.9.1-x64.zip`, EXE + 6-DLL)**, **WinPE 전체 기능 올인원(`DiskBadSectorScanner-WinPE-Full-AllInOne-v4.9.1-x64.zip`)**, **WinPE 초경량(`DiskBadSectorScanner-WinPE-Lite-v4.9.1-x64.zip`, Lite + 6-DLL)**. CI 워크플로우가 Edge WebView2 Fixed Runtime 프로비저닝과 6종 순수 창작 DLL MSVC x64 컴파일을 함께 수행합니다.
+> **GitHub Actions 릴리스 정책**: GitHub Releases에는 중복 빌드(NSIS/MSI, 개별 EXE, Lite-Single, 중복 Dual 544MB)를 제외하고 꼭 필요한 **4종 패키지**만 생성·첨부합니다: **공식 Inno Setup 인스톨러(`DiskBadSectorScanner_Setup_v4.9.2.exe`)**, **데스크톱 포터블(`DiskBadSectorScanner-Desktop-Portable-v4.9.2-x64.zip`, EXE + 6-DLL)**, **WinPE 전체 기능 올인원(`DiskBadSectorScanner-WinPE-Full-AllInOne-v4.9.2-x64.zip`)**, **WinPE 초경량(`DiskBadSectorScanner-WinPE-Lite-v4.9.2-x64.zip`, Lite + 6-DLL)**. CI 워크플로우가 Edge WebView2 Fixed Runtime 프로비저닝과 6종 순수 창작 DLL MSVC x64 컴파일을 함께 수행합니다.
 
 ---
 

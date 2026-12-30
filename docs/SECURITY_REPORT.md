@@ -106,6 +106,9 @@ This document specifies the protocols used to ensure that no confidential data, 
 - **v4.9.1 Low-Value Removal, Deep Audit & Version Parity**:
   - Enforced read-only `tier1_readonly_alias` fake-capacity probing in `ExternalDeviceModal` UI by removing the destructive `tier2_prng` write UI trigger, and removed unbacked memory-only NIST fallback self-checks and hardcoded Weibull/Arrhenius/Wear TTF forecast claims.
   - Resolved all strict unused-symbol findings (`tsc --noUnusedLocals --noUnusedParameters`), wired `HighRiskSectorClusterWidget` & `HelpGuideModal` action callbacks cleanly, removed obsolete `'remap'` dead fallbacks, updated `docs/*` & `README.md`, and synchronized all manifests, Rust/C++ targets, scripts, CI checks, and tests at **`v4.9.1`** (`2026-12-29`).
+- **v4.9.2 Self-Reflection Honesty Audit, Documentation Verification & Version Parity**:
+  - Removed synthetic `0.85x` write-throughput estimation in read-only browser image benchmarks (`src/utils/nativeDriveEngine.ts`), aligned `DiskHardwareDetailsModal.tsx` burst read telemetry copy with actual behavior, updated `reportGenerator.ts` JSDoc comments, and corrected stale documentation paths in `docs/MODULES.md` and `docs/Native_EXE_Packaging_Guide.md`.
+  - Synchronized all 14 CI parity targets, `package-lock.json`, C++/Rust native sources, packaging scripts, workflows, tests, `README.md`, and active `docs/*` to **`v4.9.2`** (`2026-12-29`) with zero exposed personal emails or credentials.
 
 5. **Security Scan Checklist**:
    - [x] No personal API keys or OAuth tokens in code.

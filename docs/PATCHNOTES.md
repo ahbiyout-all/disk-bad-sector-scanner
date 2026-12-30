@@ -4,6 +4,17 @@ All notable changes to this project will be documented in this file. This projec
 
 ---
 
+## [v4.9.2] - 2026-12-29
+### Fixed & Synchronized (Self-Reflection Deep Audit, Docs Path Verification & Version Parity)
+- **읽기 전용 벤치마크 정직화 & UI 레이블 교정**:
+  - `src/utils/nativeDriveEngine.ts` (`measureNativeDriveIoBenchmark`): 브라우저 마운트 이미지(`File.slice()` / OPFS) 실측 시 읽기 속도로부터 쓰기 속도를 임의 추정(`readMbSec * 0.85`)하던 결함을 수정해 Tauri 물리 디스크 경로와 동일하게 `benchmarkWriteMbSec: null`을 반환하도록 정직화.
+  - `src/components/DiskHardwareDetailsModal.tsx`: 실제 매체별 가변 버스트 읽기 동작에 맞춰 고정 `64KB` 표기 및 `4KB 랜덤 블록 레이턴시` / `추정 IOPS` 문구를 `실제 디스크 매체별 LBA 버스트 읽기` · `LBA 버스트 평균 레이턴시` · `버스트 기준 req/s`로 교정.
+  - `src/utils/reportGenerator.ts`: `buildHtmlReportDocument`에 잔존하던 예측 S.M.A.R.T. 고장 확률 JSDoc 주석을 실제 펌웨어/표면 오류 요약 내용으로 정비.
+- **문서 실경로 검증 및 전 계층 `v4.9.2` (`2026-12-29`) 버전 동기화**:
+  - `docs/MODULES.md`: 미존재 파일 경로(`nativeHostDrive.ts`, `UpdateNotificationModal.tsx`)를 실제 파일(`nativeDriveEngine.ts` · `nativeEngine/*` · `browserImageMount.ts`, `UpdateModal.tsx`)로 교정하고, `DiskSentinelIntegrity.dll` 순번(`제6 순수 창작 라이브러리`) 및 모듈별 실제 라인 수를 최신화.
+  - `docs/Native_EXE_Packaging_Guide.md`: Rust Host Binary 경로를 실제 `src/native/rust/src/main.rs`로 교정.
+  - `README.md`, `docs/*`(archive 제외), 14개 CI 패리티 대상, `package-lock.json`, 6종 C++ DLL, `recovery_core.rs`, TS 브리지, 빌드/패키징 스크립트, CI 워크플로 및 회귀 테스트(`tests/*`)를 **`v4.9.2`**(`2026-12-29`)로 일괄 동기화.
+
 ## [v4.9.1] - 2026-12-29
 ### Cleanup & Self-Reflection Deep Audit Fixes
 - **저가치·실제 미적용 기능 완전 제거**:
