@@ -60,11 +60,12 @@ export async function scanExfatPartitionDeletedFiles(ctx: VbrFilesystemScanConte
     spc,
     clusterBytes
   } = ctx;
+  const partBase = part.startLba * sectorSize;
   const fatOffsetSec = readU32Le(vbr, 80);
   const fatLengthSec = readU32Le(vbr, 84);
   const clusterHeapSec = readU32Le(vbr, 88);
   const rootCluster = readU32Le(vbr, 96);
-  const fatBaseOff = (part.startLba + fatOffsetSec) * bps;
+  const fatBaseOff = partBase + fatOffsetSec * bps;
 
   const exfatFatCache = new Map<number, Uint8Array>();
   const readExfatNext = async (cluster: number): Promise<number> => {
@@ -100,7 +101,13 @@ export async function scanExfatPartitionDeletedFiles(ctx: VbrFilesystemScanConte
         chain.push(cur);
         const next = await readExfatNext(cur);
         if (next === 0 || next < 2) {
-          for (let k = 1; chain.length < neededClusters; k++) chain.push(firstCluster + k);
+          for (let k = 1; chain.length < neededClusters; k++) {
+            const fallback = cur + k;
+            if (!seen.has(fallback)) {
+              seen.add(fallback);
+              chain.push(fallback);
+            }
+          }
           break;
         }
         cur = next;
@@ -113,7 +120,7 @@ export async function scanExfatPartitionDeletedFiles(ctx: VbrFilesystemScanConte
     let written = 0;
     for (const clus of chain) {
       if (written >= safeCap) break;
-      const off = (part.startLba + clusterHeapSec + (clus - 2) * spc) * bps;
+      const off = partBase + (clusterHeapSec + (clus - 2) * spc) * bps;
       const take = Math.min(clusterBytes, safeCap - written);
       const ft = await readFaultTolerantRange(target, off, take, options.badSectorRanges);
       const copyLen = Math.min(ft.bytes.length, safeCap - written);
@@ -169,13 +176,13 @@ export async function scanExfatPartitionDeletedFiles(ctx: VbrFilesystemScanConte
       }
       if (dirClusters.length > 1) {
         for (const dc of dirClusters) {
-          const dOff = (part.startLba + clusterHeapSec + (dc - 2) * spc) * bps;
+          const dOff = partBase + (clusterHeapSec + (dc - 2) * spc) * bps;
           dirBuffers.push(await readMediaByteRange(target, dOff, clusterBytes));
         }
       }
     }
     if (dirBuffers.length === 0) {
-      const dirOff = (part.startLba + clusterHeapSec + (dir.cluster - 2) * spc) * bps;
+      const dirOff = partBase + (clusterHeapSec + (dir.cluster - 2) * spc) * bps;
       dirBuffers = [
         await readMediaByteRange(target, dirOff, Math.min(depthProfile.exfatDirReadCap, Math.max(64 * bps, clusterBytes * 4)))
       ];
@@ -249,7 +256,7 @@ export async function scanExfatPartitionDeletedFiles(ctx: VbrFilesystemScanConte
                   noFatChain
                 });
               } else {
-                const subOff = (part.startLba + clusterHeapSec + (streamFirstCluster - 2) * spc) * bps;
+                const subOff = partBase + (clusterHeapSec + (streamFirstCluster - 2) * spc) * bps;
                 const subProbe = await readMediaByteRange(target, subOff, bps);
                 if (looksLikeExfatDirCluster(subProbe)) {
                   dirQueue.push({
@@ -262,10 +269,24 @@ export async function scanExfatPartitionDeletedFiles(ctx: VbrFilesystemScanConte
               }
             } else if (!isDeleted && !isSubDir && streamDataLen > 0) {
               const nClus = Math.min(256, Math.max(1, Math.ceil(streamDataLen / clusterBytes)));
-              for (let k = 0; k < nClus; k++) {
-                activeClusters.add(streamFirstCluster + k);
-                const cOff = (part.startLba + clusterHeapSec + (streamFirstCluster + k - 2) * spc) * bps;
-                activeByteSpansRaw.push({ start: cOff, end: cOff + clusterBytes });
+              if (noFatChain) {
+                for (let k = 0; k < nClus; k++) {
+                  activeClusters.add(streamFirstCluster + k);
+                  const cOff = partBase + (clusterHeapSec + (streamFirstCluster + k - 2) * spc) * bps;
+                  activeByteSpansRaw.push({ start: cOff, end: cOff + clusterBytes });
+                }
+              } else {
+                const seenAct = new Set<number>();
+                let curC = streamFirstCluster;
+                for (let k = 0; k < nClus && curC >= 2 && curC < 0xfffffff8 && !seenAct.has(curC); k++) {
+                  seenAct.add(curC);
+                  activeClusters.add(curC);
+                  const cOff = partBase + (clusterHeapSec + (curC - 2) * spc) * bps;
+                  activeByteSpansRaw.push({ start: cOff, end: cOff + clusterBytes });
+                  const nxt = await readExfatNext(curC);
+                  if (nxt < 2 || nxt >= 0xfffffff8) break;
+                  curC = nxt;
+                }
               }
               const rbKey = extractRecycleBinKey(nameStr);
               if (rbKey.kind === 'I' && rbKey.key && !recycleBinIMap.has(rbKey.key) && streamDataLen >= 28 && streamDataLen <= 8192) {
@@ -275,7 +296,7 @@ export async function scanExfatPartitionDeletedFiles(ctx: VbrFilesystemScanConte
               }
               const ext = (nameStr.includes('.') ? nameStr.split('.').pop() : 'bin')?.toLowerCase() || 'bin';
               const category = classifyExtensionCategory(ext);
-              const dataOffset = (part.startLba + clusterHeapSec + (streamFirstCluster - 2) * spc) * bps;
+              const dataOffset = partBase + (clusterHeapSec + (streamFirstCluster - 2) * spc) * bps;
               if (rbKey.kind === 'R') {
                 pendingEx.push({
                   id: `exfat-rb-${part.startLba}-${dir.cluster}-${dirBytesReadTotal}-${idx}`,
@@ -312,7 +333,7 @@ export async function scanExfatPartitionDeletedFiles(ctx: VbrFilesystemScanConte
               } else {
                 const ext = (nameStr.includes('.') ? nameStr.split('.').pop() : 'bin')?.toLowerCase() || 'bin';
                 const category = classifyExtensionCategory(ext);
-                const dataOffset = (part.startLba + clusterHeapSec + (streamFirstCluster - 2) * spc) * bps;
+                const dataOffset = partBase + (clusterHeapSec + (streamFirstCluster - 2) * spc) * bps;
                 if (delRbKey.kind !== 'R') {
                   knownNameHints.push({
                     name: nameStr,
@@ -398,10 +419,11 @@ export async function scanExfatPartitionDeletedFiles(ctx: VbrFilesystemScanConte
     const hasData = probe.length > 0 && probe.some(b => b !== 0);
 
     const clusterRanges = [
-      {
-        startLba: Math.floor(pe.dataOffset / sectorSize),
-        endLba: Math.floor(pe.dataOffset / sectorSize) + Math.max(1, neededClus * spc) - 1
-      }
+      (() => {
+        const startLba = Math.floor(pe.dataOffset / sectorSize);
+        const endByte = pe.dataOffset + Math.max(1, neededClus * clusterBytes);
+        return { startLba, endLba: Math.max(startLba, Math.ceil(endByte / sectorSize) - 1) };
+      })()
     ];
 
     let collisionState: ArtifactCollisionState = 'intact';
@@ -463,7 +485,7 @@ export async function scanExfatPartitionDeletedFiles(ctx: VbrFilesystemScanConte
         const spans: Array<{ byteOffset: number; byteLength: number }> = [];
         if (pe.noFatChain) {
           spans.push({
-            byteOffset: (part.startLba + clusterHeapSec + (pe.firstCluster - 2) * spc) * bps,
+            byteOffset: partBase + (clusterHeapSec + (pe.firstCluster - 2) * spc) * bps,
             byteLength: neededClusters * clusterBytes
           });
         } else {
@@ -475,13 +497,19 @@ export async function scanExfatPartitionDeletedFiles(ctx: VbrFilesystemScanConte
             chain.push(cur);
             const next = await readExfatNext(cur);
             if (next === 0 || next < 2) {
-              for (let k = 1; chain.length < neededClusters; k++) chain.push(pe.firstCluster + k);
+              for (let k = 1; chain.length < neededClusters; k++) {
+                const fallback = cur + k;
+                if (!seen.has(fallback)) {
+                  seen.add(fallback);
+                  chain.push(fallback);
+                }
+              }
               break;
             }
             cur = next;
           }
           for (const c of chain) {
-            const off = (part.startLba + clusterHeapSec + (c - 2) * spc) * bps;
+            const off = partBase + (clusterHeapSec + (c - 2) * spc) * bps;
             const prev = spans[spans.length - 1];
             if (prev && prev.byteOffset + prev.byteLength === off) {
               prev.byteLength += clusterBytes;
@@ -505,10 +533,11 @@ export async function scanExfatPartitionDeletedFiles(ctx: VbrFilesystemScanConte
   for (const pa of pendingActiveEx) {
     const neededClus = Math.min(128, Math.max(1, Math.ceil(pa.streamDataLen / clusterBytes)));
     const clusterRanges = [
-      {
-        startLba: Math.floor(pa.dataOffset / sectorSize),
-        endLba: Math.floor(pa.dataOffset / sectorSize) + Math.max(1, neededClus * spc) - 1
-      }
+      (() => {
+        const startLba = Math.floor(pa.dataOffset / sectorSize);
+        const endByte = pa.dataOffset + Math.max(1, neededClus * clusterBytes);
+        return { startLba, endLba: Math.max(startLba, Math.ceil(endByte / sectorSize) - 1) };
+      })()
     ];
     const badOverlap = findBadSectorOverlap(clusterRanges, options.badSectorRanges);
     const cState: ArtifactCollisionState = badOverlap.overlaps ? 'bad_sector_overlap' : 'intact';
@@ -545,7 +574,7 @@ export async function scanExfatPartitionDeletedFiles(ctx: VbrFilesystemScanConte
         const spans: Array<{ byteOffset: number; byteLength: number }> = [];
         if (pa.noFatChain) {
           spans.push({
-            byteOffset: (part.startLba + clusterHeapSec + (pa.firstCluster - 2) * spc) * bps,
+            byteOffset: partBase + (clusterHeapSec + (pa.firstCluster - 2) * spc) * bps,
             byteLength: neededClusters * clusterBytes
           });
         } else {
@@ -557,13 +586,19 @@ export async function scanExfatPartitionDeletedFiles(ctx: VbrFilesystemScanConte
             chain.push(cur);
             const next = await readExfatNext(cur);
             if (next === 0 || next < 2) {
-              for (let k = 1; chain.length < neededClusters; k++) chain.push(pa.firstCluster + k);
+              for (let k = 1; chain.length < neededClusters; k++) {
+                const fallback = cur + k;
+                if (!seen.has(fallback)) {
+                  seen.add(fallback);
+                  chain.push(fallback);
+                }
+              }
               break;
             }
             cur = next;
           }
           for (const c of chain) {
-            const off = (part.startLba + clusterHeapSec + (c - 2) * spc) * bps;
+            const off = partBase + (clusterHeapSec + (c - 2) * spc) * bps;
             const prev = spans[spans.length - 1];
             if (prev && prev.byteOffset + prev.byteLength === off) {
               prev.byteLength += clusterBytes;

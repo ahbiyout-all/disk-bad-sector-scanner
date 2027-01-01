@@ -205,16 +205,16 @@ test('Extracted LbaFileTracerModal subpanels render cleanly via SSR', () => {
   assert.match(tableHtml, /#1,000/);
 });
 
-test('LbaFileTracerModal split, v4.9.3 manifest sync, and zero email leak guards pass', () => {
+test('LbaFileTracerModal split, v5.1.0 manifest sync, and zero email leak guards pass', () => {
   const modalLines = fs
     .readFileSync(path.resolve('src/components/LbaFileTracerModal.tsx'), 'utf8')
     .split('\n').length;
   assert.ok(modalLines < 1850, `Expected LbaFileTracerModal.tsx < 1850 lines, got ${modalLines}`);
 
   const pkg = JSON.parse(fs.readFileSync(path.resolve('package.json'), 'utf8'));
-  assert.equal(pkg.version, '4.9.3');
+  assert.equal(pkg.version, '5.1.0');
 
   const projectInfo = fs.readFileSync(path.resolve('src/config/projectInfo.ts'), 'utf8');
-  assert.match(projectInfo, /version:\s*'v4\.9\.3'/);
-  assert.match(projectInfo, /versionNumber:\s*'4\.9\.3'/);
+  assert.match(projectInfo, /version:\s*'v5\.1\.0'/);
+  assert.match(projectInfo, /versionNumber:\s*'5\.1\.0'/);
 });

@@ -36,39 +36,31 @@ import {
   createDecryptedMediaTarget,
   wipeAllDecryptedOverlays
 } from '../utils/volumeCryptoDecryptor';
-import { VolumeUnlockModal } from './VolumeUnlockModal';
 import {
   applyPatchPlanSegmentsPreview,
   buildPartitionTablePatchPlan,
   buildRollbackRestoreSegmentsFromPlan,
   PartitionPatchPlan
 } from '../utils/partitionEnhancements';
-import { SimpleExplorerFileView } from './SimpleExplorerFileView';
 import {
   DeepRecoverDllStatus,
   getDeepRecoverDllStatus
 } from '../utils/deepRecoverDllBridge';
 import { computeCrc32Ieee } from '../utils/storedZip';
 import { WipePatternMode } from '../utils/recoveryDllBridge';
+import { readMediaByteRange } from '../utils/recovery/recoveryMediaIo';
 import { isTauriDesktopRuntime } from '../utils/nativeDriveEngine';
 import { isBrowserMountedDrive } from '../utils/browserImageMount';
-import {
-  RecoveryCompletionSummaryModal,
-  RecoverySummaryData
-} from './RecoveryCompletionSummaryModal';
+import { RecoverySummaryData } from './RecoveryCompletionSummaryModal';
+import { WizardSecondaryModals } from './recoveryWizard/WizardSecondaryModals';
 import {
   WizardResultSummary,
   WizardScenario
 } from '../utils/scanResultDocument';
 import {
   compileArtifactSearchMatcher,
-  decodeTextWithAutoEncoding,
-  detectZeroPaddedOffsetRanges,
   enrichArtifactWithGrading,
-  extractImageMetadataSummary,
-  extractPdfMetadataSummary,
-  isExistingFolderFile,
-  parseZipCentralDirectoryPreview
+  isExistingFolderFile
 } from '../utils/recoveryEnhancements';
 import {
   isEverydayWizardScenario,
@@ -107,33 +99,21 @@ import {
   WizardStep4InitialProgress,
   WizardStep4UnifiedBanner
 } from './recoveryWizard/WizardStep4ProgressBanner';
-import { WizardStep4Toolbar } from './recoveryWizard/WizardStep4Toolbar';
-import { WizardStep4FolderTree } from './recoveryWizard/WizardStep4FolderTree';
-import { WizardStep4ArtifactTable } from './recoveryWizard/WizardStep4ArtifactTable';
-import { WizardStep4PreviewPane } from './recoveryWizard/WizardStep4PreviewPane';
+import { WizardModalHeader } from './recoveryWizard/WizardModalHeader';
+import { WizardStep4Workbench } from './recoveryWizard/WizardStep4Workbench';
 import {
   WizardStep4ExecutionLog,
   WizardStep4ScenarioBanners
 } from './recoveryWizard/WizardStep4ScenarioBanners';
 import { WizardFooterNav } from './recoveryWizard/WizardFooterNav';
 import {
+  buildPreviewDerivedSummary,
   computeAvailableExtensions,
   computeGradeSummaryCounts,
+  computePartitionTabsForArtifacts,
   filterAndSortRecoveryArtifacts,
   type RecoverySortField
 } from '../utils/wizardStep4Export';
-import {
-  KeyRound,
-  Lock,
-  Maximize2,
-  Minimize2,
-  RotateCcw,
-  Save,
-  Unlock,
-  Upload,
-  Wand2,
-  X
-} from 'lucide-react';
 
 interface UserRecoveryWizardModalProps {
   isOpen: boolean;
@@ -183,6 +163,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     presetScenario && isEverydayWizardScenario(presetScenario) ? presetScenario : 'deleted_files'
   );
   const [step, setStep] = useState<number>(1);
+  const hasCustomizedStep3Ref = useRef<boolean>(false);
   const lastAppliedLaunchNonceRef = useRef<number>(-1);
   const [targetMode, setTargetMode] = useState<'drive' | 'file'>(() =>
     drives.length > 0 && isTauriDesktopRuntime() ? 'drive' : 'file'
@@ -425,7 +406,8 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     artifactValidationFilter,
     hideNoiseArtifacts,
     artifactSearchQuery,
-    searchMode
+    searchMode,
+    partitionFilter
   ]);
 
   const currentDrive = useMemo(() => {
@@ -526,50 +508,10 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     [gradedArtifacts]
   );
 
-  const availableExtensions = useMemo(
-    () => computeAvailableExtensions(gradedArtifacts),
-    [gradedArtifacts]
+  const partitionTabs = useMemo(
+    () => computePartitionTabsForArtifacts(gradedArtifacts, resultSummary),
+    [gradedArtifacts, resultSummary]
   );
-
-  const partitionTabs = useMemo(() => {
-    const countByLba = new Map<number, number>();
-    for (const a of gradedArtifacts) {
-      if (a.partitionStartLba !== undefined) {
-        countByLba.set(a.partitionStartLba, (countByLba.get(a.partitionStartLba) || 0) + 1);
-      }
-    }
-    const summaryParts =
-      resultSummary?.type === 'deleted_files' || resultSummary?.type === 'formatted_drive'
-        ? resultSummary.detectedPartitions
-        : undefined;
-    if (summaryParts && summaryParts.length > 0) {
-      return summaryParts.map(p => ({
-        ...p,
-        count: countByLba.get(p.startLba) ?? 0
-      }));
-    }
-    const derived = new Map<number, { index: number; startLba: number; endLba: number; filesystem: string; label: string; scheme: 'MBR' | 'GPT' | 'VBR_ORPHAN' | 'DIRECT'; count: number }>();
-    for (const a of gradedArtifacts) {
-      if (a.partitionStartLba === undefined) continue;
-      const existing = derived.get(a.partitionStartLba);
-      if (existing) {
-        existing.count++;
-        if (a.startLba > existing.endLba) existing.endLba = a.startLba;
-      } else {
-        const idx = a.partitionIndex ?? derived.size + 1;
-        derived.set(a.partitionStartLba, {
-          index: idx,
-          startLba: a.partitionStartLba,
-          endLba: a.startLba,
-          filesystem: (a.partitionLabel || '').replace(/^P\d+\s*/i, '') || 'Volume',
-          label: a.partitionLabel || `P${idx}`,
-          scheme: a.partitionScheme || 'DIRECT',
-          count: 1
-        });
-      }
-    }
-    return Array.from(derived.values()).sort((a, b) => a.index - b.index || a.startLba - b.startLba);
-  }, [gradedArtifacts, resultSummary]);
 
   const unassignedCarvedCount = useMemo(
     () =>
@@ -594,6 +536,19 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     }
     return gradedArtifacts.filter(a => a.partitionStartLba === partitionFilter);
   }, [gradedArtifacts, partitionFilter]);
+
+  const scopedGradeSummaryCounts = useMemo(
+    () =>
+      partitionFilter === 'all'
+        ? gradeSummaryCounts
+        : computeGradeSummaryCounts(partitionScopedArtifacts),
+    [partitionFilter, gradeSummaryCounts, partitionScopedArtifacts]
+  );
+
+  const availableExtensions = useMemo(
+    () => computeAvailableExtensions(partitionScopedArtifacts),
+    [partitionScopedArtifacts]
+  );
 
   const folderTree = useMemo<FolderTreeNode>(
     () => buildRecoveryFolderTree(partitionScopedArtifacts),
@@ -660,57 +615,10 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     [gradedArtifacts, previewArtifactId]
   );
 
-  const previewDerived = useMemo(() => {
-    if (!previewArtifact || !previewBytes) {
-      return null;
-    }
-    const ext = (previewArtifact.extension || '').toLowerCase();
-    const zipInfo =
-      ['zip', 'docx', 'xlsx', 'pptx', 'jar', 'apk', 'odt'].includes(ext) ||
-      (previewBytes.length >= 4 &&
-        previewBytes[0] === 0x50 &&
-        previewBytes[1] === 0x4b &&
-        previewBytes[2] === 0x03 &&
-        previewBytes[3] === 0x04)
-        ? parseZipCentralDirectoryPreview(previewBytes)
-        : null;
-    const imageMeta = ['jpg', 'jpeg', 'png'].includes(ext)
-      ? extractImageMetadataSummary(previewBytes, ext)
-      : null;
-    const pdfMeta = ext === 'pdf' ? extractPdfMetadataSummary(previewBytes) : null;
-    const isTextLike = [
-      'txt',
-      'json',
-      'jsn',
-      'xml',
-      'csv',
-      'log',
-      'md',
-      'ini',
-      'html',
-      'htm',
-      'sql',
-      'ts',
-      'tsx',
-      'js',
-      'yaml',
-      'yml',
-      'cfg',
-      'conf',
-      'rtf',
-      'pdf'
-    ].includes(ext);
-    const decodedText = isTextLike ? decodeTextWithAutoEncoding(previewBytes) : null;
-    const zeroRuns = detectZeroPaddedOffsetRanges(previewBytes, 512);
-    return {
-      zipInfo,
-      imageMeta,
-      pdfMeta,
-      isTextLike,
-      decodedText,
-      zeroRuns
-    };
-  }, [previewArtifact, previewBytes]);
+  const previewDerived = useMemo(
+    () => buildPreviewDerivedSummary(previewArtifact, previewBytes),
+    [previewArtifact, previewBytes]
+  );
 
   const activePartitionPatchPlan = useMemo<PartitionPatchPlan | null>(() => {
     if (resultSummary?.type !== 'lost_partition') return null;
@@ -1205,6 +1113,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
     resetRunnerControllers();
     abortExportRef();
     clearPreviewState();
+    hasCustomizedStep3Ref.current = false;
 
     const selectableDrives = drives.filter(canUseDrive);
     setActiveScenario('deleted_files');
@@ -1494,14 +1403,31 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
       setPatchedImageOutcome(outcome);
       setExportNotice(outcome.message);
       setExecutionLog(prev => [...prev, `[Sanitize Patch] ${outcome.message} (CRC32=${outcome.crc32Hex})`]);
+      const readBackBytes = await readMediaByteRange(mediaTarget, resultSummary.audit.targetLba * resultSummary.audit.sectorSize, resultSummary.audit.sectorSize);
+      let residual = 0;
+      let firstMismatchOffset = -1;
+      if (readBackBytes.length === patchBytes.length) {
+        for (let i = 0; i < patchBytes.length; i++) {
+          if (readBackBytes[i] !== patchBytes[i]) {
+            if (firstMismatchOffset === -1) firstMismatchOffset = i;
+            residual++;
+          }
+        }
+      } else {
+        residual = Math.abs(patchBytes.length - readBackBytes.length);
+        firstMismatchOffset = Math.min(readBackBytes.length, patchBytes.length);
+      }
       setResultSummary({
         type: 'sanitize',
         audit: {
           ...resultSummary.audit,
           verify: {
             ...resultSummary.audit.verify,
-            verifiedClean: true,
-            residualNonMatchingBytes: 0
+            checkedBytes: readBackBytes.length,
+            verifiedClean: residual === 0,
+            residualNonMatchingBytes: residual,
+            firstMismatchOffset,
+            crc32: readBackBytes.length === patchBytes.length ? computeCrc32Ieee(readBackBytes) : resultSummary.audit.verify.crc32
           }
         }
       });
@@ -1576,176 +1502,42 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
             <WizardResizeHandles en={en} onStartResize={startWindowResize} />
           )}
 
-          {/* Header */}
-          <div
-            onDoubleClick={isStandaloneWindow ? undefined : () => setIsMaximized(prev => !prev)}
-            className="flex items-center justify-between gap-2 px-5 py-3 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] shrink-0"
-          >
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="p-2 rounded-md bg-blue-600/10 dark:bg-blue-500/20 text-blue-600 dark:text-blue-400 shrink-0">
-                <Wand2 className="w-5 h-5" />
-              </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <h2 className="text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 truncate">
-                    {en ? 'Comprehensive Data Recovery & Partition Wizard' : '통합 데이터 복구 및 파티션 마법사'}
-                  </h2>
-                  {isStandaloneWindow && (
-                    <span className="text-[11px] font-medium text-blue-600 dark:text-blue-400 whitespace-nowrap">
-                      · {en ? 'Standalone Window' : '독립 창'}
-                    </span>
-                  )}
-                  {deepRecoverStatus && (
-                    <span className="text-[11px] font-mono text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
-                      ·{' '}
-                      {deepRecoverStatus.nativeDllLoaded
-                        ? `DiskSentinelDeepRecover.dll v${deepRecoverStatus.version}`
-                        : `Web Parity Engine (${deepRecoverStatus.version})`}
-                    </span>
-                  )}
-                  {!isStandaloneWindow && (
-                    <span className="hidden md:inline text-[10px] font-mono tabular-nums text-slate-400">
-                      ({effectiveModalWidth}×{effectiveModalHeight})
-                    </span>
-                  )}
-                </div>
-                <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
-                  {en
-                    ? 'Full-media NTFS / FAT32 / exFAT & 16+ signature recovery · Portable scan document save/load'
-                    : '전체 미디어 NTFS·FAT32·exFAT 및 16+ 시그니처 심층 복구 · 스캔 결과 문서 저장/불러오기(재스캔 생략)'}
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-1.5 shrink-0">
-              {onToggleReadOnlyLock && (
-                <button
-                  type="button"
-                  aria-pressed={readOnlyLocked}
-                  onClick={onToggleReadOnlyLock}
-                  title={
-                    readOnlyLocked
-                      ? en
-                        ? 'Forensic Read-Only Lock active: prevents partition table writes'
-                        : '읽기 전용 보호 잠금 활성: 파티션 패치 등 디스크 쓰기를 차단합니다'
-                      : en
-                      ? 'Write-enabled mode: click to re-enable Read-Only Lock'
-                      : '쓰기 허용 상태: 클릭하면 읽기 전용 잠금을 다시 켭니다'
-                  }
-                  className={`px-2.5 py-1.5 rounded-md border text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 ${
-                    readOnlyLocked
-                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
-                      : 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20'
-                  }`}
-                >
-                  {readOnlyLocked ? (
-                    <Lock className="w-3.5 h-3.5 shrink-0" />
-                  ) : (
-                    <Unlock className="w-3.5 h-3.5 shrink-0" />
-                  )}
-                  <span className="hidden lg:inline">
-                    {readOnlyLocked
-                      ? en ? 'Read-Only ON' : '읽기 전용 ON'
-                      : en ? 'Read-Only Unlocked' : '읽기 전용 해제됨'}
-                  </span>
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={() => setIsUnlockModalOpen(true)}
-                disabled={isExecuting || !resolveBaseMediaTarget()}
-                title={
-                  en
-                    ? 'Unlock BitLocker (-FVE-FS-) or Linux LUKS encrypted volumes in volatile memory'
-                    : 'BitLocker (-FVE-FS-) 또는 Linux LUKS 암호화 볼륨을 메모리에서 복호화 잠금 해제'
-                }
-                className={`px-2.5 py-1.5 rounded-md border text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap disabled:opacity-40 ${
-                  unlockedOverlays.length > 0
-                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20'
-                    : 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20'
-                }`}
-              >
-                <KeyRound className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden md:inline">
-                  {unlockedOverlays.length > 0
-                    ? en
-                      ? `Decrypted (${unlockedOverlays.length})`
-                      : `복호화됨 (${unlockedOverlays.length})`
-                    : en
-                    ? 'BitLocker / LUKS'
-                    : '암호볼륨 해제'}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => scanDocInputRef.current?.click()}
-                disabled={isExecuting}
-                title={en ? 'Load a saved .dsscan.json document to recover without re-scanning' : '저장된 스캔 결과 문서(.dsscan.json)를 열어 재스캔 없이 복구'}
-                className="px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap"
-              >
-                <Upload className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400" />
-                <span className="hidden sm:inline">{en ? 'Load Scan Doc' : '스캔 문서 열기'}</span>
-              </button>
-              {hasPreservedResults && !isExecuting && (
-                <button
-                  type="button"
-                  onClick={() => void handleSaveScanDocument()}
-                  disabled={isSavingScanDoc}
-                  title={en ? 'Save scan results & payloads as a portable document (.dsscan.json)' : '현재 스캔 결과를 문서(.dsscan.json)로 저장해 나중에 재스캔 없이 복구'}
-                  className="px-2.5 py-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 text-xs font-semibold text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 disabled:opacity-40 cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap"
-                >
-                  <Save className="w-3.5 h-3.5" />
-                  <span className="hidden sm:inline">
-                    {isSavingScanDoc
-                      ? en ? 'Saving...' : '저장 중...'
-                      : en ? 'Save Scan Doc' : '스캔 문서 저장'}
-                  </span>
-                </button>
-              )}
-              {!isStandaloneWindow && (
-                <button
-                  type="button"
-                  onClick={() => setIsMaximized(prev => !prev)}
-                  title={isMaximized ? (en ? 'Restore Window Size' : '이전 창 크기로 복원') : (en ? 'Maximize Wizard Window' : '복구 마법사 창 최대화')}
-                  className="p-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer shrink-0"
-                >
-                  {isMaximized ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={handleResetWizard}
-                disabled={isExecuting || isExportingSelection}
-                title={en ? 'Reset all wizard options, target, and results' : '마법사 단계·대상·옵션 및 결과를 처음 상태로 초기화'}
-                className="px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap"
-              >
-                <RotateCcw className="w-3.5 h-3.5" />
-                <span className="hidden md:inline">{en ? 'Reset' : '초기화'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Close"
-                className={
-                  isStandaloneWindow
-                    ? 'px-2.5 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-200/70 dark:hover:bg-slate-800 cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0'
-                    : 'p-1.5 rounded-md text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer shrink-0'
-                }
-              >
-                <X className="w-4 h-4" />
-                {isStandaloneWindow && <span>{en ? 'Close Window' : '창 닫기'}</span>}
-              </button>
-            </div>
-          </div>
+          <WizardModalHeader
+            en={en}
+            isStandaloneWindow={isStandaloneWindow}
+            isMaximized={isMaximized}
+            effectiveModalWidth={effectiveModalWidth}
+            effectiveModalHeight={effectiveModalHeight}
+            deepRecoverStatus={deepRecoverStatus}
+            readOnlyLocked={readOnlyLocked}
+            onToggleReadOnlyLock={onToggleReadOnlyLock}
+            isExecuting={isExecuting}
+            isExportingSelection={isExportingSelection}
+            hasBaseMediaTarget={Boolean(resolveBaseMediaTarget())}
+            unlockedOverlaysCount={unlockedOverlays.length}
+            hasPreservedResults={hasPreservedResults}
+            isSavingScanDoc={isSavingScanDoc}
+            onToggleMaximize={() => setIsMaximized(prev => !prev)}
+            onOpenUnlockModal={() => setIsUnlockModalOpen(true)}
+            onTriggerLoadScanDoc={() => scanDocInputRef.current?.click()}
+            onSaveScanDocument={() => void handleSaveScanDocument()}
+            onResetWizard={handleResetWizard}
+            onClose={onClose}
+          />
 
           {/* Clickable Step Indicator Bar (navigating between steps preserves all results) */}
           <WizardStepIndicator
             en={en}
             step={step}
+            wizardUiMode={wizardUiMode}
             isExecuting={isExecuting}
             canProceedFromStep2={canProceedFromStep2()}
             hasPreservedResults={hasPreservedResults}
             recoveredCount={recoveredArtifacts.length}
-            onSelectStep={setStep}
+            onSelectStep={nextStep => {
+              if (nextStep === 3) hasCustomizedStep3Ref.current = true;
+              setStep(nextStep);
+            }}
           />
 
           {/* Wizard Body */}
@@ -1753,6 +1545,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
             {hasPreservedResults && !isExecuting && step < 4 && (
               <WizardPreservedResultsBanner
                 en={en}
+                wizardUiMode={wizardUiMode}
                 recoveredCount={recoveredArtifacts.length}
                 logCount={executionLog.length}
                 onReturnToResults={() => setStep(4)}
@@ -1783,6 +1576,7 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
             {step === 2 && (
               <WizardStep2Target
                 en={en}
+                wizardUiMode={wizardUiMode}
                 drives={drives}
                 targetMode={targetMode}
                 onChangeTargetMode={setTargetMode}
@@ -1799,6 +1593,11 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                 hasBaseMediaTarget={Boolean(resolveBaseMediaTarget())}
                 unlockedOverlays={unlockedOverlays}
                 onOpenUnlockModal={() => setIsUnlockModalOpen(true)}
+                depthRecommendationSummary={en ? depthRecommendation.reasonEn : depthRecommendation.reasonKo}
+                onOpenAdvancedOptions={() => {
+                  hasCustomizedStep3Ref.current = true;
+                  setStep(3);
+                }}
               />
             )}
 
@@ -1948,224 +1747,114 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
                       onOpenWorkbenchTool={onOpenWorkbenchTool}
                     />
 
-                    {/* Step 4 Interactive File Workbench: Simple Explorer View (Default) OR Full Expert Forensic Workbench */}
-                    {resultSummary?.type !== 'lost_partition' && gradedArtifacts.length > 0 ? (
-                      wizardUiMode === 'easy' ? (
-                        <SimpleExplorerFileView
-                          en={en}
-                          datasetResetKey={datasetResetKey}
-                          workbenchPaneHeightPx={workbenchPaneHeightPx}
-                          sourceDiskInfo={sourceDiskInfo}
-                          gradedArtifacts={gradedArtifacts}
-                          filteredArtifacts={filteredArtifacts}
-                          visibleRowLimit={visibleRowLimit}
-                          onShowMoreRows={() => setVisibleRowLimit(prev => prev + 200)}
-                          folderTree={folderTree}
-                          selectedFolderPath={selectedFolderPath}
-                          onSelectFolderPath={setSelectedFolderPath}
-                          expandedFolders={expandedFolders}
-                          onToggleExpandFolder={path =>
-                            setExpandedFolders(prev => {
-                              const next = new Set(prev);
-                              if (next.has(path)) next.delete(path);
-                              else next.add(path);
-                              return next;
-                            })
-                          }
-                          showFolderTree={showFolderTree}
-                          onToggleShowFolderTree={() => setShowFolderTree(prev => !prev)}
-                          selectedArtifactIds={selectedArtifactIds}
-                          onSetSelectedArtifactIds={setSelectedArtifactIds}
-                          entryStatusFilter={entryStatusFilter}
-                          onChangeEntryStatusFilter={setEntryStatusFilter}
-                          artifactCategoryFilter={artifactCategoryFilter}
-                          onChangeCategoryFilter={setArtifactCategoryFilter}
-                          artifactSearchQuery={artifactSearchQuery}
-                          onChangeSearchQuery={setArtifactSearchQuery}
-                          sortField={sortField}
-                          sortDir={sortDir}
-                          onChangeSort={(field, dir) => {
-                            setSortField(field);
-                            setSortDir(dir);
-                          }}
-                          onSelectSafeOnly={handleSelectSafeGradeOnly}
-                          onResetFilters={handleResetSimpleFilters}
-                          onClearContentFiltersKeepFolder={handleClearContentFiltersKeepFolder}
-                          gradeSummaryCounts={gradeSummaryCounts}
-                          hideNoiseArtifacts={hideNoiseArtifacts}
-                          hideDuplicateArtifacts={hideDuplicateArtifacts}
-                          onToggleCleanView={() => {
-                            const next = !(hideNoiseArtifacts && hideDuplicateArtifacts);
-                            setHideNoiseArtifacts(next);
-                            setHideDuplicateArtifacts(next);
-                          }}
-                          preserveFolderStructure={preserveFolderStructure}
-                          onChangePreserveFolderStructure={setPreserveFolderStructure}
-                          isExportingSelection={isExportingSelection}
-                          onSaveSelectedToFolder={() => void handleSaveSelectedToFolder()}
-                          onDownloadSelectedZip={() => void handleDownloadSelectedZip()}
-                          onExportCsv={handleExportArtifactCsv}
-                          onPreviewArtifact={artifact => void handlePreviewArtifact(artifact)}
-                          onDownloadArtifact={artifact => void handleDownloadArtifact(artifact)}
-                          previewArtifact={previewArtifact}
-                          isLoadingPreview={isLoadingPreview}
-                          previewBytes={previewBytes}
-                          previewTruncatedHint={previewTruncatedHint}
-                          previewImageUrl={previewImageUrl}
-                          previewMediaUrl={previewMediaUrl}
-                          previewCrc32={previewCrc32}
-                          previewValidation={previewValidation}
-                          previewDerived={previewDerived}
-                          previewMode={previewMode}
-                          onChangePreviewMode={setPreviewMode}
-                          partitionTabs={partitionTabs}
-                          unassignedCarvedCount={unassignedCarvedCount}
-                          partitionFilter={partitionFilter}
-                          onChangePartitionFilter={next => {
-                            setPartitionFilter(next);
-                            setSelectedFolderPath('__ALL__');
-                          }}
-                          showPartitionBadge={hasMultiPartitions}
-                        />
-                      ) : (
-                      <div className="space-y-2">
-                        <WizardStep4Toolbar
-                          en={en}
-                          triagePreset={triagePreset}
-                          setTriagePreset={setTriagePreset}
-                          entryStatusFilter={entryStatusFilter}
-                          setEntryStatusFilter={setEntryStatusFilter}
-                          gradeSummaryCounts={gradeSummaryCounts}
-                          gradedArtifactsCount={gradedArtifacts.length}
-                          filteredArtifactsCount={filteredArtifacts.length}
-                          selectedArtifactCount={selectedArtifactIds.size}
-                          preserveFolderStructure={preserveFolderStructure}
-                          setPreserveFolderStructure={setPreserveFolderStructure}
-                          isExportingSelection={isExportingSelection}
-                          onSelectSafeGradeOnly={handleSelectSafeGradeOnly}
-                          onSaveSelectedToFolder={() => void handleSaveSelectedToFolder()}
-                          onDownloadSelectedZip={() => void handleDownloadSelectedZip()}
-                          onExportCsv={handleExportArtifactCsv}
-                          onResetFilters={resetAllResultFiltersOnDocLoad}
-                          showFolderTree={showFolderTree}
-                          onToggleFolderTree={() => setShowFolderTree(prev => !prev)}
-                          artifactSearchQuery={artifactSearchQuery}
-                          setArtifactSearchQuery={setArtifactSearchQuery}
-                          searchMode={searchMode}
-                          onToggleSearchMode={() => setSearchMode(prev => (prev === 'plain' ? 'regex' : 'plain'))}
-                          searchError={compiledSearch.error}
-                          gradeFilter={gradeFilter}
-                          setGradeFilter={setGradeFilter}
-                          sourceFilter={sourceFilter}
-                          setSourceFilter={setSourceFilter}
-                          sizeFilter={sizeFilter}
-                          setSizeFilter={setSizeFilter}
-                          customMinKb={customMinKb}
-                          setCustomMinKb={setCustomMinKb}
-                          customMaxKb={customMaxKb}
-                          setCustomMaxKb={setCustomMaxKb}
-                          timeFilter={timeFilter}
-                          setTimeFilter={setTimeFilter}
-                          artifactCategoryFilter={artifactCategoryFilter}
-                          setArtifactCategoryFilter={setArtifactCategoryFilter}
-                          artifactExtFilter={artifactExtFilter}
-                          setArtifactExtFilter={setArtifactExtFilter}
-                          availableExtensions={availableExtensions}
-                          artifactCollisionFilter={artifactCollisionFilter}
-                          setArtifactCollisionFilter={setArtifactCollisionFilter}
-                          artifactValidationFilter={artifactValidationFilter}
-                          setArtifactValidationFilter={setArtifactValidationFilter}
-                          hideNoiseArtifacts={hideNoiseArtifacts}
-                          setHideNoiseArtifacts={setHideNoiseArtifacts}
-                          hideDuplicateArtifacts={hideDuplicateArtifacts}
-                          setHideDuplicateArtifacts={setHideDuplicateArtifacts}
-                          resultSummary={resultSummary}
-                          sourceDiskInfo={sourceDiskInfo}
-                          partitionTabs={partitionTabs}
-                          unassignedCarvedCount={unassignedCarvedCount}
-                          partitionFilter={partitionFilter}
-                          setPartitionFilter={next => {
-                            setPartitionFilter(next);
-                            setSelectedFolderPath('__ALL__');
-                          }}
-                        />
-
-                        {/* Split Grid: Folder Tree (optional) + Artifact Table + Rich Multi-Format Preview Pane */}
-                        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
-                          {showFolderTree && (
-                            <WizardStep4FolderTree
-                              en={en}
-                              workbenchPaneHeightPx={workbenchPaneHeightPx}
-                              sourceDiskInfo={sourceDiskInfo}
-                              totalArtifactsCount={gradedArtifacts.length}
-                              existingCount={gradeSummaryCounts.existingCount}
-                              folderTree={folderTree}
-                              selectedFolderPath={selectedFolderPath}
-                              onSelectFolderPath={setSelectedFolderPath}
-                              expandedFolders={expandedFolders}
-                              onToggleExpandFolder={path =>
-                                setExpandedFolders(prev => {
-                                  const next = new Set(prev);
-                                  if (next.has(path)) next.delete(path);
-                                  else next.add(path);
-                                  return next;
-                                })
-                              }
-                            />
-                          )}
-
-                          <WizardStep4ArtifactTable
-                            en={en}
-                            showFolderTree={showFolderTree}
-                            workbenchPaneHeightPx={workbenchPaneHeightPx}
-                            sourceDiskInfo={sourceDiskInfo}
-                            showPartitionBadge={hasMultiPartitions}
-                            filteredArtifacts={filteredArtifacts}
-                            visibleRowLimit={visibleRowLimit}
-                            onShowMoreRows={() => setVisibleRowLimit(prev => prev + 200)}
-                            selectedArtifactIds={selectedArtifactIds}
-                            onChangeSelectedArtifactIds={setSelectedArtifactIds}
-                            previewArtifactId={previewArtifactId}
-                            sortField={sortField}
-                            onSortHeaderClick={handleSortHeaderClick}
-                            onPreviewArtifact={f => void handlePreviewArtifact(f)}
-                            onDownloadArtifact={f => void handleDownloadArtifact(f)}
-                            onResetFilters={resetAllResultFiltersOnDocLoad}
-                          />
-
-                          <WizardStep4PreviewPane
-                            en={en}
-                            showFolderTree={showFolderTree}
-                            workbenchPaneHeightPx={workbenchPaneHeightPx}
-                            sourceDiskInfo={sourceDiskInfo}
-                            previewArtifact={previewArtifact}
-                            previewMode={previewMode}
-                            setPreviewMode={setPreviewMode}
-                            previewTruncatedHint={previewTruncatedHint}
-                            isLoadingPreview={isLoadingPreview}
-                            previewBytes={previewBytes}
-                            previewImageUrl={previewImageUrl}
-                            previewMediaUrl={previewMediaUrl}
-                            previewDerived={previewDerived}
-                            previewCrc32={previewCrc32}
-                            previewValidation={previewValidation}
-                          />
-                        </div>
-                      </div>
-                      )
-                    ) : (
-                      (resultSummary?.type === 'deleted_files' || resultSummary?.type === 'formatted_drive') && (
-                        <div className="p-4 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] text-xs text-slate-600 dark:text-slate-400">
-                          {resultSummary.encryptedVolumes && resultSummary.encryptedVolumes.length > 0
-                            ? en
-                              ? `Scan stopped over ${resultSummary.encryptedVolumes.map(v => v.kind).join('/')} encrypted ciphertext. Unlock the volume with its recovery key or passphrase before scanning for files.`
-                              : `${resultSummary.encryptedVolumes.map(v => v.kind).join('/')} 암호화 볼륨으로 보호되어 파일 목록을 직접 해독할 수 없습니다. 복구 키/암호로 잠금을 해제한 뒤 다시 스캔해 주세요.`
-                            : en
-                            ? 'No matching deleted entries or file signatures were detected in the scanned range.'
-                            : '스캔된 구간에서 조건에 일치하는 삭제 파일 또는 시그니처가 검출되지 않았습니다.'}
-                        </div>
-                      )
-                    )}
+                    <WizardStep4Workbench
+                      en={en}
+                      wizardUiMode={wizardUiMode}
+                      resultSummary={resultSummary}
+                      datasetResetKey={datasetResetKey}
+                      workbenchPaneHeightPx={workbenchPaneHeightPx}
+                      sourceDiskInfo={sourceDiskInfo}
+                      gradedArtifacts={gradedArtifacts}
+                      partitionScopedArtifacts={partitionScopedArtifacts}
+                      filteredArtifacts={filteredArtifacts}
+                      visibleRowLimit={visibleRowLimit}
+                      onShowMoreRows={() => setVisibleRowLimit(prev => prev + 200)}
+                      folderTree={folderTree}
+                      selectedFolderPath={selectedFolderPath}
+                      onSelectFolderPath={setSelectedFolderPath}
+                      expandedFolders={expandedFolders}
+                      onToggleExpandFolder={path =>
+                        setExpandedFolders(prev => {
+                          const next = new Set(prev);
+                          if (next.has(path)) next.delete(path);
+                          else next.add(path);
+                          return next;
+                        })
+                      }
+                      showFolderTree={showFolderTree}
+                      onToggleShowFolderTree={() => setShowFolderTree(prev => !prev)}
+                      selectedArtifactIds={selectedArtifactIds}
+                      onSetSelectedArtifactIds={setSelectedArtifactIds}
+                      entryStatusFilter={entryStatusFilter}
+                      onChangeEntryStatusFilter={setEntryStatusFilter}
+                      artifactCategoryFilter={artifactCategoryFilter}
+                      onChangeCategoryFilter={setArtifactCategoryFilter}
+                      artifactSearchQuery={artifactSearchQuery}
+                      onChangeSearchQuery={setArtifactSearchQuery}
+                      searchMode={searchMode}
+                      onToggleSearchMode={() => setSearchMode(prev => (prev === 'plain' ? 'regex' : 'plain'))}
+                      searchError={compiledSearch.error}
+                      triagePreset={triagePreset}
+                      onChangeTriagePreset={setTriagePreset}
+                      gradeFilter={gradeFilter}
+                      onChangeGradeFilter={setGradeFilter}
+                      sourceFilter={sourceFilter}
+                      onChangeSourceFilter={setSourceFilter}
+                      sizeFilter={sizeFilter}
+                      onChangeSizeFilter={setSizeFilter}
+                      customMinKb={customMinKb}
+                      onChangeCustomMinKb={setCustomMinKb}
+                      customMaxKb={customMaxKb}
+                      onChangeCustomMaxKb={setCustomMaxKb}
+                      timeFilter={timeFilter}
+                      onChangeTimeFilter={setTimeFilter}
+                      artifactExtFilter={artifactExtFilter}
+                      onChangeExtFilter={setArtifactExtFilter}
+                      availableExtensions={availableExtensions}
+                      artifactCollisionFilter={artifactCollisionFilter}
+                      onChangeCollisionFilter={setArtifactCollisionFilter}
+                      artifactValidationFilter={artifactValidationFilter}
+                      onChangeValidationFilter={setArtifactValidationFilter}
+                      hideNoiseArtifacts={hideNoiseArtifacts}
+                      onChangeHideNoiseArtifacts={setHideNoiseArtifacts}
+                      hideDuplicateArtifacts={hideDuplicateArtifacts}
+                      onChangeHideDuplicateArtifacts={setHideDuplicateArtifacts}
+                      onToggleCleanView={() => {
+                        const next = !(hideNoiseArtifacts && hideDuplicateArtifacts);
+                        setHideNoiseArtifacts(next);
+                        setHideDuplicateArtifacts(next);
+                      }}
+                      sortField={sortField}
+                      sortDir={sortDir}
+                      onChangeSort={(field, dir) => {
+                        setSortField(field);
+                        setSortDir(dir);
+                      }}
+                      onSortHeaderClick={handleSortHeaderClick}
+                      onSelectSafeOnly={handleSelectSafeGradeOnly}
+                      onResetSimpleFilters={handleResetSimpleFilters}
+                      onResetExpertFilters={resetAllResultFiltersOnDocLoad}
+                      onClearContentFiltersKeepFolder={handleClearContentFiltersKeepFolder}
+                      scopedGradeSummaryCounts={scopedGradeSummaryCounts}
+                      preserveFolderStructure={preserveFolderStructure}
+                      onChangePreserveFolderStructure={setPreserveFolderStructure}
+                      isExportingSelection={isExportingSelection}
+                      onSaveSelectedToFolder={() => void handleSaveSelectedToFolder()}
+                      onDownloadSelectedZip={() => void handleDownloadSelectedZip()}
+                      onExportCsv={handleExportArtifactCsv}
+                      onPreviewArtifact={f => void handlePreviewArtifact(f)}
+                      onDownloadArtifact={f => void handleDownloadArtifact(f)}
+                      previewArtifact={previewArtifact}
+                      previewArtifactId={previewArtifactId}
+                      isLoadingPreview={isLoadingPreview}
+                      previewBytes={previewBytes}
+                      previewTruncatedHint={previewTruncatedHint}
+                      previewImageUrl={previewImageUrl}
+                      previewMediaUrl={previewMediaUrl}
+                      previewCrc32={previewCrc32}
+                      previewValidation={previewValidation}
+                      previewDerived={previewDerived}
+                      previewMode={previewMode}
+                      onChangePreviewMode={setPreviewMode}
+                      partitionTabs={partitionTabs}
+                      unassignedCarvedCount={unassignedCarvedCount}
+                      partitionFilter={partitionFilter}
+                      onChangePartitionFilter={next => {
+                        setPartitionFilter(next);
+                        setSelectedFolderPath('__ALL__');
+                      }}
+                      hasMultiPartitions={hasMultiPartitions}
+                    />
 
                     <WizardStep4ExecutionLog
                       en={en}
@@ -2183,14 +1872,40 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
           <WizardFooterNav
             en={en}
             step={step}
+            wizardUiMode={wizardUiMode}
             isExecuting={isExecuting}
             isPaused={isPaused}
             isExportingSelection={isExportingSelection}
             hasPreservedResults={hasPreservedResults}
             canProceedFromStep2={canProceedFromStep2()}
             activeScenario={activeScenario}
-            onPrevStep={() => setStep(prev => Math.max(1, prev - 1))}
+            onPrevStep={() =>
+              setStep(prev =>
+                prev === 4 && wizardUiMode === 'easy' && !hasCustomizedStep3Ref.current
+                  ? 2
+                  : Math.max(1, prev - 1)
+              )
+            }
             onNextStep={() => setStep(prev => prev + 1)}
+            onStartEasyScan={() => {
+              if (!hasCustomizedStep3Ref.current && activeScenario === 'deleted_files') {
+                setScanDepth(depthRecommendation.recommendedDepth);
+                setScanDepthOverrides({});
+                setIncludeJournalAndCarving(true);
+                setPreserveFolderStructure(true);
+                void handleRunWizard({
+                  scanDepth: depthRecommendation.recommendedDepth,
+                  scanDepthOverrides: {},
+                  includeJournalAndCarving: true
+                });
+                return;
+              }
+              void handleRunWizard();
+            }}
+            onCustomizeOptions={() => {
+              hasCustomizedStep3Ref.current = true;
+              setStep(3);
+            }}
             onViewResults={() => setStep(4)}
             onRunWizard={() => void handleRunWizard()}
             onTogglePauseScan={handleTogglePauseScan}
@@ -2201,73 +1916,25 @@ export const UserRecoveryWizardModal: React.FC<UserRecoveryWizardModalProps> = (
         </div>
       </div>
 
-      {/* Recovery Completion Summary Modal */}
-      <RecoveryCompletionSummaryModal
-        isOpen={isCompletionModalOpen}
-        onClose={() => setIsCompletionModalOpen(false)}
+      <WizardSecondaryModals
         locale={locale}
-        summaryData={
-          sourceDiskInfo
-            ? { ...completionSummaryData, driveModel: sourceDiskInfo.displayName }
-            : completionSummaryData
-        }
-        onExportReport={handleExportJsonReport}
-        onOpenFolder={recoveredArtifacts.length > 0 ? () => void handleBatchDownloadAll() : undefined}
-        onDownloadItem={
-          recoveredArtifacts.length > 0
-            ? async (_idx, item) => {
-                const match = recoveredArtifacts.find(a => a.id === item.id || a.name === item.name);
-                if (match) await handleDownloadArtifact(match);
-              }
-            : undefined
-        }
-      />
-
-      {/* BitLocker / LUKS Encrypted Volume Unlock Modal (Volatile RAM Only) */}
-      <VolumeUnlockModal
-        isOpen={isUnlockModalOpen}
-        onClose={() => setIsUnlockModalOpen(false)}
+        step={step}
+        sourceDiskInfo={sourceDiskInfo}
+        isCompletionModalOpen={isCompletionModalOpen}
+        onCloseCompletionModal={() => setIsCompletionModalOpen(false)}
+        completionSummaryData={completionSummaryData}
+        recoveredArtifacts={recoveredArtifacts}
+        onExportJsonReport={handleExportJsonReport}
+        onBatchDownloadAll={handleBatchDownloadAll}
+        onDownloadArtifact={handleDownloadArtifact}
+        isUnlockModalOpen={isUnlockModalOpen}
+        onCloseUnlockModal={() => setIsUnlockModalOpen(false)}
         mediaTarget={resolveBaseMediaTarget()}
         targetLabel={getTargetLabel()}
-        locale={locale}
         unlockedOverlays={unlockedOverlays}
-        onVolumeUnlocked={overlay => {
-          setUnlockedOverlays(prev => {
-            const existing = prev.filter(o => o.volumeOffsetBytes === overlay.volumeOffsetBytes);
-            wipeAllDecryptedOverlays(existing);
-            return [...prev.filter(o => o.volumeOffsetBytes !== overlay.volumeOffsetBytes), overlay];
-          });
-          setExecutionLog(prev => [
-            ...prev,
-            `[Crypto Unlock] ${overlay.kind} volume unlocked in volatile RAM (${overlay.cipherSummary} · ${overlay.protectorSummary}).`
-          ]);
-        }}
-        onLockOverlay={overlayId => {
-          setUnlockedOverlays(prev => {
-            const targetOv = prev.filter(o => o.id === overlayId);
-            wipeAllDecryptedOverlays(targetOv);
-            return prev.filter(o => o.id !== overlayId);
-          });
-          setExecutionLog(prev => [
-            ...prev,
-            `[Crypto Lock] Re-locked volume and zero-wiped key material from RAM.`
-          ]);
-        }}
-        onLockAll={() => {
-          setUnlockedOverlays(prev => {
-            wipeAllDecryptedOverlays(prev);
-            return [];
-          });
-          setExecutionLog(prev => [
-            ...prev,
-            `[Crypto Lock] All decrypted volume keys zero-wiped from RAM.`
-          ]);
-        }}
-        onUnlockedAndStartScan={() => {
-          if (step === 1 || step === 2 || step === 3 || step === 4) {
-            void handleRunWizard();
-          }
-        }}
+        onSetUnlockedOverlays={setUnlockedOverlays}
+        onAppendLog={line => setExecutionLog(prev => [...prev, line])}
+        onRunWizard={handleRunWizard}
       />
     </>
   );

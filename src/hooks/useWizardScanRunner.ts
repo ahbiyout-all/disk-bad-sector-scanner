@@ -512,7 +512,14 @@ export function useWizardScanRunner(opts: UseWizardScanRunnerOptions) {
     };
   };
 
-  const handleRunWizard = async () => {
+  const handleRunWizard = async (runOverrides?: {
+    scanDepth?: ScanDepthMode;
+    scanDepthOverrides?: ScanDepthCustomOverrides;
+    includeJournalAndCarving?: boolean;
+  }) => {
+    const effectiveScanDepth = runOverrides?.scanDepth ?? opts.scanDepth;
+    const effectiveDepthOverrides = runOverrides?.scanDepthOverrides ?? opts.scanDepthOverrides;
+    const effectiveIncludeJournal = runOverrides?.includeJournalAndCarving ?? opts.includeJournalAndCarving;
     const mediaTarget = opts.resolveMediaTarget();
     if (!mediaTarget && opts.activeScenario !== 'carving' && opts.activeScenario !== 'sanitize') {
       opts.setExecutionError(
@@ -658,10 +665,10 @@ export function useWizardScanRunner(opts: UseWizardScanRunnerOptions) {
       if (opts.activeScenario === 'deleted_files' && mediaTarget) {
         const res = await scanDeletedFilesReal(mediaTarget, {
           fileFilterType: opts.fileFilterType,
-          scanDepth: opts.scanDepth,
-          scanDepthOverrides: opts.scanDepthOverrides,
-          includeUnallocatedCarving: opts.includeJournalAndCarving,
-          includeJournalAnalysis: opts.includeJournalAndCarving,
+          scanDepth: effectiveScanDepth,
+          scanDepthOverrides: effectiveDepthOverrides,
+          includeUnallocatedCarving: effectiveIncludeJournal,
+          includeJournalAnalysis: effectiveIncludeJournal,
           badSectorRanges: opts.badSectorRanges,
           lbaStart: resolvedLbaStart,
           lbaEnd: resolvedLbaEnd,
@@ -1326,6 +1333,7 @@ export function useWizardScanRunner(opts: UseWizardScanRunnerOptions) {
     opts.setRecoveredArtifacts([]);
     opts.setScanSessionNonce(n => n + 1);
     opts.setSelectedArtifactIds(new Set());
+    opts.resetResultFiltersBeforeRun();
     opts.clearPreviewBeforeRun();
     wizardScanTrackerRef.current.reset();
     setScanElapsedSec(0);
@@ -1400,12 +1408,14 @@ export function useWizardScanRunner(opts: UseWizardScanRunnerOptions) {
       opts.setSelectedArtifactIds(
         new Set((browseRecoveryTargets.length > 0 ? browseRecoveryTargets : res.files).map(f => f.id))
       );
+      opts.setExpandedFolders(prev => mergeExpandedFoldersForArtifacts(prev, res.files));
       opts.setResultSummary({
         type: 'deleted_files',
         files: res.files,
         detectedFilesystem: res.detectedFilesystem,
         detectedPartitions: res.detectedPartitions,
         scannedCount: res.totalEntriesScanned,
+        encryptedVolumes: res.encryptedVolumes,
         coverageReport: res.coverageReport
       });
 

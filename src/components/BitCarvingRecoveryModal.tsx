@@ -118,6 +118,7 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
   const activeDriveIdRef = useRef<string | undefined>(drive?.id);
   activeDriveIdRef.current = drive?.id;
   const carveReqIdRef = useRef<number>(0);
+  const sweepReqIdRef = useRef<number>(0);
   const sweepAbortRef = useRef<boolean>(false);
 
   useEffect(() => {
@@ -125,12 +126,14 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
     return () => {
       isMountedRef.current = false;
       carveReqIdRef.current += 1;
+      sweepReqIdRef.current += 1;
       sweepAbortRef.current = true;
     };
   }, []);
 
   useEffect(() => {
     carveReqIdRef.current += 1;
+    sweepReqIdRef.current += 1;
     sweepAbortRef.current = true;
     setIsProcessing(false);
     setIsSweeping(false);
@@ -357,7 +360,7 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
   const handleSweepVolumeSignatures = async () => {
     if (!drive || isProcessing || isSweeping) return;
     if (!verifyOverwriteGuardBeforeAction('볼륨 전체 시그니처 카빙')) return;
-    const reqId = ++carveReqIdRef.current;
+    const sweepRunId = ++sweepReqIdRef.current;
     const reqDriveId = drive.id;
     sweepAbortRef.current = false;
     setIsSweeping(true);
@@ -384,7 +387,7 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
           !isMountedRef.current ||
           !isOpenRef.current ||
           activeDriveIdRef.current !== reqDriveId ||
-          carveReqIdRef.current !== reqId
+          sweepReqIdRef.current !== sweepRunId
         ) {
           break;
         }
@@ -452,7 +455,7 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
           isMountedRef.current &&
           isOpenRef.current &&
           activeDriveIdRef.current === reqDriveId &&
-          carveReqIdRef.current === reqId
+          sweepReqIdRef.current === sweepRunId
         ) {
           const postSnap = sweepTracker.getSnapshot();
           setSweepHits([...found]);
@@ -472,7 +475,7 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
         isMountedRef.current &&
         isOpenRef.current &&
         activeDriveIdRef.current === reqDriveId &&
-        carveReqIdRef.current === reqId
+        sweepReqIdRef.current === sweepRunId
       ) {
         setSweepHits(found);
         if (found.length > 0) {
@@ -480,7 +483,7 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
         }
       }
     } finally {
-      if (isMountedRef.current && activeDriveIdRef.current === reqDriveId && carveReqIdRef.current === reqId) {
+      if (isMountedRef.current && activeDriveIdRef.current === reqDriveId && sweepReqIdRef.current === sweepRunId) {
         setIsSweeping(false);
         setSweepProgress(null);
         setSweepStats(null);
@@ -837,7 +840,7 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
                           수복 페이로드 크기: <b className="font-mono">{(displayBytesCount / 1024).toFixed(2)} KB</b> ({displayBytesCount.toLocaleString()} B)
                         </span>
                         {result.eccRecoveredBits > 0 ? (
-                          <span>ECC 교정 비트: <b className="font-mono text-blue-600 dark:text-blue-400">{result.eccRecoveredBits}비트</b></span>
+                          <span>헤더 비트 반전 허용 매칭: <b className="font-mono text-blue-600 dark:text-blue-400">{result.eccRecoveredBits}비트 차이</b></span>
                         ) : (
                           <span>검출 방식: <b className="font-mono text-blue-600 dark:text-blue-400">헤더 시그니처 &amp; EOF 경계 스캔</b></span>
                         )}
@@ -893,13 +896,9 @@ export const BitCarvingRecoveryModal: React.FC<BitCarvingRecoveryModalProps> = (
                           </div>
                         </div>
                         <div className="p-2 rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950">
-                          <div className="text-[10px] font-sans text-slate-500">
-                            {carveReport.nearMatchBitFlips > 0 ? 'Hamming 비트 반전' : 'IEEE CRC32'}
-                          </div>
+                          <div className="text-[10px] font-sans text-slate-500">IEEE CRC32</div>
                           <div className="font-bold text-slate-800 dark:text-slate-200">
-                            {carveReport.nearMatchBitFlips > 0
-                              ? `${carveReport.nearMatchBitFlips} bit flip · 0x${carveReport.crc32.toString(16).toUpperCase().padStart(8, '0')}`
-                              : `0x${carveReport.crc32.toString(16).toUpperCase().padStart(8, '0')}`}
+                            {`0x${carveReport.crc32.toString(16).toUpperCase().padStart(8, '0')}`}
                           </div>
                         </div>
                       </div>

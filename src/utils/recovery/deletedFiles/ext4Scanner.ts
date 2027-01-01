@@ -568,10 +568,10 @@ export async function scanExt4PartitionDeletedFiles(ctx: FilesystemPartitionScan
           });
         }
 
-        const spb = Math.max(1, Math.floor(blockSize / sectorSize));
         const clusterRanges = rec.runs.map(r => {
-          const sLba = part.startLba + r.lcnStart * spb;
-          return { startLba: sLba, endLba: sLba + r.clusterCount * spb - 1 };
+          const startByte = part.startLba * sectorSize + r.lcnStart * blockSize;
+          const sLba = Math.floor(startByte / sectorSize);
+          return { startLba: sLba, endLba: Math.max(sLba, Math.ceil((startByte + r.clusterCount * blockSize) / sectorSize) - 1) };
         });
 
         let checkedBlks = 0;
@@ -691,10 +691,10 @@ export async function scanExt4PartitionDeletedFiles(ctx: FilesystemPartitionScan
         const category = classifyExtensionCategory(ext);
         if (!matchesCategoryFilter(category, filter)) continue;
 
-        const spb = Math.max(1, Math.floor(blockSize / sectorSize));
         const clusterRanges = rec.runs.map(r => {
-          const sLba = part.startLba + r.lcnStart * spb;
-          return { startLba: sLba, endLba: sLba + r.clusterCount * spb - 1 };
+          const startByte = part.startLba * sectorSize + r.lcnStart * blockSize;
+          const sLba = Math.floor(startByte / sectorSize);
+          return { startLba: sLba, endLba: Math.max(sLba, Math.ceil((startByte + r.clusterCount * blockSize) / sectorSize) - 1) };
         });
         const firstOffset = part.startLba * sectorSize + rec.runs[0].lcnStart * blockSize;
         const badOverlap = findBadSectorOverlap(clusterRanges, options.badSectorRanges);

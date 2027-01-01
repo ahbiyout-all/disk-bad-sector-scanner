@@ -4,6 +4,57 @@ All notable changes to this project will be documented in this file. This projec
 
 ---
 
+## [v5.1.0] - 2026-12-31
+### Native Tauri IPC Parity, Top TS UI Modal Splits, Recovery Flow Refinements & Audit Fixes
+- **6종 v5 Tauri Rust IPC 브릿지 연결 (`src/utils/nativeEngine/v5ParityBridges.ts`, `src/utils/nativeDriveEngine.ts`)**:
+  - `v5_inspect_virtual_container`, `v5_inspect_multi_os_fs`, `v5_auto_detect_raid`, `v5_validate_forensic_container`, `v5_repair_media_container`, `v5_argon2_derive_hex` 6종을 Tauri 데스크톱 환경에서 우선 호출하고, 비-Tauri/실패 시 인라인 Web Worker 및 순수 TS 패리티 엔진으로 자동 폴백하도록 배선.
+  - `workerPool.ts`(`runArgon2InWorker`, `validateContainerInWorker`, `repairMediaInWorker`), `imageContainers.ts`(`inspectVirtualContainerNative`), `raidReconstructor.ts`(`autoDetectRaidGeometry`), `deletedFilesScanner.ts` 실사용 경로에 통합.
+- **대형 TS UI 모달 2종 모듈 분할 (`< 2,000 lines`)**:
+  - `UserRecoveryWizardModal.tsx` → `WizardModalHeader.tsx`, `WizardStep4Workbench.tsx`, `WizardSecondaryModals.tsx` 분리 (기존 `src-tauri/src/main.rs`는 범위 외로 미분할).
+  - `LbaImageClonerModal.tsx` → `ClonerCheckpointBanner.tsx`, `ClonerPipelineDashboard.tsx`, `ClonerFooterControls.tsx` 분리.
+- **복구 흐름 UX 개선 (레이아웃 유지)**:
+  - `WizardModalHeader.tsx`에 실제 활성 엔진 배지(`Rust Native v5.1` / `Web Worker v5.1` / `TS Parity v5.1`) 표시.
+  - `WizardStep4PreviewPane.tsx`의 정밀 컨테이너 검증을 비동기 `validateContainerInWorker`로 전환하고, 구조 복구 저장 시 진행 상태 및 인라인 결과 피드백(`repairFeedback`) 표시.
+  - `RaidReconstructorPanel.tsx`에 자동 탐색 결과 엔진 안내(`[Rust Native v5.1]` / `[TS Parity v5.1]`) 추가.
+- **Audit Pass 3 결함 수정 & 검증**:
+  - 비-raw 가상 컨테이너/0바이트 RAID 백킹 파일 OPFS 플러시 가드(`browserImageMount.ts`), `tauriIoBridges.ts`의 `virtualSizeBytes` 우선 참조 및 zero-size/쓰기 실패 가드, 중단된 배드섹터 복구 `'partial'` 판정(`badSectorRepairEngine.ts`), 네이티브 스트리밍 내보내기 실패 시 즉시 `fileAbort.abort()`(`useWizardExportAndDocuments.ts`) 반영.
+  - `tests/v51NativeParityAndSplit.test.ts` 신설 및 전체 매니페스트·네이티브 헤더·테스트·문서 **`v5.1.0`** 동기화. (Windows 전용 Rust/C++/Inno Setup 바이너리는 Linux 샌드박스 환경 제약으로 미컴파일)
+
+## [v5.0.0] - 2026-12-31
+### Stability, Speed, Inline Web Workers, Pure-Rust WinPE Parity, Modular Splits & Benchmarks
+- **취소 가능한 인라인 Web Worker 오프로딩 (`src/workers/{workerProtocol,crypto.worker,carveForensic.worker,containerRaid.worker}.ts`, `src/utils/workerPool.ts`)**:
+  - Argon2id/Argon2i, XTS 복호화, SHA-256 단일/배치 중복 제거, 시그니처 카빙, PNG/JPEG/MP4 구조 검증·복구, Deflate/Gzip 스트림 압축 해제, 열화 RAID 5 XOR 패리티 재구성을 동적 `?worker&inline` 기반 워커로 오프로딩 (Vite 단일 파일 번들 및 Node headless 테스트 자동 폴백 동시 호환).
+  - `AbortSignal` + 60ms 강제 `terminate()` 지원 및 `VolumeUnlockModal` 복호화 진행 중 **즉시 취소** 버튼(`terminateAllWorkers`) 배선.
+- **순수 Rust & Tauri IPC v5.0 엔진 패리티 (`src/native/rust/src/{containers,raid,multi_os_fs,argon2_pure,forensic_audit}.rs`, `src-tauri/src/v5_parity_commands.rs`)**:
+  - VHD/VHDX/VMDK Sparse/QCOW2/EnCase E01 컨테이너 레이아웃 헬퍼(`try_open_*_layout`) 정리 및 중복 제거.
+  - RAID 0/1/5(LS/LA/RS/RA)/JBOD + 열화 XOR 및 Row 0 XOR/BPB/Chunk 1 자동 탐지(`raid.rs`), XFS/APFS/HFS+/HFSX/Btrfs 슈퍼블록·마커 스캐너(`multi_os_fs.rs`), 순수 Rust RFC 7693 BLAKE2b & RFC 9106 Argon2d/i/id(512 MiB 캡, row/column BlaMka 라운드 및 주소 슬롯 인덱싱 정합성 교정, 메모리 제로화)(`argon2_pure.rs`), CRC32 IEEE/PNG/JPEG EOI/MP4 Fast-Start(`stco`/`co64`)/수식 안전 CSV(`forensic_audit.rs`) 추가.
+  - `src-tauri/src/v5_parity_commands.rs`에 6종 비동기 `spawn_blocking` IPC 핸들러 분리 및 `E0716` 임시 참조 버로우 수정 후 `src-tauri/src/main.rs` 등록.
+- **대형 TypeScript 모듈 DAG 분해 (100% 재수출 호환)**:
+  - `src/utils/recoveryEnhancements.ts` → `recoveryEnhancements/{pauseAndRecycle,gradingAndDedup,previewAndDamage,originalNames}.ts`
+  - `src/utils/volumeCryptoDecryptor.ts` → `volumeCrypto/{cryptoPrimitives,bitlockerEngine,luksEngine,veracryptAndScanner}.ts`
+  - `src/utils/smartAttributeCatalog.ts` → `smartCatalog/smartDefinitions.ts` 분리 및 재수출.
+- **결정론적 디스크 이미지 스트레스 벤치마크 (`scripts/benchmark-recovery.ts`, `npm run benchmark`) & 검증**:
+  - 실측 기준(Linux sandbox, Node.js): VHD Fixed Read `167.5 MB/s` (p95 `0.60 ms`), RAID 5 XOR `292.2 MB/s`, Signature Carve(16 MiB) `431.9 MB/s` (`64/64`), Argon2id(`t=2, m=8 MiB`) `411 ms` (abort `0.16 ms`), SHA-256 Batch Dedup(4 MiB) `67.2 MB/s`, JPG+MP4 Repair `1.68 ms`, Peak RSS `233.41 MiB`.
+  - `tests/v5WorkersAndParity.test.ts` 신설 및 14개 CI 패리티 대상·`package-lock.json`·6종 C++ DLL·Rust/WinPE Lite·빌드/패키징 스크립트·테스트·`README.md`·활성 `docs/*` **`v5.0.0`**(`2026-12-31`) 동기화. (Windows 전용 Rust/C++/Inno Setup 바이너리는 Linux 샌드박스 환경 제약으로 미컴파일)
+
+## [v4.9.4] - 2026-12-30
+### Added, Hardened & Audited (Virtual Containers, Multi-OS FS, Software RAID, Argon2id/VeraCrypt, Forensic Repair & Deep Self-Reflection Fixes)
+- **5종 가상 디스크 · 포렌식 이미지 컨테이너 네이티브 마운트 (`src/utils/imageContainers.ts`, `src/utils/browserImageMount.ts`)**:
+  - Fixed/Dynamic **Microsoft VHD**, **VHDX**(Region Table·Metadata·BAT State 6 매핑), **VMware VMDK Sparse**(비압축 + Deflate 스트림 최적화 그레인 마커), **QEMU QCOW2**(L1/L2 + Deflate 클러스터), **EnCase EWF E01**(`volume`/`sectors`/`table` zlib 청크) 지원.
+  - 자아성찰 테스트 중 발견된 Web Streams `DecompressionStream` 백프레셔 데드락을 `Blob.stream().pipeThrough(...).arrayBuffer()` 병렬 드레인 패턴으로 해소하고, E01 마지막 압축 청크가 인접 `table` 헤더까지 초과 판독하던 경계 결함(`sectorsEndOffset`/`entry.sizeHint`)을 수정.
+- **4종 멀티 OS 파일시스템 스캐너 확장 (`src/utils/recovery/deletedFiles/{hfsPlusScanner,xfsScanner,apfsScanner,btrfsScanner}.ts`, `recoveryMediaIo.ts`)**:
+  - Apple **HFS+/HFSX**(`.Trashes` 및 Catalog B-Tree), **Linux XFS**(`XFSB`/삭제 inode BMBT 익스텐트), 비암호화 **Apple APFS**(`NXSB`/OMAP/Volume FS B-Tree 부모 경로 트리 추적), **Linux Btrfs**(`_BHRfS_M`/SysChunk/Root Tree 인라인·익스텐트) 구현 및 `readU64Be` 익스포트·`RecoveredFileArtifact` 스키마(`collisionState`, `entryStatus: 'existing' | 'deleted'`, `StreamingExtractionResult`) 정합성 교정.
+- **소프트웨어 RAID 재구성 & 자동 순서/스트라이프 탐지 (`src/utils/raidReconstructor.ts`, `src/components/RaidReconstructorPanel.tsx`)**:
+  - **RAID 0 / RAID 1 / RAID 5(LS·LA·RS·RA) + 단일 결손 디스크 실시간 XOR 패리티 복원 / JBOD** 가상 디스크 마운트(`{ kind: 'tauri_drive', drive }`) 및 워크벤치 연동.
+  - `autoDetectRaidGeometry`에 Row 0 XOR 패리티 일관성 검증, NTFS/FAT32/exFAT BPB 점프·섹터 크기 점수화 및 `Chunk 1` 구조적 데이터·`0x55AA` XOR 블리드 감점을 추가해 디스크 순열과 스트라이프 크기를 정확히 판별.
+- **순수 TS RFC 9106 Argon2id/Argon2i · LUKS2 Argon2id · VeraCrypt 복호화 (`src/utils/argon2Pure.ts`, `src/utils/volumeCryptoDecryptor.ts`)**:
+  - RFC 9106 §5.1–§5.3 테스트 벡터와 비트 단위 일치하는 순수 TypeScript Blake2b + Argon2d/Argon2i/Argon2id 구현 및 LUKS2 JSON 키슬롯(Argon2id/Argon2i) + VeraCrypt 512B 헤더(PBKDF2-SHA256/SHA512, PIM, AES/Serpent/Twofish XTS-256) 휘발성 복호화 오버레이 통합.
+- **포렌식 무결성 감사 · SHA-256 중복 제거 · 손상 미디어 원클릭 구조 복구 (`src/utils/forensicAudit.ts`, `WizardStep4PreviewPane.tsx`, `wizardStep4Export.ts`, `useWizardExportAndDocuments.ts`)**:
+  - PNG 청크 CRC32 검증, 단편화/헤더 손상 **MP4/MOV(`moov` `stco` + 64비트 `co64` 정밀 `mdatDelta` 보정)** 및 **JPEG(DHT 테이블 삽입 + `0xFFD9` EOI 종단)** 구조 검증·복구 엔진을 Step 4 미리보기 창의 실시간 SHA-256 계산 및 **`구조 복구 저장`** 원클릭 다운로드 버튼과 ZIP 매니페스트 `sha256Hex` 필드에 직접 배선.
+- **자아성찰 심층 감사 데드코드 제거 & 15종 바이너리 테스트 스위트 (`tests/advancedRecoveryAndContainers.test.ts`, `docs/*`, 전 계층 `v4.9.4`)**:
+  - 고아 모달 `ParallelDriveScanModal.tsx`·`VendorDiagnosticsModal.tsx` 삭제, `ErrorLogsView.tsx`(`onOpenHardwareTool`)·`FleetOverviewDashboard.tsx`(`onOpenParallelScan`) dead props 제거 및 `HelpGuideModal.tsx` `'제조사 진단'` → `'하드웨어 정밀 스펙'` 라벨 정렬.
+  - 15개 바이너리 픽스처 통합 테스트(`tests/advancedRecoveryAndContainers.test.ts`) 신설, `tsc --noUnusedLocals --noUnusedParameters` 0오류 및 전 매니페스트·6종 C++ DLL·Rust/WinPE Lite·스크립트·CI·테스트·`docs/*`(archive 제외)·`README.md` **`v4.9.4`**(`2026-12-30`) 동기화.
+
 ## [v4.9.3] - 2026-12-29
 ### Added & Improved (Original Filename & Directory Path Recovery Maximization)
 - **컨테이너 · 저널 · 테일러 기반 원본 파일명/제목 복원 확장 (`src/utils/recoveryEnhancements.ts`, `signatureCarver.ts`, `deletedFilesScanner.ts`)**:

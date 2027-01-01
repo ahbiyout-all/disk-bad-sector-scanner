@@ -99,6 +99,10 @@ export const FolderLbaIntegrityPanel: React.FC<FolderLbaIntegrityPanelProps> = (
   const isMountedRef = useRef<boolean>(true);
   const probeReqIdRef = useRef<number>(0);
   const isProbingRef = useRef<boolean>(false);
+  const entriesRef = useRef<IntegrityWatchEntry[]>(entries);
+  entriesRef.current = entries;
+  const watchRootsRef = useRef<string[]>(watchRoots);
+  watchRootsRef.current = watchRoots;
 
   React.useEffect(() => {
     isMountedRef.current = true;
@@ -376,11 +380,23 @@ export const FolderLbaIntegrityPanel: React.FC<FolderLbaIntegrityPanelProps> = (
 
       if (!isMountedRef.current || probeReqIdRef.current !== reqId) return;
       const normalizePathKey = (p: string) => p.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
-      const correlated = correlateIntegrityProbeResults(probed, entries, {
+      const activeRoots = watchRootsRef.current;
+      const activeRootKeys = new Set(activeRoots.map(normalizePathKey));
+      const scopedProbed = probed.filter(item => {
+        const normFile = normalizePathKey(item.filePath);
+        return activeRoots.some(r => {
+          const normRoot = normalizePathKey(r);
+          return normFile === normRoot || normFile.startsWith(`${normRoot}\\`);
+        });
+      });
+      const activeExistingEntries = entriesRef.current.filter(e =>
+        activeRootKeys.has(normalizePathKey(e.watchRootPath))
+      );
+      const correlated = correlateIntegrityProbeResults(scopedProbed, activeExistingEntries, {
         watchRootResolver: fp => {
           const normFile = normalizePathKey(fp);
           return (
-            roots.find(r => {
+            activeRoots.find(r => {
               const normRoot = normalizePathKey(r);
               return normFile === normRoot || normFile.startsWith(`${normRoot}\\`);
             }) || fp
@@ -392,6 +408,7 @@ export const FolderLbaIntegrityPanel: React.FC<FolderLbaIntegrityPanelProps> = (
         refreshBaseline
       });
 
+      entriesRef.current = correlated.entries;
       setEntries(correlated.entries);
       saveIntegrityEntries(correlated.entries);
 
@@ -439,7 +456,8 @@ export const FolderLbaIntegrityPanel: React.FC<FolderLbaIntegrityPanelProps> = (
   const handleAddRoots = async (newPaths: string[]) => {
     const cleaned = newPaths.map(p => p.trim()).filter(Boolean);
     if (cleaned.length === 0) return;
-    const nextRoots = Array.from(new Set([...watchRoots, ...cleaned]));
+    const nextRoots = Array.from(new Set([...watchRootsRef.current, ...cleaned]));
+    watchRootsRef.current = nextRoots;
     setWatchRoots(nextRoots);
     saveWatchRoots(nextRoots);
     await runProbeForRoots(nextRoots, false);
@@ -510,12 +528,14 @@ export const FolderLbaIntegrityPanel: React.FC<FolderLbaIntegrityPanelProps> = (
 
   const handleRemoveRoot = (root: string) => {
     const normTarget = root.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase();
-    const nextRoots = watchRoots.filter(r => r !== root);
+    const nextRoots = watchRootsRef.current.filter(r => r !== root);
+    watchRootsRef.current = nextRoots;
     setWatchRoots(nextRoots);
     saveWatchRoots(nextRoots);
-    const nextEntries = entries.filter(
+    const nextEntries = entriesRef.current.filter(
       e => e.watchRootPath.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase() !== normTarget
     );
+    entriesRef.current = nextEntries;
     setEntries(nextEntries);
     saveIntegrityEntries(nextEntries);
   };

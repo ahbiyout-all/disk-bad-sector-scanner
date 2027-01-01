@@ -212,11 +212,16 @@ export const UsbWriteLockPanel: React.FC<UsbWriteLockPanelProps> = ({
             </h3>
             <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
               비정상 분리·보안 정책으로 생긴 <strong>소프트웨어 쓰기 잠금</strong>(OS 디스크 속성·레지스트리 WriteProtect·Dirty Bit)과
-              <strong> USB 컨트롤러/NAND 수명 만료(EOL) 하드웨어 잠금</strong>(Win32 Error 19)을 비파괴로 구분해 안전하게 복구합니다.
+              <strong> USB 컨트롤러/NAND 수명 만료(EOL) 하드웨어 잠금</strong>(Win32 Error 19)을 구분합니다.
+              {!nativeRuntime && (
+                <span className="block mt-1 text-amber-700 dark:text-amber-300 font-medium">
+                  웹 브라우저에서는 OS 디스크 속성·레지스트리를 변경할 수 없으며 오프라인 diskpart 명령어 안내로만 동작합니다.
+                </span>
+              )}
             </p>
           </div>
           <span className="font-mono text-[10px] font-semibold text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
-            {nativeRuntime ? 'NATIVE IOCTL READY' : 'SANDBOX · CLI GUIDE'}
+            {nativeRuntime ? 'NATIVE IOCTL READY' : 'OFFLINE CLI GUIDE'}
           </span>
         </div>
 

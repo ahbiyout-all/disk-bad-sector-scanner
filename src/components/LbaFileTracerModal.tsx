@@ -712,53 +712,39 @@ export const LbaFileTracerModal: React.FC<LbaFileTracerModalProps> = ({
     let lastFailureReason = '';
 
     repairCancelledRef.current = false;
+    const isRepairStale = () => repairCancelledRef.current || !isMountedRef.current || !isOpenRef.current || activeDriveIdRef.current !== targetDrive.id;
     try {
       for (let i = 0; i < targets.length; i++) {
-        if (repairCancelledRef.current || !isMountedRef.current || !isOpenRef.current) break;
+        if (isRepairStale()) break;
         const target = targets[i];
-        const res = await executeRealZeroFillRepairBlock(
-          target.blockId >= 0 ? target.blockId : i,
-          target.lba,
-          targetDrive
-        );
-
+        const res = await executeRealZeroFillRepairBlock(target.blockId >= 0 ? target.blockId : i, target.lba, targetDrive);
         if (res.success && res.verifiedZeros) {
           succeededCount++;
-          if (target.blockId >= 0) {
-            succeededBlockIds.push(target.blockId);
-            succeededLatencyMap[target.blockId] = res.latencyMs;
-          }
+          if (target.blockId >= 0) { succeededBlockIds.push(target.blockId); succeededLatencyMap[target.blockId] = res.latencyMs; }
         } else {
           failedCount++;
-          if (res.unsupportedReason) {
-            lastFailureReason = res.unsupportedReason;
-          }
+          if (res.unsupportedReason) lastFailureReason = res.unsupportedReason;
         }
-
-        if (repairCancelledRef.current || !isMountedRef.current || !isOpenRef.current) break;
+        if (isRepairStale()) break;
         setRepairProgress({ current: i + 1, total: targets.length });
       }
-
-      if (succeededBlockIds.length > 0 && onRepairSectors) {
-        onRepairSectors(targetDrive.id, Array.from(new Set(succeededBlockIds)), succeededLatencyMap);
-      }
-
-      if (!isMountedRef.current || !isOpenRef.current) return;
+      if (succeededBlockIds.length > 0 && onRepairSectors) onRepairSectors(targetDrive.id, Array.from(new Set(succeededBlockIds)), succeededLatencyMap);
+      if (!isMountedRef.current || !isOpenRef.current || activeDriveIdRef.current !== targetDrive.id) return;
 
       if (succeededCount > 0 && failedCount === 0) {
         setRepairFeedback({
           type: 'success',
-          message: `선택된 ${selectedFilesCount}개 파일 범위의 ${succeededCount}개 배드 섹터에 대해 S.M.A.R.T. 제로필 재할당(0x00 기록 및 검증)을 완료했습니다.`
+          message: `선택된 ${selectedFilesCount}개 파일 범위의 ${succeededCount}개 배드 섹터에 대해 0x00 제로필 덮어쓰기 및 검증을 완료했습니다.`
         });
       } else if (succeededCount > 0) {
         setRepairFeedback({
           type: 'warning',
-          message: `${succeededCount}개 섹터 수복 완료, ${failedCount}개 섹터 실패 (${lastFailureReason || '디스크 I/O 또는 권한 오류'}).`
+          message: `${succeededCount}개 섹터 제로필 수복 완료, ${failedCount}개 섹터 실패 (${lastFailureReason || '디스크 I/O 또는 권한 오류'}).`
         });
       } else {
         setRepairFeedback({
           type: 'error',
-          message: `제로필 재할당 실행 중단/실패: ${lastFailureReason || '물리 디스크 직접 쓰기 권한이 필요합니다.'}`
+          message: `제로필 쓰기 수복 중단/실패: ${lastFailureReason || '물리 디스크 직접 쓰기 권한이 필요합니다.'}`
         });
       }
     } catch (err) {
@@ -1549,7 +1535,7 @@ export const LbaFileTracerModal: React.FC<LbaFileTracerModalProps> = ({
                     title={
                       readOnlyLocked
                         ? '읽기 전용 포렌식 잠금이 활성화되어 제로필 섹터 수복이 차단되어 있습니다. 상단 읽기 전용 잠금 해제 후 실행하세요.'
-                        : '트리에서 선택된 파일들의 LBA 범위 내 배드섹터에 대해 S.M.A.R.T. 제로필 재할당 수복을 일괄 실행합니다'
+                        : '트리에서 선택된 파일들의 LBA 범위 내 배드섹터에 대해 0x00 제로필 덮어쓰기 수복을 일괄 실행합니다 (원본 복제 후 실행 권장)'
                     }
                   >
                     {isRepairingSelected ? (

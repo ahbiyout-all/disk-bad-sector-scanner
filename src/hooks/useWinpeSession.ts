@@ -37,6 +37,15 @@ export function useWinpeSession({
 
   const isScanningRef = useRef<boolean>(isScanning);
   isScanningRef.current = isScanning;
+  const isMountedRef = useRef<boolean>(true);
+  const powerInFlightRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const winpeSummary = useMemo(() => {
     if (!runtimeEnv?.isWinPE) return null;
@@ -103,20 +112,24 @@ export function useWinpeSession({
   );
 
   const handleConfirmWinpePower = useCallback(async () => {
-    if (!winpePowerModalAction) return;
+    if (!winpePowerModalAction || powerInFlightRef.current) return;
+    powerInFlightRef.current = true;
     setWinpeBusy(true);
     try {
       const msg = await invokeTauriExecuteWinpePower(winpePowerModalAction);
+      if (!isMountedRef.current) return;
       setWinpeActionStatus({ kind: 'info', message: msg });
       setWinpePowerModalAction(null);
     } catch (e) {
+      if (!isMountedRef.current) return;
       setWinpeActionStatus({
         kind: 'error',
         message: e instanceof Error ? e.message : String(e)
       });
       setWinpePowerModalAction(null);
     } finally {
-      setWinpeBusy(false);
+      powerInFlightRef.current = false;
+      if (isMountedRef.current) setWinpeBusy(false);
     }
   }, [winpePowerModalAction]);
 
@@ -193,11 +206,12 @@ export function useWinpeSession({
   }, [activeDrive, runtimeEnv, winpeSummary, en]);
 
   // Idle-only WinPE volume hot-plug watcher (polls lightweight Win32 volume telemetry, zero SMART/disk I/O during scans)
+  const winpeVolumeSig = (runtimeEnv?.volumes || []).map(v => v.letter).sort().join(',');
   useEffect(() => {
     if (!runtimeEnv?.isWinPE) return;
     let cancelled = false;
     let inFlight = false;
-    let prevVolSig = (runtimeEnv.volumes || []).map(v => v.letter).sort().join(',');
+    let prevVolSig = winpeVolumeSig;
     const timer = window.setInterval(async () => {
       if (isScanningRef.current || inFlight) return;
       inFlight = true;
@@ -223,7 +237,7 @@ export function useWinpeSession({
       cancelled = true;
       window.clearInterval(timer);
     };
-  }, [runtimeEnv?.isWinPE, runtimeEnv?.volumes, en, setRuntimeEnv]);
+  }, [runtimeEnv?.isWinPE, winpeVolumeSig, en, setRuntimeEnv]);
 
   return {
     winpeSummary,

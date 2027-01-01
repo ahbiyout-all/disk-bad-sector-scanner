@@ -941,15 +941,14 @@ export const SurfaceScanWorkspace: React.FC<SurfaceScanWorkspaceProps> = React.m
               <div className="lg:col-span-5 space-y-3 lg:border-l lg:border-slate-200 dark:lg:border-slate-800 lg:pl-4">
                 <div className="space-y-1.5">
                   <label className="block text-xs font-bold text-slate-700 dark:text-slate-300">
-                    {en ? 'Surface Test Method' : '검사 동작 방식 선택 (읽기·검증·쓰기)'}
+                    {en ? 'Surface Test Method (Read-Only)' : '표면 검사 동작 방식 (읽기 전용)'}
                   </label>
-                  <div className="grid grid-cols-2 gap-1.5">
+                  <div className="grid grid-cols-3 gap-1.5">
                     {(
                       [
                         { id: 'verify', label: en ? 'Verify' : '자체 검증 (Verify)', sub: en ? 'Drive internal error check' : '디스크 내부 오류 확인' },
                         { id: 'read', label: en ? 'Read' : '순차 읽기 (Read)', sub: en ? 'Standard sequential read' : '일반 읽기 속도·오류 확인' },
-                        { id: 'butterfly', label: en ? 'Butterfly' : '왕복 점검 (Butterfly)', sub: en ? 'Outer/inner seek check' : '바깥↔안쪽 헤드 점검' },
-                        { id: 'erase', label: en ? 'Safe Erase' : '안전 쓰기 (Erase)', sub: en ? 'Empty external write test' : '빈 외장 디스크 쓰기 점검' }
+                        { id: 'butterfly', label: en ? 'Butterfly' : '왕복 점검 (Butterfly)', sub: en ? 'Outer/inner seek check' : '바깥↔안쪽 헤드 점검' }
                       ] as { id: SurfaceTestType; label: string; sub: string }[]
                     ).map(mode => {
                       const selected = selectedTestType === mode.id;

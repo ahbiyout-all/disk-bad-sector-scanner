@@ -6,13 +6,21 @@
  * @license Apache-2.0
  */
 
-import React from 'react';
-import { Clock } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { Clock, Wrench } from 'lucide-react';
 import {
   ArtifactValidationState,
   formatByteSize,
-  RecoveredFileArtifact
+  RecoveredFileArtifact,
+  triggerBlobDownload
 } from '../../utils/realRecoveryEngine';
+import {
+  computeSha256HexAsync,
+  ContainerStructureReport,
+  repairCorruptJpegHeader,
+  repairFragmentedMp4,
+  validateContainerStructure
+} from '../../utils/forensicAudit';
 import {
   decodeTextWithAutoEncoding,
   detectZeroPaddedOffsetRanges,
@@ -68,6 +76,107 @@ export const WizardStep4PreviewPane: React.FC<WizardStep4PreviewPaneProps> = ({
   previewCrc32,
   previewValidation
 }) => {
+  const [previewSha256, setPreviewSha256] = useState<string | null>(null);
+  const [deepStructure, setDeepStructure] = useState<ContainerStructureReport | null>(null);
+  const [isRepairing, setIsRepairing] = useState(false);
+  const [repairFeedback, setRepairFeedback] = useState<{ ok: boolean; text: string } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setPreviewSha256(null);
+    setRepairFeedback(null);
+    if (!previewArtifact || !previewBytes || previewBytes.length === 0) return;
+    void import('../../utils/workerPool')
+      .then(({ computeSha256InWorker }) => computeSha256InWorker(previewBytes))
+      .then(hex => {
+        if (active) setPreviewSha256(hex);
+      })
+      .catch(() => {
+        if (active) void computeSha256HexAsync(previewBytes).then(hex => { if (active) setPreviewSha256(hex); });
+      });
+    return () => {
+      active = false;
+    };
+  }, [previewArtifact?.id, previewBytes]);
+
+  useEffect(() => {
+    let active = true;
+    setDeepStructure(null);
+    if (!previewArtifact || !previewBytes || previewBytes.length === 0) return;
+    const ext = (previewArtifact.extension || '').trim().toLowerCase().replace(/^\./, '');
+    if (!['png', 'jpg', 'jpeg', 'mp4', 'mov', 'pdf', 'zip', 'docx', 'xlsx', 'pptx'].includes(ext)) {
+      return;
+    }
+    void import('../../utils/workerPool')
+      .then(({ validateContainerInWorker }) => validateContainerInWorker(previewBytes, ext))
+      .then(report => {
+        if (active) setDeepStructure(report);
+      })
+      .catch(() => {
+        if (active) setDeepStructure(validateContainerStructure(previewBytes, ext));
+      });
+    return () => {
+      active = false;
+    };
+  }, [previewArtifact?.id, previewArtifact?.extension, previewBytes]);
+
+  const handleDownloadStructuralRepair = () => {
+    if (!previewArtifact || !previewBytes || isRepairing) return;
+    const ext = (previewArtifact.extension || '').trim().toLowerCase().replace(/^\./, '');
+    if (ext !== 'jpg' && ext !== 'jpeg' && ext !== 'mp4' && ext !== 'mov') return;
+    const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : 'video/mp4';
+    const outName = previewArtifact.name.replace(/(\.[^.]+)?$/i, '_repaired$1');
+    setIsRepairing(true);
+    setRepairFeedback(null);
+    void import('../../utils/workerPool')
+      .then(({ repairMediaInWorker }) => repairMediaInWorker(previewBytes, ext))
+      .then(res => {
+        triggerBlobDownload(res.repaired, outName, mime);
+        const actionSummary = res.actions?.length
+          ? res.actions.join(', ')
+          : ext === 'jpg' || ext === 'jpeg'
+          ? 'JPEG header/EOI check'
+          : 'MP4 Fast-Start/moov check';
+        setRepairFeedback({
+          ok: true,
+          text: en
+            ? `Saved ${outName} (${actionSummary})`
+            : `${outName} 저장 완료 (${actionSummary})`
+        });
+      })
+      .catch(() => {
+        try {
+          const fallbackRes =
+            ext === 'jpg' || ext === 'jpeg'
+              ? repairCorruptJpegHeader(previewBytes)
+              : repairFragmentedMp4(previewBytes);
+          triggerBlobDownload(fallbackRes.repaired, outName, mime);
+          const actionSummary = fallbackRes.actions?.length
+            ? fallbackRes.actions.join(', ')
+            : 'fallback repair';
+          setRepairFeedback({
+            ok: true,
+            text: en
+              ? `Saved ${outName} (${actionSummary})`
+              : `${outName} 저장 완료 (${actionSummary})`
+          });
+        } catch (err: unknown) {
+          setRepairFeedback({
+            ok: false,
+            text:
+              err instanceof Error
+                ? err.message
+                : en
+                ? 'Structural repair failed.'
+                : '컨테이너 구조 복구에 실패했습니다.'
+          });
+        }
+      })
+      .finally(() => {
+        setIsRepairing(false);
+      });
+  };
+
   return (
     <div
       style={{ height: `${workbenchPaneHeightPx}px` }}
@@ -433,6 +542,63 @@ export const WizardStep4PreviewPane: React.FC<WizardStep4PreviewPaneProps> = ({
               </span>
             )}
           </div>
+          {(previewSha256 || deepStructure) && (
+            <div className="flex items-center justify-between gap-2 pt-1 border-t border-slate-200/70 dark:border-slate-800/70 text-[10px]">
+              <span
+                className="truncate text-slate-500 dark:text-slate-400"
+                title={previewSha256 ? `SHA-256: ${previewSha256}` : undefined}
+              >
+                {previewSha256 ? `SHA-256 ${previewSha256.slice(0, 16)}…` : ''}
+                {deepStructure
+                  ? `${previewSha256 ? ' · ' : ''}${
+                      deepStructure.valid
+                        ? en
+                          ? 'Deep Container OK'
+                          : '컨테이너 정밀 무결성 정상'
+                        : deepStructure.warnings[0] || (en ? 'Structural Anomaly' : '컨테이너 구조 경고')
+                    }`
+                  : ''}
+              </span>
+              {deepStructure &&
+                previewBytes &&
+                !previewTruncatedHint &&
+                ((['jpg', 'jpeg'].includes((previewArtifact.extension || '').trim().toLowerCase().replace(/^\./, '')) &&
+                  (!deepStructure.details.hasDht || !deepStructure.hasFooter)) ||
+                  (['mp4', 'mov'].includes((previewArtifact.extension || '').trim().toLowerCase().replace(/^\./, '')) &&
+                    deepStructure.details.hasFtyp &&
+                    (!deepStructure.valid || deepStructure.warnings.length > 0))) && (
+                  <button
+                    type="button"
+                    disabled={isRepairing}
+                    onClick={handleDownloadStructuralRepair}
+                    className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-amber-600/15 hover:bg-amber-600/25 disabled:opacity-50 text-amber-700 dark:text-amber-300 border border-amber-500/30 font-semibold shrink-0 cursor-pointer"
+                  >
+                    <Wrench className="w-2.5 h-2.5" />
+                    <span>
+                      {isRepairing
+                        ? en
+                          ? 'Repairing…'
+                          : '복구 중…'
+                        : en
+                        ? 'Repair & Save'
+                        : '구조 복구 저장'}
+                    </span>
+                  </button>
+                )}
+            </div>
+          )}
+          {repairFeedback && (
+            <div
+              className={`text-[10px] font-mono truncate ${
+                repairFeedback.ok
+                  ? 'text-emerald-600 dark:text-emerald-400'
+                  : 'text-red-600 dark:text-red-400'
+              }`}
+              title={repairFeedback.text}
+            >
+              {repairFeedback.text}
+            </div>
+          )}
         </div>
       )}
     </div>

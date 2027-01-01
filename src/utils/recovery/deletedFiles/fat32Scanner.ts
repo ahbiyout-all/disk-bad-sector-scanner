@@ -58,9 +58,10 @@ export async function scanFat32PartitionDeletedFiles(ctx: VbrFilesystemScanConte
     spc,
     clusterBytes
   } = ctx;
+  const partBase = part.startLba * sectorSize;
   const reservedSectors = readU16Le(vbr, 14);
   const fatSizeSectors = readU32Le(vbr, 36);
-  const fat1StartOff = (part.startLba + reservedSectors) * bps;
+  const fat1StartOff = partBase + reservedSectors * bps;
   const fatHeapStartSec = reservedSectors + vbr[16] * fatSizeSectors;
   const rootCluster = readU32Le(vbr, 44);
 
@@ -91,7 +92,11 @@ export async function scanFat32PartitionDeletedFiles(ctx: VbrFilesystemScanConte
       const next = await readFat32Next(cur);
       if (next === 0 || next < 2) {
         for (let k = 1; chain.length < neededClusters; k++) {
-          chain.push(firstCluster + k);
+          const fallback = cur + k;
+          if (!seen.has(fallback)) {
+            seen.add(fallback);
+            chain.push(fallback);
+          }
         }
         break;
       }
@@ -104,7 +109,7 @@ export async function scanFat32PartitionDeletedFiles(ctx: VbrFilesystemScanConte
     let written = 0;
     for (const clus of chain) {
       if (written >= safeCap) break;
-      const off = (part.startLba + fatHeapStartSec + (clus - 2) * spc) * bps;
+      const off = partBase + (fatHeapStartSec + (clus - 2) * spc) * bps;
       const take = Math.min(clusterBytes, safeCap - written);
       const ft = await readFaultTolerantRange(target, off, take, options.badSectorRanges);
       const copyLen = Math.min(ft.bytes.length, safeCap - written);
@@ -193,7 +198,7 @@ export async function scanFat32PartitionDeletedFiles(ctx: VbrFilesystemScanConte
 
     for (const dClus of dirClusters) {
       if (dirEndReached || options.signal?.aborted) break;
-      const dirOff = (part.startLba + fatHeapStartSec + (dClus - 2) * spc) * bps;
+      const dirOff = partBase + (fatHeapStartSec + (dClus - 2) * spc) * bps;
       const dirBytes = await readMediaByteRange(target, dirOff, clusterBytes);
       const entryCount = Math.floor(dirBytes.length / 32);
 
@@ -264,7 +269,7 @@ export async function scanFat32PartitionDeletedFiles(ctx: VbrFilesystemScanConte
             let curC = firstCluster;
             for (let k = 0; k < nClus && curC >= 2 && curC < 0x0ffffff8; k++) {
               activeClusters.add(curC);
-              const cOff = (part.startLba + fatHeapStartSec + (curC - 2) * spc) * bps;
+              const cOff = partBase + (fatHeapStartSec + (curC - 2) * spc) * bps;
               activeByteSpansRaw.push({ start: cOff, end: cOff + clusterBytes });
               const nxt = await readFat32Next(curC);
               if (nxt < 2 || nxt >= 0x0ffffff8) break;
@@ -280,7 +285,7 @@ export async function scanFat32PartitionDeletedFiles(ctx: VbrFilesystemScanConte
               const actExt = (activeFull.includes('.') ? activeFull.split('.').pop() : activeExt3)?.toLowerCase() || 'bin';
               const actCat = classifyExtensionCategory(actExt);
               if (rbKey.kind === 'R') {
-                const dataOffset = (part.startLba + fatHeapStartSec + (firstCluster - 2) * spc) * bps;
+                const dataOffset = partBase + (fatHeapStartSec + (firstCluster - 2) * spc) * bps;
                 pendingFat.push({
                   id: `fat32-rb-${part.startLba}-${dClus}-${entryGlobalIdx}`,
                   name: activeFull,
@@ -294,7 +299,7 @@ export async function scanFat32PartitionDeletedFiles(ctx: VbrFilesystemScanConte
                   fromDeletedDir: dir.fromDeletedDir
                 });
               } else if (rbKey.kind !== 'I' && matchesCategoryFilter(actCat, filter)) {
-                const dataOffset = (part.startLba + fatHeapStartSec + (firstCluster - 2) * spc) * bps;
+                const dataOffset = partBase + (fatHeapStartSec + (firstCluster - 2) * spc) * bps;
                 pendingActiveFat.push({
                   id: `fat32-act-${part.startLba}-${dClus}-${entryGlobalIdx}`,
                   name: activeFull,
@@ -327,7 +332,7 @@ export async function scanFat32PartitionDeletedFiles(ctx: VbrFilesystemScanConte
 
         if (isSubDir) {
           if (firstCluster >= 2 && shortName !== '.' && shortName !== '..' && !visitedDirs.has(firstCluster)) {
-            const subOff = (part.startLba + fatHeapStartSec + (firstCluster - 2) * spc) * bps;
+            const subOff = partBase + (fatHeapStartSec + (firstCluster - 2) * spc) * bps;
             const subProbe = await readMediaByteRange(target, subOff, bps);
             if (looksLikeFat32DirCluster(subProbe)) {
               const isRbFolder = extractRecycleBinKey(reconstructedName).kind === 'R';
@@ -356,7 +361,7 @@ export async function scanFat32PartitionDeletedFiles(ctx: VbrFilesystemScanConte
         const category = classifyExtensionCategory(ext);
         if (delRbKey.kind !== 'R' && !matchesCategoryFilter(category, filter)) continue;
 
-        const dataOffset = (part.startLba + fatHeapStartSec + (firstCluster - 2) * spc) * bps;
+        const dataOffset = partBase + (fatHeapStartSec + (firstCluster - 2) * spc) * bps;
         if (hasLfnMatch) {
           knownNameHints.push({
             name: reconstructedName,
@@ -432,10 +437,11 @@ export async function scanFat32PartitionDeletedFiles(ctx: VbrFilesystemScanConte
     const hasData = probe.length > 0 && probe.some(b => b !== 0);
 
     const clusterRanges = [
-      {
-        startLba: Math.floor(pf.dataOffset / sectorSize),
-        endLba: Math.floor(pf.dataOffset / sectorSize) + Math.max(1, neededClus * spc) - 1
-      }
+      (() => {
+        const startLba = Math.floor(pf.dataOffset / sectorSize);
+        const endByte = pf.dataOffset + Math.max(1, neededClus * clusterBytes);
+        return { startLba, endLba: Math.max(startLba, Math.ceil(endByte / sectorSize) - 1) };
+      })()
     ];
 
     let collisionState: ArtifactCollisionState = 'intact';
@@ -502,7 +508,13 @@ export async function scanFat32PartitionDeletedFiles(ctx: VbrFilesystemScanConte
           chain.push(cur);
           const next = await readFat32Next(cur);
           if (next === 0 || next < 2) {
-            for (let k = 1; chain.length < neededClusters; k++) chain.push(pf.firstCluster + k);
+            for (let k = 1; chain.length < neededClusters; k++) {
+              const fallback = cur + k;
+              if (!seen.has(fallback)) {
+                seen.add(fallback);
+                chain.push(fallback);
+              }
+            }
             break;
           }
           cur = next;
@@ -513,7 +525,7 @@ export async function scanFat32PartitionDeletedFiles(ctx: VbrFilesystemScanConte
         // Merge contiguous FAT32 clusters into byte spans for fast streaming
         const spans: Array<{ byteOffset: number; byteLength: number }> = [];
         for (const c of chain) {
-          const off = (part.startLba + fatHeapStartSec + (c - 2) * spc) * bps;
+          const off = partBase + (fatHeapStartSec + (c - 2) * spc) * bps;
           const prev = spans[spans.length - 1];
           if (prev && prev.byteOffset + prev.byteLength === off) {
             prev.byteLength += clusterBytes;
@@ -536,10 +548,11 @@ export async function scanFat32PartitionDeletedFiles(ctx: VbrFilesystemScanConte
   for (const pa of pendingActiveFat) {
     const neededClus = Math.min(128, Math.max(1, Math.ceil(pa.fileSize / clusterBytes)));
     const clusterRanges = [
-      {
-        startLba: Math.floor(pa.dataOffset / sectorSize),
-        endLba: Math.floor(pa.dataOffset / sectorSize) + Math.max(1, neededClus * spc) - 1
-      }
+      (() => {
+        const startLba = Math.floor(pa.dataOffset / sectorSize);
+        const endByte = pa.dataOffset + Math.max(1, neededClus * clusterBytes);
+        return { startLba, endLba: Math.max(startLba, Math.ceil(endByte / sectorSize) - 1) };
+      })()
     ];
     const badOverlap = findBadSectorOverlap(clusterRanges, options.badSectorRanges);
     const cState: ArtifactCollisionState = badOverlap.overlaps ? 'bad_sector_overlap' : 'intact';
@@ -581,7 +594,13 @@ export async function scanFat32PartitionDeletedFiles(ctx: VbrFilesystemScanConte
           chain.push(cur);
           const next = await readFat32Next(cur);
           if (next === 0 || next < 2) {
-            for (let k = 1; chain.length < neededClusters; k++) chain.push(pa.firstCluster + k);
+            for (let k = 1; chain.length < neededClusters; k++) {
+              const fallback = cur + k;
+              if (!seen.has(fallback)) {
+                seen.add(fallback);
+                chain.push(fallback);
+              }
+            }
             break;
           }
           cur = next;
@@ -591,7 +610,7 @@ export async function scanFat32PartitionDeletedFiles(ctx: VbrFilesystemScanConte
         }
         const spans: Array<{ byteOffset: number; byteLength: number }> = [];
         for (const c of chain) {
-          const off = (part.startLba + fatHeapStartSec + (c - 2) * spc) * bps;
+          const off = partBase + (fatHeapStartSec + (c - 2) * spc) * bps;
           const prev = spans[spans.length - 1];
           if (prev && prev.byteOffset + prev.byteLength === off) {
             prev.byteLength += clusterBytes;

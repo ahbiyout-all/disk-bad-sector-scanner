@@ -73,7 +73,6 @@ export async function scanNtfsPartitionDeletedFiles(ctx: VbrFilesystemScanContex
     emitProgressWithLiveFiles,
     vbr,
     vbrInfo,
-    spc,
     clusterBytes
   } = ctx;
   const ntfsCursor = continuationFrom?.partitionCursors.find(
@@ -455,8 +454,8 @@ export async function scanNtfsPartitionDeletedFiles(ctx: VbrFilesystemScanContex
               const fn = decodeUtf16LeSegment(buf, pos + nameOff, nameLen / 2, pos + recLen);
               if (fn && mftRec > 0) {
                 const prev = usnHits.get(mftRec);
-                const isDelReason = (reason & 0x00009000) !== 0;
-                if (!prev || isBetterFilename(fn, prev.name) || (isDelReason && (prev.reason & 0x00009000) === 0)) {
+                const isDelReason = (reason & 0x00001200) !== 0;
+                if (!prev || isBetterFilename(fn, prev.name) || (isDelReason && (prev.reason & 0x00001200) === 0)) {
                   usnHits.set(mftRec, { name: fn, parent: pRec, tsIso, reason });
                 }
                 const cached = nameCache.get(mftRec);
@@ -473,13 +472,13 @@ export async function scanNtfsPartitionDeletedFiles(ctx: VbrFilesystemScanContex
             if (nameLen >= 2 && nameOff >= 76 && nameOff + nameLen <= recLen) {
               const mftRec = readU32Le(buf, pos + 8);
               const pRec = readU32Le(buf, pos + 24);
-              const tsIso = filetimeToIso(readU64Le(buf, pos + 40));
-              const reason = readU32Le(buf, pos + 48);
+              const tsIso = filetimeToIso(readU64Le(buf, pos + 48));
+              const reason = readU32Le(buf, pos + 56);
               const fn = decodeUtf16LeSegment(buf, pos + nameOff, nameLen / 2, pos + recLen);
               if (fn && mftRec > 0) {
                 const prev = usnHits.get(mftRec);
-                const isDelReason = (reason & 0x00009000) !== 0;
-                if (!prev || isBetterFilename(fn, prev.name) || (isDelReason && (prev.reason & 0x00009000) === 0)) {
+                const isDelReason = (reason & 0x00001200) !== 0;
+                if (!prev || isBetterFilename(fn, prev.name) || (isDelReason && (prev.reason & 0x00001200) === 0)) {
                   usnHits.set(mftRec, { name: fn, parent: pRec, tsIso, reason });
                 }
                 const cached = nameCache.get(mftRec);
@@ -693,8 +692,9 @@ export async function scanNtfsPartitionDeletedFiles(ctx: VbrFilesystemScanContex
     const clusterRanges: Array<{ startLba: number; endLba: number }> = rec.isResidentData
       ? [{ startLba: Math.floor(mftStartBytes / sectorSize), endLba: Math.floor(mftStartBytes / sectorSize) }]
       : rec.dataRuns.map(r => {
-          const sLba = part.startLba + r.lcnStart * spc;
-          return { startLba: sLba, endLba: sLba + Math.max(1, r.clusterCount * spc) - 1 };
+          const startByte = part.startLba * sectorSize + r.lcnStart * clusterBytes;
+          const sLba = Math.floor(startByte / sectorSize);
+          return { startLba: sLba, endLba: Math.max(sLba, Math.ceil((startByte + Math.max(1, r.clusterCount * clusterBytes)) / sectorSize) - 1) };
         });
 
     let collisionState: ArtifactCollisionState = 'intact';
@@ -921,8 +921,9 @@ export async function scanNtfsPartitionDeletedFiles(ctx: VbrFilesystemScanContex
     const clusterRanges: Array<{ startLba: number; endLba: number }> = rec.isResidentData
       ? [{ startLba: Math.floor(mftStartBytes / sectorSize), endLba: Math.floor(mftStartBytes / sectorSize) }]
       : rec.dataRuns.map(r => {
-          const sLba = part.startLba + r.lcnStart * spc;
-          return { startLba: sLba, endLba: sLba + Math.max(1, r.clusterCount * spc) - 1 };
+          const startByte = part.startLba * sectorSize + r.lcnStart * clusterBytes;
+          const sLba = Math.floor(startByte / sectorSize);
+          return { startLba: sLba, endLba: Math.max(sLba, Math.ceil((startByte + Math.max(1, r.clusterCount * clusterBytes)) / sectorSize) - 1) };
         });
 
     const badOverlap = findBadSectorOverlap(clusterRanges, options.badSectorRanges);

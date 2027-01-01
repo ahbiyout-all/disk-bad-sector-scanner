@@ -53,9 +53,12 @@ export const WizardResizeHandles: React.FC<WizardResizeHandlesProps> = ({ en, on
   </>
 );
 
+import type { RecoveryUiMode } from '../../types';
+
 export interface WizardStepIndicatorProps {
   en: boolean;
   step: number;
+  wizardUiMode?: RecoveryUiMode;
   isExecuting: boolean;
   canProceedFromStep2: boolean;
   hasPreservedResults: boolean;
@@ -66,29 +69,45 @@ export interface WizardStepIndicatorProps {
 export const WizardStepIndicator: React.FC<WizardStepIndicatorProps> = ({
   en,
   step,
+  wizardUiMode = 'expert',
   isExecuting,
   canProceedFromStep2,
   hasPreservedResults,
   recoveredCount,
   onSelectStep
 }) => {
-  const steps = [
-    { s: 1, label: en ? '1. Scenario' : '1. 복구 시나리오', enabled: !isExecuting },
-    { s: 2, label: en ? '2. Target Media' : '2. 대상 디스크/이미지', enabled: !isExecuting },
-    {
-      s: 3,
-      label: en ? '3. Options' : '3. 상세 옵션',
-      enabled: !isExecuting && (step >= 3 || canProceedFromStep2 || hasPreservedResults)
-    },
-    {
-      s: 4,
-      label: en ? '4. Results & Save' : '4. 결과 및 추출',
-      enabled: hasPreservedResults || isExecuting || step === 4
-    }
-  ];
+  const isEasyThreeStep = wizardUiMode === 'easy' && step !== 3;
+  const steps = isEasyThreeStep
+    ? [
+        { s: 1, label: en ? '1. What Happened?' : '1. 어떤 상황인가요?', enabled: !isExecuting },
+        { s: 2, label: en ? '2. Choose Drive / Image' : '2. 드라이브 · 이미지 선택', enabled: !isExecuting },
+        {
+          s: 4,
+          label: en ? '3. Preview & Save' : '3. 미리보기 · 저장',
+          enabled: hasPreservedResults || isExecuting || step === 4
+        }
+      ]
+    : [
+        { s: 1, label: en ? '1. Scenario' : '1. 복구 시나리오', enabled: !isExecuting },
+        { s: 2, label: en ? '2. Target Media' : '2. 대상 디스크/이미지', enabled: !isExecuting },
+        {
+          s: 3,
+          label: en ? '3. Options' : '3. 상세 옵션',
+          enabled: !isExecuting && (step >= 3 || canProceedFromStep2 || hasPreservedResults)
+        },
+        {
+          s: 4,
+          label: en ? '4. Results & Save' : '4. 결과 및 추출',
+          enabled: hasPreservedResults || isExecuting || step === 4
+        }
+      ];
 
   return (
-    <div className="grid grid-cols-4 border-b border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-[#0B101D] text-xs font-semibold shrink-0">
+    <div
+      className={`grid ${
+        isEasyThreeStep ? 'grid-cols-3' : 'grid-cols-4'
+      } border-b border-slate-200 dark:border-slate-800 bg-slate-100/70 dark:bg-[#0B101D] text-xs font-semibold shrink-0`}
+    >
       {steps.map(item => {
         const isCurrent = step === item.s;
         const isStep4WithResults = item.s === 4 && hasPreservedResults && !isCurrent;
@@ -107,7 +126,7 @@ export const WizardStepIndicator: React.FC<WizardStepIndicatorProps> = ({
                   : `${item.label} 단계로 이동 (기존 결과 유지)`
                 : undefined
             }
-            className={`py-2.5 px-3 text-center truncate border-r last:border-r-0 border-slate-200 dark:border-slate-800 transition-colors flex items-center justify-center gap-1.5 ${
+            className={`py-2.5 px-3 text-center truncate border-r last:border-r-0 border-slate-200 dark:border-slate-800 transition-colors flex items-center justify-center gap-1.5 whitespace-nowrap ${
               isCurrent
                 ? 'bg-blue-600 text-white font-bold cursor-default'
                 : isStep4WithResults
@@ -121,8 +140,8 @@ export const WizardStepIndicator: React.FC<WizardStepIndicatorProps> = ({
           >
             <span className="truncate">{item.label}</span>
             {item.s === 4 && recoveredCount > 0 && (
-              <span className={`font-mono tabular-nums text-[10px] ${isCurrent ? 'text-blue-100' : 'text-emerald-600 dark:text-emerald-400'}`}>
-                ({recoveredCount})
+              <span className={`font-mono tabular-nums text-[10px] shrink-0 ${isCurrent ? 'text-blue-100' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                ({recoveredCount.toLocaleString()})
               </span>
             )}
           </button>
@@ -134,6 +153,7 @@ export const WizardStepIndicator: React.FC<WizardStepIndicatorProps> = ({
 
 export interface WizardPreservedResultsBannerProps {
   en: boolean;
+  wizardUiMode?: RecoveryUiMode;
   recoveredCount: number;
   logCount: number;
   onReturnToResults: () => void;
@@ -141,6 +161,7 @@ export interface WizardPreservedResultsBannerProps {
 
 export const WizardPreservedResultsBanner: React.FC<WizardPreservedResultsBannerProps> = ({
   en,
+  wizardUiMode = 'expert',
   recoveredCount,
   logCount,
   onReturnToResults
@@ -148,8 +169,12 @@ export const WizardPreservedResultsBanner: React.FC<WizardPreservedResultsBanner
   <div className="p-2.5 rounded-md border border-emerald-500/30 bg-emerald-500/10 flex flex-wrap items-center justify-between gap-2 text-xs">
     <div className="flex items-center gap-2 text-emerald-700 dark:text-emerald-300 font-semibold min-w-0">
       <CheckCircle2 className="w-4 h-4 shrink-0" />
-      <span className="truncate">
-        {en
+      <span className="truncate tabular-nums">
+        {wizardUiMode === 'easy'
+          ? en
+            ? `Your previous results are still ready (${recoveredCount.toLocaleString()} item(s) found).`
+            : `방금 찾은 파일 결과(${recoveredCount.toLocaleString()}개)가 그대로 보관되어 있습니다.`
+          : en
           ? `Current results preserved (${recoveredCount} recovered item(s) · ${logCount} log lines). Moving between steps keeps all scan data intact.`
           : `현재 스캔/문서 결과(${recoveredCount}개 파일 · 로그 ${logCount}줄)가 보존되어 있습니다. 단계 이동 시에도 결과가 유지됩니다.`}
       </span>
@@ -159,7 +184,11 @@ export const WizardPreservedResultsBanner: React.FC<WizardPreservedResultsBanner
       onClick={onReturnToResults}
       className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
     >
-      <span>{en ? 'Return to Step 4 Results' : '4단계 결과 화면으로 이동'}</span>
+      <span>
+        {wizardUiMode === 'easy'
+          ? en ? 'Back to Found Files' : '찾은 파일 화면으로 돌아가기'
+          : en ? 'Return to Step 4 Results' : '4단계 결과 화면으로 이동'}
+      </span>
       <ArrowRight className="w-3 h-3" />
     </button>
   </div>

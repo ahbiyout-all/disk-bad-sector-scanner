@@ -32,6 +32,7 @@ import {
   inspectEncryptedVolumesOnTarget,
   unlockBitLockerVolume,
   unlockLuksVolume,
+  unlockVeraCryptVolume,
   validateBitLockerRecoveryPassword
 } from '../utils/volumeCryptoDecryptor';
 
@@ -79,6 +80,12 @@ export const VolumeUnlockModal: React.FC<VolumeUnlockModalProps> = ({
   const [luksKeyfileBytes, setLuksKeyfileBytes] = useState<Uint8Array | null>(null);
   const [luksKeyfileName, setLuksKeyfileName] = useState<string>('');
 
+  // VeraCrypt / TrueCrypt unlock inputs
+  const [vcPassphrase, setVcPassphrase] = useState<string>('');
+  const [vcPim, setVcPim] = useState<string>('');
+  const [vcHashAlg, setVcHashAlg] = useState<'sha512' | 'sha256'>('sha512');
+  const [vcIsTrueCrypt, setVcIsTrueCrypt] = useState<boolean>(false);
+
   const [showSecretText, setShowSecretText] = useState<boolean>(false);
   const [isUnlocking, setIsUnlocking] = useState<boolean>(false);
   const [unlockPct, setUnlockPct] = useState<number>(0);
@@ -92,6 +99,7 @@ export const VolumeUnlockModal: React.FC<VolumeUnlockModalProps> = ({
   isOpenRef.current = isOpen;
   const inspectReqIdRef = useRef<number>(0);
   const unlockReqIdRef = useRef<number>(0);
+  const unlockAbortRef = useRef<AbortController | null>(null);
   const blBekBytesRef = useRef<Uint8Array | null>(null);
   const luksKeyfileBytesRef = useRef<Uint8Array | null>(null);
 
@@ -99,6 +107,8 @@ export const VolumeUnlockModal: React.FC<VolumeUnlockModalProps> = ({
     setBlRecoveryKey('');
     setBlPassphrase('');
     setLuksPassphrase('');
+    setVcPassphrase('');
+    setVcPim('');
     if (blBekBytesRef.current) {
       blBekBytesRef.current.fill(0);
       blBekBytesRef.current = null;
@@ -120,6 +130,8 @@ export const VolumeUnlockModal: React.FC<VolumeUnlockModalProps> = ({
       isMountedRef.current = false;
       inspectReqIdRef.current += 1;
       unlockReqIdRef.current += 1;
+      unlockAbortRef.current?.abort();
+      unlockAbortRef.current = null;
       if (blBekBytesRef.current) {
         blBekBytesRef.current.fill(0);
         blBekBytesRef.current = null;
@@ -158,6 +170,8 @@ export const VolumeUnlockModal: React.FC<VolumeUnlockModalProps> = ({
   useEffect(() => {
     inspectReqIdRef.current += 1;
     unlockReqIdRef.current += 1;
+    unlockAbortRef.current?.abort();
+    unlockAbortRef.current = null;
     wipeAllInputSecrets();
     if (isOpen) {
       setUnlockError(null);
@@ -226,6 +240,9 @@ export const VolumeUnlockModal: React.FC<VolumeUnlockModalProps> = ({
   const handleUnlockSelected = async () => {
     if (!mediaTarget || !selectedCandidate || isUnlocking) return;
     const reqId = ++unlockReqIdRef.current;
+    unlockAbortRef.current?.abort();
+    const unlockAbort = new AbortController();
+    unlockAbortRef.current = unlockAbort;
     const isStale = () =>
       !isMountedRef.current || !isOpenRef.current || unlockReqIdRef.current !== reqId;
 
@@ -248,6 +265,24 @@ export const VolumeUnlockModal: React.FC<VolumeUnlockModalProps> = ({
           recoveryPassword: blAuthMode === 'recovery_key' ? blRecoveryKey : undefined,
           passphrase: blAuthMode === 'passphrase' ? blPassphrase : undefined,
           bekKeyBytes: blAuthMode === 'bek_file' && blBekBytes ? blBekBytes : undefined,
+          signal: unlockAbort.signal,
+          onProgress: (pct, msg) => {
+            if (isStale()) return;
+            setUnlockPct(pct);
+            setUnlockStatus(msg);
+          }
+        });
+      } else if (selectedCandidate.kind === 'VeraCrypt') {
+        const pimNum = vcPim.trim() ? Math.max(0, parseInt(vcPim.trim(), 10) || 0) : 0;
+        overlay = await unlockVeraCryptVolume(mediaTarget, {
+          volumeOffsetBytes: selectedCandidate.volumeOffsetBytes,
+          volumeLengthBytes: selectedCandidate.volumeLengthBytes,
+          label: selectedCandidate.label,
+          passphrase: vcPassphrase,
+          pim: pimNum,
+          hashAlg: vcHashAlg,
+          isTrueCrypt: vcIsTrueCrypt,
+          signal: unlockAbort.signal,
           onProgress: (pct, msg) => {
             if (isStale()) return;
             setUnlockPct(pct);
@@ -261,6 +296,7 @@ export const VolumeUnlockModal: React.FC<VolumeUnlockModalProps> = ({
           label: selectedCandidate.label,
           passphrase: luksAuthMode === 'passphrase' ? luksPassphrase : undefined,
           keyfileBytes: luksAuthMode === 'keyfile' && luksKeyfileBytes ? luksKeyfileBytes : undefined,
+          signal: unlockAbort.signal,
           onProgress: (pct, msg) => {
             if (isStale()) return;
             setUnlockPct(pct);
@@ -275,6 +311,8 @@ export const VolumeUnlockModal: React.FC<VolumeUnlockModalProps> = ({
       setBlRecoveryKey('');
       setBlPassphrase('');
       setLuksPassphrase('');
+      setVcPassphrase('');
+      setVcPim('');
       if (blBekBytesRef.current) {
         blBekBytesRef.current.fill(0);
         blBekBytesRef.current = null;
@@ -284,7 +322,9 @@ export const VolumeUnlockModal: React.FC<VolumeUnlockModalProps> = ({
         luksKeyfileBytesRef.current = null;
       }
       setBlBekBytes(null);
+      setBlBekFileName('');
       setLuksKeyfileBytes(null);
+      setLuksKeyfileName('');
       setUnlockPct(100);
       setUnlockStatus(
         en
@@ -419,8 +459,8 @@ export const VolumeUnlockModal: React.FC<VolumeUnlockModalProps> = ({
 
           <div className="p-2.5 rounded-md border border-blue-200 dark:border-blue-800/60 bg-blue-50/70 dark:bg-blue-950/25 text-[11px] text-slate-700 dark:text-slate-300 leading-relaxed">
             {en
-              ? 'Offline helper for raw images using recovery keys or standard passphrases. For TPM-protected BitLocker or LUKS2 Argon2id volumes, OS-native tools are faster and more reliable: '
-              : '복구 키·표준 암호 기반 오프라인 이미지(.img/.dd) 보조 해제용입니다. TPM 연동 BitLocker나 LUKS2 Argon2id 볼륨은 OS 기본 도구가 훨씬 빠르고 안정적입니다: '}
+              ? 'Pure-TypeScript offline unlock supports BitLocker, LUKS1/LUKS2 (PBKDF2 & Argon2id/Argon2i up to 512 MiB), and VeraCrypt/TrueCrypt (AES-XTS-256). TPM-only BitLocker still requires: '
+              : 'BitLocker · LUKS1/LUKS2(PBKDF2 및 512 MiB 이하 Argon2id/Argon2i) · VeraCrypt/TrueCrypt 오프라인 복호화를 지원합니다. TPM 전용 BitLocker는 OS 도구가 필요합니다: '}
             <span className="font-mono text-[10px] text-blue-700 dark:text-blue-300">
               manage-bde -unlock E: -RecoveryPassword … / cryptsetup open …
             </span>
@@ -612,7 +652,11 @@ export const VolumeUnlockModal: React.FC<VolumeUnlockModalProps> = ({
                             ref={bekInputRef}
                             type="file"
                             className="hidden"
-                            onChange={e => void handleLoadKeyBytes(e.target.files?.[0], 'bek')}
+                            onChange={e => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              void handleLoadKeyBytes(file, 'bek');
+                            }}
                           />
                           <button
                             type="button"
@@ -626,6 +670,64 @@ export const VolumeUnlockModal: React.FC<VolumeUnlockModalProps> = ({
                           </button>
                         </div>
                       )}
+                    </>
+                  ) : selectedCandidate.kind === 'APFS_Encrypted' ? (
+                    <div className="p-3 rounded border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300 text-[11px] leading-relaxed">
+                      {en
+                        ? 'Apple APFS FileVault2 encrypted volume detected. Apple Secure Enclave / keybag unlocking requires macOS Recovery Key or DiskArbitration mount prior to scanning.'
+                        : 'Apple APFS FileVault2 암호화 볼륨입니다. Apple Keybag/복구 키 복호화는 macOS 환경에서 볼륨을 잠금 해제한 뒤 이미지를 마운트해 스캔해야 합니다.'}
+                    </div>
+                  ) : selectedCandidate.kind === 'VeraCrypt' ? (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-bold text-slate-800 dark:text-slate-200">
+                          {en ? 'VeraCrypt / TrueCrypt Unlock' : 'VeraCrypt / TrueCrypt 헤더 복호화'}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          <select
+                            value={vcHashAlg}
+                            onChange={e => setVcHashAlg(e.target.value as 'sha512' | 'sha256')}
+                            className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] font-mono"
+                          >
+                            <option value="sha512">SHA-512</option>
+                            <option value="sha256">SHA-256</option>
+                          </select>
+                          <label className="inline-flex items-center gap-1 text-[11px] text-slate-600 dark:text-slate-300 cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={vcIsTrueCrypt}
+                              onChange={e => setVcIsTrueCrypt(e.target.checked)}
+                            />
+                            <span>TrueCrypt</span>
+                          </label>
+                        </div>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                        <div className="sm:col-span-2 relative">
+                          <input
+                            type={showSecretText ? 'text' : 'password'}
+                            value={vcPassphrase}
+                            onChange={e => setVcPassphrase(e.target.value)}
+                            placeholder={en ? 'Enter VeraCrypt passphrase...' : 'VeraCrypt / TrueCrypt 암호 입력...'}
+                            className="w-full pl-3 pr-9 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowSecretText(prev => !prev)}
+                            className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                          >
+                            {showSecretText ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                          </button>
+                        </div>
+                        <input
+                          type="number"
+                          min={0}
+                          value={vcPim}
+                          onChange={e => setVcPim(e.target.value)}
+                          placeholder={en ? 'PIM (optional)' : 'PIM (선택, 기본 0)'}
+                          className="w-full px-3 py-2 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 font-mono text-xs"
+                        />
+                      </div>
                     </>
                   ) : (
                     <>
@@ -660,10 +762,10 @@ export const VolumeUnlockModal: React.FC<VolumeUnlockModalProps> = ({
                       </div>
 
                       {selectedCandidate.luksSummary?.hasArgon2Only && (
-                        <div className="p-2.5 rounded border border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300 text-[11px]">
+                        <div className="p-2.5 rounded border border-blue-500/40 bg-blue-500/10 text-blue-800 dark:text-blue-200 text-[11px]">
                           {en
-                            ? 'All active keyslots in this LUKS2 header use Argon2id/Argon2i. Pure WebCrypto PBKDF2 slots are required for browser-side unlock.'
-                            : '감지된 LUKS2 컨테이너의 모든 활성 키슬롯이 Argon2id/Argon2i를 사용합니다. 브라우저 복호화는 PBKDF2 키슬롯(cryptsetup luksAddKey --pbkdf pbkdf2)이 필요합니다.'}
+                            ? 'LUKS2 Argon2id/Argon2i KDF detected — pure-TS Argon2 derivation is supported up to 512 MiB slot memory.'
+                            : 'LUKS2 Argon2id/Argon2i 키슬롯이 감지되었습니다 — 순수 TypeScript Argon2 엔진으로 최대 512 MiB 메모리 슬롯까지 직접 복호화를 지원합니다.'}
                         </div>
                       )}
 
@@ -690,7 +792,11 @@ export const VolumeUnlockModal: React.FC<VolumeUnlockModalProps> = ({
                             ref={luksKeyInputRef}
                             type="file"
                             className="hidden"
-                            onChange={e => void handleLoadKeyBytes(e.target.files?.[0], 'luks')}
+                            onChange={e => {
+                              const file = e.target.files?.[0];
+                              e.target.value = '';
+                              void handleLoadKeyBytes(file, 'luks');
+                            }}
                           />
                           <button
                             type="button"
@@ -729,30 +835,51 @@ export const VolumeUnlockModal: React.FC<VolumeUnlockModalProps> = ({
                     </div>
                   )}
 
-                  <div className="flex justify-end">
-                    <button
-                      type="button"
-                      disabled={
-                        isUnlocking ||
-                        (selectedCandidate.kind === 'BitLocker' &&
-                          blAuthMode === 'recovery_key' &&
-                          (!recoveryKeyValidation || !recoveryKeyValidation.valid)) ||
-                        (selectedCandidate.kind === 'BitLocker' && blAuthMode === 'passphrase' && !blPassphrase) ||
-                        (selectedCandidate.kind === 'BitLocker' && blAuthMode === 'bek_file' && !blBekBytes) ||
-                        (selectedCandidate.kind === 'LUKS' && luksAuthMode === 'passphrase' && !luksPassphrase) ||
-                        (selectedCandidate.kind === 'LUKS' && luksAuthMode === 'keyfile' && !luksKeyfileBytes)
-                      }
-                      onClick={() => void handleUnlockSelected()}
-                      className="px-4 py-2 rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"
-                    >
-                      <Unlock className="w-3.5 h-3.5" />
-                      <span>
-                        {isUnlocking
-                          ? en ? 'Decrypting & Verifying...' : '복호화 · 키 검증 중...'
-                          : en ? 'Unlock Encrypted Volume' : '볼륨 복호화 잠금 해제'}
-                      </span>
-                    </button>
-                  </div>
+                  {selectedCandidate.kind !== 'APFS_Encrypted' && (
+                    <div className="flex justify-end gap-2">
+                      {isUnlocking && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            unlockReqIdRef.current += 1;
+                            unlockAbortRef.current?.abort();
+                            unlockAbortRef.current = null;
+                            setIsUnlocking(false);
+                            setUnlockPct(0);
+                            setUnlockStatus(en ? 'Cancelled by user' : '사용자에 의해 취소됨');
+                            void import('../utils/workerPool').then(({ terminateCryptoWorkers }) => terminateCryptoWorkers());
+                          }}
+                          className="px-3.5 py-2 rounded-md border border-rose-500/40 bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                          <span>{en ? 'Cancel' : '취소'}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        disabled={
+                          isUnlocking ||
+                          (selectedCandidate.kind === 'BitLocker' &&
+                            blAuthMode === 'recovery_key' &&
+                            (!recoveryKeyValidation || !recoveryKeyValidation.valid)) ||
+                          (selectedCandidate.kind === 'BitLocker' && blAuthMode === 'passphrase' && !blPassphrase) ||
+                          (selectedCandidate.kind === 'BitLocker' && blAuthMode === 'bek_file' && !blBekBytes) ||
+                          (selectedCandidate.kind === 'LUKS' && luksAuthMode === 'passphrase' && !luksPassphrase) ||
+                          (selectedCandidate.kind === 'LUKS' && luksAuthMode === 'keyfile' && !luksKeyfileBytes) ||
+                          (selectedCandidate.kind === 'VeraCrypt' && !vcPassphrase)
+                        }
+                        onClick={() => void handleUnlockSelected()}
+                        className="px-4 py-2 rounded-md bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5"
+                      >
+                        <Unlock className="w-3.5 h-3.5" />
+                        <span>
+                          {isUnlocking
+                            ? en ? 'Decrypting & Verifying...' : '복호화 · 키 검증 중...'
+                            : en ? 'Unlock Encrypted Volume' : '볼륨 복호화 잠금 해제'}
+                        </span>
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 

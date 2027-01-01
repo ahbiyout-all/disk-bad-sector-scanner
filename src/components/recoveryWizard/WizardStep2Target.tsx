@@ -1,12 +1,14 @@
 import React from 'react';
 import { KeyRound, RotateCcw, ShieldAlert, Unlock, Upload } from 'lucide-react';
-import type { DiskDrive } from '../../types';
+import type { DiskDrive, RecoveryUiMode } from '../../types';
 import { buildDiagnosticFat32DiskImageBytes, isBrowserMountedDrive } from '../../utils/browserImageMount';
 import { isTauriDesktopRuntime } from '../../utils/nativeDriveEngine';
 import { DecryptedVolumeOverlay, formatByteSize } from '../../utils/realRecoveryEngine';
+import { formatFriendlyDiskLabel } from '../../utils/recoveryDisplayLabels';
 
 export interface WizardStep2TargetProps {
   en: boolean;
+  wizardUiMode?: RecoveryUiMode;
   drives: DiskDrive[];
   targetMode: 'drive' | 'file';
   onChangeTargetMode: (mode: 'drive' | 'file') => void;
@@ -23,10 +25,13 @@ export interface WizardStep2TargetProps {
   hasBaseMediaTarget: boolean;
   unlockedOverlays: DecryptedVolumeOverlay[];
   onOpenUnlockModal: () => void;
+  depthRecommendationSummary?: string;
+  onOpenAdvancedOptions?: () => void;
 }
 
 export const WizardStep2Target: React.FC<WizardStep2TargetProps> = ({
   en,
+  wizardUiMode = 'expert',
   drives,
   targetMode,
   onChangeTargetMode,
@@ -42,7 +47,9 @@ export const WizardStep2Target: React.FC<WizardStep2TargetProps> = ({
   onFileChosen,
   hasBaseMediaTarget,
   unlockedOverlays,
-  onOpenUnlockModal
+  onOpenUnlockModal,
+  depthRecommendationSummary,
+  onOpenAdvancedOptions
 }) => {
   const hasSelectableDrive = drives.some(d => isTauriDesktopRuntime() || isBrowserMountedDrive(d));
 
@@ -50,7 +57,13 @@ export const WizardStep2Target: React.FC<WizardStep2TargetProps> = ({
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-xs font-bold text-slate-700 dark:text-slate-300">
-          {en ? 'Select Physical Drive or Local Disk Image File' : '대상 물리 드라이브 또는 로컬 디스크 이미지 파일 선택'}
+          {wizardUiMode === 'easy'
+            ? en
+              ? 'Which drive or disk image do you want to recover from?'
+              : '어느 드라이브나 디스크 이미지에서 파일을 찾을까요?'
+            : en
+            ? 'Select Physical Drive or Local Disk Image File'
+            : '대상 물리 드라이브 또는 로컬 디스크 이미지 파일 선택'}
         </h3>
         {hasSelectableDrive && (
           <div className="inline-flex border border-slate-200 dark:border-slate-700 rounded overflow-hidden text-xs">
@@ -84,6 +97,7 @@ export const WizardStep2Target: React.FC<WizardStep2TargetProps> = ({
         <div className="space-y-2">
           {drives.map(d => {
             const physPath = d.hardwareSpecs?.devicePhysicalPath || d.mountPoint || d.id;
+            const friendly = formatFriendlyDiskLabel({ drive: d, en });
             return (
               <label
                 key={d.id}
@@ -103,15 +117,19 @@ export const WizardStep2Target: React.FC<WizardStep2TargetProps> = ({
                   />
                   <div className="min-w-0">
                     <div className="font-bold text-slate-900 dark:text-slate-100 truncate">
-                      {d.mountPoint ? `[${d.mountPoint}] ` : ''}{d.model} ({physPath})
+                      {wizardUiMode === 'easy' && friendly
+                        ? friendly.displayName
+                        : `${d.mountPoint ? `[${d.mountPoint}] ` : ''}${d.model} (${physPath})`}
                     </div>
-                    <div className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                      {d.capacityGb !== null ? `${d.capacityGb} GB` : 'N/A'} · FileSystem: {d.fileSystem || 'Unknown'} · Sectors: {d.totalSectors.toLocaleString()}
+                    <div className="text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums truncate">
+                      {wizardUiMode === 'easy' && friendly
+                        ? friendly.detail
+                        : `${d.capacityGb !== null ? `${d.capacityGb} GB` : 'N/A'} · FileSystem: ${d.fileSystem || 'Unknown'} · Sectors: ${d.totalSectors.toLocaleString()}`}
                     </div>
                   </div>
                 </div>
-                <span className="text-[11px] font-mono text-blue-600 dark:text-blue-400 shrink-0">
-                  {d.isExternal ? 'EXTERNAL / USB' : 'INTERNAL'}
+                <span className="text-[11px] font-mono text-blue-600 dark:text-blue-400 shrink-0 ml-2">
+                  {d.isExternal ? (en ? 'USB / External' : '외장 / USB') : en ? 'Internal' : '내장'}
                 </span>
               </label>
             );
@@ -283,6 +301,33 @@ export const WizardStep2Target: React.FC<WizardStep2TargetProps> = ({
                 : en ? 'Inspect & Unlock Volume' : '암호화 볼륨 검사 · 해제'}
             </span>
           </button>
+        </div>
+      )}
+
+      {wizardUiMode === 'easy' && hasBaseMediaTarget && (
+        <div className="p-3 rounded-md border border-blue-500/25 bg-blue-500/5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="min-w-0">
+            <div className="font-semibold text-slate-800 dark:text-slate-200">
+              {en
+                ? 'Safe Auto Scan Settings Ready'
+                : '드라이브 용량에 맞는 안전 스캔 설정이 자동으로 준비되었습니다'}
+            </div>
+            <div className="text-[11px] text-slate-500 dark:text-slate-400">
+              {depthRecommendationSummary ||
+                (en
+                  ? 'Read-only protection active · automatic depth & original folder restoration.'
+                  : '읽기 전용 보호 적용 · 권장 깊이 자동 탐색 · 원래 폴더 구조 유지')}
+            </div>
+          </div>
+          {onOpenAdvancedOptions && (
+            <button
+              type="button"
+              onClick={onOpenAdvancedOptions}
+              className="px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-[11px] font-semibold text-slate-700 dark:text-slate-300 cursor-pointer whitespace-nowrap shrink-0"
+            >
+              {en ? 'Customize Scan Options' : '세부 옵션 직접 조정'}
+            </button>
+          )}
         </div>
       )}
     </div>

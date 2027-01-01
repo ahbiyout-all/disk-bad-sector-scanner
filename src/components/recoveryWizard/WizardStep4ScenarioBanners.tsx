@@ -471,7 +471,7 @@ export const WizardStep4ScenarioBanners: React.FC<WizardStep4ScenarioBannersProp
       {resultSummary?.type === 'carving' && (
         <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
           <span className="font-bold text-blue-600 dark:text-blue-400">
-            {resultSummary.report.signatureName} (.{resultSummary.report.fileExtension}) · {resultSummary.report.confidenceScore}% · Entropy {resultSummary.report.shannonEntropy.toFixed(3)} · Hamming Flips {resultSummary.report.nearMatchBitFlips}
+            {resultSummary.report.signatureName} (.{resultSummary.report.fileExtension}) · {resultSummary.report.confidenceScore}% · Entropy {resultSummary.report.shannonEntropy.toFixed(3)} · CRC32 0x{resultSummary.report.crc32.toString(16).toUpperCase().padStart(8, '0')}
           </span>
         </div>
       )}
@@ -484,17 +484,24 @@ export const WizardStep4ScenarioBanners: React.FC<WizardStep4ScenarioBannersProp
 
       {resultSummary?.type === 'sanitize' && (
         <div className="p-3 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#090D16] flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
-          <span className="font-bold">
-            Single-LBA Check:{' '}
-            {resultSummary.audit.verify.verifiedClean
-              ? 'MATCH (0% Diff)'
-              : `Mismatch ${(
-                  (resultSummary.audit.verify.checkedBytes > 0
-                    ? resultSummary.audit.verify.residualNonMatchingBytes /
-                      resultSummary.audit.verify.checkedBytes
-                    : 0) * 100
-                ).toFixed(2)}%`}
-          </span>
+          <div className="space-y-0.5">
+            <span className="font-bold block">
+              {en ? 'Single-LBA Pattern Check (NOT NIST Erase Audit):' : '단일 섹터 바이트 비교 (전체 보안 소거 감사 아님):'}{' '}
+              {resultSummary.audit.verify.verifiedClean
+                ? 'MATCH (0% Diff)'
+                : `Mismatch ${(
+                    (resultSummary.audit.verify.checkedBytes > 0
+                      ? resultSummary.audit.verify.residualNonMatchingBytes /
+                        resultSummary.audit.verify.checkedBytes
+                      : 0) * 100
+                  ).toFixed(2)}%`}
+            </span>
+            <span className="text-[10px] font-sans text-amber-700 dark:text-amber-300 block">
+              {en
+                ? 'Compares 1 LBA only; cannot verify full-disk or SSD/NVMe FTL erasure.'
+                : '지정한 1개 섹터만 비교하므로 전체 디스크·SSD/NVMe 보안 소거를 입증하지 못합니다.'}
+            </span>
+          </div>
           <div className="flex flex-wrap items-center gap-2 font-sans">
             {canPatchImage && (
               <button

@@ -264,11 +264,12 @@ async function scanLostPartitionsRealImpl(
         }
 
         // Check Backup VBR or Root Metadata for higher axis score
+        const vbrBps = basicVbr?.bytesPerSector || sectorSize;
         if (extSig.filesystem === 'NTFS' && rd.bytes.length >= 512) {
           const mftLcn = readU64Le(rd.bytes, 0x30);
-          const spc = rd.bytes[13] || 8;
+          const clusterBytes = extSig.blockOrClusterBytes || vbrBps * 8;
           if (mftLcn > 0 && mftLcn < extSig.estimatedSectors) {
-            const mftOff = (startLba + mftLcn * spc) * sectorSize;
+            const mftOff = startLba * sectorSize + mftLcn * clusterBytes;
             if (mftOff + 512 <= totalBytes) {
               const mftHead = await readMediaByteRange(target, mftOff, 512);
               if (mftHead.length >= 4 && String.fromCharCode(...mftHead.slice(0, 4)) === 'FILE') {
@@ -276,23 +277,25 @@ async function scanLostPartitionsRealImpl(
               }
             }
           }
-          const backupNtfsLba = startLba + extSig.estimatedSectors;
-          if (backupNtfsLba < totalSectors) {
-            const bSec = await readMediaByteRange(target, backupNtfsLba * sectorSize, 512);
+          const backupNtfsOff = startLba * sectorSize + extSig.estimatedSectors * vbrBps;
+          if (backupNtfsOff + 512 <= totalBytes) {
+            const bSec = await readMediaByteRange(target, backupNtfsOff, 512);
             const bv = detectVbrBootInfo(Array.from(bSec));
             if (bv?.filesystem === 'NTFS' && bv.signatureValid) backupVbrVerified = true;
           }
         } else if (extSig.filesystem === 'FAT32') {
           const backupSec = readU16Le(rd.bytes, 50) || 6;
-          if ((startLba + backupSec + 1) * sectorSize <= totalBytes) {
-            const bSec = await readMediaByteRange(target, (startLba + backupSec) * sectorSize, 512);
+          const backupFatOff = startLba * sectorSize + backupSec * vbrBps;
+          if (backupFatOff + 512 <= totalBytes) {
+            const bSec = await readMediaByteRange(target, backupFatOff, 512);
             const bv = detectVbrBootInfo(Array.from(bSec));
             if (bv?.filesystem === 'FAT32' && bv.signatureValid) backupVbrVerified = true;
           }
           fsRootVerified = true;
         } else if (extSig.filesystem === 'exFAT') {
-          if ((startLba + 12 + 1) * sectorSize <= totalBytes) {
-            const bSec = await readMediaByteRange(target, (startLba + 12) * sectorSize, 512);
+          const backupExfatOff = startLba * sectorSize + 12 * vbrBps;
+          if (backupExfatOff + 512 <= totalBytes) {
+            const bSec = await readMediaByteRange(target, backupExfatOff, 512);
             const bv = detectVbrBootInfo(Array.from(bSec));
             if (bv?.filesystem === 'exFAT' && bv.signatureValid) backupVbrVerified = true;
           }
@@ -459,8 +462,10 @@ async function scanLostPartitionsRealImpl(
       const tailVbr = detectVbrBootInfo(Array.from(tailSec));
       if (tailVbr && tailVbr.filesystem === 'NTFS' && tailVbr.signatureValid) {
         const ntfsTotalSec = readU64Le(tailSec, 0x28);
-        if (ntfsTotalSec > 32 && ntfsTotalSec < totalSectors) {
-          const candStart = Math.max(1, tailLba - ntfsTotalSec);
+        const tailBps = tailVbr.bytesPerSector || sectorSize;
+        const ntfsPhysSectors = ntfsTotalSec > 0 ? Math.max(1, Math.ceil((ntfsTotalSec * tailBps) / sectorSize)) : 0;
+        if (ntfsTotalSec > 32 && ntfsPhysSectors > 0 && ntfsPhysSectors < totalSectors) {
+          const candStart = Math.max(1, tailLba - ntfsPhysSectors);
           if (!knownStartLbas.has(candStart)) {
             knownStartLbas.add(candStart);
             rawCandidates.push({
@@ -470,10 +475,10 @@ async function scanLostPartitionsRealImpl(
               typeName: 'NTFS (via Tail Backup VBR)',
               filesystem: 'NTFS',
               startLba: candStart,
-              endLba: candStart + ntfsTotalSec - 1,
-              sectorCount: ntfsTotalSec,
-              sizeGb: Number(((ntfsTotalSec * sectorSize) / (1024 * 1024 * 1024)).toFixed(3)),
-              sizeFormatted: formatByteSize(ntfsTotalSec * sectorSize),
+              endLba: candStart + ntfsPhysSectors - 1,
+              sectorCount: ntfsPhysSectors,
+              sizeGb: Number(((ntfsPhysSectors * sectorSize) / (1024 * 1024 * 1024)).toFixed(3)),
+              sizeFormatted: formatByteSize(ntfsPhysSectors * sectorSize),
               is4kAligned: (candStart * sectorSize) % 4096 === 0,
               vbrValid: false,
               backupVbrVerified: true,
@@ -581,12 +586,15 @@ async function scanLostPartitionsRealImpl(
         const basicVbr = detectVbrBootInfo(Array.from(sec.subarray(0, 512)));
         if (basicVbr && basicVbr.signatureValid) {
           let estSec = Math.max(1, totalSectors - candLba);
+          const basicBps = basicVbr.bytesPerSector || sectorSize;
           if (basicVbr.filesystem === 'NTFS') {
             const nt = readU64Le(sec, 0x28);
-            if (nt > 0 && nt <= totalSectors) estSec = nt;
+            const ntPhys = nt > 0 ? Math.max(1, Math.ceil((nt * basicBps) / sectorSize)) : 0;
+            if (ntPhys > 0 && ntPhys <= totalSectors) estSec = ntPhys;
           } else if (basicVbr.filesystem === 'FAT32') {
             const ft = readU32Le(sec, 32) || readU16Le(sec, 19);
-            if (ft > 0 && ft <= totalSectors) estSec = ft;
+            const ftPhys = ft > 0 ? Math.max(1, Math.ceil((ft * basicBps) / sectorSize)) : 0;
+            if (ftPhys > 0 && ftPhys <= totalSectors) estSec = ftPhys;
           }
           extSig = {
             filesystem: basicVbr.filesystem as any,
@@ -614,14 +622,26 @@ async function scanLostPartitionsRealImpl(
         const candEndLba = candLba + estSectors - 1;
         let backupVbrOk = false;
 
-        if (extSig.filesystem === 'NTFS' && candLba + estSectors < totalSectors) {
-          const bSec = await readMediaByteRange(target, (candLba + estSectors) * sectorSize, 512);
-          const bv = detectVbrBootInfo(Array.from(bSec));
-          if (bv?.filesystem === 'NTFS' && bv.signatureValid) backupVbrOk = true;
-        } else if (extSig.filesystem === 'FAT32' && (candLba + 7) * sectorSize <= totalBytes) {
-          const bSec = await readMediaByteRange(target, (candLba + 6) * sectorSize, 512);
-          const bv = detectVbrBootInfo(Array.from(bSec));
-          if (bv?.filesystem === 'FAT32' && bv.signatureValid) backupVbrOk = true;
+        const rawBps = readU16Le(sec, 11);
+        const orphanVbrBps =
+          rawBps === 512 || rawBps === 1024 || rawBps === 2048 || rawBps === 4096
+            ? rawBps
+            : sectorSize;
+        if (extSig.filesystem === 'NTFS') {
+          const backupNtfsOff = candLba * sectorSize + extSig.estimatedSectors * orphanVbrBps;
+          if (backupNtfsOff + 512 <= totalBytes) {
+            const bSec = await readMediaByteRange(target, backupNtfsOff, 512);
+            const bv = detectVbrBootInfo(Array.from(bSec));
+            if (bv?.filesystem === 'NTFS' && bv.signatureValid) backupVbrOk = true;
+          }
+        } else if (extSig.filesystem === 'FAT32') {
+          const backupSec = readU16Le(sec, 50) || 6;
+          const backupFatOff = candLba * sectorSize + backupSec * orphanVbrBps;
+          if (backupFatOff + 512 <= totalBytes) {
+            const bSec = await readMediaByteRange(target, backupFatOff, 512);
+            const bv = detectVbrBootInfo(Array.from(bSec));
+            if (bv?.filesystem === 'FAT32' && bv.signatureValid) backupVbrOk = true;
+          }
         }
 
         if (extSig.encryptedKind) {

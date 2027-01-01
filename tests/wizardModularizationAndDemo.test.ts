@@ -41,6 +41,10 @@ describe('UserRecoveryWizardModal Modularization', () => {
       assert.ok(fs.existsSync(path.join(root, relPath)), `Missing extracted module ${relPath}`);
     }
 
+    const workbenchSrc = fs.readFileSync(
+      path.join(root, 'src/components/recoveryWizard/WizardStep4Workbench.tsx'),
+      'utf8'
+    );
     assert.match(wizardSrc, /useWizardWindowLayout/);
     assert.match(wizardSrc, /WizardResizeHandles/);
     assert.match(wizardSrc, /WizardStepIndicator/);
@@ -48,7 +52,7 @@ describe('UserRecoveryWizardModal Modularization', () => {
     assert.match(wizardSrc, /WizardStep1Scenario/);
     assert.match(wizardSrc, /WizardStep2Target/);
     assert.match(wizardSrc, /WizardStep3Config/);
-    assert.match(wizardSrc, /WizardStep4PreviewPane/);
+    assert.match(`${wizardSrc}\n${workbenchSrc}`, /WizardStep4PreviewPane/);
     assert.match(wizardSrc, /WizardFooterNav/);
   });
 

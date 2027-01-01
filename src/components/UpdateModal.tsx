@@ -44,6 +44,17 @@ export const UpdateModal: React.FC<UpdateModalProps> = ({
   const downloadTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
+    if (!isOpen) {
+      if (downloadTimerRef.current) {
+        clearTimeout(downloadTimerRef.current);
+        downloadTimerRef.current = null;
+      }
+      setDownloadSuccess(null);
+      setDownloadError(null);
+    }
+  }, [isOpen]);
+
+  useEffect(() => {
     return () => {
       if (downloadTimerRef.current) {
         clearTimeout(downloadTimerRef.current);

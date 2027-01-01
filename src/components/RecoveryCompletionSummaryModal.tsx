@@ -5,10 +5,11 @@
  * @license Apache-2.0
  */
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AppLocale } from '../types';
 import { invokeTauriNativeNotification, isTauriDesktopRuntime } from '../utils/nativeDriveEngine';
 import {
+  AlertCircle,
   CheckCircle2,
   Download,
   FileCheck,
@@ -58,8 +59,16 @@ export const RecoveryCompletionSummaryModal: React.FC<RecoveryCompletionSummaryM
   onDownloadItem
 }) => {
   const en = locale === 'en';
-  const [actionNotice, setActionNotice] = useState<string | null>(null);
+  const [actionNotice, setActionNotice] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
   const [downloadingIdx, setDownloadingIdx] = useState<number | null>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!isOpen) {
@@ -215,9 +224,19 @@ export const RecoveryCompletionSummaryModal: React.FC<RecoveryCompletionSummaryM
           </div>
 
           {actionNotice && (
-            <div className="p-3 rounded-md bg-emerald-500/10 border border-emerald-500/30 text-xs font-semibold text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 shrink-0" />
-              <span>{actionNotice}</span>
+            <div
+              className={`p-3 rounded-md border text-xs font-semibold flex items-center gap-2 ${
+                actionNotice.kind === 'error'
+                  ? 'bg-red-500/10 border-red-500/30 text-red-700 dark:text-red-300'
+                  : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300'
+              }`}
+            >
+              {actionNotice.kind === 'error' ? (
+                <AlertCircle className="w-4 h-4 shrink-0" />
+              ) : (
+                <CheckCircle2 className="w-4 h-4 shrink-0" />
+              )}
+              <span>{actionNotice.text}</span>
             </div>
           )}
 
@@ -260,11 +279,24 @@ export const RecoveryCompletionSummaryModal: React.FC<RecoveryCompletionSummaryM
                                   setDownloadingIdx(idx);
                                   try {
                                     await onDownloadItem(idx, item);
-                                    setActionNotice(
-                                      en ? `Saved "${item.name}".` : `"${item.name}" 파일이 저장되었습니다.`
-                                    );
+                                    if (!isMountedRef.current) return;
+                                    setActionNotice({
+                                      kind: 'info',
+                                      text: en ? `Saved "${item.name}".` : `"${item.name}" 파일이 저장되었습니다.`
+                                    });
+                                  } catch (err) {
+                                    if (!isMountedRef.current) return;
+                                    const msg = err instanceof Error ? err.message : String(err);
+                                    setActionNotice({
+                                      kind: 'error',
+                                      text: en
+                                        ? `Failed to save "${item.name}": ${msg}`
+                                        : `"${item.name}" 저장 실패: ${msg}`
+                                    });
                                   } finally {
-                                    setDownloadingIdx(null);
+                                    if (isMountedRef.current) {
+                                      setDownloadingIdx(null);
+                                    }
                                   }
                                 }}
                                 className="px-2 py-1 rounded bg-blue-600 hover:bg-blue-500 text-white text-[10px] font-bold cursor-pointer inline-flex items-center gap-1 whitespace-nowrap disabled:opacity-50"
@@ -305,9 +337,10 @@ export const RecoveryCompletionSummaryModal: React.FC<RecoveryCompletionSummaryM
                 type="button"
                 onClick={() => {
                   onExportReport();
-                  setActionNotice(
-                    en ? 'Recovery report (.JSON) downloaded.' : '복구 결과 리포트(.JSON)가 다운로드되었습니다.'
-                  );
+                  setActionNotice({
+                    kind: 'info',
+                    text: en ? 'Recovery report (.JSON) downloaded.' : '복구 결과 리포트(.JSON)가 다운로드되었습니다.'
+                  });
                 }}
                 className="px-3.5 h-8 rounded-md border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >
@@ -320,9 +353,10 @@ export const RecoveryCompletionSummaryModal: React.FC<RecoveryCompletionSummaryM
                 type="button"
                 onClick={() => {
                   onOpenFolder();
-                  setActionNotice(
-                    en ? 'Batch export triggered for recovered items.' : '복구 가능한 파일 일괄 다운로드가 시작되었습니다.'
-                  );
+                  setActionNotice({
+                    kind: 'info',
+                    text: en ? 'Batch export triggered for recovered items.' : '복구 가능한 파일 일괄 다운로드가 시작되었습니다.'
+                  });
                 }}
                 className="px-3.5 h-8 rounded-md border border-slate-300 dark:border-slate-700 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-800 cursor-pointer flex items-center gap-1.5 whitespace-nowrap shrink-0"
               >

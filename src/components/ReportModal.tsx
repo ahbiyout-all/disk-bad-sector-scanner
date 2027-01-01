@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { SavedScanRecord, SectorBlock, SmartHistorySnapshot } from '../types';
 import {
   X,
@@ -43,6 +43,14 @@ export const ReportModal: React.FC<ReportModalProps> = ({
 }) => {
   const [isExportingPdf, setIsExportingPdf] = useState(false);
   const [exportError, setExportError] = useState<string | null>(null);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const forecastOptions = useMemo(
     () => ({ smartSnapshots, scanRecords }),
@@ -65,9 +73,9 @@ export const ReportModal: React.FC<ReportModalProps> = ({
       await exportPdfReport(record, badBlocks, forecastOptions);
     } catch (e: unknown) {
       const msg = e instanceof Error ? e.message : String(e);
-      setExportError(`PDF 보고서 내보내기 실패: ${msg}`);
+      if (isMountedRef.current) setExportError(`PDF 보고서 내보내기 실패: ${msg}`);
     } finally {
-      setIsExportingPdf(false);
+      if (isMountedRef.current) setIsExportingPdf(false);
     }
   };
 

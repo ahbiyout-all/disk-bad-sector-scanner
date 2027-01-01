@@ -12,9 +12,11 @@ extern "system" {
     fn GetDriveTypeW(lpRootPathName: *const u16) -> u32;
 }
 
+mod v5_parity_commands;
+
 #[tauri::command]
 fn get_native_engine_version() -> String {
-    "4.9.3".to_string()
+    "5.1.0".to_string()
 }
 
 static WINPE_DETECTED_CACHE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -5012,7 +5014,7 @@ async fn inspect_predictive_dll_status() -> Result<serde_json::Value, String> {
         "engineSource": "rust-parity-fallback",
         "loadedPath": null,
         "engineName": "DiskSentinelPredictive Rust Parity Engine",
-        "version": "4.9.3",
+        "version": "5.1.0",
         "abiVersion": 1,
         "capabilitiesMask": 0b1111,
         "selfTestPassed": weibull_err < 1e-9 && (slope - 2.0).abs() < 1e-6 && r2 > 0.999999,
@@ -5858,7 +5860,7 @@ async fn inspect_forensics_dll_status() -> Result<serde_json::Value, String> {
         "engineSource": "rust-parity-fallback",
         "loadedPath": null,
         "engineName": "DiskSentinelForensics Rust Parity Engine",
-        "version": "4.9.3",
+        "version": "5.1.0",
         "capabilitiesMask": 0b11111,
         "crc32SelfTestValue": check_crc,
         "crc32SelfTestPassed": check_crc == 0xCBF43926
@@ -7072,7 +7074,7 @@ async fn inspect_recovery_dll_status() -> Result<serde_json::Value, String> {
     serde_json::json!({
         "nativeDllLoaded": false,
         "dllPath": serde_json::Value::Null,
-        "version": "4.9.3-rust-parity",
+        "version": "5.1.0-rust-parity",
         "capabilityMask": 0x0F,
         "selfTestPassed": crc == 0xCBF4_3926,
         "signatureRuleCount": 16,
@@ -9093,7 +9095,7 @@ async fn inspect_integrity_dll_status() -> Result<serde_json::Value, String> {
     serde_json::json!({
         "nativeDllLoaded": false,
         "dllPath": serde_json::Value::Null,
-        "version": "4.9.3-rust-parity",
+        "version": "5.1.0-rust-parity",
         "capabilityMask": 0x0F,
         "selfTestPassed": sha_ok && crc_ok,
         "sha256KatPassed": sha_ok,
@@ -10804,7 +10806,7 @@ async fn inspect_deep_recover_dll_status() -> Result<serde_json::Value, String> 
     serde_json::json!({
         "nativeDllLoaded": false,
         "dllPath": serde_json::Value::Null,
-        "version": "4.9.3-rust-parity",
+        "version": "5.1.0-rust-parity",
         "capabilityMask": 0x1FF,
         "selfTestPassed": crc == 0xCBF4_3926,
         "supportedSignatureCount": 24,
@@ -12471,7 +12473,13 @@ fn main() {
             sync_tray_guardian_state,
             send_native_os_notification,
             open_recovery_wizard_window,
-            close_recovery_wizard_window
+            close_recovery_wizard_window,
+            v5_parity_commands::v5_inspect_virtual_container,
+            v5_parity_commands::v5_inspect_multi_os_fs,
+            v5_parity_commands::v5_auto_detect_raid,
+            v5_parity_commands::v5_validate_forensic_container,
+            v5_parity_commands::v5_repair_media_container,
+            v5_parity_commands::v5_argon2_derive_hex
         ])
         .build(tauri::generate_context!())
         .expect("error while building Disk Bad Sector Scanner tauri application")

@@ -1,7 +1,7 @@
 # Disk Bad Sector Scanner - Project Implementation Roadmap (ROADMAP.md)
 
 - **Application**: Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기)
-- **Current Version**: v4.9.3 (Original Filename & Directory Path Recovery Maximization & Full Version Parity)
+- **Current Version**: v4.9.4 (Virtual Containers, Multi-OS FS, RAID, Argon2id/VeraCrypt, Forensic Audit & Deep Audit Parity)
 - **Author**: AhBiYout (GitHub: [AhBiYout-all](https://github.com/AhBiYout-all))
 - **Affiliation**: CISNet (https://www.cisnet.co.kr)
 - **Official Blog**: https://ahbiyoutvibe.blogspot.com/
@@ -899,5 +899,38 @@
 - **Current Status**: `VERIFIED`
 - **Remaining Blockers**: None (Windows-only Rust/C++/Inno Setup binaries not compiled inside Linux sandbox)
 
+---
 
+### [TASK-ADVANCED-RECOVERY-CONTAINERS-46] Virtual Containers, Multi-OS FS, RAID, Argon2id/VeraCrypt, Forensic Audit & Deep Audit Parity (v4.9.4)
+- **Description**: VHD/VHDX/VMDK/QCOW2/E01 가상·포렌식 이미지 컨테이너(`imageContainers.ts`), Apple HFS+/APFS · Linux XFS/Btrfs 삭제/B-Tree 스캐너(`hfsPlusScanner.ts`, `xfsScanner.ts`, `apfsScanner.ts`, `btrfsScanner.ts`), 소프트웨어 RAID 0/1/5/JBOD + 열화 XOR 복원·자동 탐지(`raidReconstructor.ts`, `RaidReconstructorPanel.tsx`), 순수 TS RFC 9106 Argon2id/Argon2i 및 LUKS2/VeraCrypt XTS-256 해제(`argon2Pure.ts`, `volumeCryptoDecryptor.ts`), 포렌식 SHA-256 중복제거·PNG/JPEG/MP4(`stco`/`co64`) 구조 복구(`forensicAudit.ts`, `WizardStep4PreviewPane.tsx`, `wizardStep4Export.ts`, `useWizardExportAndDocuments.ts`)를 구축하고, 자아성찰 심층 감사(Web Streams 데드락·E01 청크 경계·RAID XOR/BPB 자동 탐지·`readU64Be` 익스포트·스캐너 스키마·고아 모달 2종 제거)를 완료해 **`v4.9.4`**(`2026-12-30`) 전 계층 정합성을 달성.
+- **Priority**: P0
+- **Dependencies**: `[TASK-ORIGINAL-FILENAMES-45]`
+- **Target Files**:
+  - `src/utils/{imageContainers,raidReconstructor,argon2Pure,forensicAudit,volumeCryptoDecryptor,wizardStep4Export}.ts`
+  - `src/utils/recovery/{recoveryMediaIo,deletedFilesScanner}.ts`, `src/utils/recovery/deletedFiles/{hfsPlusScanner,xfsScanner,apfsScanner,btrfsScanner}.ts`
+  - `src/components/{RaidReconstructorPanel,ErrorLogsView,FleetOverviewDashboard,HelpGuideModal}.tsx`, `src/components/recoveryWizard/WizardStep4PreviewPane.tsx`, `src/hooks/useWizardExportAndDocuments.ts`, `src/App.tsx`
+  - `tests/advancedRecoveryAndContainers.test.ts`, `docs/*`(archive 제외), `README.md`, `package.json`, `package-lock.json`, `src/config/projectInfo.ts`, `src-tauri/*`, `src/native/*`
+- **Validation**:
+  - `npx tsc --noEmit --noUnusedLocals --noUnusedParameters`: PASS (0 errors)
+  - `npm test` (including 15/15 binary tests in `tests/advancedRecoveryAndContainers.test.ts`) & `npm run lint` & `npm run build`: PASS
+  - 14-target CI manifest/native `4.9.4` parity + `package-lock.json` parity + zero-email hygiene audit: PASS
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None (Windows-only Rust/C++/Inno Setup binaries not compiled inside Linux sandbox)
 
+---
+
+### [TASK-V5-STABILITY-SPEED-PARITY-47] Stability, Speed, Inline Web Workers, Pure-Rust WinPE Parity, Modular Splits & Benchmarks (v5.0.0)
+- **Description**: IT 수리/복구 기사(Windows 데스크톱 & WinPE)를 위한 집중 안정성·속도 릴리스. 대형 TS 유틸 3종(`recoveryEnhancements.ts`, `volumeCryptoDecryptor.ts`, `smartAttributeCatalog.ts`)을 100% 재수출 DAG 모듈로 분해하고, Argon2id/SHA-256/카빙/컨테이너 압축 해제/RAID 5 XOR/미디어 복구를 취소 가능한 동적 `?worker&inline` Web Worker로 오프로드하며, 순수 Rust 크레이트 5종(`containers.rs`, `raid.rs`, `multi_os_fs.rs`, `argon2_pure.rs`, `forensic_audit.rs`)과 `v5_parity_commands.rs` Tauri IPC 6종 및 결정론적 스트레스 벤치마크(`scripts/benchmark-recovery.ts`)·단위 테스트(`tests/v5WorkersAndParity.test.ts`)를 구축해 **`v5.0.0`**(`2026-12-31`) 전 계층 정합성을 완료.
+- **Priority**: P0
+- **Dependencies**: `[TASK-ADVANCED-RECOVERY-CONTAINERS-46]`
+- **Target Files**:
+  - `src/workers/{workerProtocol,crypto.worker,carveForensic.worker,containerRaid.worker}.ts`, `src/utils/workerPool.ts`, `src/vite-env.d.ts`
+  - `src/utils/recoveryEnhancements/*`, `src/utils/volumeCrypto/*`, `src/utils/smartCatalog/smartDefinitions.ts`
+  - `src/native/rust/src/{containers,raid,multi_os_fs,argon2_pure,forensic_audit,lib}.rs`, `src-tauri/src/{v5_parity_commands,main}.rs`
+  - `scripts/benchmark-recovery.ts`, `tests/v5WorkersAndParity.test.ts`, `docs/*`(archive 제외), `README.md`, `package.json`, `package-lock.json`
+- **Validation**:
+  - `npx tsc --noEmit --noUnusedLocals --noUnusedParameters`: PASS (0 errors)
+  - `npm test` (including `tests/v5WorkersAndParity.test.ts`) & `npm run benchmark` & `npm run lint` & `npm run build`: PASS
+  - 14-target CI manifest/native `5.0.0` parity + `package-lock.json` parity + zero-email hygiene audit: PASS
+- **Current Status**: `VERIFIED`
+- **Remaining Blockers**: None (Windows-only Rust/C++/Inno Setup binaries not compiled inside Linux sandbox)

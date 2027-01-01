@@ -70,22 +70,32 @@ export const ExternalDeviceModal: React.FC<ExternalDeviceModalProps> = ({
 }) => {
   const [activeTab, setActiveTab] = useState<ExternalDeviceModalTab>(initialTab);
   const [ejectFeedback, setEjectFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const isMountedRef = useRef<boolean>(true);
+  const guardReqIdRef = useRef<number>(0);
+  const selectedDriveIdRef = useRef<string>(selectedDriveId);
+  selectedDriveIdRef.current = selectedDriveId;
   const feedbackTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const showFeedback = useCallback(
     (type: 'success' | 'error', message: string, durationMs = 3500) => {
+      if (!isMountedRef.current) return;
       if (feedbackTimerRef.current) {
         clearTimeout(feedbackTimerRef.current);
       }
       setEjectFeedback({ type, message });
       feedbackTimerRef.current = setTimeout(() => {
         feedbackTimerRef.current = null;
-        setEjectFeedback(null);
+        if (isMountedRef.current) {
+          setEjectFeedback(null);
+        }
       }, durationMs);
     },
     []
   );
   useEffect(() => {
+    isMountedRef.current = true;
     return () => {
+      isMountedRef.current = false;
+      guardReqIdRef.current += 1;
       if (feedbackTimerRef.current) {
         clearTimeout(feedbackTimerRef.current);
         feedbackTimerRef.current = null;
@@ -122,7 +132,9 @@ export const ExternalDeviceModal: React.FC<ExternalDeviceModalProps> = ({
   }, [isOpen, activeTab, drives]);
 
   useEffect(() => {
+    guardReqIdRef.current += 1;
     setGuardReport(null);
+    setIsRunningGuard(false);
   }, [selectedDriveId]);
 
   useEffect(() => {
@@ -178,14 +190,18 @@ export const ExternalDeviceModal: React.FC<ExternalDeviceModalProps> = ({
     setEjectingDriveId(drive.id);
     try {
       const result = await onEjectDrive(drive.id);
+      if (!isMountedRef.current) return;
       if (result && typeof result === 'object') {
         showFeedback(result.success ? 'success' : 'error', result.message, 5000);
       }
     } catch (err) {
+      if (!isMountedRef.current) return;
       const message = err instanceof Error ? err.message : String(err);
       showFeedback('error', `안전 분리 실패: ${message}`, 5000);
     } finally {
-      setEjectingDriveId(null);
+      if (isMountedRef.current) {
+        setEjectingDriveId(null);
+      }
     }
   };
 
@@ -198,6 +214,7 @@ export const ExternalDeviceModal: React.FC<ExternalDeviceModalProps> = ({
       const diag = await getStorageDeviceRecognitionSummary(
         Array.isArray(updated) && updated.length > 0 ? updated : drives
       ).catch(() => null);
+      if (!isMountedRef.current) return;
       if (diag) setRecognitionDiag(diag);
       showFeedback(
         'success',
@@ -205,24 +222,44 @@ export const ExternalDeviceModal: React.FC<ExternalDeviceModalProps> = ({
         3500
       );
     } finally {
-      setIsRescanning(false);
+      if (isMountedRef.current) {
+        setIsRescanning(false);
+      }
     }
   };
 
   const handleRunFakeCapacityGuard = async () => {
-    if (!selectedDrive) return;
+    if (!selectedDrive || isRunningGuard) return;
+    const reqId = ++guardReqIdRef.current;
+    const reqDriveId = selectedDrive.id;
     setIsRunningGuard(true);
     try {
       const report = await runFakeCapacityGuardScan(selectedDrive, {
         tier: 'tier1_readonly_alias',
         allowDestructiveWrite: false
       });
+      if (
+        !isMountedRef.current ||
+        guardReqIdRef.current !== reqId ||
+        selectedDriveIdRef.current !== reqDriveId
+      ) {
+        return;
+      }
       setGuardReport(report);
     } catch (err) {
+      if (
+        !isMountedRef.current ||
+        guardReqIdRef.current !== reqId ||
+        selectedDriveIdRef.current !== reqDriveId
+      ) {
+        return;
+      }
       const message = err instanceof Error ? err.message : String(err);
       showFeedback('error', `가짜 용량 검사 실패: ${message}`, 5000);
     } finally {
-      setIsRunningGuard(false);
+      if (isMountedRef.current && guardReqIdRef.current === reqId) {
+        setIsRunningGuard(false);
+      }
     }
   };
 

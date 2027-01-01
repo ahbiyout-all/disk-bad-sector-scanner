@@ -14,7 +14,6 @@ import { t } from '../utils/i18n';
 import { UserSmartAliasRecord } from '../utils/smartAttributeCatalog';
 import {
   Activity,
-  Award,
   Cpu,
   Eraser,
   FolderLock,
@@ -27,12 +26,12 @@ import {
   Unlock,
   Usb
 } from 'lucide-react';
+import { isTauriDesktopRuntime } from '../utils/nativeDriveEngine';
 import { DiskHardwareDetailsModal } from './DiskHardwareDetailsModal';
 import { ExternalDeviceModal, ExternalDeviceModalTab } from './ExternalDeviceModal';
-import { ParallelDriveScanModal } from './ParallelDriveScanModal';
+import { RaidReconstructorPanel } from './RaidReconstructorPanel';
 import { TrayGuardianModal } from './TrayGuardianModal';
 import { DriveFeaturesModal } from './DriveFeaturesModal';
-import { VendorDiagnosticsModal } from './VendorDiagnosticsModal';
 import { FolderLbaIntegrityPanel } from './FolderLbaIntegrityPanel';
 import { SanitizeTrimModal } from './SanitizeTrimModal';
 
@@ -90,7 +89,6 @@ export const HardwareToolsWorkbench: React.FC<HardwareToolsWorkbenchProps> = ({
   drives,
   activeDrive,
   selectedDriveId,
-  telemetry,
   blocks,
   errorLogs,
   badLbaHistory = [],
@@ -118,7 +116,6 @@ export const HardwareToolsWorkbench: React.FC<HardwareToolsWorkbenchProps> = ({
   onOpenHexInspector,
   onOpenLbaCloner,
   onOpenFileTracer,
-  onOpenRemapModal,
   onOpenSanitizeTrim,
   onMountOpfsDiagnosticDrive,
   onMountLocalImage
@@ -146,8 +143,8 @@ export const HardwareToolsWorkbench: React.FC<HardwareToolsWorkbenchProps> = ({
       driveRequired: false
     },
     {
-      id: 'parallel',
-      label: en ? 'Parallel Scan' : '병렬 스캔',
+      id: 'raid',
+      label: en ? 'Virtual RAID' : '가상 RAID 재구성',
       icon: <Layers className="w-3.5 h-3.5 shrink-0" />,
       driveRequired: false
     },
@@ -163,12 +160,6 @@ export const HardwareToolsWorkbench: React.FC<HardwareToolsWorkbenchProps> = ({
       id: 'features',
       label: en ? 'APM / Cache' : '전원·캐시 제어',
       icon: <Sliders className="w-3.5 h-3.5 shrink-0" />,
-      driveRequired: true
-    },
-    {
-      id: 'vendor',
-      label: en ? 'Vendor Suite' : '제조사 진단',
-      icon: <Award className="w-3.5 h-3.5 shrink-0" />,
       driveRequired: true
     }
   ];
@@ -196,8 +187,12 @@ export const HardwareToolsWorkbench: React.FC<HardwareToolsWorkbenchProps> = ({
   ];
 
   const allTools = [...hardwareTools, ...maintenanceTools];
-  const activeConfig = allTools.find(item => item.id === activeTool) || hardwareTools[0];
+  const resolvedToolId: HardwareToolTab = allTools.some(item => item.id === activeTool)
+    ? activeTool
+    : 'specs';
+  const activeConfig = allTools.find(item => item.id === resolvedToolId) || hardwareTools[0];
   const needsDrive = activeConfig.driveRequired && !activeDrive;
+  const isNativeDesktop = isTauriDesktopRuntime();
 
   const renderToolTab = (tool: (typeof allTools)[number]) => {
     const active = activeTool === tool.id;
@@ -330,7 +325,25 @@ export const HardwareToolsWorkbench: React.FC<HardwareToolsWorkbenchProps> = ({
         </section>
       ) : (
         <div>
-          {activeTool === 'specs' && activeDrive && (
+          {!isNativeDesktop && (resolvedToolId === 'features' || resolvedToolId === 'sanitize') && (
+            <div className="mb-3 p-3 rounded-md border border-amber-500/40 bg-amber-500/10 text-amber-900 dark:text-amber-200 flex items-start gap-2.5 text-xs">
+              <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div>
+                <div className="font-bold">
+                  {en
+                    ? 'Desktop Native (Administrator) Required for Direct Hardware Control'
+                    : 'Tauri 데스크톱(관리자 권한) 전용 하드웨어 제어 기능'}
+                </div>
+                <p className="text-[11px] opacity-90 mt-0.5">
+                  {en
+                    ? 'Browser sandbox cannot issue raw ATA SET FEATURES, NVMe Format/Sanitize, or TRIM IOCTLs to physical disks. Inspect parameters here or launch the desktop build for live execution.'
+                    : '웹 브라우저 샌드박스 환경에서는 물리 디스크에 ATA SET FEATURES, NVMe Sanitize 또는 OS TRIM IOCTL을 직접 전송할 수 없습니다. 실제 실행은 Tauri 데스크톱 앱(관리자 권한)에서 지원됩니다.'}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {resolvedToolId === 'specs' && activeDrive && (
             <DiskHardwareDetailsModal
               isOpen={true}
               isInline={true}
@@ -342,7 +355,7 @@ export const HardwareToolsWorkbench: React.FC<HardwareToolsWorkbenchProps> = ({
             />
           )}
 
-          {activeTool === 'usb' && (
+          {resolvedToolId === 'usb' && (
             <ExternalDeviceModal
               isOpen={true}
               isInline={true}
@@ -358,16 +371,17 @@ export const HardwareToolsWorkbench: React.FC<HardwareToolsWorkbenchProps> = ({
             />
           )}
 
-          {activeTool === 'parallel' && (
-            <ParallelDriveScanModal
-              isOpen={true}
-              isInline={true}
-              onClose={() => {}}
+          {resolvedToolId === 'raid' && (
+            <RaidReconstructorPanel
               drives={drives}
+              locale={locale}
+              onSelectDrive={onSelectDrive}
+              onRescanDrives={onRescanDrives}
+              onMountLocalImage={onMountLocalImage}
             />
           )}
 
-          {activeTool === 'watchdog' && (
+          {resolvedToolId === 'watchdog' && (
             <TrayGuardianModal
               isOpen={true}
               isInline={true}
@@ -384,7 +398,7 @@ export const HardwareToolsWorkbench: React.FC<HardwareToolsWorkbenchProps> = ({
             />
           )}
 
-          {activeTool === 'features' && activeDrive && (
+          {resolvedToolId === 'features' && activeDrive && (
             <DriveFeaturesModal
               isOpen={true}
               isInline={true}
@@ -400,22 +414,7 @@ export const HardwareToolsWorkbench: React.FC<HardwareToolsWorkbenchProps> = ({
             />
           )}
 
-          {activeTool === 'vendor' && activeDrive && (
-            <VendorDiagnosticsModal
-              isOpen={true}
-              isInline={true}
-              onClose={() => {}}
-              activeDrive={activeDrive}
-              telemetry={telemetry}
-              onOpenUsbModal={() => onSelectTool('usb')}
-              onOpenRemapModal={onOpenRemapModal}
-              onRefreshSmart={() => {
-                void onRescanDrives();
-              }}
-            />
-          )}
-
-          {activeTool === 'integrity' && (
+          {resolvedToolId === 'integrity' && (
             <FolderLbaIntegrityPanel
               drives={drives}
               activeDrive={activeDrive}
@@ -430,7 +429,7 @@ export const HardwareToolsWorkbench: React.FC<HardwareToolsWorkbenchProps> = ({
             />
           )}
 
-          {activeTool === 'sanitize' && activeDrive && (
+          {resolvedToolId === 'sanitize' && activeDrive && (
             <SanitizeTrimModal
               isOpen={true}
               isInline={true}

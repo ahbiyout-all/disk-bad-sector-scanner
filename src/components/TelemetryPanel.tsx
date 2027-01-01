@@ -53,7 +53,7 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = React.memo(({
   scanMode,
   onChangeScanMode,
   scanSpeedMultiplier,
-  onChangeSpeedMultiplier,
+  onChangeSpeedMultiplier: _onChangeSpeedMultiplier,
   onStart,
   onPause,
   onResume,
@@ -223,24 +223,6 @@ export const TelemetryPanel: React.FC<TelemetryPanelProps> = React.memo(({
             >
               전체 검사
             </button>
-          </div>
-
-          <div className="flex items-center gap-1 bg-slate-100 dark:bg-slate-950 p-0.5 rounded border border-slate-200 dark:border-slate-800 text-xs font-mono">
-            <Zap className="w-3 h-3 text-amber-500 ml-1 mr-0.5" />
-            {[1, 2, 5, 10].map((spd) => (
-              <button
-                key={spd}
-                onClick={() => onChangeSpeedMultiplier(spd)}
-                className={`px-1.5 py-0.5 rounded text-[11px] transition-colors ${
-                  scanSpeedMultiplier === spd
-                    ? 'bg-blue-600 text-white font-bold'
-                    : 'text-slate-500 hover:text-slate-900 dark:hover:text-slate-200'
-                }`}
-                title={`스캔 배치 크기 ${spd}x 배속`}
-              >
-                {spd === 10 ? 'MAX' : `${spd}x`}
-              </button>
-            ))}
           </div>
         </div>
       </div>

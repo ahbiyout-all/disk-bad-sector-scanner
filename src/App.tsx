@@ -138,7 +138,7 @@ export default function App() {
           <input
             ref={hardware.localImageInputRef}
             type="file"
-            accept=".img,.dd,.bin,.raw,.iso,.vhd,*/*"
+            accept=".img,.dd,.bin,.raw,.iso,.vhd,.vhdx,.vmdk,.qcow2,.e01,*/*"
             className="hidden"
             onChange={e => {
               const file = e.target.files?.[0];
@@ -313,7 +313,6 @@ export default function App() {
               onClearLogs={() => scanEngine.setErrorLogs([])}
               onSelectLbaOnMap={ctrl.handleSelectLbaOnErrorLog}
               onOpenRecoveryTool={ctrl.openRecoveryTool}
-              onOpenHardwareTool={ctrl.openHardwareTool}
             />
           )}
 
@@ -401,7 +400,6 @@ export default function App() {
                   ctrl.openExternalDeviceModal('matrix');
                 }}
                 onBatchQuickAudit={ctrl.handleBatchQuickAudit}
-                onOpenParallelScan={() => ctrl.openHardwareTool('parallel')}
               />
             </Suspense>
           )}
@@ -516,7 +514,7 @@ export default function App() {
                 nativeOsNotificationsEnabled={prefs.nativeOsNotificationsEnabled}
                 onToggleNativeOsNotifications={() => prefs.setNativeOsNotificationsEnabled(p => !p)}
                 onTestNativeOsNotification={ctrl.handleTestNativeOsNotification}
-                onOpenVendorDiagnostics={() => ctrl.openHardwareTool('vendor')}
+                onOpenVendorDiagnostics={() => ctrl.openHardwareTool('specs')}
                 onOpenUpdateModal={ctrl.handleOpenUpdateModal}
               />
             </Suspense>

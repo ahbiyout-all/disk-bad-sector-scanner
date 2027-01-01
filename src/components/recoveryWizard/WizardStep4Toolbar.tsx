@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  AlertTriangle,
   Archive,
   FileCheck,
   FileSearch,
@@ -8,14 +7,14 @@ import {
   FolderOpen,
   FolderTree,
   HardDrive,
-  Lock,
   RotateCcw,
   Search,
   Trash2
 } from 'lucide-react';
-import type { DetectedPartitionSummary, RecoverabilityGrade } from '../../utils/realRecoveryEngine';
+import type { RecoverabilityGrade } from '../../utils/realRecoveryEngine';
 import type { FriendlyDiskLabel } from '../../utils/recoveryDisplayLabels';
 import type { WizardResultSummary } from '../../utils/scanResultDocument';
+import { WizardPartitionCards, type PartitionCardTab } from './WizardPartitionCards';
 import type {
   RecoveryEntryStatusFilter,
   RecoveryExtensionCount,
@@ -78,7 +77,7 @@ export interface WizardStep4ToolbarProps {
   setHideDuplicateArtifacts?: (value: boolean) => void;
   resultSummary: WizardResultSummary;
   sourceDiskInfo?: FriendlyDiskLabel | null;
-  partitionTabs?: Array<DetectedPartitionSummary & { count: number }>;
+  partitionTabs?: PartitionCardTab[];
   unassignedCarvedCount?: number;
   partitionFilter?: 'all' | 'carved' | number;
   setPartitionFilter?: (value: 'all' | 'carved' | number) => void;
@@ -142,7 +141,6 @@ export const WizardStep4Toolbar: React.FC<WizardStep4ToolbarProps> = ({
   setPartitionFilter
 }) => {
   const effectiveExportCount = selectedArtifactCount || filteredArtifactsCount;
-  const hasMultiPartitions = partitionTabs.length > 1;
   const hasActiveFilter =
     filteredArtifactsCount < gradedArtifactsCount ||
     artifactSearchQuery.trim() !== '' ||
@@ -162,78 +160,16 @@ export const WizardStep4Toolbar: React.FC<WizardStep4ToolbarProps> = ({
 
   return (
     <>
-      {hasMultiPartitions && setPartitionFilter && (
-        <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-indigo-200/80 dark:border-indigo-500/30 bg-indigo-50/60 dark:bg-indigo-950/20 text-[11px]">
-          <span className="inline-flex items-center gap-1 font-semibold text-indigo-800 dark:text-indigo-200 mr-1 shrink-0">
-            <HardDrive className="w-3.5 h-3.5 shrink-0" />
-            <span>
-              {en
-                ? `Detected Partitions (${partitionTabs.length}):`
-                : `검출된 파티션 (${partitionTabs.length}개):`}
-            </span>
-          </span>
-          <button
-            type="button"
-            onClick={() => setPartitionFilter('all')}
-            className={`px-2 py-0.5 rounded border font-semibold cursor-pointer transition-colors whitespace-nowrap tabular-nums ${
-              partitionFilter === 'all'
-                ? 'border-indigo-600 bg-indigo-600 text-white'
-                : 'border-indigo-200 dark:border-indigo-700/60 bg-white dark:bg-[#0D1322] text-slate-700 dark:text-slate-200 hover:bg-indigo-100/70 dark:hover:bg-indigo-900/40'
-            }`}
-          >
-            {en ? `All (${gradedArtifactsCount})` : `전체 (${gradedArtifactsCount})`}
-          </button>
-          {partitionTabs.map(pt => {
-            const active = partitionFilter === pt.startLba;
-            const titleParts = [
-              `LBA #${pt.startLba.toLocaleString()}–#${pt.endLba.toLocaleString()}`,
-              pt.scheme,
-              pt.sizeFormatted,
-              pt.grade ? `Grade ${pt.grade}` : undefined,
-              pt.hasOverlapConflict
-                ? en
-                  ? 'Overlaps another candidate partition'
-                  : '다른 후보 파티션과 LBA 구간 중첩'
-                : undefined
-            ].filter(Boolean);
-            return (
-              <button
-                key={`${pt.index}-${pt.startLba}`}
-                type="button"
-                title={titleParts.join(' · ')}
-                onClick={() => setPartitionFilter(pt.startLba)}
-                className={`px-2 py-0.5 rounded border font-medium cursor-pointer transition-colors whitespace-nowrap inline-flex items-center gap-1 tabular-nums ${
-                  active
-                    ? 'border-blue-600 bg-blue-600 text-white font-semibold'
-                    : pt.hasOverlapConflict
-                    ? 'border-amber-400/70 bg-amber-50/80 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 hover:bg-amber-100/70'
-                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1322] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                {pt.encryptedKind && <Lock className="w-3 h-3 shrink-0" />}
-                {pt.hasOverlapConflict && !active && (
-                  <AlertTriangle className="w-3 h-3 text-amber-500 shrink-0" />
-                )}
-                <span>{pt.label}</span>
-                {pt.sizeFormatted && <span className="opacity-70 text-[10px]">· {pt.sizeFormatted}</span>}
-                <span className="opacity-80">({pt.count})</span>
-              </button>
-            );
-          })}
-          {unassignedCarvedCount > 0 && (
-            <button
-              type="button"
-              onClick={() => setPartitionFilter('carved')}
-              className={`px-2 py-0.5 rounded border font-medium cursor-pointer transition-colors whitespace-nowrap tabular-nums ${
-                partitionFilter === 'carved'
-                  ? 'border-amber-600 bg-amber-600 text-white font-semibold'
-                  : 'border-amber-300/70 dark:border-amber-600/40 bg-white dark:bg-[#0D1322] text-amber-800 dark:text-amber-300 hover:bg-amber-50 dark:hover:bg-amber-950/30'
-              }`}
-            >
-              {en ? `Unallocated Carved (${unassignedCarvedCount})` : `비할당 카빙 (${unassignedCarvedCount})`}
-            </button>
-          )}
-        </div>
+      {setPartitionFilter && (
+        <WizardPartitionCards
+          en={en}
+          partitionTabs={partitionTabs}
+          totalFilesCount={gradedArtifactsCount}
+          unassignedCarvedCount={unassignedCarvedCount}
+          partitionFilter={partitionFilter}
+          onChangePartitionFilter={setPartitionFilter}
+          easyMode={false}
+        />
       )}
       {/* Row 1: Recoverability Triage Presets & Export Controls */}
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -346,7 +282,7 @@ export const WizardStep4Toolbar: React.FC<WizardStep4ToolbarProps> = ({
           </label>
           <button
             type="button"
-            disabled={isExportingSelection || filteredArtifactsCount === 0}
+            disabled={isExportingSelection || effectiveExportCount === 0}
             onClick={onSaveSelectedToFolder}
             className="px-3 py-1.5 rounded bg-blue-600 hover:bg-blue-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
@@ -359,7 +295,7 @@ export const WizardStep4Toolbar: React.FC<WizardStep4ToolbarProps> = ({
           </button>
           <button
             type="button"
-            disabled={isExportingSelection || filteredArtifactsCount === 0}
+            disabled={isExportingSelection || effectiveExportCount === 0}
             onClick={onDownloadSelectedZip}
             className="px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-500 disabled:opacity-40 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shrink-0"
           >
@@ -510,7 +446,7 @@ export const WizardStep4Toolbar: React.FC<WizardStep4ToolbarProps> = ({
           onChange={e => setArtifactCategoryFilter(e.target.value)}
           className="px-2 py-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-[#090D16] text-xs"
         >
-          <option value="all">{en ? `Category (${gradedArtifactsCount})` : `분류 전체 (${gradedArtifactsCount})`}</option>
+          <option value="all">{en ? `Category (${gradeSummaryCounts.total})` : `분류 전체 (${gradeSummaryCounts.total})`}</option>
           <option value="photos">{en ? 'Photos' : '사진/이미지'}</option>
           <option value="docs">{en ? 'Docs' : '문서'}</option>
           <option value="archives">{en ? 'Archives' : '압축'}</option>

@@ -763,7 +763,7 @@ pub fn build_winpe_diagnostic_report_text(
 ) -> String {
     let mut lines = Vec::new();
     lines.push("======================================================================".to_string());
-    lines.push("  Disk Bad Sector Scanner v4.9.3 - WinPE Offline Diagnostic Report".to_string());
+    lines.push("  Disk Bad Sector Scanner v5.1.0 - WinPE Offline Diagnostic Report".to_string());
     lines.push("======================================================================".to_string());
     lines.push(format!(
         "Timestamp(Unix): {} | Mode: {} | SystemDrive: {} | Firmware: {}",
@@ -3717,13 +3717,27 @@ fn scan_ntfs_recovery(
     items: &mut Vec<RecoveredArtifactItem>,
 ) {
     let bps = r_u16_le(vbr, 11).max(512) as u64;
-    let spc = (vbr[13] as u64).max(1);
-    let cluster_bytes = bps * spc;
+    let raw_spc = vbr[13] as i8;
+    let cluster_bytes = if raw_spc < 0 {
+        let shift = -(raw_spc as i32);
+        if (9..=24).contains(&shift) {
+            1u64 << (shift as u32)
+        } else {
+            bps * 8
+        }
+    } else {
+        bps * (vbr[13] as u64).max(1)
+    };
     let mft_lcn = r_u64_le(vbr, 48);
     let mft_mirr_lcn = r_u64_le(vbr, 56);
     let rec_sz_raw = r_i8(vbr, 64);
     let mft_rec_sz = if rec_sz_raw < 0 {
-        1usize << ((-rec_sz_raw) as u32)
+        let shift = -(rec_sz_raw as i32);
+        if (9..=16).contains(&shift) {
+            1usize << (shift as u32)
+        } else {
+            1024usize
+        }
     } else {
         (rec_sz_raw as usize).max(1) * (cluster_bytes as usize)
     }
@@ -4042,12 +4056,12 @@ fn scan_ntfs_recovery(
                     if (maj == 2 && rec_len >= 60) || (maj == 3 && rec_len >= 76) {
                         let fref = r_u64_le(&jbytes, pos + 8) & 0x0000_FFFF_FFFF_FFFF;
                         let ts_ft = if maj == 3 {
-                            r_u64_le(&jbytes, pos + 40)
+                            r_u64_le(&jbytes, pos + 48)
                         } else {
                             r_u64_le(&jbytes, pos + 32)
                         };
                         let reason = if maj == 3 {
-                            r_u32_le(&jbytes, pos + 48)
+                            r_u32_le(&jbytes, pos + 56)
                         } else {
                             r_u32_le(&jbytes, pos + 40)
                         };
@@ -4641,8 +4655,10 @@ fn scan_exfat_recovery(
     cancel: &AtomicBool,
     items: &mut Vec<RecoveredArtifactItem>,
 ) {
-    let bps = 1u64 << (vbr[108].min(12) as u32);
-    let spc = 1u64 << (vbr[109].min(24) as u32);
+    let bps_shift = vbr[108].clamp(9, 12);
+    let spc_shift = vbr[109].min(25 - bps_shift);
+    let bps = 1u64 << (bps_shift as u32);
+    let spc = 1u64 << (spc_shift as u32);
     let cluster_bytes = bps * spc;
     let fat_off_secs = r_u32_le(vbr, 80) as u64;
     let fat_len_secs = r_u32_le(vbr, 84) as u64;
@@ -7038,7 +7054,7 @@ pub fn run_headless_batch_verify_json(drive_filter: Option<u32>) -> String {
     }
 
     format!(
-        "{{\n  \"version\": \"4.9.3\",\n  \"winpe\": {},\n  \"driveCount\": {},\n  \"drives\": [\n{}\n  ]\n}}",
+        "{{\n  \"version\": \"5.1.0\",\n  \"winpe\": {},\n  \"driveCount\": {},\n  \"drives\": [\n{}\n  ]\n}}",
         in_pe,
         entries.len(),
         entries.join(",\n")

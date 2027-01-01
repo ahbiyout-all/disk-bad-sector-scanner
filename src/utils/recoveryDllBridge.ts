@@ -205,16 +205,6 @@ async function invokeTauriRecovery<T>(command: string, payload?: Record<string, 
   return null;
 }
 
-function popcount8(val: number): number {
-  let v = val & 0xff;
-  let c = 0;
-  while (v !== 0) {
-    c += v & 1;
-    v >>>= 1;
-  }
-  return c;
-}
-
 function findSubseq(buf: Uint8Array, needle: number[], start: number): number {
   if (start < 0 || needle.length === 0 || buf.length - start < needle.length) return -1;
   const limit = buf.length - needle.length;
@@ -410,9 +400,10 @@ export function inspectCarveBufferSync(raw: Uint8Array | number[]): RecoveryCarv
     signatureName = 'ZIP / DOCX / XLSX Archive';
     fileExtension = 'zip';
     const pos = findSubseq(bytes, [0x50, 0x4b, 0x05, 0x06], 4);
-    if (pos >= 0) {
+    if (pos >= 0 && pos + 22 <= n) {
+      const commentLen = bytes[pos + 20] | (bytes[pos + 21] << 8);
       footerDetected = true;
-      estimatedPayloadBytes = pos + 22;
+      estimatedPayloadBytes = Math.min(n, pos + 22 + commentLen);
       confidenceScore = 97;
       footerMarker = 'PK EOCD (0x06054B50)';
     } else {
@@ -524,30 +515,7 @@ export function inspectCarveBufferSync(raw: Uint8Array | number[]): RecoveryCarv
     confidenceScore = 99;
     estimatedPayloadBytes = 512;
   } else {
-    const nearCandidates: Array<{ st: number; name: string; ext: string; pat: number[] }> = [
-      { st: 2, name: 'PNG Lossless Image (Bit-Flip Header)', ext: 'png', pat: [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] },
-      { st: 3, name: 'PDF Document (Bit-Flip Header)', ext: 'pdf', pat: [0x25, 0x50, 0x44, 0x46, 0x2d] },
-      { st: 4, name: 'ZIP/OOXML Archive (Bit-Flip Header)', ext: 'zip', pat: [0x50, 0x4b, 0x03, 0x04] },
-      { st: 13, name: 'SQLite 3 DB (Bit-Flip Header)', ext: 'sqlite', pat: [0x53, 0x51, 0x4c, 0x69, 0x74, 0x65, 0x20, 0x66] }
-    ];
-    let bestFlips = 99;
-    for (const c of nearCandidates) {
-      if (n < c.pat.length) continue;
-      let flips = 0;
-      for (let i = 0; i < c.pat.length; i++) {
-        flips += popcount8(bytes[i] ^ c.pat[i]);
-      }
-      if (flips > 0 && flips <= 2 && flips < bestFlips) {
-        bestFlips = flips;
-        signatureType = c.st;
-        signatureName = c.name;
-        fileExtension = c.ext;
-        nearMatchBitFlips = flips;
-        confidenceScore = flips === 1 ? 72 : 58;
-        estimatedPayloadBytes = n;
-      }
-    }
-    if (nearMatchBitFlips === 0 && printableRatio >= 0.8) {
+    if (printableRatio >= 0.8) {
       signatureType = 6;
       signatureName = 'UTF-8 Source / System Log';
       fileExtension = 'txt';

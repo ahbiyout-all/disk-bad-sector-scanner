@@ -8,6 +8,7 @@
 import type { DiskDrive } from '../types';
 import type {
   ArtifactCollisionState,
+  ArtifactValidationState,
   RecoverabilityGrade,
   RecoveredFileArtifact,
   RecoveredPartitionArtifact
@@ -18,9 +19,11 @@ import { isExistingFolderFile } from './recoveryEnhancements';
 export interface FriendlyGradeInfo {
   label: string;
   shortLabel: string;
+  shortReason: string;
   description: string;
   dotClass: string;
   textClass: string;
+  bannerClass: string;
 }
 
 export function getFriendlyGradeInfo(
@@ -30,55 +33,157 @@ export function getFriendlyGradeInfo(
   switch (grade) {
     case 'A':
       return {
-        label: en ? 'Recovery Chance · Very High' : '복구 가능 · 매우 높음',
-        shortLabel: en ? 'Very High' : '매우 높음',
+        label: en ? 'Ready to open' : '바로 열 수 있음',
+        shortLabel: en ? 'Ready to open' : '바로 열 수 있음',
+        shortReason: en ? 'File data is completely intact' : '파일 데이터가 온전히 남아 있음',
         description: en
-          ? 'This file appears completely intact and should open normally after recovery.'
-          : '파일 손상 없이 원본 그대로 깔끔하게 되살릴 수 있습니다.',
+          ? 'This file is completely intact and should open normally after saving.'
+          : '파일 손상 없이 저장 후 바로 정상적으로 열 수 있습니다.',
         dotClass: 'bg-emerald-500',
-        textClass: 'text-emerald-700 dark:text-emerald-400'
+        textClass: 'text-emerald-700 dark:text-emerald-400',
+        bannerClass: 'border-emerald-500/35 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
       };
     case 'B':
       return {
-        label: en ? 'Recovery Chance · High' : '복구 가능 · 높음',
-        shortLabel: en ? 'High' : '높음',
+        label: en ? 'Likely opens' : '정상 열림 예상',
+        shortLabel: en ? 'Likely opens' : '정상 열림 예상',
+        shortReason: en ? 'Core data and structure look good' : '핵심 데이터와 구조가 양호함',
         description: en
-          ? 'Most data is intact and expected to recover cleanly.'
-          : '대부분의 데이터가 온전하여 정상 복구가 가능합니다.',
+          ? 'Almost all data is intact and expected to open cleanly.'
+          : '대부분의 데이터가 온전하여 저장 후 정상적으로 열릴 가능성이 높습니다.',
         dotClass: 'bg-emerald-500',
-        textClass: 'text-emerald-700 dark:text-emerald-400'
+        textClass: 'text-emerald-700 dark:text-emerald-400',
+        bannerClass: 'border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
       };
     case 'C':
       return {
-        label: en ? 'Partial Damage Possible' : '일부 손상 주의',
-        shortLabel: en ? 'Partial Risk' : '일부 손상 주의',
+        label: en ? 'May be damaged' : '일부 손상 주의',
+        shortLabel: en ? 'May be damaged' : '일부 손상 주의',
+        shortReason: en ? 'Check preview before saving' : '미리보기로 열리는지 확인 필요',
         description: en
-          ? 'Some parts may be overwritten. Check the preview before recovering.'
-          : '일부 구간이 손상되었을 수 있으니 미리보기로 열리는지 확인해 보세요.',
+          ? 'Some parts may be overwritten or incomplete. Check the preview before saving.'
+          : '일부 구간이 비어 있거나 덮어쓰였을 수 있으니 미리보기로 먼저 확인해 보세요.',
         dotClass: 'bg-amber-500',
-        textClass: 'text-amber-700 dark:text-amber-400'
+        textClass: 'text-amber-700 dark:text-amber-400',
+        bannerClass: 'border-amber-500/35 bg-amber-500/10 text-amber-800 dark:text-amber-300'
       };
     case 'D':
       return {
-        label: en ? 'Damaged · Low Chance' : '손상 위험',
-        shortLabel: en ? 'Low Chance' : '손상 위험',
+        label: en ? 'Damaged · Partial only' : '손상됨 · 일부만 복구',
+        shortLabel: en ? 'Damaged · Partial' : '손상됨 · 일부만 열림',
+        shortReason: en ? 'Overwritten or unreadable sectors found' : '덮어쓰이거나 읽지 못한 구간 있음',
         description: en
-          ? 'Overwritten areas or bad sectors detected; only part of the file may open.'
-          : '다른 데이터에 덮여 일부만 열리거나 깨질 수 있습니다.',
+          ? 'Overwritten areas or bad sectors were detected; only part of the file may open.'
+          : '다른 데이터에 덮였거나 손상 구간이 겹쳐 파일의 일부만 열릴 수 있습니다.',
         dotClass: 'bg-orange-500',
-        textClass: 'text-orange-700 dark:text-orange-400'
+        textClass: 'text-orange-700 dark:text-orange-400',
+        bannerClass: 'border-orange-500/35 bg-orange-500/10 text-orange-800 dark:text-orange-300'
       };
     default:
       return {
-        label: en ? 'Severely Damaged' : '손상 심함',
-        shortLabel: en ? 'Damaged' : '손상 심함',
+        label: en ? 'Unlikely to open' : '열리지 않을 수 있음',
+        shortLabel: en ? 'Unlikely to open' : '열리지 않을 수 있음',
+        shortReason: en ? 'Most file data is missing or overwritten' : '데이터 대부분이 유실되거나 덮어쓰임',
         description: en
-          ? 'Most of the file data appears lost or overwritten.'
-          : '데이터 대부분이 유실되어 정상적으로 열리지 않을 가능성이 높습니다.',
+          ? 'Most of the original file data appears lost or overwritten by newer files.'
+          : '원본 데이터 대부분이 새 파일에 덮이거나 유실되어 열리지 않을 가능성이 높습니다.',
         dotClass: 'bg-red-500',
-        textClass: 'text-red-700 dark:text-red-400'
+        textClass: 'text-red-700 dark:text-red-400',
+        bannerClass: 'border-red-500/35 bg-red-500/10 text-red-800 dark:text-red-300'
       };
   }
+}
+
+export interface PlainRecoverabilityVerdict extends FriendlyGradeInfo {
+  canAttemptRepair: boolean;
+}
+
+export function getPlainRecoverabilityVerdict(
+  artifact: RecoveredFileArtifact,
+  en: boolean,
+  liveValidation?: { state: ArtifactValidationState; note?: string } | null
+): PlainRecoverabilityVerdict {
+  const base = getFriendlyGradeInfo(artifact.recoverabilityGrade, en);
+  const ext = (artifact.extension || '').toLowerCase().replace(/^\./, '');
+  const repairSupportedExt = ext === 'jpg' || ext === 'jpeg' || ext === 'mp4' || ext === 'mov';
+  const validationState: ArtifactValidationState | undefined = liveValidation?.state || artifact.validationState;
+  const colState: ArtifactCollisionState = artifact.collisionState || 'intact';
+  const zeroPadded = artifact.zeroPaddedSectors ?? 0;
+
+  let shortReason = base.shortReason;
+  let description = base.description;
+
+  if (artifact.sizeBytes === 0) {
+    return {
+      ...getFriendlyGradeInfo('F', en),
+      shortReason: en ? 'Empty file (0 B)' : '빈 파일 (0 B)',
+      description: en
+        ? 'This directory entry has 0 bytes recorded and contains no recoverable file content.'
+        : '파일 크기가 0바이트로 기록되어 있어 복원할 실제 내용이 남아 있지 않습니다.',
+      canAttemptRepair: false
+    };
+  }
+
+  if (colState === 'overwritten') {
+    shortReason = en ? 'Overwritten by newer files' : '새 파일에 의해 일부 덮어쓰기됨';
+    description = en
+      ? 'Another file saved later reused part of this disk space.'
+      : '삭제 이후 저장된 다른 파일이 이 공간의 일부를 다시 사용했습니다.';
+  } else if (colState === 'bad_sector_overlap') {
+    shortReason = en ? 'Overlaps a damaged disk area' : '손상된 디스크 구간과 겹쳐 있음';
+    description = en
+      ? 'Part of this file sits on unreadable sectors and was padded safely.'
+      : '파일 일부가 읽을 수 없는 배드섹터 구간에 걸쳐 있어 해당 영역을 비워서 읽었습니다.';
+  } else if (colState === 'partial_collision') {
+    shortReason = en ? 'Shares space with another file' : '다른 파일과 저장 공간 일부 겹침';
+    description = en
+      ? 'A newer file partially overlaps this location; preview to verify contents.'
+      : '다른 파일과 저장 공간이 일부 겹쳐 있으니 미리보기로 내용을 확인해 보세요.';
+  } else if (zeroPadded > 0 || validationState === 'zero_padded') {
+    shortReason =
+      zeroPadded > 0
+        ? en
+          ? `${zeroPadded.toLocaleString()} unreadable block(s) skipped`
+          : `읽지 못한 구간 ${zeroPadded.toLocaleString()}개 건너뜀`
+        : en
+        ? 'Contains blank zero-filled sections'
+        : '일부 구간이 빈(0) 데이터로 채워짐';
+  } else if (validationState === 'truncated_footer') {
+    shortReason = repairSupportedExt
+      ? en
+        ? 'File ending missing (auto-repairable)'
+        : '끝부분 누락 (자동 수복 가능)'
+      : en
+      ? 'File ending is incomplete'
+      : '파일 끝부분이 일부 잘려 있음';
+  } else if (validationState === 'header_only') {
+    shortReason = repairSupportedExt
+      ? en
+        ? 'Only file start found (try repair)'
+        : '파일 시작만 발견 (수복 시도 가능)'
+      : en
+      ? 'Only file header was recovered'
+      : '파일 시작 헤더 일부만 남아 있음';
+  } else if (validationState === 'valid' && (artifact.recoverabilityGrade === 'A' || artifact.recoverabilityGrade === 'B')) {
+    shortReason = en ? 'Structure checked · intact' : '파일 구조 검사 통과 · 정상';
+  } else if (artifact.entryStatus === 'existing') {
+    shortReason = en ? 'Still intact in original folder' : '원래 폴더에 온전히 남아 있음';
+  }
+
+  const needsRepair =
+    repairSupportedExt &&
+    (validationState === 'truncated_footer' ||
+      validationState === 'header_only' ||
+      validationState === 'zero_padded' ||
+      artifact.recoverabilityGrade === 'C' ||
+      artifact.recoverabilityGrade === 'D');
+
+  return {
+    ...base,
+    shortReason,
+    description,
+    canAttemptRepair: needsRepair
+  };
 }
 
 export interface FriendlyOriginInfo {

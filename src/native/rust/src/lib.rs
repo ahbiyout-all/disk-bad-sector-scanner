@@ -8,6 +8,11 @@
 use std::ffi::c_void;
 use std::time::Instant;
 
+pub mod argon2_pure;
+pub mod containers;
+pub mod forensic_audit;
+pub mod multi_os_fs;
+pub mod raid;
 pub mod recovery_core;
 pub mod smart_db;
 pub mod speed_eta;

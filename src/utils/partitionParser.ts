@@ -453,13 +453,15 @@ export function detectVbrBootInfo(bytes: number[]): VbrBootInfo | null {
 
   if (oemId.startsWith('NTFS')) {
     const bps = readU16Le(bytes, 11) || 512;
-    const spc = bytes[13] || 8;
+    const rawSpc = bytes[13] || 8;
+    const clusterSizeBytes = rawSpc >= 128 ? 1 << (256 - rawSpc) : bps * rawSpc;
+    const spc = rawSpc >= 128 ? Math.max(1, clusterSizeBytes / bps) : rawSpc;
     return {
       filesystem: 'NTFS',
       oemId,
       bytesPerSector: bps,
       sectorsPerCluster: spc,
-      clusterSizeBytes: bps * spc,
+      clusterSizeBytes,
       signatureValid: sigValid
     };
   }

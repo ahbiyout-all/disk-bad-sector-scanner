@@ -16,6 +16,8 @@ import {
   resetDemoRepairedRanges
 } from './demoScanScenario';
 
+import { openFileImageContainer, VirtualDiskContainer } from './imageContainers';
+
 export interface MountedBrowserImageEntry {
   drive: DiskDrive;
   file: File;
@@ -23,6 +25,8 @@ export interface MountedBrowserImageEntry {
   dirtySectors: Map<number, Uint8Array>;
   isOpfsBacked: boolean;
   opfsFileName?: string;
+  container?: VirtualDiskContainer;
+  virtualSizeBytes: number;
 }
 
 const mountedImages = new Map<string, MountedBrowserImageEntry>();
@@ -335,26 +339,33 @@ export async function mountBrowserImageFile(
     }
   }
 
-  const headLen = Math.min(activeFile.size, sectorSize * 34);
-  const headBuf = headLen > 0 ? new Uint8Array(await activeFile.slice(0, headLen).arrayBuffer()) : new Uint8Array(0);
-  const parsedPt = headBuf.length >= 512 ? parsePartitionTableFromRawBytes(Array.from(headBuf), sectorSize) : null;
+  const container = await openFileImageContainer(activeFile, sectorSize);
+  const effectiveSectorSize =
+    options?.sectorSize && options.sectorSize >= 512
+      ? options.sectorSize
+      : container.sectorSize || 512;
+  const virtualSizeBytes = Math.max(effectiveSectorSize, container.virtualSizeBytes);
+
+  const headLen = Math.min(virtualSizeBytes, effectiveSectorSize * 34);
+  const headBuf = headLen > 0 ? await container.readRange(0, headLen) : new Uint8Array(0);
+  const parsedPt = headBuf.length >= 512 ? parsePartitionTableFromRawBytes(Array.from(headBuf), effectiveSectorSize) : null;
 
   const partitions: DiskVolumePartition[] = [];
-  const totalCapacityGb = Number((activeFile.size / (1024 * 1024 * 1024)).toFixed(4));
-  const totalSectors = Math.max(1, Math.floor(activeFile.size / sectorSize));
+  const totalCapacityGb = Number((virtualSizeBytes / (1024 * 1024 * 1024)).toFixed(4));
+  const totalSectors = Math.max(1, Math.floor(virtualSizeBytes / effectiveSectorSize));
 
   if (parsedPt && parsedPt.entries.length > 0) {
     for (const p of parsedPt.entries) {
       let fsLabel = p.typeName;
-      const vbrOff = p.startLba * sectorSize;
-      if (vbrOff + 512 <= activeFile.size) {
-        const vbrSlice = new Uint8Array(await activeFile.slice(vbrOff, vbrOff + 512).arrayBuffer());
+      const vbrOff = p.startLba * effectiveSectorSize;
+      if (vbrOff + 512 <= virtualSizeBytes) {
+        const vbrSlice = await container.readRange(vbrOff, 512);
         const vbrInfo = detectVbrBootInfo(Array.from(vbrSlice));
         if (vbrInfo) {
           fsLabel = vbrInfo.filesystem;
         }
       }
-      const pGb = Number(((p.sectorCount * sectorSize) / (1024 * 1024 * 1024)).toFixed(4));
+      const pGb = Number(((p.sectorCount * effectiveSectorSize) / (1024 * 1024 * 1024)).toFixed(4));
       partitions.push({
         letterOrMount: `IMG:P${p.index}`,
         label: p.name || `Partition ${p.index}`,
@@ -380,24 +391,35 @@ export async function mountBrowserImageFile(
   const slug = activeFile.name.replace(/[^a-zA-Z0-9._-]/g, '_');
   const id =
     options?.customId ||
-    `drive-browser-image-${slug}-${activeFile.size}`;
+    `drive-browser-image-${slug}-${virtualSizeBytes}`;
   const serialNumber = `IMG-${slug.slice(0, 12).toUpperCase()}`;
+
+  const isVirtualContainer = container.format !== 'raw';
+  const formatTag = isOpfsBacked
+    ? 'OPFS'
+    : isVirtualContainer
+    ? container.format.toUpperCase()
+    : 'IMG';
 
   const hardwareSpecs: DiskHardwareSpecs = {
     devicePhysicalPath: isOpfsBacked ? `opfs://${opfsFileName || activeFile.name}` : `file://${activeFile.name}`,
-    vendorName: isOpfsBacked ? 'Browser OPFS Storage' : 'Mounted Local Disk Image',
+    vendorName: isOpfsBacked ? 'Browser OPFS Storage' : container.formatLabel,
     modelNumber: activeFile.name,
     serialNumber,
     firmwareRevision: '1.0-BROWSER',
     busType: 'USB',
-    busInterfaceSpeed: isOpfsBacked ? 'OPFS Persistent Block I/O' : 'HTML5 File.slice() Direct I/O',
-    formFactor: isOpfsBacked ? 'OPFS Volume' : 'Raw Disk Image',
-    controllerVendor: 'Browser File / OPFS Block Engine',
-    totalCapacityBytes: activeFile.size,
+    busInterfaceSpeed: isOpfsBacked
+      ? 'OPFS Persistent Block I/O'
+      : isVirtualContainer
+      ? `${container.formatLabel} Virtual Block Translation`
+      : 'HTML5 File.slice() Direct I/O',
+    formFactor: isOpfsBacked ? 'OPFS Volume' : container.formatLabel,
+    controllerVendor: 'Browser File / Virtual Container Block Engine',
+    totalCapacityBytes: virtualSizeBytes,
     totalCapacityGb,
     totalLbaSectors: totalSectors,
-    logicalSectorSize: sectorSize,
-    physicalSectorSize: sectorSize,
+    logicalSectorSize: effectiveSectorSize,
+    physicalSectorSize: effectiveSectorSize,
     isAdvancedFormat: false,
     partitionStyle:
       parsedPt?.scheme === 'GPT'
@@ -439,11 +461,11 @@ export async function mountBrowserImageFile(
   };
 
   const sizeLabel =
-    activeFile.size >= 1024 * 1024 * 1024
-      ? `${(activeFile.size / (1024 * 1024 * 1024)).toFixed(2)} GB`
-      : activeFile.size >= 1024 * 1024
-      ? `${(activeFile.size / (1024 * 1024)).toFixed(1)} MB`
-      : `${(activeFile.size / 1024).toFixed(1)} KB`;
+    virtualSizeBytes >= 1024 * 1024 * 1024
+      ? `${(virtualSizeBytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
+      : virtualSizeBytes >= 1024 * 1024
+      ? `${(virtualSizeBytes / (1024 * 1024)).toFixed(1)} MB`
+      : `${(virtualSizeBytes / 1024).toFixed(1)} KB`;
 
   const rawFs = (partitions[0]?.fileSystem || '').toUpperCase();
   const mappedFs: DiskDrive['fileSystem'] =
@@ -463,7 +485,7 @@ export async function mountBrowserImageFile(
 
   const drive: DiskDrive = {
     id,
-    name: options?.displayName || `[${isOpfsBacked ? 'OPFS' : 'IMG'}] ${activeFile.name} (${sizeLabel})`,
+    name: options?.displayName || `[${formatTag}] ${activeFile.name} (${sizeLabel})`,
     model: options?.displayModel || activeFile.name,
     serialNumber,
     firmware: '1.0-BROWSER',
@@ -471,11 +493,11 @@ export async function mountBrowserImageFile(
     isExternal: true,
     capacityGb: totalCapacityGb,
     totalSectors,
-    interface: isOpfsBacked ? 'OPFS Block Storage' : 'Browser File.slice() I/O',
+    interface: isOpfsBacked ? 'OPFS Block Storage' : `${container.formatLabel} I/O`,
     healthScore: options?.healthScore ?? 100,
     temperatureC: null,
     powerOnHours: null,
-    mountPoint: isOpfsBacked ? 'OPFS://' : 'LOCAL://',
+    mountPoint: isOpfsBacked ? 'OPFS://' : isVirtualContainer ? `${container.format.toUpperCase()}://` : 'LOCAL://',
     fileSystem: mappedFs,
     usedPercentage: partitions[0]?.usedPercentage ?? null,
     smartAttributes: [],
@@ -485,10 +507,168 @@ export async function mountBrowserImageFile(
   mountedImages.set(id, {
     drive,
     file: activeFile,
-    sectorSize,
+    sectorSize: effectiveSectorSize,
     dirtySectors: new Map(),
     isOpfsBacked,
-    opfsFileName: opfsFileName || (isOpfsBacked ? activeFile.name : undefined)
+    opfsFileName: opfsFileName || (isOpfsBacked ? activeFile.name : undefined),
+    container,
+    virtualSizeBytes
+  });
+
+  return drive;
+}
+
+export async function mountVirtualContainerDrive(
+  container: VirtualDiskContainer,
+  options: {
+    customId: string;
+    displayName: string;
+    displayModel: string;
+    mountPrefix?: string;
+    healthScore?: number;
+  }
+): Promise<DiskDrive> {
+  const sectorSize = container.sectorSize || 512;
+  const virtualSizeBytes = Math.max(sectorSize, container.virtualSizeBytes);
+  const headLen = Math.min(virtualSizeBytes, sectorSize * 34);
+  const headBuf = headLen > 0 ? await container.readRange(0, headLen) : new Uint8Array(0);
+  const parsedPt = headBuf.length >= 512 ? parsePartitionTableFromRawBytes(Array.from(headBuf), sectorSize) : null;
+
+  const partitions: DiskVolumePartition[] = [];
+  const totalCapacityGb = Number((virtualSizeBytes / (1024 * 1024 * 1024)).toFixed(4));
+  const totalSectors = Math.max(1, Math.floor(virtualSizeBytes / sectorSize));
+
+  if (parsedPt && parsedPt.entries.length > 0) {
+    for (const p of parsedPt.entries) {
+      let fsLabel = p.typeName;
+      const vbrOff = p.startLba * sectorSize;
+      if (vbrOff + 512 <= virtualSizeBytes) {
+        const vbrSlice = await container.readRange(vbrOff, 512);
+        const vbrInfo = detectVbrBootInfo(Array.from(vbrSlice));
+        if (vbrInfo) fsLabel = vbrInfo.filesystem;
+      }
+      const pGb = Number(((p.sectorCount * sectorSize) / (1024 * 1024 * 1024)).toFixed(4));
+      partitions.push({
+        letterOrMount: `RAID:P${p.index}`,
+        label: p.name || `Partition ${p.index}`,
+        fileSystem: fsLabel,
+        totalGb: pGb,
+        usedGb: Number((pGb * 0.35).toFixed(4)),
+        freeGb: Number((pGb * 0.65).toFixed(4)),
+        usedPercentage: 35
+      });
+    }
+  } else {
+    partitions.push({
+      letterOrMount: 'RAID:',
+      label: options.displayModel,
+      fileSystem: 'RAW',
+      totalGb: totalCapacityGb,
+      usedGb: totalCapacityGb,
+      freeGb: 0,
+      usedPercentage: 100
+    });
+  }
+
+  const rawFs = (partitions[0]?.fileSystem || '').toUpperCase();
+  const mappedFs: DiskDrive['fileSystem'] =
+    rawFs === 'NTFS'
+      ? 'NTFS'
+      : rawFs === 'EXFAT'
+      ? 'exFAT'
+      : rawFs === 'FAT32' || rawFs === 'FAT16' || rawFs === 'FAT12'
+      ? 'FAT32'
+      : rawFs === 'APFS'
+      ? 'APFS'
+      : rawFs === 'EXT4'
+      ? 'ext4'
+      : 'Unknown';
+
+  const hardwareSpecs: DiskHardwareSpecs = {
+    devicePhysicalPath: `virtual://${options.customId}`,
+    vendorName: container.formatLabel,
+    modelNumber: options.displayModel,
+    serialNumber: `VRAID-${options.customId.slice(-8).toUpperCase()}`,
+    firmwareRevision: '1.0-VIRTUAL',
+    busType: 'RAID',
+    busInterfaceSpeed: `${container.formatLabel} Virtual Array`,
+    formFactor: 'Software RAID Array',
+    controllerVendor: 'Virtual Software RAID Reconstructor',
+    totalCapacityBytes: virtualSizeBytes,
+    totalCapacityGb,
+    totalLbaSectors: totalSectors,
+    logicalSectorSize: sectorSize,
+    physicalSectorSize: sectorSize,
+    isAdvancedFormat: false,
+    partitionStyle:
+      parsedPt?.scheme === 'GPT'
+        ? 'GPT (GUID Partition Table)'
+        : parsedPt?.scheme === 'MBR'
+        ? 'MBR (Master Boot Record)'
+        : 'Unknown',
+    alignmentStatus: 'Aligned (4K sector boundary)',
+    mediaType: 'Direct Hardware Peripheral',
+    rotationalSpeedRpm: null,
+    trimSupported: false,
+    trimActive: false,
+    smartSupported: false,
+    smartActive: false,
+    ncqSupported: false,
+    queueDepth: 1,
+    volatileWriteCache: false,
+    writeCacheFlushSupported: false,
+    readLookAheadSupported: false,
+    apmAamSupported: false,
+    hostReadsTb: null,
+    hostWritesTb: null,
+    percentageUsed: null,
+    availableSparePercent: null,
+    powerOnHours: null,
+    powerCycles: null,
+    unsafeShutdowns: null,
+    mediaErrors: null,
+    currentTempC: null,
+    maxTempRecordedC: null,
+    warningTempThresholdC: null,
+    measuredKernelLatencyUs: null,
+    measuredSequentialReadMbSec: null,
+    measuredSequentialWriteMbSec: null,
+    measuredRandom4kReadIops: null,
+    probeTimestamp: Date.now(),
+    probeMethod: 'Tauri Desktop Native IPC',
+    partitions
+  };
+
+  const drive: DiskDrive = {
+    id: options.customId,
+    name: options.displayName,
+    model: options.displayModel,
+    serialNumber: hardwareSpecs.serialNumber,
+    firmware: '1.0-VIRTUAL',
+    type: 'USB',
+    isExternal: true,
+    capacityGb: totalCapacityGb,
+    totalSectors,
+    interface: container.formatLabel,
+    healthScore: options.healthScore ?? 95,
+    temperatureC: null,
+    powerOnHours: null,
+    mountPoint: options.mountPrefix || 'RAID://',
+    fileSystem: mappedFs,
+    usedPercentage: partitions[0]?.usedPercentage ?? null,
+    smartAttributes: [],
+    hardwareSpecs
+  };
+
+  const emptyStub = new File([], `${options.customId}.img`, { type: 'application/octet-stream' });
+  mountedImages.set(options.customId, {
+    drive,
+    file: emptyStub,
+    sectorSize,
+    dirtySectors: new Map(),
+    isOpfsBacked: false,
+    container,
+    virtualSizeBytes
   });
 
   return drive;
@@ -551,7 +731,7 @@ export async function loadPersistedOpfsImages(): Promise<DiskDrive[]> {
       const anyRoot = root as unknown as { entries?: () => AsyncIterable<[string, FileSystemHandle]> };
       if (typeof anyRoot.entries === 'function') {
         for await (const [name, handle] of anyRoot.entries()) {
-          if (handle.kind === 'file' && /\.(img|dd|bin|raw|iso|vhd)$/i.test(name)) {
+          if (handle.kind === 'file' && /\.(img|dd|bin|raw|iso|vhd|vhdx|vmdk|qcow2|e01)$/i.test(name)) {
             const file = await (handle as FileSystemFileHandle).getFile();
             await mountBrowserImageFile(file, {
               sectorSize: 512,
@@ -600,11 +780,15 @@ export async function readMountedBrowserImageRange(
   byteLength: number
 ): Promise<Uint8Array> {
   const entry = mountedImages.get(driveId);
-  if (!entry || byteOffset < 0 || byteOffset >= entry.file.size || byteLength <= 0) {
+  const maxBytes = entry ? entry.virtualSizeBytes : 0;
+  if (!entry || byteOffset < 0 || byteOffset >= maxBytes || byteLength <= 0) {
     return new Uint8Array(0);
   }
-  const end = Math.min(entry.file.size, byteOffset + byteLength);
-  const out = new Uint8Array(await entry.file.slice(byteOffset, end).arrayBuffer());
+  const end = Math.min(maxBytes, byteOffset + byteLength);
+  const readLen = end - byteOffset;
+  const out = entry.container
+    ? await entry.container.readRange(byteOffset, readLen)
+    : new Uint8Array(await entry.file.slice(byteOffset, end).arrayBuffer());
 
   if (entry.dirtySectors.size > 0) {
     const secSize = entry.sectorSize;
@@ -635,6 +819,8 @@ export async function flushMountedBrowserImageToOpfs(driveId: string): Promise<b
     !entry.isOpfsBacked ||
     !entry.opfsFileName ||
     entry.dirtySectors.size === 0 ||
+    (entry.file.size === 0 && entry.virtualSizeBytes > 0) ||
+    (entry.container && entry.container.format !== 'raw') ||
     entry.file.size > 64 * 1024 * 1024
   ) {
     return false;
@@ -660,11 +846,12 @@ export async function writeMountedBrowserImageRange(
   options?: { deferOpfsFlush?: boolean }
 ): Promise<{ ok: boolean; bytesWritten: number }> {
   const entry = mountedImages.get(driveId);
-  if (!entry || byteOffset < 0 || byteOffset >= entry.file.size || payload.length === 0) {
+  const maxBytes = entry ? entry.virtualSizeBytes : 0;
+  if (!entry || byteOffset < 0 || byteOffset >= maxBytes || payload.length === 0) {
     return { ok: false, bytesWritten: 0 };
   }
   const secSize = entry.sectorSize;
-  const maxWrite = Math.min(payload.length, entry.file.size - byteOffset);
+  const maxWrite = Math.min(payload.length, maxBytes - byteOffset);
   let cursor = 0;
 
   while (cursor < maxWrite) {
@@ -710,6 +897,12 @@ export async function exportMountedBrowserImageBlob(
 ): Promise<{ blob: Blob; fileName: string } | null> {
   const entry = mountedImages.get(driveId);
   if (!entry) return null;
+  if (entry.file.size === 0 && entry.virtualSizeBytes > 0) {
+    return null;
+  }
+  if (entry.container && entry.container.format !== 'raw' && entry.dirtySectors.size > 0) {
+    return null;
+  }
   if (entry.dirtySectors.size === 0) {
     return { blob: entry.file, fileName: entry.file.name };
   }

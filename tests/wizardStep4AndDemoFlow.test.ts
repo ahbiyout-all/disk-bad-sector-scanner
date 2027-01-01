@@ -90,11 +90,15 @@ describe('UserRecoveryWizardModal Step 4 Extraction', () => {
       assert.ok(fs.existsSync(path.join(root, relPath)), `Missing extracted module ${relPath}`);
     }
 
+    const workbenchSrc = fs.readFileSync(
+      path.join(root, 'src/components/recoveryWizard/WizardStep4Workbench.tsx'),
+      'utf8'
+    );
     assert.match(wizardSrc, /WizardStep4InitialProgress/);
     assert.match(wizardSrc, /WizardStep4UnifiedBanner/);
-    assert.match(wizardSrc, /WizardStep4Toolbar/);
-    assert.match(wizardSrc, /WizardStep4FolderTree/);
-    assert.match(wizardSrc, /WizardStep4ArtifactTable/);
+    assert.match(`${wizardSrc}\n${workbenchSrc}`, /WizardStep4Toolbar/);
+    assert.match(`${wizardSrc}\n${workbenchSrc}`, /WizardStep4FolderTree/);
+    assert.match(`${wizardSrc}\n${workbenchSrc}`, /WizardStep4ArtifactTable/);
     assert.match(wizardSrc, /filterAndSortRecoveryArtifacts/);
     assert.match(`${wizardSrc}\n${exportHookSrc}`, /buildRecoveryManifestJson/);
   });
@@ -231,7 +235,7 @@ describe('UserRecoveryWizardModal Step 4 Extraction', () => {
     assert.equal(manifestItem.startLba, 10752);
 
     const json = buildRecoveryManifestJson({
-      engineLabel: 'Web Parity Engine (4.9.3)',
+      engineLabel: 'Web Parity Engine (5.1.0)',
       scenario: 'deleted_files',
       preserveFolderStructure: true,
       totalRetries: 2,

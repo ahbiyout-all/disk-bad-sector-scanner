@@ -406,7 +406,7 @@ static bool dsr_parse_mft_internal(
 DSR_API bool DSR_CALL DSR_GetRecoveryEngineInfo(DSREngineInfo* outInfo) {
     if (!outInfo) return false;
     memset(outInfo, 0, sizeof(DSREngineInfo));
-    dsr_safe_strcpy(outInfo->version, "4.9.3", sizeof(outInfo->version));
+    dsr_safe_strcpy(outInfo->version, "5.1.0", sizeof(outInfo->version));
     outInfo->capabilityMask =
         DSR_CAP_CARVE_16SIG |
         DSR_CAP_NTFS_MFT_USA |
@@ -579,10 +579,12 @@ DSR_API bool DSR_CALL DSR_InspectRecoveryCarveBuffer(
         dsr_safe_strcpy(outResult->signatureName, "ZIP / DOCX / XLSX Archive", sizeof(outResult->signatureName));
         dsr_safe_strcpy(outResult->fileExtension, "zip", sizeof(outResult->fileExtension));
         static const uint8_t kZipEocd[4] = { 0x50, 0x4B, 0x05, 0x06 };
-        int64_t eofOff = dsr_find_subseq(pBuffer, bufferLength, kZipEocd, 4, 4);
-        if (eofOff >= 0) {
+        int64_t eofOff = (bufferLength >= 26) ? dsr_find_subseq(pBuffer, bufferLength, kZipEocd, 4, 4) : -1;
+        if (eofOff >= 0 && (uint64_t)eofOff + 22ULL <= bufferLength) {
+            uint16_t commentLen = dsr_u16le(pBuffer + (size_t)eofOff, 20);
+            uint64_t totalLen = (uint64_t)eofOff + 22ULL + (uint64_t)commentLen;
             outResult->footerDetected = 1;
-            outResult->estimatedPayloadBytes = (uint64_t)(eofOff + 22);
+            outResult->estimatedPayloadBytes = totalLen <= bufferLength ? totalLen : bufferLength;
             outResult->confidenceScore = 97U;
             dsr_safe_strcpy(outResult->footerMarker, "PK EOCD (0x06054B50)", sizeof(outResult->footerMarker));
         } else {

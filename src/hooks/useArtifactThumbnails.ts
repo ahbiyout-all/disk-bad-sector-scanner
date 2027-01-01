@@ -124,6 +124,13 @@ export function useArtifactThumbnails(
         try {
           const bytes = await artifact.extractPayload();
           if (cancelled || sessionIdRef.current !== currentSession) {
+            if (
+              cancelled &&
+              sessionIdRef.current === currentSession &&
+              cacheRef.current.get(artifact.id)?.status === 'loading'
+            ) {
+              cacheRef.current.delete(artifact.id);
+            }
             break;
           }
           if (!bytes || bytes.length < 16) {

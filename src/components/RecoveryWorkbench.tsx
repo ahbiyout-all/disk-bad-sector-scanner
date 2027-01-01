@@ -201,10 +201,10 @@ const RECOVERY_SCENARIO_GUIDES_JSON: Record<RecoveryToolTab, RecoveryScenarioGui
       },
       {
         step: 3,
-        titleKo: 'Hamming 에러 정정 & 엔트로피',
-        titleEn: 'Hamming Correction & Entropy',
-        descriptionKo: '비트 플립이 발생한 손상 헤더를 보정하고 Shannon Entropy (H)를 분석합니다.',
-        descriptionEn: 'Correct damaged headers with bit flips and analyze Shannon Entropy (H).',
+        titleKo: '헤더 비트 반전 허용 매칭 & 엔트로피',
+        titleEn: 'Header Bit-Flip Tolerance & Entropy',
+        descriptionKo: '매직 헤더에서 최대 2비트까지 반전된 패턴을 관대하게 식별하고 Shannon Entropy (H)를 분석합니다. (실제 ECC 데이터 복원 아님)',
+        descriptionEn: 'Matches magic headers with up to 2 flipped bits and analyzes Shannon Entropy (H). Not true ECC payload correction.',
         actionHintKo: '카빙 분석 버튼을 클릭하여 결과를 확인하세요.',
         actionHintEn: 'Click carving analysis to review results.'
       },
@@ -850,7 +850,7 @@ export const RecoveryWorkbench: React.FC<RecoveryWorkbenchProps> = ({
     },
     {
       id: 'repair',
-      label: en ? 'Sector Repair' : '배드섹터 수복 · 제로필',
+      label: en ? 'Write Remap (HDD)' : '쓰기 리맵 (HDD)',
       icon: <Wrench className="w-3.5 h-3.5 shrink-0" />,
       badge: badRangeBadgeCount
     }

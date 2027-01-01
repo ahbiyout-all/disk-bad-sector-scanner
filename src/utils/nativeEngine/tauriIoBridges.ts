@@ -126,7 +126,7 @@ export async function queryTauriRawSectorBytes(
       sectorCount: Math.max(1, Math.ceil(bytes.length / secSize)),
       sectorSize: secSize,
       bytes,
-      reason: bytes.length === 0 ? `LBA #${safeLba} 범위가 이미지 파일 크기(${entry.file.size} B)를 초과합니다.` : undefined
+      reason: bytes.length === 0 ? `LBA #${safeLba} 범위가 이미지 크기(${entry.virtualSizeBytes || entry.file.size} B)를 초과합니다.` : undefined
     };
   }
 
@@ -238,8 +238,25 @@ export async function queryTauriLbaBenchmarkSample(
       };
     }
     const secSize = entry.sectorSize;
-    const reqBytes = Math.max(4096, Math.min(blockBytes, entry.file.size));
-    const byteOff = Math.min(Math.max(0, entry.file.size - reqBytes), safeLba * secSize);
+    const virtualSize = entry.virtualSizeBytes || entry.file.size;
+    if (virtualSize <= 0) {
+      return {
+        supported: false,
+        startLba: safeLba,
+        blockBytes,
+        iterations,
+        throughputMbSec: 0,
+        iops: 0,
+        avgLatencyMs: 0,
+        minLatencyMs: 0,
+        p99LatencyMs: 0,
+        statusCode: 0,
+        win32ErrorCode: 0,
+        reason: '마운트된 브라우저 디스크 이미지의 크기가 0바이트입니다.'
+      };
+    }
+    const reqBytes = Math.max(4096, Math.min(blockBytes, virtualSize));
+    const byteOff = Math.min(Math.max(0, virtualSize - reqBytes), safeLba * secSize);
     const lats: number[] = [];
     let readBytes = 0;
     for (let i = 0; i < Math.max(1, iterations); i++) {
@@ -633,17 +650,30 @@ export async function invokeTauriSanitizeOrTrim(
     if (!entry) {
       return { success: false, action, message: '마운트된 브라우저 디스크 이미지를 찾을 수 없습니다.' };
     }
+    const virtualSize = entry.virtualSizeBytes || entry.file.size;
     if (action === 'volume_trim') {
       // Zero-fill trailing free sectors in the image (preserving LBA 0..2150 filesystem metadata)
-      const safeStart = Math.min(entry.file.size, 2200 * entry.sectorSize);
-      const len = Math.min(512 * entry.sectorSize, Math.max(0, entry.file.size - safeStart));
-      if (len > 0) {
-        await writeMountedBrowserImageRange(drive.id, safeStart, new Uint8Array(len));
+      const safeStart = Math.min(virtualSize, 2200 * entry.sectorSize);
+      const len = Math.min(512 * entry.sectorSize, Math.max(0, virtualSize - safeStart));
+      if (len === 0) {
+        return {
+          success: false,
+          action,
+          message: 'TRIM할 미할당 영역이 이미지 크기 내에 존재하지 않습니다.'
+        };
+      }
+      const wr = await writeMountedBrowserImageRange(drive.id, safeStart, new Uint8Array(len));
+      if (!wr.ok || wr.bytesWritten === 0) {
+        return {
+          success: false,
+          action,
+          message: '브라우저 이미지 볼륨 TRIM 쓰기에 실패했습니다.'
+        };
       }
       return {
         success: true,
         action,
-        message: `브라우저 이미지 볼륨(${volumeLetter || 'IMG:'}) 미할당 영역 ${(len / 1024).toFixed(0)}KB TRIM Zero-Fill 완료`
+        message: `브라우저 이미지 볼륨(${volumeLetter || 'IMG:'}) 미할당 영역 ${(wr.bytesWritten / 1024).toFixed(0)}KB TRIM Zero-Fill 완료`
       };
     }
     const suffix = drive.serialNumber.slice(-4);
@@ -654,12 +684,26 @@ export async function invokeTauriSanitizeOrTrim(
         message: `확인 시리얼 뒷자리(${suffix})가 일치하지 않습니다.`
       };
     }
-    const wipeChunk = Math.min(entry.file.size, 2048 * entry.sectorSize);
-    await writeMountedBrowserImageRange(drive.id, 0, new Uint8Array(wipeChunk));
+    const wipeChunk = Math.min(virtualSize, 2048 * entry.sectorSize);
+    if (wipeChunk === 0) {
+      return {
+        success: false,
+        action,
+        message: '소거할 이미지 영역이 비어 있습니다.'
+      };
+    }
+    const wr = await writeMountedBrowserImageRange(drive.id, 0, new Uint8Array(wipeChunk));
+    if (!wr.ok || wr.bytesWritten === 0) {
+      return {
+        success: false,
+        action,
+        message: '마운트된 이미지 보안 소거 쓰기에 실패했습니다.'
+      };
+    }
     return {
       success: true,
       action,
-      message: `마운트된 이미지 앞부분 ${(wipeChunk / 1024).toFixed(0)}KB 보안 Zero-Fill 소거 완료 (${entry.isOpfsBacked ? 'OPFS 영구 반영' : 'CoW 패치 적용'}).`
+      message: `마운트된 이미지 앞부분 ${(wr.bytesWritten / 1024).toFixed(0)}KB 보안 Zero-Fill 소거 완료 (${entry.isOpfsBacked ? 'OPFS 영구 반영' : 'CoW 패치 적용'}).`
     };
   }
 

@@ -239,6 +239,7 @@ export const SectorHexPartitionModal: React.FC<SectorHexPartitionModalProps> = (
       prevDriveIdRef.current = drive.id;
       partReqIdRef.current += 1;
       setPartitionTable(null);
+      setPartitionMeta(null);
       setPartitionError(null);
       setPartitionLoading(false);
     }

@@ -81,6 +81,16 @@ export function useHardwareDrives({
   onDriveAutoSelectedRef.current = onDriveAutoSelected;
   const onSmartLogRefreshNeededRef = useRef(onSmartLogRefreshNeeded);
   onSmartLogRefreshNeededRef.current = onSmartLogRefreshNeeded;
+  const isMountedRef = useRef<boolean>(true);
+  const thermalPollInFlightRef = useRef<boolean>(false);
+  const partitionProbeSeqRef = useRef<number>(0);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const activeDrive: DiskDrive | undefined =
     drives.find(d => d.id === selectedDriveId) || drives[0];
@@ -243,8 +253,13 @@ export function useHardwareDrives({
       );
     } catch (err) {
       console.error('Failed to mount OPFS diagnostic drive:', err);
+      dispatchNotification(
+        '진단용 디스크 이미지 마운트 실패',
+        err instanceof Error ? err.message : String(err),
+        'warning'
+      );
     } finally {
-      setIsMountingImage(false);
+      if (isMountedRef.current) setIsMountingImage(false);
     }
   }, [checkNativeEngineConnection, dispatchNotification]);
 
@@ -255,6 +270,7 @@ export function useHardwareDrives({
       const mounted = await createAndMountBadSectorDemoDrive();
       const updated = await checkNativeEngineConnection(true);
       drivesRef.current = updated;
+      if (!isMountedRef.current) return null;
       setSelectedDriveId(mounted.id);
       onDriveAutoSelectedRef.current?.(mounted);
       dispatchNotification(
@@ -264,9 +280,14 @@ export function useHardwareDrives({
       return mounted;
     } catch (err) {
       console.error('Failed to mount bad-sector demo drive:', err);
+      dispatchNotification(
+        '데모 볼륨 마운트 실패',
+        err instanceof Error ? err.message : String(err),
+        'warning'
+      );
       return null;
     } finally {
-      setIsMountingImage(false);
+      if (isMountedRef.current) setIsMountingImage(false);
     }
   }, [checkNativeEngineConnection, dispatchNotification]);
 
@@ -278,6 +299,7 @@ export function useHardwareDrives({
         persistToOpfs: file.size <= 32 * 1024 * 1024
       });
       await checkNativeEngineConnection(true);
+      if (!isMountedRef.current) return;
       setSelectedDriveId(mounted.id);
       onDriveAutoSelectedRef.current?.(mounted);
       dispatchNotification(
@@ -286,8 +308,13 @@ export function useHardwareDrives({
       );
     } catch (err) {
       console.error('Failed to mount local image file:', err);
+      dispatchNotification(
+        '로컬 디스크 이미지 마운트 실패',
+        err instanceof Error ? err.message : String(err),
+        'warning'
+      );
     } finally {
-      setIsMountingImage(false);
+      if (isMountedRef.current) setIsMountingImage(false);
     }
   }, [checkNativeEngineConnection, dispatchNotification]);
 
@@ -296,8 +323,14 @@ export function useHardwareDrives({
     const exported = await exportMountedBrowserImageBlob(activeDrive.id);
     if (exported) {
       triggerBlobDownload(exported.blob, exported.fileName);
+    } else {
+      dispatchNotification(
+        '이미지 내보내기 불가',
+        '가상 RAID 드라이브 또는 수정된 압축 컨테이너(.vhd/.vhdx/.vmdk/.qcow2/.e01)는 원본 파일 내보내기를 지원하지 않습니다. 복구/복제(.img) 기능을 사용해 주세요.',
+        'warning'
+      );
     }
-  }, [activeDrive]);
+  }, [activeDrive, dispatchNotification]);
 
   const handleRescanDrives = useCallback(async () => {
     setIsRescanningDrives(true);
@@ -349,9 +382,17 @@ export function useHardwareDrives({
   const handleDetectPartitionBounds = useCallback(async () => {
     const target = activeDriveRef.current;
     if (!target) return;
+    const reqSeq = ++partitionProbeSeqRef.current;
     setIsProbingPartitions(true);
     try {
       const raw = await queryTauriRawSectorBytes(target, 0, 34);
+      if (
+        !isMountedRef.current ||
+        reqSeq !== partitionProbeSeqRef.current ||
+        activeDriveRef.current?.id !== target.id
+      ) {
+        return;
+      }
       if (raw.supported && raw.bytes.length >= 512) {
         const parsed = parsePartitionTableFromRawBytes(Array.from(raw.bytes), raw.sectorSize);
         setDetectedPartitions(parsed.entries.filter(p => p.sectorCount > 0));
@@ -359,71 +400,86 @@ export function useHardwareDrives({
         setDetectedPartitions([]);
       }
     } catch {
-      setDetectedPartitions([]);
+      if (
+        isMountedRef.current &&
+        reqSeq === partitionProbeSeqRef.current &&
+        activeDriveRef.current?.id === target.id
+      ) {
+        setDetectedPartitions([]);
+      }
     } finally {
-      setIsProbingPartitions(false);
+      if (isMountedRef.current && reqSeq === partitionProbeSeqRef.current) {
+        setIsProbingPartitions(false);
+      }
     }
   }, []);
 
   // Poll OS Physical Drive Temperatures every 4s in Tauri Desktop runtime
   const handlePollTemperatures = useCallback(async () => {
-    if (!isNativeRuntime) return;
-    const knownIndices = drivesRef.current
-      .filter(d => d.id.startsWith('drive-tauri-physical-'))
-      .map(d => parseInt(d.id.replace('drive-tauri-physical-', ''), 10))
-      .filter(n => Number.isFinite(n) && n >= 0);
-    const readings = await queryTauriPollTemperatures(
-      knownIndices.length > 0 ? knownIndices : undefined
-    );
-    if (readings.length === 0) return;
+    if (!isNativeRuntime || thermalPollInFlightRef.current) return;
+    thermalPollInFlightRef.current = true;
+    try {
+      const knownIndices = drivesRef.current
+        .filter(d => d.id.startsWith('drive-tauri-physical-'))
+        .map(d => parseInt(d.id.replace('drive-tauri-physical-', ''), 10))
+        .filter(n => Number.isFinite(n) && n >= 0);
+      const readings = await queryTauriPollTemperatures(
+        knownIndices.length > 0 ? knownIndices : undefined
+      );
+      if (!isMountedRef.current || readings.length === 0) return;
 
-    const now = Date.now();
-    const label = new Date(now).toLocaleTimeString('ko-KR', {
-      hour12: false,
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit'
-    });
-
-    setDrives(prev => {
-      let mutated = false;
-      const next = prev.map(d => {
-        if (!d.id.startsWith('drive-tauri-physical-')) return d;
-        const idx = parseInt(d.id.replace('drive-tauri-physical-', ''), 10);
-        const hit = readings.find(r => r.driveIndex === idx);
-        if (
-          !hit ||
-          hit.temperatureC === null ||
-          (hit.temperatureC === d.temperatureC &&
-            (!d.hardwareSpecs || d.hardwareSpecs.currentTempC === hit.temperatureC))
-        ) {
-          return d;
-        }
-        mutated = true;
-        return {
-          ...d,
-          temperatureC: hit.temperatureC,
-          hardwareSpecs: d.hardwareSpecs
-            ? { ...d.hardwareSpecs, currentTempC: hit.temperatureC }
-            : d.hardwareSpecs
-        };
+      const now = Date.now();
+      const label = new Date(now).toLocaleTimeString('ko-KR', {
+        hour12: false,
+        hour: '2-digit',
+        minute: '2-digit',
+        second: '2-digit'
       });
-      return mutated ? next : prev;
-    });
 
-    setThermalHistoryByDrive(prev => {
-      const next = { ...prev };
-      for (const r of readings) {
-        if (r.temperatureC === null) continue;
-        const dId = `drive-tauri-physical-${r.driveIndex}`;
-        const existing = next[dId] || [];
-        next[dId] = [
-          ...existing.slice(-59),
-          { timestamp: now, label, temperatureC: r.temperatureC }
-        ];
-      }
-      return next;
-    });
+      setDrives(prev => {
+        let mutated = false;
+        const next = prev.map(d => {
+          if (!d.id.startsWith('drive-tauri-physical-')) return d;
+          const idx = parseInt(d.id.replace('drive-tauri-physical-', ''), 10);
+          const hit = readings.find(r => r.driveIndex === idx);
+          if (
+            !hit ||
+            hit.temperatureC === null ||
+            (hit.temperatureC === d.temperatureC &&
+              (!d.hardwareSpecs || d.hardwareSpecs.currentTempC === hit.temperatureC))
+          ) {
+            return d;
+          }
+          mutated = true;
+          return {
+            ...d,
+            temperatureC: hit.temperatureC,
+            hardwareSpecs: d.hardwareSpecs
+              ? { ...d.hardwareSpecs, currentTempC: hit.temperatureC }
+              : d.hardwareSpecs
+          };
+        });
+        return mutated ? next : prev;
+      });
+
+      setThermalHistoryByDrive(prev => {
+        const next = { ...prev };
+        for (const r of readings) {
+          if (r.temperatureC === null) continue;
+          const dId = `drive-tauri-physical-${r.driveIndex}`;
+          const existing = next[dId] || [];
+          next[dId] = [
+            ...existing.slice(-59),
+            { timestamp: now, label, temperatureC: r.temperatureC }
+          ];
+        }
+        return next;
+      });
+    } catch (err) {
+      console.error('Temperature poll failed:', err);
+    } finally {
+      thermalPollInFlightRef.current = false;
+    }
   }, [isNativeRuntime]);
 
   useEffect(() => {

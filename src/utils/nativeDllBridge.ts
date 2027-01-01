@@ -104,7 +104,9 @@ export function DS_CalculateParityChecksum(buffer: Uint8Array): { crc32: number;
 }
 
 /**
- * Weighted Drive Reliability Evaluator based purely on parsed S.M.A.R.T. entries
+ * Weighted Drive Reliability Evaluator based purely on parsed S.M.A.R.T. entries.
+ * Note: `estimatedRemainingDays` is retained only as a legacy heuristic score mapping
+ * for native ABI parity — it is NOT a statistical physical failure prediction.
  */
 export function DS_EvaluateDriveReliability(entries: DSSmartEntry[]): DSDriveHealthReport {
   let score = 100.0;
@@ -266,7 +268,9 @@ export function DS_GetNvmeDeepTelemetry(drive?: DiskDrive): DSNvmeHealthLog | nu
 }
 
 /**
- * Checksum & Zero-Check
+ * Checksum & Zero-Check (TypeScript fallback).
+ * Real SIMD AVX2 execution exists only inside the native Rust core (`src/native/rust/src/lib.rs`);
+ * this browser/JS implementation runs a standard sequential loop for mathematical parity.
  */
 export function DS_CalculateAvx2ChecksumAndZeroCheck(buffer: Uint8Array): {
   isAllZeros: boolean;
@@ -335,7 +339,8 @@ export async function DS_ScanMultipleDrivesParallel(
     badFound: number,
     metrics?: DSMultiDriveProgressMetrics
   ) => void,
-  drives?: DiskDrive[]
+  drives?: DiskDrive[],
+  maxConcurrency?: number
 ): Promise<DSMultiDriveScanSummary[]> {
   const isTauri = isTauriDesktopRuntime();
   const physicalTargets = isTauri
@@ -420,8 +425,19 @@ export async function DS_ScanMultipleDrivesParallel(
     t => !browserTargets.some(bt => bt.driveId === t.driveId)
   );
 
-  await Promise.all(
-    browserTargets.map(async target => {
+  const workerCount = Math.max(
+    1,
+    Math.min(
+      browserTargets.length,
+      typeof maxConcurrency === 'number' && Number.isFinite(maxConcurrency) && maxConcurrency > 0
+        ? Math.floor(maxConcurrency)
+        : browserTargets.length
+    )
+  );
+  let nextTargetIdx = 0;
+  const runBrowserTargetWorker = async () => {
+    while (nextTargetIdx < browserTargets.length) {
+      const target = browserTargets[nextTargetIdx++];
       const matchedDrive = drives?.find(d => d.id === target.driveId);
       const secBytes = matchedDrive?.hardwareSpecs?.logicalSectorSize || 512;
       const startLbaNum = Math.max(0, Number(target.startLba));
@@ -497,8 +513,9 @@ export async function DS_ScanMultipleDrivesParallel(
         isCompleted: true,
         statusCode: badFound > 0 ? DSSectorStatus.DS_STATUS_BAD : DSSectorStatus.DS_STATUS_GOOD
       });
-    })
-  );
+    }
+  };
+  await Promise.all(Array.from({ length: workerCount }, () => runBrowserTargetWorker()));
 
   for (const target of remainingUnsupported) {
     if (onProgressUpdate) {

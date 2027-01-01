@@ -305,7 +305,8 @@ async function scanSignatureCarvingRealImpl(
       // ZIP / Office OOXML: PK\x03\x04
       else if (b0 === 0x50 && b1 === 0x4b && b2 === 0x03 && b3 === 0x04) {
         const eocd = findSequence(buf, [0x50, 0x4b, 0x05, 0x06], i + 30, Math.min(buf.length - 22, i + maxObjectSpan));
-        const len = eocd > i ? eocd + 22 - i : Math.min(512 * 1024, buf.length - i);
+        const commentLen = eocd > i ? (buf[eocd + 20] | (buf[eocd + 21] << 8)) : 0;
+        const len = eocd > i ? Math.min(buf.length - i, eocd + 22 + commentLen - i) : Math.min(512 * 1024, buf.length - i);
         const probeSpan = Math.min(16384, buf.length - i);
         let ext = 'zip';
         let sigName = 'ZIP Archive';
@@ -635,7 +636,7 @@ export async function runExpertBitCarveReal(
   }
   onProgress?.({
     percent: 65,
-    statusText: `Hamming 비트 정정, EOF 경계 추적 및 CRC32 검증 중 (${formatByteSize(rawBytes.length)})...`
+    statusText: `정확 시그니처 매칭, EOF 경계 추적 및 CRC32 무결성 검증 중 (${formatByteSize(rawBytes.length)})...`
   });
   await yieldToUi();
   const report = await runRecoveryCarveInspection(rawBytes.subarray(0, Math.min(rawBytes.length, 256 * 1024)));

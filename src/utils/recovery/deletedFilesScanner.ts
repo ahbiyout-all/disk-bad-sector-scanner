@@ -90,6 +90,10 @@ import { scanExt4PartitionDeletedFiles } from "./deletedFiles/ext4Scanner";
 import { scanNtfsPartitionDeletedFiles } from "./deletedFiles/ntfsScanner";
 import { scanFat32PartitionDeletedFiles } from "./deletedFiles/fat32Scanner";
 import { scanExfatPartitionDeletedFiles } from "./deletedFiles/exfatScanner";
+import { scanHfsPlusPartitionDeletedFiles } from "./deletedFiles/hfsPlusScanner";
+import { scanXfsPartitionDeletedFiles } from "./deletedFiles/xfsScanner";
+import { scanApfsPartitionDeletedFiles } from "./deletedFiles/apfsScanner";
+import { scanBtrfsPartitionDeletedFiles } from "./deletedFiles/btrfsScanner";
 import type { CandidatePartitionSpan, FilesystemPartitionScanContext } from "./deletedFiles/scannerTypes";
 
 export type ScanDeletedFilesRealOptions = {
@@ -299,20 +303,15 @@ async function scanDeletedFilesRealImpl(
               nativePartMetaByLba.set(partStartLba, partMeta);
             }
 
-            const clusSectors = Math.max(1, na.sectorsPerCluster || 8);
-            const bps = Math.max(512, na.bytesPerSector || sectorSize);
+            const clusBytes = Math.max(1, na.sectorsPerCluster || 8) * Math.max(512, na.bytesPerSector || sectorSize);
             const ranges: Array<{ startLba: number; endLba: number }> =
               na.runs && na.runs.length > 0
                 ? na.runs.map(r => {
-                    const sLba = na.partitionStartLba + r.lcnStart * clusSectors;
-                    return { startLba: sLba, endLba: sLba + Math.max(1, r.clusterCount * clusSectors) - 1 };
+                    const startByte = partStartLba * sectorSize + r.lcnStart * clusBytes;
+                    const sLba = Math.floor(startByte / sectorSize);
+                    return { startLba: sLba, endLba: Math.max(sLba, Math.ceil((startByte + Math.max(1, r.clusterCount) * clusBytes) / sectorSize) - 1) };
                   })
-                : [
-                    {
-                      startLba: na.startLba,
-                      endLba: na.startLba + Math.max(0, Math.ceil(na.sizeBytes / bps) - 1)
-                    }
-                  ];
+                : [{ startLba: na.startLba, endLba: na.startLba + Math.max(0, Math.ceil(na.sizeBytes / sectorSize) - 1) }];
 
             for (const rng of ranges) {
               if (rng.endLba > partMeta.endLba) partMeta.endLba = rng.endLba;
@@ -333,7 +332,7 @@ async function scanDeletedFilesRealImpl(
             }
 
             const tsIso =
-              na.deletedTimestampUnix && na.deletedTimestampUnix > 0
+              na.deletedTimestampUnix && na.deletedTimestampUnix > 0 && na.deletedTimestampUnix <= 4102444800 && Number.isFinite(new Date(na.deletedTimestampUnix * 1000).getTime())
                 ? new Date(na.deletedTimestampUnix * 1000).toISOString()
                 : undefined;
 
@@ -424,8 +423,8 @@ async function scanDeletedFilesRealImpl(
                   const spans =
                     nativeArtifactCopy.runs && nativeArtifactCopy.runs.length > 0
                       ? nativeArtifactCopy.runs.map(r => ({
-                          byteOffset: (nativeArtifactCopy.partitionStartLba + r.lcnStart * clusSectors) * bps,
-                          byteLength: r.clusterCount * clusSectors * bps
+                          byteOffset: (nativeArtifactCopy.partitionStartLba ?? 0) * sectorSize + r.lcnStart * clusBytes,
+                          byteLength: r.clusterCount * clusBytes
                         }))
                       : [{ byteOffset: nativeArtifactCopy.offsetBytes, byteLength: nativeArtifactCopy.sizeBytes }];
                   return streamByteSpansFaultTolerant(
@@ -712,9 +711,21 @@ async function scanDeletedFilesRealImpl(
       emitProgressWithLiveFiles: partEmitProgressWithLiveFiles
     };
 
-    // Check Linux ext4 Superblock at partition byte offset + 1024 (magic 0xEF53 at +0x38)
+    // Check Multi-OS Superblocks (ext4, XFS, HFS+/HFSX, APFS, Btrfs) when no DOS/Windows VBR was matched
     if (!vbrInfo) {
+      if (isTauriDesktopRuntime()) {
+        try {
+          const sampleLen = Math.min(262144, Math.max(0, totalBytes - part.startLba * sectorSize));
+          const { invokeV5InspectMultiOsFs } = await import('../nativeEngine/v5ParityBridges');
+          const nativeMulti = sampleLen >= 4096 ? await invokeV5InspectMultiOsFs(await readMediaByteRange(target, part.startLba * sectorSize, sampleLen)) : null;
+          if (nativeMulti?.superblock) options.onLog?.(`[Rust v5.1 Multi-OS · LBA #${part.startLba.toLocaleString()}] ${nativeMulti.superblock.kind.toUpperCase()} superblock (${nativeMulti.superblock.detail}) · markers=${nativeMulti.hitCount}`);
+        } catch { /* fall through to TS multi-OS scanners */ }
+      }
       await scanExt4PartitionDeletedFiles(baseCtx);
+      await scanXfsPartitionDeletedFiles(baseCtx);
+      await scanHfsPlusPartitionDeletedFiles(baseCtx);
+      await scanApfsPartitionDeletedFiles(baseCtx);
+      await scanBtrfsPartitionDeletedFiles(baseCtx);
     } else if (vbrInfo.encryptedKind === 'BitLocker' || vbrInfo.encryptedKind === 'LUKS') {
       const encWarn =
         vbrInfo.encryptedNote ||

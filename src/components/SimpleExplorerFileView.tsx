@@ -9,7 +9,6 @@
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   Archive,
   ChevronDown,
   ChevronRight,
@@ -30,31 +29,38 @@ import {
   Image as ImageIcon,
   LayoutGrid,
   List as ListIcon,
-  Lock,
   RotateCcw,
   Search,
   Sparkles,
-  Trash2
+  Trash2,
+  Wrench
 } from 'lucide-react';
 import {
   ArtifactValidationState,
-  DetectedPartitionSummary,
   formatByteSize,
-  RecoveredFileArtifact
+  RecoveredFileArtifact,
+  triggerBlobDownload
 } from '../utils/realRecoveryEngine';
+import {
+  repairCorruptJpegHeader,
+  repairFragmentedMp4
+} from '../utils/forensicAudit';
 import {
   FolderTreeNode,
   extractArtifactParentFolder
 } from '../utils/wizardExportHelpers';
 import {
   FriendlyDiskLabel,
-  getFriendlyCollisionNote,
   getFriendlyFileOriginInfo,
   getFriendlyFolderName,
-  getFriendlyGradeInfo,
+  getPlainRecoverabilityVerdict,
   isThumbnailSupportedImage
 } from '../utils/recoveryDisplayLabels';
 import { useArtifactThumbnails } from '../hooks/useArtifactThumbnails';
+import {
+  WizardPartitionCards,
+  type PartitionCardTab
+} from './recoveryWizard/WizardPartitionCards';
 
 export interface SimplePreviewDerived {
   zipInfo: {
@@ -93,6 +99,7 @@ export interface SimpleExplorerFileViewProps {
   workbenchPaneHeightPx: number;
   sourceDiskInfo?: FriendlyDiskLabel | null;
   gradedArtifacts: RecoveredFileArtifact[];
+  scopedArtifacts?: RecoveredFileArtifact[];
   filteredArtifacts: RecoveredFileArtifact[];
   visibleRowLimit: number;
   onShowMoreRows: () => void;
@@ -148,7 +155,8 @@ export interface SimpleExplorerFileViewProps {
   previewDerived: SimplePreviewDerived | null;
   previewMode: 'auto' | 'hex';
   onChangePreviewMode: (mode: 'auto' | 'hex') => void;
-  partitionTabs?: Array<DetectedPartitionSummary & { count: number }>;
+  partitionTabs?: PartitionCardTab[];
+  totalSafeCount?: number;
   unassignedCarvedCount?: number;
   partitionFilter?: 'all' | 'carved' | number;
   onChangePartitionFilter?: (value: 'all' | 'carved' | number) => void;
@@ -257,6 +265,7 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
   workbenchPaneHeightPx,
   sourceDiskInfo,
   gradedArtifacts,
+  scopedArtifacts,
   filteredArtifacts,
   visibleRowLimit,
   onShowMoreRows,
@@ -305,6 +314,7 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
   previewMode,
   onChangePreviewMode,
   partitionTabs = [],
+  totalSafeCount,
   unassignedCarvedCount = 0,
   partitionFilter = 'all',
   onChangePartitionFilter,
@@ -312,13 +322,20 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
 }) => {
   const [explorerLayout, setExplorerLayout] = useState<'grid' | 'list'>('grid');
   const [showTechDetails, setShowTechDetails] = useState<boolean>(false);
+  const [isRepairingPreview, setIsRepairingPreview] = useState<boolean>(false);
+  const [repairNote, setRepairNote] = useState<{ ok: boolean; text: string } | null>(null);
   const centerListScrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (centerListScrollRef.current) {
       centerListScrollRef.current.scrollTop = 0;
     }
-  }, [selectedFolderPath]);
+  }, [selectedFolderPath, partitionFilter]);
+
+  useEffect(() => {
+    setRepairNote(null);
+    setIsRepairingPreview(false);
+  }, [previewArtifact?.id]);
 
   const visibleSlice = useMemo(
     () => filteredArtifacts.slice(0, visibleRowLimit),
@@ -346,11 +363,13 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
     return count;
   }, [filteredArtifacts, selectedArtifactIds]);
 
+  const activeScopeArtifacts = scopedArtifacts ?? gradedArtifacts;
+
   const unfilteredFolderCount = useMemo(() => {
-    if (selectedFolderPath === '__ALL__') return gradedArtifacts.length;
+    if (selectedFolderPath === '__ALL__') return activeScopeArtifacts.length;
     const selectedLower = selectedFolderPath.toLowerCase();
     let count = 0;
-    for (const a of gradedArtifacts) {
+    for (const a of activeScopeArtifacts) {
       const parentLower = extractArtifactParentFolder(a).toLowerCase();
       if (selectedLower === '\\') {
         if (parentLower === '\\') count++;
@@ -359,7 +378,7 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
       }
     }
     return count;
-  }, [gradedArtifacts, selectedFolderPath]);
+  }, [activeScopeArtifacts, selectedFolderPath]);
 
   const thumbnailEntries = useArtifactThumbnails(
     visibleSlice,
@@ -536,79 +555,82 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
     );
   };
 
-  const previewGradeInfo = previewArtifact
-    ? getFriendlyGradeInfo(previewArtifact.recoverabilityGrade, en)
+  const previewVerdict = previewArtifact
+    ? getPlainRecoverabilityVerdict(previewArtifact, en, previewValidation)
     : null;
   const previewOriginInfo = previewArtifact
     ? getFriendlyFileOriginInfo(previewArtifact, en)
     : null;
-  const previewCollisionNote = previewArtifact
-    ? getFriendlyCollisionNote(previewArtifact, en)
-    : null;
+
+  const totalPartitionSafeCount = useMemo(() => {
+    if (typeof totalSafeCount === 'number') return totalSafeCount;
+    let safe = 0;
+    for (const a of gradedArtifacts) {
+      if (a.recoverabilityGrade === 'A' || a.recoverabilityGrade === 'B') safe++;
+    }
+    return safe;
+  }, [totalSafeCount, gradedArtifacts]);
+
+  const handleEasyRepairAndSave = () => {
+    if (!previewArtifact || !previewBytes || isRepairingPreview) return;
+    const ext = (previewArtifact.extension || '').trim().toLowerCase().replace(/^\./, '');
+    if (ext !== 'jpg' && ext !== 'jpeg' && ext !== 'mp4' && ext !== 'mov') return;
+    const mime = ext === 'jpg' || ext === 'jpeg' ? 'image/jpeg' : 'video/mp4';
+    const outName = previewArtifact.name.replace(/(\.[^.]+)?$/i, '_repaired$1');
+    setIsRepairingPreview(true);
+    setRepairNote(null);
+    void import('../utils/workerPool')
+      .then(({ repairMediaInWorker }) => repairMediaInWorker(previewBytes, ext))
+      .then(res => {
+        triggerBlobDownload(res.repaired, outName, mime);
+        setRepairNote({
+          ok: true,
+          text: en
+            ? `Repaired and saved as ${outName}`
+            : `구조 복구 후 ${outName} 저장 완료`
+        });
+      })
+      .catch(() => {
+        try {
+          const fallbackRes =
+            ext === 'jpg' || ext === 'jpeg'
+              ? repairCorruptJpegHeader(previewBytes)
+              : repairFragmentedMp4(previewBytes);
+          triggerBlobDownload(fallbackRes.repaired, outName, mime);
+          setRepairNote({
+            ok: true,
+            text: en
+              ? `Repaired and saved as ${outName}`
+              : `구조 복구 후 ${outName} 저장 완료`
+          });
+        } catch (err: unknown) {
+          setRepairNote({
+            ok: false,
+            text:
+              err instanceof Error
+                ? err.message
+                : en
+                ? 'Could not repair this file automatically.'
+                : '자동 수복에 실패했습니다.'
+          });
+        }
+      })
+      .finally(() => setIsRepairingPreview(false));
+  };
 
   return (
     <div className="space-y-2.5">
-      {partitionTabs.length > 1 && onChangePartitionFilter && (
-        <div className="flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-indigo-200/80 dark:border-indigo-500/30 bg-indigo-50/60 dark:bg-indigo-950/20 text-xs">
-          <span className="inline-flex items-center gap-1 font-semibold text-indigo-800 dark:text-indigo-200 mr-1 shrink-0">
-            <HardDrive className="w-3.5 h-3.5 shrink-0" />
-            <span>
-              {en
-                ? `Partitions (${partitionTabs.length}):`
-                : `검출된 파티션 (${partitionTabs.length}개):`}
-            </span>
-          </span>
-          <button
-            type="button"
-            onClick={() => onChangePartitionFilter('all')}
-            className={`px-2 py-0.5 rounded border font-semibold cursor-pointer transition-colors whitespace-nowrap tabular-nums text-[11px] ${
-              partitionFilter === 'all'
-                ? 'border-indigo-600 bg-indigo-600 text-white'
-                : 'border-indigo-200 dark:border-indigo-700/60 bg-white dark:bg-[#0D1322] text-slate-700 dark:text-slate-200 hover:bg-indigo-100/70'
-            }`}
-          >
-            {en ? `All (${gradedArtifacts.length})` : `전체 (${gradedArtifacts.length})`}
-          </button>
-          {partitionTabs.map(pt => {
-            const active = partitionFilter === pt.startLba;
-            return (
-              <button
-                key={`${pt.index}-${pt.startLba}`}
-                type="button"
-                title={`LBA #${pt.startLba.toLocaleString()}–#${pt.endLba.toLocaleString()} · ${pt.scheme}${pt.hasOverlapConflict ? (en ? ' · Overlap conflict' : ' · 구간 중첩') : ''}`}
-                onClick={() => onChangePartitionFilter(pt.startLba)}
-                className={`px-2 py-0.5 rounded border font-medium cursor-pointer transition-colors whitespace-nowrap inline-flex items-center gap-1 tabular-nums text-[11px] ${
-                  active
-                    ? 'border-blue-600 bg-blue-600 text-white font-semibold'
-                    : pt.hasOverlapConflict
-                    ? 'border-amber-400/70 bg-amber-50/80 dark:bg-amber-950/30 text-amber-800 dark:text-amber-200 hover:bg-amber-100/70'
-                    : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0D1322] text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                {pt.encryptedKind && <Lock className="w-3 h-3 shrink-0" />}
-                {pt.hasOverlapConflict && !active && (
-                  <AlertTriangle className="w-3 h-3 text-amber-500 shrink-0" />
-                )}
-                <span>{pt.label}</span>
-                {pt.sizeFormatted && <span className="opacity-70 text-[10px]">· {pt.sizeFormatted}</span>}
-                <span className="opacity-80">({pt.count})</span>
-              </button>
-            );
-          })}
-          {unassignedCarvedCount > 0 && (
-            <button
-              type="button"
-              onClick={() => onChangePartitionFilter('carved')}
-              className={`px-2 py-0.5 rounded border font-medium cursor-pointer transition-colors whitespace-nowrap tabular-nums text-[11px] ${
-                partitionFilter === 'carved'
-                  ? 'border-amber-600 bg-amber-600 text-white font-semibold'
-                  : 'border-amber-300/70 dark:border-amber-600/40 bg-white dark:bg-[#0D1322] text-amber-800 dark:text-amber-300 hover:bg-amber-50'
-              }`}
-            >
-              {en ? `Carved (${unassignedCarvedCount})` : `비할당 카빙 (${unassignedCarvedCount})`}
-            </button>
-          )}
-        </div>
+      {onChangePartitionFilter && (
+        <WizardPartitionCards
+          en={en}
+          partitionTabs={partitionTabs}
+          totalFilesCount={gradedArtifacts.length}
+          totalSafeCount={totalPartitionSafeCount}
+          unassignedCarvedCount={unassignedCarvedCount}
+          partitionFilter={partitionFilter}
+          onChangePartitionFilter={onChangePartitionFilter}
+          easyMode={true}
+        />
       )}
       {/* Row 1: Fixed 2-Tier Filters + Selection & Recovery Actions (Prevents wrap jitter during live scan) */}
       <div className="p-2.5 rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-[#090D16] flex flex-col gap-2">
@@ -686,8 +708,8 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
             <Sparkles className="w-3.5 h-3.5 shrink-0" />
             <span>
               {en
-                ? `Auto-Select Healthy (${gradeSummaryCounts.safeCount})`
-                : `복구 잘 되는 파일만 선택 (${gradeSummaryCounts.safeCount})`}
+                ? `Select Ready-to-Open (${gradeSummaryCounts.safeCount})`
+                : `바로 열 수 있는 파일 선택 (${gradeSummaryCounts.safeCount})`}
             </span>
           </button>
         </div>
@@ -900,7 +922,7 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
               <div className="flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-slate-200">
                 <span>{en ? 'Folders' : '폴더 탐색'}</span>
                 <span className="tabular-nums text-[11px] text-slate-400">
-                  {gradedArtifacts.length.toLocaleString()}
+                  {activeScopeArtifacts.length.toLocaleString()}
                 </span>
               </div>
               {sourceDiskInfo && (
@@ -928,7 +950,7 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
                   <span className="truncate">{en ? 'All Folders' : '전체 폴더 한눈에 보기'}</span>
                 </span>
                 <span className="tabular-nums text-[11px] opacity-80 shrink-0">
-                  {gradedArtifacts.length}
+                  {activeScopeArtifacts.length}
                 </span>
               </button>
               {renderFolderTreeNode(folderTree)}
@@ -1052,7 +1074,7 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
                   {visibleSlice.map(f => {
                     const checked = selectedArtifactIds.has(f.id);
                     const isPreviewed = previewArtifact?.id === f.id;
-                    const gradeInfo = getFriendlyGradeInfo(f.recoverabilityGrade, en);
+                    const verdict = getPlainRecoverabilityVerdict(f, en);
                     const originInfo = getFriendlyFileOriginInfo(f, en);
                     const originVisual = getArtifactOriginVisual(f, originInfo.isExisting);
                     const visual = getFileTypeVisual(f.extension, f.category);
@@ -1150,16 +1172,17 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
                           </div>
 
                           <div className="pt-1 border-t border-slate-100 dark:border-slate-800/80 space-y-0.5">
-                            <div className={`inline-flex items-center gap-1.5 text-[11px] font-medium leading-4 ${gradeInfo.textClass}`}>
-                              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${gradeInfo.dotClass}`} />
-                              <span className="truncate">{gradeInfo.shortLabel}</span>
+                            <div className={`text-[11px] font-semibold leading-4 truncate ${verdict.textClass}`} title={verdict.shortReason}>
+                              {verdict.shortLabel}
                             </div>
-                            <div className={`inline-flex items-center gap-1 text-[10px] font-medium truncate leading-3.5 ${originInfo.textClass}`}>
-                              <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${originInfo.dotClass}`} />
-                              <span className="truncate">{originInfo.label}</span>
+                            <div className="text-[10px] text-slate-500 dark:text-slate-400 truncate leading-3.5" title={verdict.shortReason}>
+                              {verdict.shortReason}
+                            </div>
+                            <div className={`text-[10px] font-medium truncate leading-3.5 ${originInfo.textClass}`}>
+                              <span>{originInfo.label}</span>
                               {showPartitionBadge && f.partitionLabel && (
-                                <span className="text-indigo-700 dark:text-indigo-300 font-semibold shrink-0">
-                                  · {f.partitionLabel}
+                                <span className="text-indigo-700 dark:text-indigo-300 font-semibold">
+                                  {' · '}{f.partitionLabel}
                                 </span>
                               )}
                             </div>
@@ -1189,7 +1212,7 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
                 {visibleSlice.map(f => {
                   const checked = selectedArtifactIds.has(f.id);
                   const isPreviewed = previewArtifact?.id === f.id;
-                  const gradeInfo = getFriendlyGradeInfo(f.recoverabilityGrade, en);
+                  const verdict = getPlainRecoverabilityVerdict(f, en);
                   const originInfo = getFriendlyFileOriginInfo(f, en);
                   const originVisual = getArtifactOriginVisual(f, originInfo.isExisting);
                   const visual = getFileTypeVisual(f.extension, f.category);
@@ -1229,23 +1252,23 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
                           {f.name}
                         </div>
                         <div className="text-[11px] text-slate-500 dark:text-slate-400 truncate flex items-center gap-1.5">
-                          <span className={`inline-flex items-center gap-1 font-medium ${originInfo.textClass}`}>
-                            <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${originInfo.dotClass}`} />
-                            <span>{originInfo.label}</span>
+                          <span className={`font-semibold shrink-0 ${verdict.textClass}`}>
+                            {verdict.shortLabel}
+                          </span>
+                          <span aria-hidden="true">·</span>
+                          <span className="truncate">{verdict.shortReason}</span>
+                          <span aria-hidden="true">·</span>
+                          <span className={`shrink-0 ${originInfo.textClass}`}>
+                            {originInfo.label}
                           </span>
                           {showPartitionBadge && f.partitionLabel && (
                             <>
                               <span aria-hidden="true">·</span>
-                              <span className="text-indigo-700 dark:text-indigo-300 font-semibold">
+                              <span className="text-indigo-700 dark:text-indigo-300 font-semibold shrink-0">
                                 {f.partitionLabel}
                               </span>
                             </>
                           )}
-                          <span aria-hidden="true">·</span>
-                          <span className={`inline-flex items-center gap-1 ${gradeInfo.textClass}`}>
-                            <span className={`w-1.5 h-1.5 rounded-full ${gradeInfo.dotClass}`} />
-                            <span>{gradeInfo.shortLabel}</span>
-                          </span>
                         </div>
                       </div>
 
@@ -1511,35 +1534,57 @@ export const SimpleExplorerFileView: React.FC<SimpleExplorerFileViewProps> = ({
             )}
           </div>
 
-          {/* Plain-Language Health Card + Collapsible Technical Details Accordion */}
-          {previewArtifact && previewGradeInfo && (
+          {/* Plain-Language Verdict Banner + Structural Repair + Collapsible Technical Details Accordion */}
+          {previewArtifact && previewVerdict && (
             <div className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0D1322] p-2.5 space-y-2 text-xs">
-              <div className="space-y-1">
-                <div className={`inline-flex items-center gap-1.5 font-semibold ${previewGradeInfo.textClass}`}>
-                  <span className={`w-2 h-2 rounded-full shrink-0 ${previewGradeInfo.dotClass}`} />
-                  <span>{previewGradeInfo.label}</span>
-                </div>
-                <p className="text-[11px] text-slate-600 dark:text-slate-300 leading-relaxed">
-                  {previewCollisionNote || previewGradeInfo.description}
-                </p>
-                <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                  <span className="truncate">
-                    {en ? 'Folder:' : '원래 위치:'}{' '}
-                    {getFriendlyFolderName(
-                      extractArtifactParentFolder(previewArtifact),
-                      extractArtifactParentFolder(previewArtifact).split('\\').filter(Boolean).pop() || '\\',
-                      en
-                    )}
+              <div className={`p-2 rounded border space-y-1 ${previewVerdict.bannerClass}`}>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="font-bold text-xs">
+                    {previewVerdict.label}
                   </span>
-                  {(previewArtifact.deletedTimestampIso || previewArtifact.modifiedTimestampIso) && (
-                    <span className="inline-flex items-center gap-1 tabular-nums shrink-0">
-                      <Clock className="w-3 h-3" />
-                      {(previewArtifact.deletedTimestampIso || previewArtifact.modifiedTimestampIso || '')
-                        .replace('T', ' ')
-                        .slice(0, 16)}
-                    </span>
+                  {previewVerdict.canAttemptRepair && previewBytes && previewBytes.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={isRepairingPreview}
+                      onClick={handleEasyRepairAndSave}
+                      className="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-500 disabled:opacity-50 text-white text-[11px] font-bold cursor-pointer inline-flex items-center gap-1 whitespace-nowrap shrink-0"
+                    >
+                      <Wrench className="w-3 h-3 shrink-0" />
+                      <span>
+                        {isRepairingPreview
+                          ? en ? 'Repairing...' : '수복 중...'
+                          : en ? 'Repair & Save' : '손상 수복 후 저장'}
+                      </span>
+                    </button>
                   )}
                 </div>
+                <p className="text-[11px] leading-relaxed">
+                  {previewVerdict.shortReason} — {previewVerdict.description}
+                </p>
+                {repairNote && (
+                  <p className={`text-[11px] font-semibold ${repairNote.ok ? 'text-emerald-700 dark:text-emerald-300' : 'text-red-700 dark:text-red-300'}`}>
+                    {repairNote.text}
+                  </p>
+                )}
+              </div>
+
+              <div className="text-[11px] text-slate-500 dark:text-slate-400 flex flex-wrap items-center justify-between gap-2">
+                <span className="truncate">
+                  {en ? 'Folder:' : '원래 위치:'}{' '}
+                  {getFriendlyFolderName(
+                    extractArtifactParentFolder(previewArtifact),
+                    extractArtifactParentFolder(previewArtifact).split('\\').filter(Boolean).pop() || '\\',
+                    en
+                  )}
+                </span>
+                {(previewArtifact.deletedTimestampIso || previewArtifact.modifiedTimestampIso) && (
+                  <span className="inline-flex items-center gap-1 tabular-nums shrink-0">
+                    <Clock className="w-3 h-3" />
+                    {(previewArtifact.deletedTimestampIso || previewArtifact.modifiedTimestampIso || '')
+                      .replace('T', ' ')
+                      .slice(0, 16)}
+                  </span>
+                )}
               </div>
 
               <div className="border-t border-slate-100 dark:border-slate-800 pt-1.5">

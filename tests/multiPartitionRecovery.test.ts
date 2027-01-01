@@ -531,7 +531,7 @@ describe('Multi-Partition Deleted File Recovery & Isolation', () => {
     });
 
     const doc = await serializeScanDocument({
-      appEngineVersion: '4.9.3',
+      appEngineVersion: '5.1.0',
       activeScenario: 'deleted_files',
       targetSnapshot: { targetMode: 'file', targetLabel: 'multi.img' },
       scanOptions: {

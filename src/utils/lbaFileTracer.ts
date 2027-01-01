@@ -473,23 +473,40 @@ export async function traceAffectedFilesForLba(
     );
   }
 
-  const relLba = targetLba - matchingPartition.startLba;
+  const partBaseBytes = matchingPartition.startLba * secSize;
+  const relBytes = Math.max(0, (targetLba - matchingPartition.startLba) * secSize);
+  const bps = vbrInfo.bytesPerSector || secSize;
   const spc = Math.max(1, vbrInfo.sectorsPerCluster);
+  const clusterBytes = Math.max(512, vbrInfo.clusterSizeBytes || spc * bps);
+  const byteSpanToLbaRange = (startByte: number, byteLen: number) => {
+    const sLba = Math.floor(startByte / secSize);
+    const eLba = Math.max(sLba, Math.ceil((startByte + Math.max(1, byteLen)) / secSize) - 1);
+    return { startLba: sLba, endLba: eLba };
+  };
+  const readVbrBytes = async (byteOff: number, len: number): Promise<number[]> => {
+    const lba = Math.floor(byteOff / secSize);
+    const skip = byteOff - lba * secSize;
+    const needSectors = Math.max(1, Math.ceil((skip + len) / secSize));
+    const r = await readRangeTracked(lba, needSectors);
+    if (!r.supported || r.bytes.length < skip + len) return [];
+    return r.bytes.slice(skip, skip + len);
+  };
 
   if (fsType === 'FAT32' || fsType === 'exFAT') {
-    const bps = vbrInfo.bytesPerSector || secSize;
     const fatClusterHeapStartSector =
       fsType === 'FAT32'
         ? readU16Le(vbrRes.bytes, 14) + vbrRes.bytes[16] * readU32Le(vbrRes.bytes, 36)
         : readU32Le(vbrRes.bytes, 88);
+    const heapBaseBytes = partBaseBytes + fatClusterHeapStartSector * bps;
     const rootCluster = fsType === 'FAT32' ? readU32Le(vbrRes.bytes, 44) : readU32Le(vbrRes.bytes, 96);
     const targetCluster =
-      relLba >= fatClusterHeapStartSector
-        ? Math.floor((relLba - fatClusterHeapStartSector) / spc) + 2
+      relBytes >= fatClusterHeapStartSector * bps
+        ? Math.floor((relBytes - fatClusterHeapStartSector * bps) / clusterBytes) + 2
         : null;
 
     const affectedFiles: LbaAffectedFileRecord[] = [];
     if (targetCluster === null) {
+      const metaRange = byteSpanToLbaRange(partBaseBytes, Math.max(1, fatClusterHeapStartSector * bps));
       affectedFiles.push({
         fileName: fsType === 'FAT32' ? '$FAT32_Reserved_or_FAT_Table' : '$exFAT_Boot_or_FAT_Region',
         fullPath: `\\${matchingPartition.name}\\$FAT_METADATA`,
@@ -500,8 +517,8 @@ export async function traceAffectedFilesForLba(
         matchConfidence: 'metadata_zone',
         extents: [
           {
-            startLba: matchingPartition.startLba,
-            endLba: matchingPartition.startLba + fatClusterHeapStartSector - 1,
+            startLba: metaRange.startLba,
+            endLba: metaRange.endLba,
             vcnStart: 0,
             lcnStart: 0,
             clusterCount: Math.ceil(fatClusterHeapStartSector / spc)
@@ -511,7 +528,7 @@ export async function traceAffectedFilesForLba(
       });
     } else if (fsType === 'FAT32') {
       const reservedSectors = readU16Le(vbrRes.bytes, 14);
-      const fat1StartLba = matchingPartition.startLba + reservedSectors;
+      const fat1BaseBytes = partBaseBytes + reservedSectors * bps;
       const fatSectorCache = new Map<number, number[]>();
 
       const readFat32NextCluster = async (cluster: number): Promise<number> => {
@@ -520,8 +537,7 @@ export async function traceAffectedFilesForLba(
         const offsetInSec = fatOffset % bps;
         let secBytes = fatSectorCache.get(fatSectorIdx);
         if (!secBytes) {
-          const r = await readRangeTracked(fat1StartLba + fatSectorIdx, 1);
-          secBytes = r.supported && r.bytes.length >= bps ? r.bytes : [];
+          secBytes = await readVbrBytes(fat1BaseBytes + fatSectorIdx * bps, bps);
           fatSectorCache.set(fatSectorIdx, secBytes);
         }
         if (secBytes.length < offsetInSec + 4) return 0x0fffffff;
@@ -548,10 +564,10 @@ export async function traceAffectedFilesForLba(
           if (clusters[i] === clusters[i - 1] + 1) {
             runLen++;
           } else {
-            const startLba = matchingPartition.startLba + fatClusterHeapStartSector + (runStart - 2) * spc;
+            const rng = byteSpanToLbaRange(heapBaseBytes + (runStart - 2) * clusterBytes, runLen * clusterBytes);
             extents.push({
-              startLba,
-              endLba: startLba + runLen * spc - 1,
+              startLba: rng.startLba,
+              endLba: rng.endLba,
               vcnStart: vcn,
               lcnStart: runStart,
               clusterCount: runLen
@@ -561,10 +577,10 @@ export async function traceAffectedFilesForLba(
             runLen = 1;
           }
         }
-        const startLba = matchingPartition.startLba + fatClusterHeapStartSector + (runStart - 2) * spc;
+        const rng = byteSpanToLbaRange(heapBaseBytes + (runStart - 2) * clusterBytes, runLen * clusterBytes);
         extents.push({
-          startLba,
-          endLba: startLba + runLen * spc - 1,
+          startLba: rng.startLba,
+          endLba: rng.endLba,
           vcnStart: vcn,
           lcnStart: runStart,
           clusterCount: runLen
@@ -581,9 +597,11 @@ export async function traceAffectedFilesForLba(
         if (dir.cluster < 2 || visitedDirs.has(dir.cluster)) continue;
         visitedDirs.add(dir.cluster);
 
-        const dirLba =
-          matchingPartition.startLba + fatClusterHeapStartSector + Math.max(0, dir.cluster - 2) * spc;
-        const dirRes = await readRangeTracked(dirLba, Math.min(32, spc));
+        const dirBytes = await readVbrBytes(
+          heapBaseBytes + Math.max(0, dir.cluster - 2) * clusterBytes,
+          Math.min(32 * bps, clusterBytes)
+        );
+        const dirRes = { supported: dirBytes.length >= 32, bytes: dirBytes };
         emitTraceProgress(
           visitedDirs.size,
           `FAT32 디렉토리 클러스터 #${dir.cluster} 탐색 중 (${visitedDirs.size} / ${Math.min(25, visitedDirs.size + dirQueue.length)})`,
@@ -640,12 +658,12 @@ export async function traceAffectedFilesForLba(
 
           if (firstCluster >= 2 && !(isDel && isSubDir)) {
             let extents = await buildFat32Extents(firstCluster);
-            if (isDel && extents.length <= 1 && fileSize > spc * bps) {
-              const span = Math.max(1, Math.ceil(fileSize / (spc * bps)));
-              const sLba = matchingPartition.startLba + fatClusterHeapStartSector + (firstCluster - 2) * spc;
+            if (isDel && extents.length <= 1 && fileSize > clusterBytes) {
+              const span = Math.max(1, Math.ceil(fileSize / clusterBytes));
+              const rng = byteSpanToLbaRange(heapBaseBytes + (firstCluster - 2) * clusterBytes, span * clusterBytes);
               extents = [{
-                startLba: sLba,
-                endLba: sLba + span * spc - 1,
+                startLba: rng.startLba,
+                endLba: rng.endLba,
                 vcnStart: 0,
                 lcnStart: firstCluster,
                 clusterCount: span
@@ -676,7 +694,7 @@ export async function traceAffectedFilesForLba(
     } else if (fsType === 'exFAT') {
       const fatOffsetSec = readU32Le(vbrRes.bytes, 80);
       const fatLengthSec = readU32Le(vbrRes.bytes, 84);
-      const exfatBaseLba = matchingPartition.startLba + fatOffsetSec;
+      const exfatBaseBytes = partBaseBytes + fatOffsetSec * bps;
       const exfatSectorCache = new Map<number, number[]>();
 
       const readExfatNextCluster = async (cluster: number): Promise<number> => {
@@ -687,8 +705,7 @@ export async function traceAffectedFilesForLba(
         const offsetInSec = fatOffset % bps;
         let secBytes = exfatSectorCache.get(fatSectorIdx);
         if (!secBytes) {
-          const r = await readRangeTracked(exfatBaseLba + fatSectorIdx, 1);
-          secBytes = r.supported && r.bytes.length >= bps ? r.bytes : [];
+          secBytes = await readVbrBytes(exfatBaseBytes + fatSectorIdx * bps, bps);
           exfatSectorCache.set(fatSectorIdx, secBytes);
         }
         if (secBytes.length < offsetInSec + 4) return 0xffffffff;
@@ -701,14 +718,13 @@ export async function traceAffectedFilesForLba(
         noFatChain: boolean
       ): Promise<LbaFileExtent[]> => {
         if (firstCluster < 2) return [];
-        const clusterBytes = spc * bps;
         const clusterSpan = Math.max(1, Math.ceil(Math.max(1, dataLength) / clusterBytes));
         if (noFatChain) {
-          const startLba = matchingPartition.startLba + fatClusterHeapStartSector + (firstCluster - 2) * spc;
+          const rng = byteSpanToLbaRange(heapBaseBytes + (firstCluster - 2) * clusterBytes, clusterSpan * clusterBytes);
           return [
             {
-              startLba,
-              endLba: startLba + clusterSpan * spc - 1,
+              startLba: rng.startLba,
+              endLba: rng.endLba,
               vcnStart: 0,
               lcnStart: firstCluster,
               clusterCount: clusterSpan
@@ -725,11 +741,11 @@ export async function traceAffectedFilesForLba(
           cur = await readExfatNextCluster(cur);
         }
         if (clusters.length === 0) {
-          const startLba = matchingPartition.startLba + fatClusterHeapStartSector + (firstCluster - 2) * spc;
+          const rng = byteSpanToLbaRange(heapBaseBytes + (firstCluster - 2) * clusterBytes, clusterSpan * clusterBytes);
           return [
             {
-              startLba,
-              endLba: startLba + clusterSpan * spc - 1,
+              startLba: rng.startLba,
+              endLba: rng.endLba,
               vcnStart: 0,
               lcnStart: firstCluster,
               clusterCount: clusterSpan
@@ -744,10 +760,10 @@ export async function traceAffectedFilesForLba(
           if (clusters[i] === clusters[i - 1] + 1) {
             runLen++;
           } else {
-            const startLba = matchingPartition.startLba + fatClusterHeapStartSector + (runStart - 2) * spc;
+            const rng = byteSpanToLbaRange(heapBaseBytes + (runStart - 2) * clusterBytes, runLen * clusterBytes);
             extents.push({
-              startLba,
-              endLba: startLba + runLen * spc - 1,
+              startLba: rng.startLba,
+              endLba: rng.endLba,
               vcnStart: vcn,
               lcnStart: runStart,
               clusterCount: runLen
@@ -757,10 +773,10 @@ export async function traceAffectedFilesForLba(
             runLen = 1;
           }
         }
-        const startLba = matchingPartition.startLba + fatClusterHeapStartSector + (runStart - 2) * spc;
+        const rng = byteSpanToLbaRange(heapBaseBytes + (runStart - 2) * clusterBytes, runLen * clusterBytes);
         extents.push({
-          startLba,
-          endLba: startLba + runLen * spc - 1,
+          startLba: rng.startLba,
+          endLba: rng.endLba,
           vcnStart: vcn,
           lcnStart: runStart,
           clusterCount: runLen
@@ -776,9 +792,11 @@ export async function traceAffectedFilesForLba(
         if (dir.cluster < 2 || visitedDirs.has(dir.cluster)) continue;
         visitedDirs.add(dir.cluster);
 
-        const dirLba =
-          matchingPartition.startLba + fatClusterHeapStartSector + Math.max(0, dir.cluster - 2) * spc;
-        const dirRes = await readRangeTracked(dirLba, Math.min(32, spc));
+        const dirBytes = await readVbrBytes(
+          heapBaseBytes + Math.max(0, dir.cluster - 2) * clusterBytes,
+          Math.min(32 * bps, clusterBytes)
+        );
+        const dirRes = { supported: dirBytes.length >= 32, bytes: dirBytes };
         emitTraceProgress(
           visitedDirs.size,
           `exFAT 디렉토리 클러스터 #${dir.cluster} 탐색 중 (${visitedDirs.size} / ${Math.min(25, visitedDirs.size + dirQueue.length)})`,
@@ -897,26 +915,28 @@ export async function traceAffectedFilesForLba(
       : signedRecVal * vbrInfo.clusterSizeBytes;
   const mftRecordSize =
     rawMftRecordSize >= 512 && rawMftRecordSize <= 65536 ? rawMftRecordSize : 1024;
-  const sectorsPerRecord = Math.max(1, Math.ceil(mftRecordSize / secSize));
-  const targetLcn = Math.floor(relLba / spc);
-  const mftBaseLba = matchingPartition.startLba + mftStartLcn * spc;
+  const targetLcn = Math.floor(relBytes / clusterBytes);
+  const mftBaseBytes = partBaseBytes + mftStartLcn * clusterBytes;
+  const mftBaseLba = Math.floor(mftBaseBytes / secSize);
+  const mftBaseSkip = mftBaseBytes - mftBaseLba * secSize;
+  const mftRec0Sectors = Math.max(1, Math.ceil((mftBaseSkip + mftRecordSize) / secSize));
 
   // Read MFT Record #0 ($MFT itself) to get all $MFT Data Runs
   emitTraceProgress(0, `$MFT 레코드 #0 (LCN ${mftStartLcn.toLocaleString()}) 판독 중...`, maxMftRecords, 'trace_mft');
-  const mftRec0Res = await readBytesTracked(mftBaseLba, sectorsPerRecord);
+  const mftRec0Res = await readBytesTracked(mftBaseLba, mftRec0Sectors);
   let mftRuns: { lcnStart: number; clusterCount: number; vcnStart: number }[] = [
     { lcnStart: mftStartLcn, clusterCount: 4096, vcnStart: 0 }
   ];
 
-  if (mftRec0Res.supported && mftRec0Res.bytes.length >= mftRecordSize) {
-    const parsedMft0 = parseNtfsMftRecord(mftRec0Res.bytes.subarray(0, mftRecordSize), 0, true);
+  if (mftRec0Res.supported && mftRec0Res.bytes.length >= mftBaseSkip + mftRecordSize) {
+    const parsedMft0 = parseNtfsMftRecord(mftRec0Res.bytes.subarray(mftBaseSkip, mftBaseSkip + mftRecordSize), 0, true);
     if (parsedMft0 && parsedMft0.dataRuns.length > 0) {
       mftRuns = parsedMft0.dataRuns;
     }
   }
 
   // Build map: recordIndex -> absolute LBA + intra-sector byte skip inside $MFT Data Runs (supports both 512e and 4Kn drives)
-  const mftRecordsPerCluster = Math.max(1, Math.floor(vbrInfo.clusterSizeBytes / mftRecordSize));
+  const mftRecordsPerCluster = Math.max(1, Math.floor(clusterBytes / mftRecordSize));
   const resolveMftBatchLba = (
     firstRecordIdx: number
   ): { lba: number; byteSkip: number; availableRecords: number } | null => {
@@ -926,13 +946,9 @@ export async function traceAffectedFilesForLba(
       if (targetClusterOffset < passedClusters + run.clusterCount) {
         const intraRunCluster = targetClusterOffset - passedClusters;
         const intraClusterRecord = firstRecordIdx % mftRecordsPerCluster;
-        const byteOffInCluster = intraClusterRecord * mftRecordSize;
-        const secOffInCluster = Math.floor(byteOffInCluster / secSize);
-        const byteSkip = byteOffInCluster % secSize;
-        const lba =
-          matchingPartition.startLba +
-          (run.lcnStart + intraRunCluster) * spc +
-          secOffInCluster;
+        const absByte = partBaseBytes + (run.lcnStart + intraRunCluster) * clusterBytes + intraClusterRecord * mftRecordSize;
+        const lba = Math.floor(absByte / secSize);
+        const byteSkip = absByte - lba * secSize;
         const remRecordsInRun =
           (run.clusterCount - intraRunCluster) * mftRecordsPerCluster - intraClusterRecord;
         return { lba, byteSkip, availableRecords: Math.max(1, remRecordsInRun) };
@@ -1100,11 +1116,10 @@ export async function traceAffectedFilesForLba(
   const affectedFiles: LbaAffectedFileRecord[] = matchedRecords.map(rec => {
     const fullPath = buildFullPathFromMftCache(rec.recordNumber, nameCache);
     const extents: LbaFileExtent[] = rec.dataRuns.map(r => {
-      const startLba = matchingPartition.startLba + r.lcnStart * spc;
-      const endLba = startLba + r.clusterCount * spc - 1;
+      const rng = byteSpanToLbaRange(partBaseBytes + r.lcnStart * clusterBytes, r.clusterCount * clusterBytes);
       return {
-        startLba,
-        endLba,
+        startLba: rng.startLba,
+        endLba: rng.endLba,
         vcnStart: r.vcnStart,
         lcnStart: r.lcnStart,
         clusterCount: r.clusterCount
@@ -1143,11 +1158,11 @@ export async function traceAffectedFilesForLba(
       matchConfidence: 'metadata_zone',
       extents: [
         {
-          startLba: matchingPartition.startLba,
-          endLba: matchingPartition.startLba + 15,
+          startLba: byteSpanToLbaRange(partBaseBytes, 8192).startLba,
+          endLba: byteSpanToLbaRange(partBaseBytes, 8192).endLba,
           vcnStart: 0,
           lcnStart: 0,
-          clusterCount: 2
+          clusterCount: Math.max(1, Math.ceil(8192 / clusterBytes))
         }
       ],
       note: 'NTFS 볼륨 부트 레코드($Boot) 영역입니다.'

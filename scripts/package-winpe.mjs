@@ -21,7 +21,7 @@ const rootDir = path.resolve(__dirname, '..');
 
 const args = process.argv.slice(2);
 const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8'));
-const cleanVersion = (args.find((a) => !a.startsWith('--')) || pkg.version || '4.9.3')
+const cleanVersion = (args.find((a) => !a.startsWith('--')) || pkg.version || '5.1.0')
   .replace(/^v/, '')
   .trim();
 const versionTag = `v${cleanVersion}`;

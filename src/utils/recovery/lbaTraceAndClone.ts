@@ -160,12 +160,13 @@ async function traceLbaWizardRealImpl(
   if (vbrInfo && vbrInfo.filesystem === 'FAT32') {
     const spc = Math.max(1, vbrInfo.sectorsPerCluster);
     const bps = vbrInfo.bytesPerSector || sectorSize;
+    const partBaseOff = part.startLba * sectorSize;
     const reservedSectors = readU16Le(vbr, 14);
     const fatSizeSectors = readU32Le(vbr, 36);
-    const fat1StartOff = (part.startLba + reservedSectors) * bps;
+    const fat1StartOff = partBaseOff + reservedSectors * bps;
     const fatHeapStartSec = reservedSectors + vbr[16] * fatSizeSectors;
     const rootCluster = readU32Le(vbr, 44);
-    const relFromHeap = targetLba - (part.startLba + fatHeapStartSec);
+    const relFromHeap = Math.floor((targetLba * sectorSize - partBaseOff) / bps) - fatHeapStartSec;
     const targetCluster = relFromHeap >= 0 ? Math.floor(relFromHeap / spc) + 2 : null;
     const clusterBytes = spc * bps;
 
@@ -206,31 +207,30 @@ async function traceLbaWizardRealImpl(
       let runStart = clusters[0];
       let runLen = 1;
       let vcn = 0;
+      const toFat32Extent = (startClus: number, count: number, vcnStart: number) => {
+        const runStartByte = partBaseOff + (fatHeapStartSec + (startClus - 2) * spc) * bps;
+        const runEndByte = runStartByte + count * spc * bps;
+        const sLba = Math.floor(runStartByte / sectorSize);
+        const eLba = Math.max(sLba, Math.ceil(runEndByte / sectorSize) - 1);
+        return {
+          startLba: sLba,
+          endLba: eLba,
+          vcnStart,
+          lcnStart: startClus,
+          clusterCount: count
+        };
+      };
       for (let i = 1; i < clusters.length; i++) {
         if (clusters[i] === clusters[i - 1] + 1) {
           runLen++;
         } else {
-          const sLba = part.startLba + fatHeapStartSec + (runStart - 2) * spc;
-          extents.push({
-            startLba: sLba,
-            endLba: sLba + runLen * spc - 1,
-            vcnStart: vcn,
-            lcnStart: runStart,
-            clusterCount: runLen
-          });
+          extents.push(toFat32Extent(runStart, runLen, vcn));
           vcn += runLen;
           runStart = clusters[i];
           runLen = 1;
         }
       }
-      const sLba = part.startLba + fatHeapStartSec + (runStart - 2) * spc;
-      extents.push({
-        startLba: sLba,
-        endLba: sLba + runLen * spc - 1,
-        vcnStart: vcn,
-        lcnStart: runStart,
-        clusterCount: runLen
-      });
+      extents.push(toFat32Extent(runStart, runLen, vcn));
       return extents;
     };
 
@@ -244,7 +244,7 @@ async function traceLbaWizardRealImpl(
       if (dir.cluster < 2 || visitedDirs.has(dir.cluster)) continue;
       visitedDirs.add(dir.cluster);
 
-      const dirOff = (part.startLba + fatHeapStartSec + (dir.cluster - 2) * spc) * bps;
+      const dirOff = partBaseOff + (fatHeapStartSec + (dir.cluster - 2) * spc) * bps;
       const dirBytes = await readMediaByteRange(target, dirOff, Math.min(64 * bps, clusterBytes * 4));
       const entryCount = Math.floor(dirBytes.length / 32);
       let lfnParts: string[] = [];
@@ -335,13 +335,14 @@ async function traceLbaWizardRealImpl(
   if (vbrInfo && vbrInfo.filesystem === 'exFAT') {
     const spc = Math.max(1, vbrInfo.sectorsPerCluster);
     const bps = vbrInfo.bytesPerSector || sectorSize;
+    const partBaseOff = part.startLba * sectorSize;
     const fatOffsetSec = readU32Le(vbr, 80);
     const fatLengthSec = readU32Le(vbr, 84);
     const clusterHeapSec = readU32Le(vbr, 88);
     const rootCluster = readU32Le(vbr, 96);
-    const fatBaseOff = (part.startLba + fatOffsetSec) * bps;
+    const fatBaseOff = partBaseOff + fatOffsetSec * bps;
     const clusterBytes = spc * bps;
-    const relFromHeap = targetLba - (part.startLba + clusterHeapSec);
+    const relFromHeap = Math.floor((targetLba * sectorSize - partBaseOff) / bps) - clusterHeapSec;
     const targetCluster = relFromHeap >= 0 ? Math.floor(relFromHeap / spc) + 2 : null;
 
     const exfatFatCache = new Map<number, Uint8Array>();
@@ -363,15 +364,21 @@ async function traceLbaWizardRealImpl(
     const buildExfatExtents = async (firstClus: number, dataLen: number, noFatChain: boolean) => {
       if (firstClus < 2) return [];
       const clusterSpan = Math.max(1, Math.ceil(Math.max(1, dataLen) / clusterBytes));
-      if (noFatChain) {
-        const sLba = part.startLba + clusterHeapSec + (firstClus - 2) * spc;
-        return [{
+      const toExfatExtent = (startClus: number, count: number, vcnStart: number) => {
+        const runStartByte = partBaseOff + (clusterHeapSec + (startClus - 2) * spc) * bps;
+        const runEndByte = runStartByte + count * spc * bps;
+        const sLba = Math.floor(runStartByte / sectorSize);
+        const eLba = Math.max(sLba, Math.ceil(runEndByte / sectorSize) - 1);
+        return {
           startLba: sLba,
-          endLba: sLba + clusterSpan * spc - 1,
-          vcnStart: 0,
-          lcnStart: firstClus,
-          clusterCount: clusterSpan
-        }];
+          endLba: eLba,
+          vcnStart,
+          lcnStart: startClus,
+          clusterCount: count
+        };
+      };
+      if (noFatChain) {
+        return [toExfatExtent(firstClus, clusterSpan, 0)];
       }
       const visited = new Set<number>();
       const clusters: number[] = [];
@@ -383,14 +390,7 @@ async function traceLbaWizardRealImpl(
         cur = await readExfatNext(cur);
       }
       if (clusters.length === 0) {
-        const sLba = part.startLba + clusterHeapSec + (firstClus - 2) * spc;
-        return [{
-          startLba: sLba,
-          endLba: sLba + clusterSpan * spc - 1,
-          vcnStart: 0,
-          lcnStart: firstClus,
-          clusterCount: clusterSpan
-        }];
+        return [toExfatExtent(firstClus, clusterSpan, 0)];
       }
       const extents = [];
       let runStart = clusters[0];
@@ -400,27 +400,13 @@ async function traceLbaWizardRealImpl(
         if (clusters[i] === clusters[i - 1] + 1) {
           runLen++;
         } else {
-          const sLba = part.startLba + clusterHeapSec + (runStart - 2) * spc;
-          extents.push({
-            startLba: sLba,
-            endLba: sLba + runLen * spc - 1,
-            vcnStart: vcn,
-            lcnStart: runStart,
-            clusterCount: runLen
-          });
+          extents.push(toExfatExtent(runStart, runLen, vcn));
           vcn += runLen;
           runStart = clusters[i];
           runLen = 1;
         }
       }
-      const sLba = part.startLba + clusterHeapSec + (runStart - 2) * spc;
-      extents.push({
-        startLba: sLba,
-        endLba: sLba + runLen * spc - 1,
-        vcnStart: vcn,
-        lcnStart: runStart,
-        clusterCount: runLen
-      });
+      extents.push(toExfatExtent(runStart, runLen, vcn));
       return extents;
     };
 
@@ -434,7 +420,7 @@ async function traceLbaWizardRealImpl(
       if (dir.cluster < 2 || visitedDirs.has(dir.cluster)) continue;
       visitedDirs.add(dir.cluster);
 
-      const dirOff = (part.startLba + clusterHeapSec + (dir.cluster - 2) * spc) * bps;
+      const dirOff = partBaseOff + (clusterHeapSec + (dir.cluster - 2) * spc) * bps;
       const dirBytes = await readMediaByteRange(target, dirOff, Math.min(64 * bps, clusterBytes * 4));
       const entryCount = Math.floor(dirBytes.length / 32);
 
@@ -549,14 +535,15 @@ async function traceLbaWizardRealImpl(
 
   const spc = Math.max(1, vbrInfo.sectorsPerCluster);
   const bps = vbrInfo.bytesPerSector || sectorSize;
-  const relLba = targetLba - part.startLba;
-  const targetLcn = Math.floor(relLba / spc);
+  const clusterBytes = Math.max(512, vbrInfo.clusterSizeBytes || spc * bps);
+  const relBytes = Math.max(0, (targetLba - part.startLba) * sectorSize);
+  const targetLcn = Math.floor(relBytes / clusterBytes);
   const mftStartLcn = readU64Le(vbr, 0x30);
   const rawRecByte = vbr[0x40];
   const signedRec = rawRecByte >= 128 ? rawRecByte - 256 : rawRecByte;
   const mftRecSize = signedRec < 0 ? (signedRec >= -16 ? 1 << -signedRec : 1024) : signedRec * vbrInfo.clusterSizeBytes;
   const safeRecSize = mftRecSize >= 512 && mftRecSize <= 16384 ? mftRecSize : 1024;
-  const mftStartBytes = part.startLba * sectorSize + mftStartLcn * spc * bps;
+  const mftStartBytes = part.startLba * sectorSize + mftStartLcn * clusterBytes;
 
   const mft0 = parseDetailedNtfsRecord(await readMediaByteRange(target, mftStartBytes, safeRecSize), 0);
   const runs = mft0?.dataRuns.length ? mft0.dataRuns : [{ lcnStart: mftStartLcn, clusterCount: 256, vcnStart: 0 }];
@@ -568,8 +555,8 @@ async function traceLbaWizardRealImpl(
 
   for (const run of runs) {
     if (signal?.aborted || scanned >= maxNtfsTraceRecords) break;
-    const off = part.startLba * sectorSize + run.lcnStart * spc * bps;
-    const runTotalBytes = Math.min(run.clusterCount * spc * bps, (maxNtfsTraceRecords - scanned) * safeRecSize);
+    const off = part.startLba * sectorSize + run.lcnStart * clusterBytes;
+    const runTotalBytes = Math.min(run.clusterCount * clusterBytes, (maxNtfsTraceRecords - scanned) * safeRecSize);
     let cursor = 0;
     const batchCap = 256 * 1024;
 
@@ -632,13 +619,18 @@ async function traceLbaWizardRealImpl(
     isDirectory: rec.isDirectory,
     isSystemMetafile: rec.recordNumber < 24 || rec.fileName.startsWith('$'),
     matchConfidence: hitsExtent ? 'exact_extent' : 'resident_mft',
-    extents: rec.dataRuns.map(r => ({
-      startLba: part.startLba + r.lcnStart * spc,
-      endLba: part.startLba + (r.lcnStart + r.clusterCount) * spc - 1,
-      vcnStart: r.vcnStart,
-      lcnStart: r.lcnStart,
-      clusterCount: r.clusterCount
-    })),
+    extents: rec.dataRuns.map(r => {
+      const startByte = part.startLba * sectorSize + r.lcnStart * spc * bps;
+      const endByte = startByte + Math.max(1, r.clusterCount * spc * bps);
+      const startLba = Math.floor(startByte / sectorSize);
+      return {
+        startLba,
+        endLba: Math.max(startLba, Math.ceil(endByte / sectorSize) - 1),
+        vcnStart: r.vcnStart,
+        lcnStart: r.lcnStart,
+        clusterCount: r.clusterCount
+      };
+    }),
     note: `${rec.inUse ? '' : '[삭제됨 / Unlinked] '}${
       hitsExtent
         ? `Image MFT Extent Match (LCN #${targetLcn})`

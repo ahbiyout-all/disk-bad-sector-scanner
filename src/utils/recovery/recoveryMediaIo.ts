@@ -366,7 +366,7 @@ export function recommendScanDepthAndEta(params: {
 
 export interface DecryptedVolumeOverlay {
   id: string;
-  kind: 'BitLocker' | 'LUKS';
+  kind: 'BitLocker' | 'LUKS' | 'VeraCrypt';
   label: string;
   /** Physical disk / image byte offset where this encrypted volume starts */
   volumeOffsetBytes: number;
@@ -1533,6 +1533,11 @@ export function readU32Be(buf: Uint8Array, off: number): number {
   return (((buf[off] << 24) | (buf[off + 1] << 16) | (buf[off + 2] << 8) | buf[off + 3]) >>> 0);
 }
 
+export function readU64Be(buf: Uint8Array, off: number): number {
+  if (off + 7 >= buf.length) return 0;
+  return readU32Be(buf, off) * 4294967296 + readU32Be(buf, off + 4);
+}
+
 export function readU16Le(buf: Uint8Array, off: number): number {
   if (off + 1 >= buf.length) return 0;
   return (buf[off] | (buf[off + 1] << 8)) >>> 0;
@@ -1728,9 +1733,12 @@ export function detectTrimmedPayloadEnd(rawBytes: Uint8Array, sigName: string, f
   } else if (ext === 'pdf' || sigName.includes('PDF')) {
     const eof = findSequence(rawBytes, [0x25, 0x25, 0x45, 0x4f, 0x46], 5, rawBytes.length - 5);
     if (eof > 5) return { trimmedLen: eof + 5, footerVerified: true };
-  } else if (ext === 'zip' || ext === 'docx' || ext === 'xlsx' || sigName.includes('ZIP')) {
+  } else if (ext === 'zip' || ext === 'docx' || ext === 'xlsx' || ext === 'pptx' || sigName.includes('ZIP')) {
     const eocd = findSequence(rawBytes, [0x50, 0x4b, 0x05, 0x06], 30, rawBytes.length - 22);
-    if (eocd > 30) return { trimmedLen: eocd + 22, footerVerified: true };
+    if (eocd > 30) {
+      const commentLen = rawBytes[eocd + 20] | (rawBytes[eocd + 21] << 8);
+      return { trimmedLen: Math.min(rawBytes.length, eocd + 22 + commentLen), footerVerified: true };
+    }
   } else if (ext === 'gif' || sigName.includes('GIF')) {
     const tr = findSequence(rawBytes, [0x00, 0x3b], 12, rawBytes.length - 2);
     if (tr > 12) return { trimmedLen: tr + 2, footerVerified: true };

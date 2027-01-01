@@ -5,7 +5,6 @@ import { downloadFleetCsv, downloadFleetJson } from '../utils/scanDiff';
 import { detectUsbPortBottleneck, resolveDriveUsbTopology } from '../utils/usbScanMatrix';
 import { formatFriendlyDiskLabel } from '../utils/recoveryDisplayLabels';
 import {
-  Activity,
   AlertTriangle,
   Cpu,
   Download,
@@ -32,7 +31,6 @@ interface FleetOverviewDashboardProps {
   onOpenHardwareDetails: (driveId: string) => void;
   onOpenUsbMatrix: (driveId: string) => void;
   onBatchQuickAudit: (driveIds: string[]) => void;
-  onOpenParallelScan?: () => void;
 }
 
 type FleetFilter = 'all' | 'internal' | 'external' | 'alerts';
@@ -101,8 +99,7 @@ export const FleetOverviewDashboard: React.FC<FleetOverviewDashboardProps> = ({
   onSelectDriveForScan,
   onOpenHardwareDetails,
   onOpenUsbMatrix,
-  onBatchQuickAudit,
-  onOpenParallelScan
+  onBatchQuickAudit
 }) => {
   const [filter, setFilter] = useState<FleetFilter>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -254,17 +251,6 @@ export const FleetOverviewDashboard: React.FC<FleetOverviewDashboardProps> = ({
                 {t(locale, 'fleet.batchAudit')} ({targetAuditIds.length})
               </span>
             </button>
-
-            {onOpenParallelScan && drives.length > 1 && (
-              <button
-                type="button"
-                onClick={onOpenParallelScan}
-                className="min-h-[40px] px-3 py-2 rounded-md border border-orange-500/40 bg-orange-50 dark:bg-orange-950/30 text-orange-700 dark:text-orange-300 hover:bg-orange-100 dark:hover:bg-orange-900/40 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-              >
-                <Activity className="w-3.5 h-3.5" />
-                <span>{locale === 'en' ? 'Parallel Scan' : 'Rayon 병렬 검사'}</span>
-              </button>
-            )}
 
             <button
               type="button"

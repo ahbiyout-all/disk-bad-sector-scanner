@@ -785,8 +785,8 @@ export const BadSectorRepairPanel: React.FC<BadSectorRepairPanelProps> = ({
                 ? 'Non-Destructive Read-Verify Mode Ready'
                 : '비파괴 읽기 검증 모드 준비 완료'
               : en
-              ? 'Destructive Sector Zero-Fill Armed — Back Up Unreadable Ranges First'
-              : '파괴적 섹터 제로필 모드 — 쓰기 전 반드시 백업/클로닝을 먼저 수행하세요'
+              ? 'Experimental HDD Write-Remap Mode — Clone Unreadable Ranges First'
+              : '실험적 쓰기 리맵 시도 (HDD 전용) — 쓰기 전 반드시 클로닝으로 백업하세요'
           }
           description={
             mode === 'verify_only'
@@ -794,8 +794,8 @@ export const BadSectorRepairPanel: React.FC<BadSectorRepairPanelProps> = ({
                 ? 'Safely probes each queued LBA range for read errors without modifying any sector bytes.'
                 : '섹터 데이터를 변경하지 않고 대기열의 각 LBA 구간을 안전하게 재판독 검증합니다.'
               : en
-              ? 'Overwriting bad sectors permanently destroys original data in those LBAs to request firmware reallocation. Note: physical remapping is NOT guaranteed on SMR HDDs, SSDs, NVMe, or USB-bridge drives. (LBA-range batch tool; single-block probe remap is in the Sector Grid modal.)'
-              : '배드섹터에 0x00/0xFF를 기록하면 해당 LBA의 기존 데이터가 영구 삭제되며 펌웨어 재할당을 요청합니다. 단, SMR HDD · SSD · NVMe · USB 브릿지에서는 물리 재할당이 보장되지 않습니다. (구간 일괄 수복 전용 · 단일 블록 프로브 수복은 섹터 그리드 수복 모달 사용)'
+              ? 'Overwriting bad sectors permanently destroys original data in those LBAs. SSD/NVMe FTL wear-leveling prevents physical cell repair via LBA overwrites; reallocation is not guaranteed on SMR HDDs or USB bridges either.'
+              : '배드섹터에 0x00/0xFF를 기록하면 기존 데이터가 영구 삭제됩니다. SSD/NVMe는 FTL(웨어레벨링) 때문에 LBA 덮어쓰기로 물리 셀을 수리할 수 없으며, SMR HDD·USB 브릿지에서도 재할당이 보장되지 않습니다.'
           }
         />
       )}
@@ -1211,11 +1211,11 @@ export const BadSectorRepairPanel: React.FC<BadSectorRepairPanelProps> = ({
                         : '읽기 검증 실행'
                       : mode === 'deep_realloc'
                       ? en
-                        ? 'Run 2-Pass Realloc & Zero-Fill'
-                        : '2패스 재할당 · 제로필 실행'
+                        ? 'Try 2-Pass Write Remap (HDD)'
+                        : '2패스 쓰기 리맵 시도 (HDD·실험적)'
                       : en
-                      ? 'Start Zero-Fill Repair'
-                      : '제로필 수복 시작'}
+                      ? 'Try Write Remap (Zero-Fill)'
+                      : '쓰기 리맵 시도 (제로필)'}
                   </span>
                 </button>
               ) : (

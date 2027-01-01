@@ -104,7 +104,7 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
   onRequestNotification,
   onToggleNotificationsEnabled,
   scanSpeedMultiplier,
-  onChangeSpeedMultiplier,
+  onChangeSpeedMultiplier: _onChangeSpeedMultiplier,
   isAutoRepairMode = false,
   onToggleAutoRepairMode,
   customSmartThresholds = [],
@@ -770,36 +770,6 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                 </div>
               )}
 
-              {/* Scan Speed Default Multiplier */}
-              <div className="p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-800/40 space-y-3">
-                <div className="flex items-center justify-between gap-3">
-                  <div>
-                    <h3 className="font-bold text-sm text-slate-900 dark:text-slate-100 flex items-center gap-2">
-                      <Zap className="w-4 h-4 text-amber-500" />
-                      <span>검사 속도 배율 기본값</span>
-                    </h3>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                      I/O 프로빙 틱당 처리할 블록의 배속을 설정합니다.
-                    </p>
-                  </div>
-
-                  <div className="flex items-center gap-1 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg p-1">
-                    {[1, 2, 5, 10].map(speed => (
-                      <button
-                        key={speed}
-                        onClick={() => onChangeSpeedMultiplier(speed)}
-                        className={`px-2.5 py-1 rounded text-xs font-mono font-bold transition-all cursor-pointer ${
-                          scanSpeedMultiplier === speed
-                            ? 'bg-blue-600 text-white shadow-xs'
-                            : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-                        }`}
-                      >
-                        {speed}x
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              </div>
             </div>
           )}
 
@@ -1652,9 +1622,6 @@ export const OptionsModal: React.FC<OptionsModalProps> = ({
                         <strong>
                           {pendingImport.bundle.settings.isAutoRepairMode ? 'ON' : 'OFF'}
                         </strong>
-                      </div>
-                      <div>
-                        배속: <strong>{pendingImport.bundle.settings.scanSpeedMultiplier}x</strong>
                       </div>
                       <div>
                         검사 기록:{' '}

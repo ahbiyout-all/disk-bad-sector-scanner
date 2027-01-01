@@ -1,4 +1,4 @@
-# Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기 v4.9.3)
+# Disk Bad Sector Scanner (디스크 배드섹터 정밀 검사기 v5.1.0)
 
 > **고성능 물리 스토리지 정밀 진단 · HDDScan 방식 4종 표면 검사 · D3 레이턴시 히스토그램 · 자동 수복 엔진**  
 > **Official Repository**: [https://github.com/AhBiYout-all/disk-bad-sector-scanner](https://github.com/AhBiYout-all/disk-bad-sector-scanner)  
@@ -96,6 +96,14 @@
 - **삭제파일 복구 원본 파일명·디렉토리 경로 복원 극대화 (`v4.9.3`)**:
   - **컨테이너·트레일러·압축 메타데이터 복원 확장 (`recoveryEnhancements.ts`, `signatureCarver.ts`, `deletedFilesScanner.ts`)**: 파일 끝(`readTailBytes`) 탐색으로 64KB 초과 ZIP EOCD/CD 및 `DecompressionStream` 압축 OOXML(`docProps/core.xml`)/ODF(`meta.xml`), PDF EOF·UTF-16BE Hex, OLE2(`.doc`/`.xls`/`.ppt`/`.hwp`), TAR `ustar`, FLAC/OGG Vorbis `TITLE=`, EML MIME Base64 `Subject:`, MP3 ID3v1, MP4 `©nam`, 대문자 DOS 8.3 → 롱네임 승격을 지원합니다.
   - **4대 FS·네이티브 엔진 복원 강화 (`fat32Scanner.ts`, `exfatScanner.ts`, `ext4Scanner.ts`, `ntfsScanner.ts`, `DiskSentinelDeepRecover.cpp`, `recovery_core.rs`)**: FAT32 `NTRes` 소문자 비트·필터 무관 `$I`/`$R` 매칭, exFAT 삭제 폴더 원본명 유지(`__Deleted_` 제거), ext4 멀티블록 디렉토리 전수 탐색·슬랙 비덮어쓰기, NTFS/Rust `$UsnJrnl:$J` `USN_RECORD_V3` 디코딩·`$LogFile` 부모 경로 보완 및 전 계층 **`v4.9.3`**(`2026-12-29`) 동기화를 완료했습니다.
+- **가상 디스크 컨테이너 · 멀티 OS FS · 소프트웨어 RAID · Argon2id/VeraCrypt · 포렌식 감사 & 심층 감사 (`v4.9.4`)**:
+  - **5종 가상/포렌식 디스크 이미지 마운트 (`imageContainers.ts`)**: Fixed/Dynamic **VHD**, **VHDX**(Region/Metadata/BAT), VMware **VMDK Sparse**(Deflate 스트림 최적화 포함), QEMU **QCOW2**(L1/L2 + Deflate/Zlib 백프레셔 데드락 해소), EnCase **EWF E01**(청크 경계 정밀 읽기)을 무설치 브라우저에서 직접 마운트·탐색합니다.
+  - **4종 멀티 OS 파일시스템·RAID 0/1/5 복구 (`hfsPlusScanner.ts`, `xfsScanner.ts`, `apfsScanner.ts`, `btrfsScanner.ts`, `raidReconstructor.ts`, `RaidReconstructorPanel.tsx`)**: Apple HFS+/HFSX(`.Trashes`)·비암호화 APFS(Container/OMAP/FS B-Tree)·Linux XFS(`XFSB`/BMBT)·Btrfs(`_BHRfS_M`/SysChunk) 스캐너와 **RAID 0/1/5/JBOD + 열화 XOR 패리티 재구성·XOR/BPB 자동 디스크 순서 탐지** 워크벤치를 탑재했습니다.
+  - **순수 TS RFC 9106 Argon2id/LUKS2 · VeraCrypt & 포렌식 무결성·구조 복구 (`argon2Pure.ts`, `volumeCryptoDecryptor.ts`, `forensicAudit.ts`)**: RFC 9106 벡터 일치 Argon2id 기반 **LUKS2** 및 **VeraCrypt(AES/Serpent/Twofish XTS-256)** 복호화, **SHA-256 중복 제거 + Chain-of-Custody JSON/CSV**(`WizardStep4PreviewPane`·`wizardStep4Export`), **PNG CRC32 검증·JPEG DHT/EOI 복구·단편화 MP4 `moov`/`stco`/`co64` Fast-Start 원클릭 복구 저장**을 지원하며, 고아 모달(`ParallelDriveScanModal`, `VendorDiagnosticsModal`) 정리 및 **`tests/advancedRecoveryAndContainers.test.ts`**(15종 바이너리 테스트) 포함 전 계층 **`v4.9.4`**(`2026-12-30`) 정합성을 완료했습니다.
+- **안정성 · 속도 · WinPE 네이티브 패리티 (`v5.1.0`)**:
+  - **취소 가능한 인라인 Web Worker 오프로딩 (`src/workers/*`, `src/utils/workerPool.ts`)**: Argon2id/Argon2i, SHA-256 단일/일괄 중복제거, 시그니처 카빙, 컨테이너 검증/복구(JPEG/MP4), 컨테이너 압축 해제, RAID 5 XOR 패리티 재조립을 Vite `?worker&inline` 기반 워커로 오프로드해 UI 프리징을 제거하고 `VolumeUnlockModal` 즉시 취소(`terminateAllWorkers`)를 지원합니다.
+  - **순수 Rust & Tauri IPC v5.0 패리티 (`src/native/rust/src/{containers,raid,multi_os_fs,argon2_pure,forensic_audit}.rs`, `src-tauri/src/v5_parity_commands.rs`)**: VHD/VHDX/VMDK/QCOW2/E01, RAID 0/1/5/JBOD, HFS+/XFS/APFS/Btrfs, 순수 Rust RFC 9106 Argon2id/i(메모리 제로화), 포렌식 CRC32/JPEG/MP4 수복을 Rust 크레이트 및 6종 비동기 Tauri IPC 핸들러로 이식했습니다.
+  - **대형 TS 모듈 분리 & 실측 스트레스 벤치마크 (`npm run benchmark`)**: `recoveryEnhancements.ts`, `volumeCryptoDecryptor.ts`, `smartAttributeCatalog.ts`를 100% 재수출(barrel) DAG 구조로 분해하고, `scripts/benchmark-recovery.ts` 및 `tests/v5WorkersAndParity.test.ts`로 처리량(MB/s)·p95 지연·Peak RSS·취소 지연시간·무결성을 자동 검증합니다.
 
 ---
 
@@ -138,23 +146,24 @@
 - **Node.js**: **v22 LTS / v24 권장** (Node.js 20 EOL 공식 지원 종료 대응)
 - **npm**: v10.0.0 이상
 - **Windows OS**: Windows 10 / 11 (네이티브 런처 컴파일 시 .NET Framework 4.0+ `csc.exe` 내장)
-- *(인스톨러 컴파일 시)* **Inno Setup 6**: `setup.iss`를 통해 `Output\DiskBadSectorScanner_Setup_v4.9.3.exe` 생성
+- *(인스톨러 컴파일 시)* **Inno Setup 6**: `setup.iss`를 통해 `Output\DiskBadSectorScanner_Setup_v5.1.0.exe` 생성
 
 ### 2. 의존성 설치 및 검증
 ```bash
 npm install
 npm run lint
 npm test
+npm run benchmark
 npm run build
 ```
 
 ### 3. Windows 원클릭 인스톨러 빌드 파이프라인 (`build.bat`)
 프로젝트 루트에서 `build.bat`을 실행하면 다음 단계가 전자동으로 실행됩니다:
-1. `package.json`에서 최신 버전(`4.9.3`) 동적 파싱 및 Node.js 점검
+1. `package.json`에서 최신 버전(`5.1.0`) 동적 파싱 및 Node.js 점검
 2. `npm run lint` TypeScript 정적 타입 검증 & `npm run build`
 3. 네이티브 엔진 6종(`DiskSentinelNativeCore.dll`, `DiskSentinelForensics.dll`, `DiskSentinelPredictive.dll`, `DiskSentinelRecovery.dll`, `DiskSentinelDeepRecover.dll`, `DiskSentinelIntegrity.dll`) 및 데스크톱 실행 파일(`DiskBadSectorScanner.exe`) 컴파일
 4. `package-cross-platform.mjs`로 불필요한 문서·포터블 파일·임시 파일 제거 감사 및 Unpacked 스테이징 검증
-5. `ISCC.exe /DAppVersion=%APP_VERSION% setup.iss` 컴파일 → **`Output\DiskBadSectorScanner_Setup_v4.9.3.exe`** 단일 공식 인스톨러 생성
+5. `ISCC.exe /DAppVersion=%APP_VERSION% setup.iss` 컴파일 → **`Output\DiskBadSectorScanner_Setup_v5.1.0.exe`** 단일 공식 인스톨러 생성
 
 ### 4. WinPE 스탠드얼론 · Full All-in-One & 초경량 Lite 에디션 빌드 (`build-winpe-lite.bat`, `build-winpe.bat`)
 Windows PE 복구 USB / `boot.wim` 환경에서 MSVC 재배포 패키지나 시스템 Edge WebView2 없이 단독 실행 가능한 **4가지 WinPE 패키지(Mode 1 ~ Mode 4)** 를 생성합니다:
@@ -166,12 +175,12 @@ build-winpe-lite.bat
 build-winpe.bat
 npm run package:winpe-full
 ```
-- **Mode 1 (`DiskBadSectorScanner-WinPE-Lite-Single-v4.9.3/`)**: WebView2·외부 DLL 의존성이 전혀 없는 단일 `DiskBadSectorScanner_WinPE_Lite.exe`(4~8 MB 목표) + `Inject_WinPE_BootWim.ps1` (`-Edition LiteSingle`).
-- **Mode 2 (`DiskBadSectorScanner-WinPE-Lite-v4.9.3/`)**: `DiskBadSectorScanner_WinPE_Lite.exe` + 정적 CRT(`/MT`, `-static`) 6종 네이티브 C++ DLL + `Start_DiskSentinel_WinPE.cmd` + `Inject_WinPE_BootWim.ps1` (`-Edition LiteDll`).
-- **Mode 3 (`DiskBadSectorScanner-WinPE-v4.9.3/`)**: `DiskBadSectorScanner_WinPE.exe` + `DiskBadSectorScanner_WinPE_Lite.exe` + 6종 정적 CRT DLL + `WebView2Runtime` Fixed Runtime + `Start_DiskSentinel_WinPE.cmd`(`Lite-First`, `--full`/`--lite`/`--cli` 지원) + `Inject_WinPE_BootWim.ps1` (`-Edition Both`).
-- **Mode 4 (`DiskBadSectorScanner-WinPE-Full-AllInOne-v4.9.3/` — 전체 기능 탑재 풀 버전)**: **용량 제한 없이 WinPE에서도 모든 데스크톱 기능을 바로 사용할 수 있는 완전 일체형 패키지**입니다. `Start_DiskSentinel_WinPE_Full.cmd`(Full WebView2-First 기본 실행 + SwiftShader VGA 소프트웨어 렌더링), 동봉 `WebView2Runtime` 전체 런타임, MSVC C++ 런타임(`vcruntime140*`/`msvcp140`/`concrt140`), 6종 정적 CRT C++ DLL, 비상용 `DiskBadSectorScanner_WinPE_Lite.exe` 자동 폴백 및 `Inject_WinPE_BootWim.ps1 -Edition FullAllInOne`(512MB 스크래치 + 호스트 `mfplat.dll`/`d3d11.dll` 브릿지)을 포함합니다.
+- **Mode 1 (`DiskBadSectorScanner-WinPE-Lite-Single-v5.1.0/`)**: WebView2·외부 DLL 의존성이 전혀 없는 단일 `DiskBadSectorScanner_WinPE_Lite.exe`(4~8 MB 목표) + `Inject_WinPE_BootWim.ps1` (`-Edition LiteSingle`).
+- **Mode 2 (`DiskBadSectorScanner-WinPE-Lite-v5.1.0/`)**: `DiskBadSectorScanner_WinPE_Lite.exe` + 정적 CRT(`/MT`, `-static`) 6종 네이티브 C++ DLL + `Start_DiskSentinel_WinPE.cmd` + `Inject_WinPE_BootWim.ps1` (`-Edition LiteDll`).
+- **Mode 3 (`DiskBadSectorScanner-WinPE-v5.1.0/`)**: `DiskBadSectorScanner_WinPE.exe` + `DiskBadSectorScanner_WinPE_Lite.exe` + 6종 정적 CRT DLL + `WebView2Runtime` Fixed Runtime + `Start_DiskSentinel_WinPE.cmd`(`Lite-First`, `--full`/`--lite`/`--cli` 지원) + `Inject_WinPE_BootWim.ps1` (`-Edition Both`).
+- **Mode 4 (`DiskBadSectorScanner-WinPE-Full-AllInOne-v5.1.0/` — 전체 기능 탑재 풀 버전)**: **용량 제한 없이 WinPE에서도 모든 데스크톱 기능을 바로 사용할 수 있는 완전 일체형 패키지**입니다. `Start_DiskSentinel_WinPE_Full.cmd`(Full WebView2-First 기본 실행 + SwiftShader VGA 소프트웨어 렌더링), 동봉 `WebView2Runtime` 전체 런타임, MSVC C++ 런타임(`vcruntime140*`/`msvcp140`/`concrt140`), 6종 정적 CRT C++ DLL, 비상용 `DiskBadSectorScanner_WinPE_Lite.exe` 자동 폴백 및 `Inject_WinPE_BootWim.ps1 -Edition FullAllInOne`(512MB 스크래치 + 호스트 `mfplat.dll`/`d3d11.dll` 브릿지)을 포함합니다.
 
-> **GitHub Actions 릴리스 정책**: GitHub Releases에는 중복 빌드(NSIS/MSI, 개별 EXE, Lite-Single, 중복 Dual 544MB)를 제외하고 꼭 필요한 **4종 패키지**만 생성·첨부합니다: **공식 Inno Setup 인스톨러(`DiskBadSectorScanner_Setup_v4.9.3.exe`)**, **데스크톱 포터블(`DiskBadSectorScanner-Desktop-Portable-v4.9.3-x64.zip`, EXE + 6-DLL)**, **WinPE 전체 기능 올인원(`DiskBadSectorScanner-WinPE-Full-AllInOne-v4.9.3-x64.zip`)**, **WinPE 초경량(`DiskBadSectorScanner-WinPE-Lite-v4.9.3-x64.zip`, Lite + 6-DLL)**. CI 워크플로우가 Edge WebView2 Fixed Runtime 프로비저닝과 6종 순수 창작 DLL MSVC x64 컴파일을 함께 수행합니다.
+> **GitHub Actions 릴리스 정책**: GitHub Releases에는 중복 빌드(NSIS/MSI, 개별 EXE, Lite-Single, 중복 Dual 544MB)를 제외하고 꼭 필요한 **4종 패키지**만 생성·첨부합니다: **공식 Inno Setup 인스톨러(`DiskBadSectorScanner_Setup_v5.1.0.exe`)**, **데스크톱 포터블(`DiskBadSectorScanner-Desktop-Portable-v5.1.0-x64.zip`, EXE + 6-DLL)**, **WinPE 전체 기능 올인원(`DiskBadSectorScanner-WinPE-Full-AllInOne-v5.1.0-x64.zip`)**, **WinPE 초경량(`DiskBadSectorScanner-WinPE-Lite-v5.1.0-x64.zip`, Lite + 6-DLL)**. CI 워크플로우가 Edge WebView2 Fixed Runtime 프로비저닝과 6종 순수 창작 DLL MSVC x64 컴파일을 함께 수행합니다.
 
 ---
 

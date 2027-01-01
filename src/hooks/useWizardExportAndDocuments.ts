@@ -63,6 +63,7 @@ import {
   buildScanDocumentFilename
 } from '../utils/wizardStep4Export';
 import { mergeExpandedFoldersForArtifacts, SavedPartitionWorkbenchState } from './useWizardScanRunner';
+import { computeSha256HexAsync } from '../utils/forensicAudit';
 
 export interface WizardExportProgressState {
   currentFile: string;
@@ -336,7 +337,8 @@ export function useWizardExportAndDocuments(opts: UseWizardExportAndDocumentsOpt
           );
           entries.push({ name: exportRelPath, bytes });
           const crc = computeCrc32Ieee(bytes);
-          manifestItems.push(buildRecoveryManifestItem(item, exportRelPath, bytes.length, crc));
+          const shaHex = await computeSha256HexAsync(bytes);
+          manifestItems.push(buildRecoveryManifestItem(item, exportRelPath, bytes.length, crc, shaHex));
         }
       }
       if (entries.length === 0) {
@@ -485,44 +487,53 @@ export function useWizardExportAndDocuments(opts: UseWizardExportAndDocumentsOpt
           if (item.streamExtractPayload) {
             let runningCrc = 0xffffffff;
             let firstChunk = true;
-            const streamRes = await item.streamExtractPayload(
-              async chunk => {
-                if (chunk.length === 0) return;
-                runningCrc = updateCrc32Ieee(runningCrc, chunk);
-                const outPath = await writeRecoveredFileChunkToDirNative(
-                  dirPath,
-                  safeName,
-                  chunk,
-                  !firstChunk,
-                  relFolder || undefined,
-                  sourceTargetHint
-                );
-                if (outPath) {
-                  lastOutPath = outPath;
-                } else {
-                  writeFailed = true;
+            const fileAbort = new AbortController();
+            const onParentAbort = () => fileAbort.abort();
+            expAbort.signal.addEventListener('abort', onParentAbort, { once: true });
+            try {
+              const streamRes = await item.streamExtractPayload(
+                async chunk => {
+                  if (chunk.length === 0 || writeFailed) return;
+                  runningCrc = updateCrc32Ieee(runningCrc, chunk);
+                  const outPath = await writeRecoveredFileChunkToDirNative(
+                    dirPath,
+                    safeName,
+                    chunk,
+                    !firstChunk,
+                    relFolder || undefined,
+                    sourceTargetHint
+                  );
+                  if (outPath) {
+                    lastOutPath = outPath;
+                  } else {
+                    writeFailed = true;
+                    fileAbort.abort();
+                    return;
+                  }
+                  firstChunk = false;
+                },
+                {
+                  signal: fileAbort.signal,
+                  maxRetries: 3,
+                  onProgress: fileWritten => {
+                    opts.setExportProgress({
+                      currentFile: item.name,
+                      fileIndex: idx + 1,
+                      totalFiles: targets.length,
+                      bytesWritten: cumulativeBytesWritten + fileWritten,
+                      totalBytes: totalBatchBytes,
+                      retries: totalRetryCount,
+                      zeroPaddedSectors: totalZeroPaddedSectors
+                    });
+                  }
                 }
-                firstChunk = false;
-              },
-              {
-                signal: expAbort.signal,
-                maxRetries: 3,
-                onProgress: fileWritten => {
-                  opts.setExportProgress({
-                    currentFile: item.name,
-                    fileIndex: idx + 1,
-                    totalFiles: targets.length,
-                    bytesWritten: cumulativeBytesWritten + fileWritten,
-                    totalBytes: totalBatchBytes,
-                    retries: totalRetryCount,
-                    zeroPaddedSectors: totalZeroPaddedSectors
-                  });
-                }
-              }
-            );
-            writtenBytes = streamRes.bytesWritten;
-            itemDamageReport = streamRes.damageReport;
-            crcHex = `0x${finalizeCrc32Ieee(runningCrc).toString(16).toUpperCase().padStart(8, '0')}`;
+              );
+              writtenBytes = streamRes.bytesWritten;
+              itemDamageReport = streamRes.damageReport;
+              crcHex = `0x${finalizeCrc32Ieee(runningCrc).toString(16).toUpperCase().padStart(8, '0')}`;
+            } finally {
+              expAbort.signal.removeEventListener('abort', onParentAbort);
+            }
           } else {
             const bytes = await item.extractPayload();
             if (bytes.length > 0) {

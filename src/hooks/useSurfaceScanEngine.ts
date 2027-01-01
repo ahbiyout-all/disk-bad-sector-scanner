@@ -575,7 +575,9 @@ export function useSurfaceScanEngine({
   const coverageEstimate = useMemo(() => {
     if (!activeDrive) return null;
     const customRange =
-      lbaRangeMode === 'lba'
+      activeTask && (activeTask.customLbaStart !== undefined || activeTask.customLbaEnd !== undefined)
+        ? { startLba: activeTask.customLbaStart, endLba: activeTask.customLbaEnd }
+        : lbaRangeMode === 'lba'
         ? { startLba: customLbaStart, endLba: customLbaEnd }
         : {
             startLba: Math.floor(((activeDrive.totalSectors || 1) * rangeStartPct) / 100),
@@ -591,7 +593,7 @@ export function useSurfaceScanEngine({
   }, [
     activeDrive,
     blocks.length,
-    activeTask?.precisionOptions,
+    activeTask,
     surfacePrecisionOptions,
     activeUsbPolicy,
     lbaRangeMode,
@@ -1707,8 +1709,27 @@ export function useSurfaceScanEngine({
     setSelectedMethodId(restoredTask.methodId);
     setSelectedTestType(restoredTask.testType);
     setScanMode(restoredTask.scanMode);
-    setRangeStartPct(Math.round((restoredTask.startBlock / Math.max(1, restoredTask.blocks.length - 1)) * 100));
-    setRangeEndPct(Math.round((restoredTask.endBlock / Math.max(1, restoredTask.blocks.length - 1)) * 100));
+    if (restoredTask.precisionOptions) {
+      setSurfacePrecisionOptions(restoredTask.precisionOptions);
+    }
+    if (
+      restoredTask.blocks.length > 0 &&
+      (SURFACE_RESOLUTION_OPTIONS as readonly number[]).includes(restoredTask.blocks.length)
+    ) {
+      setScanBlockCount(restoredTask.blocks.length);
+    }
+    if (restoredTask.customLbaStart !== undefined || restoredTask.customLbaEnd !== undefined) {
+      const maxLba = Math.max(0, (activeDrive.totalSectors || 1) - 1);
+      setLbaRangeMode('lba');
+      setCustomLbaStart(restoredTask.customLbaStart ?? 0);
+      setCustomLbaEnd(restoredTask.customLbaEnd ?? maxLba);
+      setRangeStartPct(0);
+      setRangeEndPct(100);
+    } else {
+      setLbaRangeMode('percent');
+      setRangeStartPct(Math.round((restoredTask.startBlock / Math.max(1, restoredTask.blocks.length - 1)) * 100));
+      setRangeEndPct(Math.round((restoredTask.endBlock / Math.max(1, restoredTask.blocks.length - 1)) * 100));
+    }
     setActiveTaskId(restoredTask.id);
     setResumableCheckpoint(null);
     setTasks(prev => [restoredTask, ...prev.filter(t => t.driveId !== activeDrive.id || t.status === 'completed')]);

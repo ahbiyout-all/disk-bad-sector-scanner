@@ -641,9 +641,9 @@ export const HelpGuideModal: React.FC<HelpGuideModalProps> = ({
                 >
                   <div className="font-bold text-xs text-slate-800 dark:text-slate-200 flex items-center gap-1 group-hover:text-blue-500">
                     <Cpu className="w-3.5 h-3.5 text-blue-500" />
-                    <span>제조사 진단</span>
+                    <span>하드웨어 정밀 스펙</span>
                   </div>
-                  <div className="text-[10px] text-slate-400 mt-0.5">매체·브랜드 맞춤 분석</div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">버스·SMART·링크 진단</div>
                 </button>
               )}
 

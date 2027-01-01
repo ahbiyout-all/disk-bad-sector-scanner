@@ -45,6 +45,20 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
+    if (!isOpen) {
+      if (toastTimerRef.current) {
+        clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+      setDownloadSuccess(null);
+      setExportError(null);
+    } else {
+      setExportError(null);
+      setDownloadSuccess(null);
+    }
+  }, [isOpen, record.id]);
+
+  useEffect(() => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;

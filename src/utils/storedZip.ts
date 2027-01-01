@@ -78,12 +78,13 @@ function deduplicateName(name: string, used: Set<string>): string {
 }
 
 function toDosTimeDate(date: Date): { dosTime: number; dosDate: number } {
-  const year = Math.max(1980, Math.min(2107, date.getFullYear()));
-  const month = date.getMonth() + 1;
-  const day = date.getDate();
-  const hours = date.getHours();
-  const mins = date.getMinutes();
-  const secs = Math.floor(date.getSeconds() / 2);
+  const safeDate = Number.isFinite(date.getTime()) ? date : new Date();
+  const year = Math.max(1980, Math.min(2107, safeDate.getFullYear()));
+  const month = safeDate.getMonth() + 1;
+  const day = safeDate.getDate();
+  const hours = safeDate.getHours();
+  const mins = safeDate.getMinutes();
+  const secs = Math.floor(safeDate.getSeconds() / 2);
   const dosTime = ((hours & 0x1f) << 11) | ((mins & 0x3f) << 5) | (secs & 0x1f);
   const dosDate = (((year - 1980) & 0x7f) << 9) | ((month & 0x0f) << 5) | (day & 0x1f);
   return { dosTime, dosDate };

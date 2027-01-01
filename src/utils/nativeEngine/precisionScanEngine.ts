@@ -991,7 +991,12 @@ async function sweepFullBlockPrecision(
           if (Array.isArray(batchRes) && batchRes.length > 0) {
             for (let i = 0; i < batchRes.length; i++) {
               const res = batchRes[i];
-              const w = slice[i] ?? slice[0];
+              const resBlockId = typeof res?.blockId === 'number' ? res.blockId : -1;
+              const w =
+                (resBlockId >= off && resBlockId < off + slice.length
+                  ? slice[resBlockId - off]
+                  : undefined) ?? slice[i];
+              if (!w) continue;
               const rawLatencyMs = Number(res?.latencyMs ?? 0);
               const statusCode = Number(res?.statusCode ?? 4);
               const win32ErrorCode = Number(res?.win32ErrorCode ?? 0);
@@ -1043,7 +1048,14 @@ async function sweepFullBlockPrecision(
             abortedMidBlock = true;
             break;
           }
-          const outcome = await probeSubLbaWindow(drive, w.lba, w.sectorCount, testType, thresholds, false);
+          const outcome = await probeSubLbaWindow(
+            drive,
+            w.lba,
+            w.sectorCount,
+            testType,
+            thresholds,
+            Boolean(precisionOptions.enableCrcStabilityCheck && testType !== 'verify')
+          );
           updateAggregate(outcome);
         }
         if (abortedMidBlock) break;
@@ -1457,10 +1469,15 @@ export async function executePrecisionBlockBatch(
             batchFailed = true;
             break;
           }
-          for (let i = 0; i < slice.length; i++) {
-            const req = slice[i];
+          for (let i = 0; i < batchRes.length; i++) {
             const res = batchRes[i];
             if (!res) continue;
+            const resBlockId = typeof res?.blockId === 'number' ? res.blockId : -1;
+            const req =
+              (resBlockId >= off && resBlockId < off + slice.length
+                ? slice[resBlockId - off]
+                : undefined) ?? slice[i];
+            if (!req) continue;
             const rawLatencyMs = Number(res?.latencyMs ?? 0);
             const statusCode = Number(res?.statusCode ?? 4);
             const win32ErrorCode = Number(res?.win32ErrorCode ?? 0);

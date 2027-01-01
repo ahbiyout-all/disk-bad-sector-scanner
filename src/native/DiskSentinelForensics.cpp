@@ -166,7 +166,7 @@ DSF_API bool DSF_CALL DSF_GetForensicsEngineInfo(DSFEngineInfo* outInfo) {
     memset(outInfo, 0, sizeof(DSFEngineInfo));
 
     dsf_safe_strncpy(outInfo->engineName, "DiskSentinelForensics Pure Creative Engine", sizeof(outInfo->engineName));
-    dsf_safe_strncpy(outInfo->version, "4.9.3", sizeof(outInfo->version));
+    dsf_safe_strncpy(outInfo->version, "5.1.0", sizeof(outInfo->version));
     outInfo->capabilitiesMask =
         DSF_CAP_ZSCORE_TELEMETRY |
         DSF_CAP_EXTENT_HEATMAP |
@@ -817,16 +817,22 @@ DSF_API bool DSF_CALL DSF_InspectVbrBootSector(
     if (memcmp(vbrSectorBuffer + 3, "NTFS    ", 8) == 0) {
         uint16_t bps = dsf_read_u16_le(vbrSectorBuffer + 11);
         uint8_t spc = vbrSectorBuffer[13];
-        if (bps >= 512U && bps <= 4096U && (bps & (bps - 1U)) == 0U &&
-            spc > 0U && (spc & (spc - 1U)) == 0U) {
-            outInfo->fsType = DSF_FS_NTFS;
-            outInfo->bytesPerSector = bps;
-            outInfo->sectorsPerCluster = spc;
-            outInfo->clusterSizeBytes = (uint32_t)bps * (uint32_t)spc;
-            outInfo->reservedSectors = dsf_read_u16_le(vbrSectorBuffer + 14);
-            outInfo->totalSectors = dsf_read_u64_le(vbrSectorBuffer + 40);
-            outInfo->mftStartLcn  = dsf_read_u64_le(vbrSectorBuffer + 48);
-            return true;
+        int8_t signedSpc = (int8_t)spc;
+        int negShift = signedSpc < 0 ? -(int)signedSpc : 0;
+        bool validPosSpc = (signedSpc > 0) && (spc & (spc - 1U)) == 0U;
+        bool validNegSpc = (signedSpc < 0) && negShift >= 9 && negShift <= 24;
+        if (bps >= 512U && bps <= 4096U && (bps & (bps - 1U)) == 0U && (validPosSpc || validNegSpc)) {
+            uint32_t clusterBytes = validNegSpc ? (1U << negShift) : (uint32_t)bps * (uint32_t)spc;
+            if (clusterBytes >= bps) {
+                outInfo->fsType = DSF_FS_NTFS;
+                outInfo->bytesPerSector = bps;
+                outInfo->sectorsPerCluster = clusterBytes / bps;
+                outInfo->clusterSizeBytes = clusterBytes;
+                outInfo->reservedSectors = dsf_read_u16_le(vbrSectorBuffer + 14);
+                outInfo->totalSectors = dsf_read_u64_le(vbrSectorBuffer + 40);
+                outInfo->mftStartLcn  = dsf_read_u64_le(vbrSectorBuffer + 48);
+                return true;
+            }
         }
         return false;
     }

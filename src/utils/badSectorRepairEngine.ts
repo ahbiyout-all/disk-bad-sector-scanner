@@ -882,17 +882,33 @@ export async function executeBadSectorRangeRepair(
         }
       } else if (isTauri && driveIndex !== null) {
         const verifyRes = await queryTauriVerifyBlock(driveIndex, startLba, sectorCount);
-        if (verifyRes && verifyRes.statusCode < 4) {
-          readOk = true;
+        if (verifyRes !== null) {
           latencyMs = Number(verifyRes.latencyMs || 0);
-          break;
+          if (verifyRes.statusCode < 4) {
+            readOk = true;
+            break;
+          }
+          readOk = false;
+          errDetail = verifyRes.win32ErrorCode ? `WIN32_ERROR_${verifyRes.win32ErrorCode}` : 'READ_VERIFY_FAILED';
+        } else {
+          let allSlicesOk = true;
+          let offsetSectors = 0;
+          while (offsetSectors < sectorCount) {
+            const sliceCount = Math.min(2048, sectorCount - offsetSectors);
+            const raw = await queryTauriRawSectorBytes(drive, startLba + offsetSectors, sliceCount);
+            if (!raw.supported || raw.bytes.length < sliceCount * sectorSize) {
+              allSlicesOk = false;
+              break;
+            }
+            offsetSectors += sliceCount;
+          }
+          if (allSlicesOk && sectorCount > 0) {
+            readOk = true;
+            break;
+          }
+          readOk = false;
+          errDetail = 'READ_VERIFY_FAILED';
         }
-        const raw = await queryTauriRawSectorBytes(drive, startLba, Math.min(8, sectorCount));
-        if (raw.supported && raw.bytes.length > 0) {
-          readOk = true;
-          break;
-        }
-        errDetail = verifyRes?.win32ErrorCode ? `WIN32_ERROR_${verifyRes.win32ErrorCode}` : 'READ_VERIFY_FAILED';
       }
     }
     const t1 = performance.now();
@@ -1302,6 +1318,8 @@ export async function executeBadSectorRangeRepair(
     const status: RepairRangeStatus =
       aborted && rangeAttempted === 0
         ? 'skipped'
+        : aborted && rangeVerified > 0 && rangeVerified < srcRange.sectorCount
+        ? 'partial'
         : rangeFailed === 0 && rangeVerified > 0
         ? options.mode === 'verify_only'
           ? 'verified_ok'

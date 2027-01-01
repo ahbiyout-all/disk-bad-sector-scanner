@@ -23,6 +23,7 @@ export type RecoveryUiMode = 'easy' | 'expert';
 export type HardwareToolTab =
   | 'specs'
   | 'usb'
+  | 'raid'
   | 'parallel'
   | 'watchdog'
   | 'features'

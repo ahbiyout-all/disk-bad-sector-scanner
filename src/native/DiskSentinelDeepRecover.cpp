@@ -370,7 +370,15 @@ static bool detect_vbr(const uint8_t* sec, size_t len, VbrSummary& out) {
         out.fs = DSDR_FS_NTFS;
         out.bytesPerSector = u16le(sec, 11);
         if (out.bytesPerSector < 512) out.bytesPerSector = 512;
-        out.sectorsPerCluster = sec[13] ? sec[13] : 8;
+        int8_t signedSpc = static_cast<int8_t>(sec[13]);
+        if (signedSpc < 0) {
+            int shift = -static_cast<int>(signedSpc);
+            out.sectorsPerCluster = (shift >= 9 && shift <= 24)
+                ? std::max<uint32_t>(1U, (1U << shift) / out.bytesPerSector)
+                : 8U;
+        } else {
+            out.sectorsPerCluster = sec[13] ? sec[13] : 8;
+        }
         out.totalSectors = u64le(sec, 0x28);
         out.signatureValid = true;
         return true;
@@ -378,7 +386,8 @@ static bool detect_vbr(const uint8_t* sec, size_t len, VbrSummary& out) {
     if (std::memcmp(sec + 3, "EXFAT   ", 8) == 0) {
         out.fs = DSDR_FS_EXFAT;
         uint8_t bpsShift = sec[108] >= 9 && sec[108] <= 12 ? sec[108] : 9;
-        uint8_t spcShift = sec[109] <= 20 ? sec[109] : 3;
+        uint8_t maxSpcShift = static_cast<uint8_t>(25 - bpsShift);
+        uint8_t spcShift = sec[109] <= maxSpcShift ? sec[109] : 3;
         out.bytesPerSector = 1U << bpsShift;
         out.sectorsPerCluster = 1U << spcShift;
         out.totalSectors = u64le(sec, 72);
@@ -743,7 +752,7 @@ private:
             if (vOff < curV + runBytes) {
                 uint64_t intra = vOff - curV;
                 uint32_t take = static_cast<uint32_t>(std::min<uint64_t>(len, runBytes - intra));
-                uint64_t diskOff = partStartLba * bps + static_cast<uint64_t>(r.lcnStart) * clusBytes + intra;
+                uint64_t diskOff = partStartLba * sess->sectorSize + static_cast<uint64_t>(r.lcnStart) * clusBytes + intra;
                 return sess->read_range(diskOff, take, out);
             }
             curV += runBytes;
@@ -785,7 +794,7 @@ static void scan_usnjrnl_j_records(
     for (auto it = jRuns.rbegin(); it != jRuns.rend() && scanned < maxBytesBudget; ++it) {
         if (sess->aborted.load(std::memory_order_relaxed)) break;
         uint64_t runTotal = static_cast<uint64_t>(it->clusterCount) * clusBytes;
-        uint64_t runBase = partStartLba * bps + static_cast<uint64_t>(it->lcnStart) * clusBytes;
+        uint64_t runBase = partStartLba * sess->sectorSize + static_cast<uint64_t>(it->lcnStart) * clusBytes;
         uint64_t takeRun = std::min<uint64_t>(runTotal, maxBytesBudget - scanned);
         uint64_t startInRun = runTotal > takeRun ? (runTotal - takeRun) : 0ULL;
 
@@ -800,21 +809,24 @@ static void scan_usnjrnl_j_records(
                 uint32_t recLen = u32le(buf.data(), pos);
                 uint16_t majVer = u16le(buf.data(), pos + 4);
                 uint16_t minVer = u16le(buf.data(), pos + 6);
-                if (recLen >= 60 && recLen <= 2048 && (recLen % 8U) == 0U && majVer == 2 && minVer == 0 && pos + recLen <= buf.size()) {
-                    uint16_t nameLen = u16le(buf.data(), pos + 56);
-                    uint16_t nameOff = u16le(buf.data(), pos + 58);
-                    if (nameLen >= 2 && nameOff >= 60 && static_cast<uint32_t>(nameOff) + nameLen <= recLen) {
+                bool isV2 = (majVer == 2 && minVer == 0 && recLen >= 60);
+                bool isV3 = (majVer == 3 && minVer == 0 && recLen >= 76);
+                if ((isV2 || isV3) && recLen <= 2048 && (recLen % 8U) == 0U && pos + recLen <= buf.size()) {
+                    uint16_t nameLen = u16le(buf.data(), pos + (isV3 ? 72 : 56));
+                    uint16_t nameOff = u16le(buf.data(), pos + (isV3 ? 74 : 58));
+                    uint16_t minNameOff = isV3 ? 76 : 60;
+                    if (nameLen >= 2 && nameOff >= minNameOff && static_cast<uint32_t>(nameOff) + nameLen <= recLen) {
                         uint32_t mftRec = u32le(buf.data(), pos + 8);
-                        uint32_t pRec = u32le(buf.data(), pos + 16);
-                        uint64_t tsUnix = filetime_to_unix(u64le(buf.data(), pos + 32));
-                        uint32_t reason = u32le(buf.data(), pos + 40);
+                        uint32_t pRec = u32le(buf.data(), pos + (isV3 ? 24 : 16));
+                        uint64_t tsUnix = filetime_to_unix(u64le(buf.data(), pos + (isV3 ? 48 : 32)));
+                        uint32_t reason = u32le(buf.data(), pos + (isV3 ? 56 : 40));
                         std::string fn = utf16le_to_utf8(buf.data(), pos + nameOff, nameLen / 2U, pos + recLen);
                         if (!fn.empty() && mftRec > 0) {
                             auto existing = outByMftRec.find(mftRec);
-                            bool isDeleteReason = (reason & 0x00009000U) != 0U; // FILE_DELETE (0x8000) | RENAME_OLD_NAME (0x1000)
+                            bool isDeleteReason = (reason & 0x00001200U) != 0U; // FILE_DELETE (0x0200) | RENAME_OLD_NAME (0x1000)
                             if (existing == outByMftRec.end() ||
                                 is_better_filename_cpp(fn, existing->second.fileName) ||
-                                (isDeleteReason && ((existing->second.reason & 0x00009000U) == 0U || tsUnix >= existing->second.timestampUnix))) {
+                                (isDeleteReason && ((existing->second.reason & 0x00001200U) == 0U || tsUnix >= existing->second.timestampUnix))) {
                                 outByMftRec[mftRec] = UsnJournalHit{mftRec, pRec, tsUnix, reason, fn};
                             }
                         }
@@ -843,7 +855,7 @@ static bool scan_logfile_has_rcrd(
     uint64_t cap = 512ULL * 1024ULL;
     for (const auto& r : logRuns) {
         if (outSampleBuf.size() >= cap) break;
-        uint64_t runOff = partStartLba * bps + static_cast<uint64_t>(r.lcnStart) * clusBytes;
+        uint64_t runOff = partStartLba * sess->sectorSize + static_cast<uint64_t>(r.lcnStart) * clusBytes;
         uint32_t take = static_cast<uint32_t>(std::min<uint64_t>(static_cast<uint64_t>(r.clusterCount) * clusBytes, cap - outSampleBuf.size()));
         std::vector<uint8_t> chunk;
         if (sess->read_range(runOff, take, chunk) && !chunk.empty()) {
@@ -919,7 +931,7 @@ static bool follow_fat32_chain(
     std::vector<uint32_t>& outClusters
 ) {
     outClusters.clear();
-    if (firstCluster < 2) return false;
+    if (!sess || firstCluster < 2 || bps == 0) return false;
     std::set<uint32_t> visited;
     uint32_t cur = firstCluster;
     std::vector<uint8_t> secBuf;
@@ -931,7 +943,8 @@ static bool follow_fat32_chain(
         uint32_t fatSecIdx = static_cast<uint32_t>(fatByteOff / bps);
         uint32_t inSec = static_cast<uint32_t>(fatByteOff % bps);
         if (fatSecIdx != cachedSec) {
-            if (!sess->read_range((partStartLba + fatStartSector + fatSecIdx) * bps, bps, secBuf)) break;
+            uint64_t readOff = partStartLba * sess->sectorSize + static_cast<uint64_t>(fatStartSector + fatSecIdx) * bps;
+            if (!sess->read_range(readOff, bps, secBuf)) break;
             cachedSec = fatSecIdx;
         }
         if (inSec + 4 > secBuf.size()) break;
@@ -952,7 +965,7 @@ static bool follow_exfat_chain(
     std::vector<uint32_t>& outClusters
 ) {
     outClusters.clear();
-    if (firstCluster < 2) return false;
+    if (!sess || firstCluster < 2 || bps == 0) return false;
     std::set<uint32_t> visited;
     uint32_t cur = firstCluster;
     std::vector<uint8_t> secBuf;
@@ -964,7 +977,8 @@ static bool follow_exfat_chain(
         uint32_t fatSecIdx = static_cast<uint32_t>(fatByteOff / bps);
         uint32_t inSec = static_cast<uint32_t>(fatByteOff % bps);
         if (fatSecIdx != cachedSec) {
-            if (!sess->read_range((partStartLba + fatStartSector + fatSecIdx) * bps, bps, secBuf)) break;
+            uint64_t readOff = partStartLba * sess->sectorSize + static_cast<uint64_t>(fatStartSector + fatSecIdx) * bps;
+            if (!sess->read_range(readOff, bps, secBuf)) break;
             cachedSec = fatSecIdx;
         }
         if (inSec + 4 > secBuf.size()) break;
@@ -1112,7 +1126,7 @@ static bool read_artifact_payload_with_report(
             uint32_t runLimit = std::min<uint32_t>(art.runCount, DSDR_MAX_INLINE_RUNS);
             for (uint32_t r = 0; r < runLimit && outBytes.size() < targetSize; ++r) {
                 uint64_t runLen = std::min<uint64_t>(static_cast<uint64_t>(art.runs[r].clusterCount) * clusBytes, targetSize - outBytes.size());
-                uint64_t off = art.partitionStartLba * std::max<uint32_t>(512U, art.bytesPerSector) + static_cast<uint64_t>(art.runs[r].lcnStart) * clusBytes;
+                uint64_t off = art.partitionStartLba * sess->sectorSize + static_cast<uint64_t>(art.runs[r].lcnStart) * clusBytes;
                 std::vector<uint8_t> chunk;
                 uint32_t chunkPadded = 0;
                 if (!sess->read_range_fault_tolerant(off, static_cast<uint32_t>(runLen), chunk, &chunkPadded)) {
@@ -1139,7 +1153,7 @@ static bool read_artifact_payload_with_report(
             for (uint32_t c : clusters) {
                 if (outBytes.size() >= targetSize) break;
                 uint64_t take = std::min<uint64_t>(clusBytes, targetSize - outBytes.size());
-                uint64_t off = (art.partitionStartLba + art.clusterHeapSector + static_cast<uint64_t>(c - 2) * art.sectorsPerCluster) * art.bytesPerSector;
+                uint64_t off = art.partitionStartLba * sess->sectorSize + static_cast<uint64_t>(art.clusterHeapSector + static_cast<uint64_t>(c - 2) * art.sectorsPerCluster) * art.bytesPerSector;
                 std::vector<uint8_t> chunk;
                 uint32_t chunkPadded = 0;
                 if (!sess->read_range_fault_tolerant(off, static_cast<uint32_t>(take), chunk, &chunkPadded)) {
@@ -1377,7 +1391,7 @@ static bool extract_ext4_inode_runs(
 DSDR_API bool DSDR_CALL DSDR_GetEngineInfo(DSDREngineInfo* outInfo) {
     if (!outInfo) return false;
     std::memset(outInfo, 0, sizeof(*outInfo));
-    dsdr_strcpy(outInfo->version, "4.9.3-deep-recover", sizeof(outInfo->version));
+    dsdr_strcpy(outInfo->version, "5.1.0-deep-recover", sizeof(outInfo->version));
     outInfo->capabilityMask =
         DSDR_CAP_DIRECT_MEDIA_IO |
         DSDR_CAP_NTFS_DEEP |
@@ -1652,8 +1666,12 @@ DSDR_API bool DSDR_CALL DSDR_ScanPartitionsAndVbr(
         std::vector<uint8_t> sec;
         VbrSummary vbr{};
         if (sess->read_range(cLba * sess->sectorSize, sess->sectorSize, sec) && detect_vbr(sec.data(), sec.size(), vbr)) {
-            uint64_t est = vbr.totalSectors > 0 && cLba + vbr.totalSectors <= sess->totalSectors
-                ? vbr.totalSectors
+            uint64_t estPhys = 0ULL;
+            if (vbr.totalSectors > 0 && vbr.bytesPerSector > 0 && vbr.totalSectors <= (UINT64_MAX - sess->sectorSize) / static_cast<uint64_t>(vbr.bytesPerSector)) {
+                estPhys = (vbr.totalSectors * static_cast<uint64_t>(vbr.bytesPerSector) + sess->sectorSize - 1ULL) / sess->sectorSize;
+            }
+            uint64_t est = estPhys > 0 && cLba + estPhys <= sess->totalSectors
+                ? estPhys
                 : (sess->totalSectors - cLba);
             DSDRPartitionEntry pe{};
             pe.index = written + 1;
@@ -1741,7 +1759,10 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
             uint64_t mftLcn = u64le(vbrSec.data(), 0x30);
             uint64_t mftMirrLcn = u64le(vbrSec.data(), 0x38);
             int8_t recByte = static_cast<int8_t>(vbrSec[0x40]);
-            uint32_t recSize = recByte < 0 ? (1U << (-recByte)) : static_cast<uint32_t>(recByte) * bps * spc;
+            int recShift = recByte < 0 ? -static_cast<int>(recByte) : 0;
+            uint32_t recSize = recByte < 0
+                ? ((recShift >= 9 && recShift <= 16) ? (1U << recShift) : 1024U)
+                : static_cast<uint32_t>(recByte) * bps * spc;
             if (recSize < 512 || recSize > 16384) recSize = 1024;
 
             std::vector<uint8_t> rec0;
@@ -2179,7 +2200,8 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                 auto it = fatSecCache.find(secIdx);
                 if (it == fatSecCache.end()) {
                     std::vector<uint8_t> secBuf;
-                    if (!sess->read_range((part.startLba + resSec + secIdx) * bps, bps, secBuf)) return 0x0FFFFFFFU;
+                    uint64_t fatSecOff = part.startLba * sess->sectorSize + static_cast<uint64_t>(resSec + secIdx) * bps;
+                    if (!sess->read_range(fatSecOff, bps, secBuf)) return 0x0FFFFFFFU;
                     it = fatSecCache.emplace(secIdx, std::move(secBuf)).first;
                 }
                 if (inSec + 4 > it->second.size()) return 0x0FFFFFFFU;
@@ -2212,7 +2234,7 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                 std::vector<std::string> lfnParts;
                 int lfnChk = -1;
                 for (uint32_t dClus : dirChain) {
-                    uint64_t dirOff = (part.startLba + heapStart + static_cast<uint64_t>(dClus - 2) * spc) * bps;
+                    uint64_t dirOff = part.startLba * sess->sectorSize + static_cast<uint64_t>(heapStart + static_cast<uint64_t>(dClus - 2) * spc) * bps;
                     std::vector<uint8_t> dirBytes;
                     if (!sess->read_range(dirOff, spc * bps, dirBytes)) continue;
                     size_t cnt = dirBytes.size() / 32;
@@ -2285,7 +2307,7 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                                 follow_fat32_chain(sess, part.startLba, resSec, bps, fClus, 256, actChain);
                                 for (uint32_t ac : actChain) {
                                     activeClusters.insert(ac);
-                                    uint64_t bOff = (part.startLba + heapStart + static_cast<uint64_t>(ac - 2) * spc) * bps;
+                                    uint64_t bOff = part.startLba * sess->sectorSize + static_cast<uint64_t>(heapStart + static_cast<uint64_t>(ac - 2) * spc) * bps;
                                     activeByteSpans.push_back({bOff, bOff + clusBytes});
                                 }
                                 uint32_t actSz = u32le(dirBytes.data(), e + 28);
@@ -2301,7 +2323,7 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                                     actArt.fatStartSector = resSec;
                                     actArt.clusterHeapSector = heapStart;
                                     actArt.firstCluster = fClus;
-                                    actArt.offsetBytes = (part.startLba + heapStart + static_cast<uint64_t>(fClus - 2) * spc) * bps;
+                                    actArt.offsetBytes = part.startLba * sess->sectorSize + static_cast<uint64_t>(heapStart + static_cast<uint64_t>(fClus - 2) * spc) * bps;
                                     actArt.startLba = actArt.offsetBytes / sess->sectorSize;
                                     actArt.collisionState = DSDR_COLLISION_INTACT;
                                     actArt.confidencePct = 100U;
@@ -2331,7 +2353,7 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
 
                         if (isDir) {
                             if (fClus >= 2 && sName != "." && sName != ".." && !visited.count(fClus)) {
-                                uint64_t probeOff = (part.startLba + heapStart + static_cast<uint64_t>(fClus - 2) * spc) * bps;
+                                uint64_t probeOff = part.startLba * sess->sectorSize + static_cast<uint64_t>(heapStart + static_cast<uint64_t>(fClus - 2) * spc) * bps;
                                 std::vector<uint8_t> dProbe;
                                 if (sess->read_range(probeOff, bps, dProbe) && looks_like_fat32_dir_cluster(dProbe)) {
                                     std::string dirLabel = (hasLfnMatch || is_recycle_bin_entry_name(name)) ? name : ("__Deleted_" + name);
@@ -2355,7 +2377,7 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                         art.fatStartSector = resSec;
                         art.clusterHeapSector = heapStart;
                         art.firstCluster = fClus;
-                        art.offsetBytes = (part.startLba + heapStart + static_cast<uint64_t>(fClus - 2) * spc) * bps;
+                        art.offsetBytes = part.startLba * sess->sectorSize + static_cast<uint64_t>(heapStart + static_cast<uint64_t>(fClus - 2) * spc) * bps;
                         art.startLba = art.offsetBytes / sess->sectorSize;
                         art.journalFlags = job.fromDeletedDir ? DSDR_JFLAG_FAT32_DEL_DIR : 0U;
 
@@ -2429,7 +2451,8 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                 auto it = exFatCache.find(secIdx);
                 if (it == exFatCache.end()) {
                     std::vector<uint8_t> secBuf;
-                    if (!sess->read_range((part.startLba + fatOffSec + secIdx) * bps, bps, secBuf)) return 0xFFFFFFFFU;
+                    uint64_t exFatSecOff = part.startLba * sess->sectorSize + static_cast<uint64_t>(fatOffSec + secIdx) * bps;
+                    if (!sess->read_range(exFatSecOff, bps, secBuf)) return 0xFFFFFFFFU;
                     it = exFatCache.emplace(secIdx, std::move(secBuf)).first;
                 }
                 if (inSec + 4 > it->second.size()) return 0xFFFFFFFFU;
@@ -2462,7 +2485,7 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                 if (dirChain.empty()) dirChain.push_back(job.clus);
 
                 for (uint32_t dClus : dirChain) {
-                    uint64_t dirOff = (part.startLba + heapOffSec + static_cast<uint64_t>(dClus - 2) * spc) * bps;
+                    uint64_t dirOff = part.startLba * sess->sectorSize + static_cast<uint64_t>(heapOffSec + static_cast<uint64_t>(dClus - 2) * spc) * bps;
                     std::vector<uint8_t> dirBytes;
                     if (!sess->read_range(dirOff, spc * bps, dirBytes)) continue;
                     size_t cnt = dirBytes.size() / 32;
@@ -2506,7 +2529,7 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                                 if (!isDel) {
                                     q.push({firstClus, job.prefix + "\\" + fullName, noFatChain, job.fromDeletedDir});
                                 } else {
-                                    uint64_t probeOff = (part.startLba + heapOffSec + static_cast<uint64_t>(firstClus - 2) * spc) * bps;
+                                    uint64_t probeOff = part.startLba * sess->sectorSize + static_cast<uint64_t>(heapOffSec + static_cast<uint64_t>(firstClus - 2) * spc) * bps;
                                     std::vector<uint8_t> dProbe;
                                     if (sess->read_range(probeOff, bps, dProbe) && looks_like_exfat_dir_cluster(dProbe)) {
                                         q.push({firstClus, job.prefix + "\\" + fullName, noFatChain, true});
@@ -2520,7 +2543,7 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                                 uint32_t actNeed = static_cast<uint32_t>(std::min<uint64_t>(256ULL, (fSize + clusBytes - 1ULL) / clusBytes));
                                 for (uint32_t k = 0; k < actNeed; ++k) {
                                     activeClusters.insert(firstClus + k);
-                                    uint64_t bOff = (part.startLba + heapOffSec + static_cast<uint64_t>(firstClus + k - 2) * spc) * bps;
+                                    uint64_t bOff = part.startLba * sess->sectorSize + static_cast<uint64_t>(heapOffSec + static_cast<uint64_t>(firstClus + k - 2) * spc) * bps;
                                     activeByteSpans.push_back({bOff, bOff + clusBytes});
                                 }
                                 if (pendingActiveEx.size() < maxActivePerFs) {
@@ -2535,7 +2558,7 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                                     actArt.fatStartSector = fatOffSec;
                                     actArt.clusterHeapSector = heapOffSec;
                                     actArt.firstCluster = firstClus;
-                                    actArt.offsetBytes = (part.startLba + heapOffSec + static_cast<uint64_t>(firstClus - 2) * spc) * bps;
+                                    actArt.offsetBytes = part.startLba * sess->sectorSize + static_cast<uint64_t>(heapOffSec + static_cast<uint64_t>(firstClus - 2) * spc) * bps;
                                     actArt.startLba = actArt.offsetBytes / sess->sectorSize;
                                     actArt.collisionState = DSDR_COLLISION_INTACT;
                                     actArt.confidencePct = 100U;
@@ -2564,7 +2587,7 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                         art.fatStartSector = fatOffSec;
                         art.clusterHeapSector = heapOffSec;
                         art.firstCluster = firstClus;
-                        art.offsetBytes = (part.startLba + heapOffSec + static_cast<uint64_t>(firstClus - 2) * spc) * bps;
+                        art.offsetBytes = part.startLba * sess->sectorSize + static_cast<uint64_t>(heapOffSec + static_cast<uint64_t>(firstClus - 2) * spc) * bps;
                         art.startLba = art.offsetBytes / sess->sectorSize;
                         art.journalFlags = job.fromDeletedDir ? DSDR_JFLAG_EXFAT_DEL_DIR : 0U;
 
@@ -2647,7 +2670,8 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
             }
 
             auto isExt4BlockAllocated = [&](uint64_t blkNum) -> bool {
-                uint32_t gIdx = static_cast<uint32_t>(blkNum >= ext4Sb.firstDataBlock ? (blkNum - ext4Sb.firstDataBlock) / ext4Sb.blocksPerGroup : 0);
+                if (blkNum < ext4Sb.firstDataBlock || ext4Sb.blocksPerGroup == 0) return false;
+                uint32_t gIdx = static_cast<uint32_t>((blkNum - ext4Sb.firstDataBlock) / ext4Sb.blocksPerGroup);
                 if (gIdx >= groups.size() || groups[gIdx].blockBmp == 0) return false;
                 uint32_t rel = static_cast<uint32_t>((blkNum - ext4Sb.firstDataBlock) % ext4Sb.blocksPerGroup);
                 uint32_t byteIdx = rel >> 3;
@@ -2818,8 +2842,8 @@ DSDR_API bool DSDR_CALL DSDR_ScanDeletedFilesystemArtifacts(
                 art.isDeleted = 1U;
                 art.sizeBytes = di.sizeBytes;
                 art.partitionStartLba = part.startLba;
-                art.bytesPerSector = sess->sectorSize;
-                art.sectorsPerCluster = spc;
+                art.bytesPerSector = blkSz;
+                art.sectorsPerCluster = 1U;
                 art.mftRecordNumber = di.ino;
                 art.deletedTimestampUnix = di.dtime;
                 dsdr_strcpy(art.fileNameUtf8, fileName.c_str(), sizeof(art.fileNameUtf8));

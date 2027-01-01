@@ -162,20 +162,20 @@ describe('useWizardExportAndDocuments Pure Helpers & CSV Wiring', () => {
       ['3']
     );
 
-    assert.equal(resolveWizardEngineLabel(null), 'Web Parity Engine (4.9.3)');
-    assert.equal(resolveWizardEngineLabel(null, '4.9.3'), 'Web Parity Engine (4.9.3)');
+    assert.equal(resolveWizardEngineLabel(null), 'Web Parity Engine (5.1.0)');
+    assert.equal(resolveWizardEngineLabel(null, '5.1.0'), 'Web Parity Engine (5.1.0)');
     assert.equal(
       resolveWizardEngineLabel({
         nativeDllLoaded: true,
         dllPath: 'C:\\DiskSentinelDeepRecover.dll',
-        version: '4.9.3',
+        version: '5.1.0',
         capabilityMask: 0x1ff,
         selfTestPassed: true,
         supportedSignatureCount: 24,
         selfTestCrc32: 0xcbf43926,
         backendMode: 'native-deep-recover-dll'
       }),
-      'DiskSentinelDeepRecover.dll v4.9.3'
+      'DiskSentinelDeepRecover.dll v5.1.0'
     );
 
     const snapshot = buildScanDocumentTargetSnapshot({
@@ -240,12 +240,16 @@ describe('useWizardExportAndDocuments Pure Helpers & CSV Wiring', () => {
       assert.ok(fs.existsSync(path.join(root, relPath)), `Missing extracted module ${relPath}`);
     }
 
+    const workbenchSrc = fs.readFileSync(
+      path.join(root, 'src/components/recoveryWizard/WizardStep4Workbench.tsx'),
+      'utf8'
+    );
     assert.match(wizardSrc, /useWizardScanRunner/);
     assert.match(wizardSrc, /useWizardExportAndDocuments/);
     assert.match(wizardSrc, /WizardStep4ScenarioBanners/);
     assert.match(wizardSrc, /WizardStep4ExecutionLog/);
     assert.match(wizardSrc, /onExportCsv=\{handleExportArtifactCsv\}/);
-    assert.match(wizardSrc, /onResetFilters=\{resetAllResultFiltersOnDocLoad\}/);
+    assert.match(`${wizardSrc}\n${workbenchSrc}`, /resetAllResultFiltersOnDocLoad/);
 
     assert.match(runnerSrc, /handleRunWizard/);
     assert.match(runnerSrc, /handleEscalateScanDepth/);

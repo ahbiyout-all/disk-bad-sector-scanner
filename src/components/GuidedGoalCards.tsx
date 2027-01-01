@@ -33,10 +33,10 @@ export const GuidedGoalCards: React.FC<GuidedGoalCardsProps> = React.memo(({
     {
       id: 'quick_health',
       index: '01',
-      title: en ? 'Check Drive Health & Lifespan' : '건강 상태 · 수명 빠르게 확인',
+      title: en ? 'Check Drive Health & SMART' : '건강 상태 · SMART 빠르게 확인',
       description: en
-        ? 'View wear level, temperature, and estimated remaining lifespan.'
-        : '현재 드라이브 마모도, 온도 및 예측 수명을 즉시 확인합니다.',
+        ? 'View wear level, temperature, and key SMART warning counters.'
+        : '현재 드라이브 마모도, 온도 및 주요 SMART 경고 지표를 즉시 확인합니다.',
       cta: en ? 'Run Quick Check' : '빠른 건강 점검',
       icon: <ShieldCheck className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />,
       primary: true

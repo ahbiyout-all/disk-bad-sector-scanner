@@ -1,21 +1,15 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import {
   X,
-  HardDrive,
-  Play,
-  Pause,
-  RotateCcw,
-  Save,
   FolderOpen,
   AlertTriangle,
   CheckCircle2,
   ShieldAlert,
-  Layers,
-  Eraser,
-  RefreshCw,
-  Activity,
-  Download
+  Layers
 } from 'lucide-react';
+import { ClonerCheckpointBanner } from './cloner/ClonerCheckpointBanner';
+import { ClonerPipelineDashboard } from './cloner/ClonerPipelineDashboard';
+import { ClonerFooterControls } from './cloner/ClonerFooterControls';
 import {
   DdrescueBackendStatus,
   DdrescueRetryEvent,
@@ -65,7 +59,7 @@ import {
   saveCloneCheckpoint,
   saveClonePartialBytesToOpfs
 } from '../utils/cloneCheckpoint';
-import { AdaptiveScanTracker, formatScanDuration } from '../utils/scanSpeedAndEta';
+import { AdaptiveScanTracker } from '../utils/scanSpeedAndEta';
 
 interface LbaImageClonerModalProps {
   isOpen: boolean;
@@ -388,63 +382,81 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
       return;
     }
 
+    let cancelled = false;
+    let inFlight = false;
+    const reqDriveId = drive.id;
+
     const poll = async () => {
-      const snap = await queryTauriDdrescueBackupStatus();
-      if (!snap) return;
-      const now = performance.now();
-      const prevBytes = prevPollBytesRef.current;
-      const prevTs = prevPollTsRef.current;
-      if (prevTs > 0 && snap.bytesWritten > prevBytes) {
-        clonerTrackerRef.current.recordIoSample(
-          snap.bytesWritten - prevBytes,
-          Math.max(5, now - prevTs)
-        );
-      }
-      prevPollBytesRef.current = snap.bytesWritten;
-      prevPollTsRef.current = now;
-
-      const effSecSize = snap.sectorSize || sectorSize;
-      const totalTargetBytes = Math.max(1, snap.totalSectors * effSecSize);
-      const doneWorkUnits =
-        snap.phase === 'copying'
-          ? Math.max(0, snap.totalSectors - snap.nonTriedSectors)
-          : snap.finishedSectors + snap.badSectors;
-      const trackerSnap = clonerTrackerRef.current.updateProgress({
-        percent:
-          snap.phase === 'completed'
-            ? 100
-            : (doneWorkUnits / Math.max(1, snap.totalSectors)) * 100,
-        completedUnits: doneWorkUnits,
-        totalUnits: snap.totalSectors,
-        scannedBytes: snap.bytesWritten,
-        totalTargetBytes,
-        measuredSpeedMbSec: snap.throughputMbSec > 0 ? snap.throughputMbSec : undefined,
-        stageKey: `ddrescue_${snap.phase}`,
-        byteLinearStage: snap.phase === 'copying'
-      });
-
-      const enrichedSnap: DdrescueBackendStatus = {
-        ...snap,
-        etaSeconds: snap.phase === 'completed' ? 0 : trackerSnap.etaSeconds
-      };
-
-      latestTauriSnapRef.current = enrichedSnap;
-      syncSnapshotToSession(enrichedSnap);
-
-      if (!enrichedSnap.isRunning) {
-        setIsRunning(false);
-        persistCheckpointFromSnap(enrichedSnap, { force: true });
-        if (snap.phase === 'completed') {
-          setStatusMessage(
-            `다중 패스 백업 완료 — 복구 ${snap.finishedSectors.toLocaleString()} 섹터 (재시도 구출 ${snap.rescuedOnRetrySectors.toLocaleString()}건, 영구 BAD ${snap.badSectors.toLocaleString()}건)`
-          );
-        } else if (snap.phase === 'paused') {
-          setStatusMessage('Tauri 백엔드 백업이 일시 정지되었으며 이어하기 체크포인트(.map.json)가 저장되었습니다.');
-        } else if (snap.phase === 'error') {
-          setErrorMessage(snap.lastError || 'ddrescue 백엔드 작업 중 오류가 발생했습니다. 체크포인트에서 이어서 재개할 수 있습니다.');
+      if (cancelled || inFlight) return;
+      inFlight = true;
+      try {
+        const snap = await queryTauriDdrescueBackupStatus();
+        if (
+          cancelled ||
+          !isMountedRef.current ||
+          !isOpenRef.current ||
+          activeDriveIdRef.current !== reqDriveId ||
+          !snap
+        ) {
+          return;
         }
-      } else {
-        persistCheckpointFromSnap(snap);
+        const now = performance.now();
+        const prevBytes = prevPollBytesRef.current;
+        const prevTs = prevPollTsRef.current;
+        if (prevTs > 0 && snap.bytesWritten > prevBytes) {
+          clonerTrackerRef.current.recordIoSample(
+            snap.bytesWritten - prevBytes,
+            Math.max(5, now - prevTs)
+          );
+        }
+        prevPollBytesRef.current = snap.bytesWritten;
+        prevPollTsRef.current = now;
+
+        const effSecSize = snap.sectorSize || sectorSize;
+        const totalTargetBytes = Math.max(1, snap.totalSectors * effSecSize);
+        const doneWorkUnits =
+          snap.phase === 'copying'
+            ? Math.max(0, snap.totalSectors - snap.nonTriedSectors)
+            : snap.finishedSectors + snap.badSectors;
+        const trackerSnap = clonerTrackerRef.current.updateProgress({
+          percent:
+            snap.phase === 'completed'
+              ? 100
+              : (doneWorkUnits / Math.max(1, snap.totalSectors)) * 100,
+          completedUnits: doneWorkUnits,
+          totalUnits: snap.totalSectors,
+          scannedBytes: snap.bytesWritten,
+          totalTargetBytes,
+          measuredSpeedMbSec: snap.throughputMbSec > 0 ? snap.throughputMbSec : undefined,
+          stageKey: `ddrescue_${snap.phase}`,
+          byteLinearStage: snap.phase === 'copying'
+        });
+
+        const enrichedSnap: DdrescueBackendStatus = {
+          ...snap,
+          etaSeconds: snap.phase === 'completed' ? 0 : trackerSnap.etaSeconds
+        };
+
+        latestTauriSnapRef.current = enrichedSnap;
+        syncSnapshotToSession(enrichedSnap);
+
+        if (!enrichedSnap.isRunning) {
+          setIsRunning(false);
+          persistCheckpointFromSnap(enrichedSnap, { force: true });
+          if (snap.phase === 'completed') {
+            setStatusMessage(
+              `다중 패스 백업 완료 — 복구 ${snap.finishedSectors.toLocaleString()} 섹터 (재시도 구출 ${snap.rescuedOnRetrySectors.toLocaleString()}건, 영구 BAD ${snap.badSectors.toLocaleString()}건)`
+            );
+          } else if (snap.phase === 'paused') {
+            setStatusMessage('Tauri 백엔드 백업이 일시 정지되었으며 이어하기 체크포인트(.map.json)가 저장되었습니다.');
+          } else if (snap.phase === 'error') {
+            setErrorMessage(snap.lastError || 'ddrescue 백엔드 작업 중 오류가 발생했습니다. 체크포인트에서 이어서 재개할 수 있습니다.');
+          }
+        } else {
+          persistCheckpointFromSnap(snap);
+        }
+      } finally {
+        inFlight = false;
       }
     };
 
@@ -453,6 +465,7 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
     }, 150);
 
     return () => {
+      cancelled = true;
       if (pollTimerRef.current) {
         clearInterval(pollTimerRef.current);
         pollTimerRef.current = null;
@@ -461,7 +474,7 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
         persistCheckpointFromSnap(latestTauriSnapRef.current, { force: true });
       }
     };
-  }, [isRunning, isOpen, tauriActive]);
+  }, [isRunning, isOpen, tauriActive, drive.id]);
 
   useEffect(() => {
     const reqId = ++planReqIdRef.current;
@@ -1357,67 +1370,14 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
             />
           )}
 
-          {/* Auto-Detected Resume Checkpoint Banner */}
           {pendingCheckpoint && !isRunning && (
-            <div className="p-3.5 rounded-lg border border-blue-500/40 bg-blue-50/80 dark:bg-blue-950/30 text-slate-900 dark:text-slate-100 space-y-2.5">
-              <div className="flex items-start justify-between gap-3 flex-wrap">
-                <div className="flex items-start gap-2.5 min-w-0">
-                  <RotateCcw className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0 mt-0.5" />
-                  <div className="space-y-0.5 min-w-0">
-                    <div className="text-xs font-bold text-blue-900 dark:text-blue-200">
-                      이전 미완료 클로닝 체크포인트 감지됨
-                    </div>
-                    <div className="text-[11px] font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                      범위 LBA #{pendingCheckpoint.rangeStartLba.toLocaleString()}~#{pendingCheckpoint.rangeEndLba.toLocaleString()} · 복구 완료{' '}
-                      <strong>{pendingCheckpoint.copiedSectors.toLocaleString()}</strong> /{' '}
-                      {(pendingCheckpoint.rangeEndLba - pendingCheckpoint.rangeStartLba + 1).toLocaleString()} 섹터 (
-                      {(
-                        ((pendingCheckpoint.copiedSectors + pendingCheckpoint.badSectors) /
-                          Math.max(1, pendingCheckpoint.rangeEndLba - pendingCheckpoint.rangeStartLba + 1)) *
-                        100
-                      ).toFixed(1)}
-                      %)
-                      {pendingCheckpoint.badSectors > 0 ? ` · BAD ${pendingCheckpoint.badSectors.toLocaleString()}` : ''}
-                    </div>
-                    <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400 truncate">
-                      저장 시각: {new Date(pendingCheckpoint.savedAt).toLocaleString('ko-KR')} · 대상:{' '}
-                      {pendingCheckpoint.sourceRuntime === 'browser'
-                        ? pendingCheckpoint.hasOpfsPartialBytes
-                          ? 'OPFS 부분 복제 버퍼 보존됨'
-                          : '메타 맵(마운트 이미지에서 완료 구간 재수화)'
-                        : pendingCheckpoint.outputPath}
-                    </div>
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5 flex-wrap shrink-0">
-                  <button
-                    type="button"
-                    disabled={isRestoringCheckpoint || !mediaActive}
-                    onClick={() => void handleResumeCheckpoint(pendingCheckpoint, true)}
-                    className="px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-[11px] font-bold flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40"
-                  >
-                    <Play className="w-3 h-3 fill-current" />
-                    체크포인트에서 이어서 복제
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isRestoringCheckpoint}
-                    onClick={() => void handleResumeCheckpoint(pendingCheckpoint, false)}
-                    className="px-2.5 py-1.5 rounded-lg border border-blue-400/50 bg-white dark:bg-slate-900 hover:bg-blue-50 dark:hover:bg-slate-800 text-blue-700 dark:text-blue-300 text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40"
-                  >
-                    세션만 불러오기
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isRestoringCheckpoint}
-                    onClick={() => void handleDiscardCheckpoint()}
-                    className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 text-[11px] font-semibold whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40"
-                  >
-                    체크포인트 삭제
-                  </button>
-                </div>
-              </div>
-            </div>
+            <ClonerCheckpointBanner
+              pendingCheckpoint={pendingCheckpoint}
+              isRestoringCheckpoint={isRestoringCheckpoint}
+              mediaActive={mediaActive}
+              onResumeCheckpoint={(cp, startNow) => void handleResumeCheckpoint(cp, startNow)}
+              onDiscardCheckpoint={() => void handleDiscardCheckpoint()}
+            />
           )}
 
           {/* Quick Partition Presets */}
@@ -1619,275 +1579,19 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
             </div>
           )}
 
-          {/* Multi-Pass Rescue Pipeline & Progress Visualization */}
-          <div className="p-4 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 space-y-3.5">
-            <div className="flex items-center justify-between flex-wrap gap-2">
-              <div className="flex items-center gap-2">
-                <HardDrive className="w-4 h-4 text-blue-500" />
-                <span className="font-bold text-slate-900 dark:text-white">
-                  {renderPhaseBadge(currentPhase)}
-                </span>
-                {backendStatus && (
-                  <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 font-mono text-[10px] text-slate-600 dark:text-slate-300">
-                    LBA #{backendStatus.currentLba.toLocaleString()}
-                  </span>
-                )}
-              </div>
-              <div className="flex items-center gap-3 font-mono tabular-nums text-[11px]">
-                <span className="text-slate-500 dark:text-slate-400">{writtenMb} MB</span>
-                <span className="text-slate-500 dark:text-slate-400">{elapsedSec}s</span>
-                {backendStatus && (backendStatus.isRunning || backendStatus.phase === 'paused') && (
-                  <span className="text-emerald-600 dark:text-emerald-400 font-semibold">
-                    {backendStatus.etaSeconds === 0
-                      ? '남은 0초'
-                      : typeof backendStatus.etaSeconds === 'number' && backendStatus.etaSeconds > 0
-                      ? `~${formatScanDuration(backendStatus.etaSeconds)}`
-                      : '계산 중'}
-                  </span>
-                )}
-                <span className="text-blue-600 dark:text-blue-400 font-bold">
-                  {backendStatus ? `${backendStatus.throughputMbSec.toFixed(1)} MB/s` : '0.0 MB/s'}
-                </span>
-                <span className="text-slate-900 dark:text-white font-bold">
-                  {stats ? `${stats.rescuedPct}%` : '0.00%'}
-                </span>
-              </div>
-            </div>
-
-            {/* 3-Pass Dedicated Pipeline Progress Cards */}
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-              {/* Pass 1 */}
-              <div className={`p-3 rounded-lg border transition-colors ${
-                currentPhase === 'copying'
-                  ? 'border-blue-500 bg-blue-50/70 dark:bg-blue-950/30'
-                  : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50'
-              }`}>
-                <div className="flex items-center justify-between mb-1.5">
-                  <span className="text-[11px] font-bold text-slate-900 dark:text-slate-100">
-                    Pass 1 · 고속 복사 (Copying)
-                  </span>
-                  <span className="text-[11px] font-mono font-bold text-blue-600 dark:text-blue-400">
-                    {multiPassMetrics.pass1Pct}%
-                  </span>
-                </div>
-                <div className="w-full h-1.5 rounded bg-slate-200 dark:bg-slate-800 overflow-hidden mb-1.5">
-                  <div
-                    className="h-full bg-blue-500 transition-all duration-200"
-                    style={{ width: `${multiPassMetrics.pass1Pct}%` }}
-                  />
-                </div>
-                <div className="flex justify-between text-[10px] font-mono text-slate-500 dark:text-slate-400">
-                  <span>성공: {multiPassMetrics.pass1Rescued.toLocaleString()} sec</span>
-                  <span>청크: {chunkSectors}</span>
-                </div>
-              </div>
-
-              {/* Pass 2 */}
-              <div className={`p-3 rounded-lg border transition-colors ${
-                currentPhase === 'trimming'
-                  ? 'border-amber-500 bg-amber-50/70 dark:bg-amber-950/30'
-                  : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50'
-              }`}>
-                <div className="flex items-center justify-between mb-1.5">
-                  <span className="text-[11px] font-bold text-slate-900 dark:text-slate-100">
-                    Pass 2 · 경계 분할 (Trimming)
-                  </span>
-                  <span className="text-[11px] font-mono font-bold text-amber-600 dark:text-amber-400">
-                    {multiPassMetrics.pass2Pct}%
-                  </span>
-                </div>
-                <div className="w-full h-1.5 rounded bg-slate-200 dark:bg-slate-800 overflow-hidden mb-1.5">
-                  <div
-                    className="h-full bg-amber-500 transition-all duration-200"
-                    style={{ width: `${multiPassMetrics.pass2Pct}%` }}
-                  />
-                </div>
-                <div className="flex justify-between text-[10px] font-mono text-slate-500 dark:text-slate-400">
-                  <span>분할 구출: {multiPassMetrics.pass2Rescued.toLocaleString()} sec</span>
-                  <span>대기: {multiPassMetrics.pass2Queued.toLocaleString()}</span>
-                </div>
-              </div>
-
-              {/* Pass 3 */}
-              <div className={`p-3 rounded-lg border transition-colors ${
-                currentPhase === 'retrying'
-                  ? 'border-orange-500 bg-orange-50/70 dark:bg-orange-950/30'
-                  : 'border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/50'
-              }`}>
-                <div className="flex items-center justify-between mb-1.5">
-                  <span className="text-[11px] font-bold text-slate-900 dark:text-slate-100">
-                    Pass 3 · 스크래핑 (Retrying)
-                  </span>
-                  <span className="text-[11px] font-mono font-bold text-orange-600 dark:text-orange-400">
-                    {multiPassMetrics.pass3Pct}%
-                  </span>
-                </div>
-                <div className="w-full h-1.5 rounded bg-slate-200 dark:bg-slate-800 overflow-hidden mb-1.5">
-                  <div
-                    className="h-full bg-orange-500 transition-all duration-200"
-                    style={{ width: `${multiPassMetrics.pass3Pct}%` }}
-                  />
-                </div>
-                <div className="flex justify-between text-[10px] font-mono text-slate-500 dark:text-slate-400">
-                  <span>재시도 구출: {multiPassMetrics.rescuedOnRetry.toLocaleString()}</span>
-                  <span>총 재시도: {multiPassMetrics.totalRetries.toLocaleString()}회</span>
-                </div>
-              </div>
-            </div>
-
-            {/* Domain Interval Bar */}
-            <div className="space-y-1">
-              <div className="flex items-center justify-between text-[10px] text-slate-500 dark:text-slate-400">
-                <span>도메인 섹터 맵 (복구 완료 / 분할 대기 / 스크래핑 / 영구 불량)</span>
-                <span className="font-mono">
-                  {session ? `Intervals: ${session.intervals.length.toLocaleString()}` : 'Ready'}
-                </span>
-              </div>
-              <div className="w-full h-4 rounded bg-slate-200 dark:bg-slate-800 overflow-hidden flex border border-slate-300/60 dark:border-slate-700/60">
-                {session && stats && stats.totalSectors > 0 ? (
-                  session.intervals.slice(0, 240).map((iv, idx) => {
-                    const pct = (iv.sectorCount / stats.totalSectors) * 100;
-                    const bg =
-                      iv.status === 'finished'
-                        ? iv.attempts > 1
-                          ? 'bg-teal-500'
-                          : 'bg-emerald-500'
-                        : iv.status === 'bad_sector'
-                        ? 'bg-red-500'
-                        : iv.status === 'non_scraped'
-                        ? 'bg-orange-500'
-                        : iv.status === 'non_trimmed'
-                        ? 'bg-amber-400'
-                        : 'bg-slate-400/30';
-                    return (
-                      <div
-                        key={`${iv.startLba}-${idx}`}
-                        className={`h-full ${bg}`}
-                        style={{ width: `${Math.max(0.25, pct)}%` }}
-                        title={`LBA #${iv.startLba.toLocaleString()} (${iv.sectorCount.toLocaleString()} sectors) · 상태: ${iv.status} · 시도/재시도: ${iv.attempts}회${iv.lastErrorCode ? ` · Win32 Error ${iv.lastErrorCode}` : ''}`}
-                      />
-                    );
-                  })
-                ) : (
-                  <div className="h-full w-full bg-slate-300/40 dark:bg-slate-700/30" />
-                )}
-              </div>
-              <div className="flex items-center gap-3 flex-wrap text-[10px] text-slate-500 dark:text-slate-400 pt-0.5">
-                <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-xs bg-emerald-500" />1차 복사 완료</span>
-                <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-xs bg-teal-500" />재시도 구출</span>
-                <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-xs bg-amber-400" />Trimming 대기</span>
-                <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-xs bg-orange-500" />Scraping 대기</span>
-                <span className="inline-flex items-center gap-1"><span className="w-2 h-2 rounded-xs bg-red-500" />영구 불량 (BAD)</span>
-              </div>
-              {recoveryPlan && (
-                <div className="pt-1.5 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono tabular-nums text-slate-600 dark:text-slate-300">
-                  <span>
-                    {recoveryPlan.engineSource === 'native-cpp-dll'
-                      ? 'DiskSentinelRecovery.dll'
-                      : recoveryPlan.engineSource === 'rust-parity-fallback'
-                      ? 'Recovery Rust Parity'
-                      : 'TS Parity'}{' '}
-                    · 병합 구간 {recoveryPlan.coalescedIntervalCount.toLocaleString()}개
-                  </span>
-                  <span>
-                    권고 다음 패스: <strong className="text-blue-600 dark:text-blue-400 uppercase">{recoveryPlan.suggestedPhase}</strong>
-                    {recoveryPlan.hasNextWork
-                      ? ` (LBA #${recoveryPlan.nextWorkStartLba.toLocaleString()} · ${recoveryPlan.nextWorkSectorCount} sec)`
-                      : ' (전 구간 처리 완료)'}
-                  </span>
-                </div>
-              )}
-            </div>
-
-            {/* 6-Card Telemetry Strip with Retry Counts */}
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 font-mono tabular-nums">
-              <div className="p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60">
-                <div className="text-[10px] text-slate-500 font-sans">복구 완료 (Finished)</div>
-                <div className="text-sm font-bold text-emerald-600 dark:text-emerald-400">
-                  {stats ? stats.finishedSectors.toLocaleString() : 0}
-                </div>
-              </div>
-              <div className="p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60">
-                <div className="text-[10px] text-slate-500 font-sans">미시도 (Non-Tried)</div>
-                <div className="text-sm font-bold text-slate-700 dark:text-slate-300">
-                  {stats ? stats.nonTriedSectors.toLocaleString() : rangeSectorCount.toLocaleString()}
-                </div>
-              </div>
-              <div className="p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60">
-                <div className="text-[10px] text-slate-500 font-sans">경계/스크래핑 대기</div>
-                <div className="text-sm font-bold text-amber-600 dark:text-amber-400">
-                  {stats ? (stats.nonTrimmedSectors + stats.nonScrapedSectors).toLocaleString() : 0}
-                </div>
-              </div>
-              <div className="p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60">
-                <div className="text-[10px] text-slate-500 font-sans">총 재시도 횟수</div>
-                <div className="text-sm font-bold text-blue-600 dark:text-blue-400">
-                  {multiPassMetrics.totalRetries.toLocaleString()}회
-                </div>
-              </div>
-              <div className="p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60">
-                <div className="text-[10px] text-slate-500 font-sans">재시도 구출 성공</div>
-                <div className="text-sm font-bold text-teal-600 dark:text-teal-400">
-                  {multiPassMetrics.rescuedOnRetry.toLocaleString()}
-                </div>
-              </div>
-              <div className="p-2 rounded border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60">
-                <div className="text-[10px] text-slate-500 font-sans">영구 불량 (BAD)</div>
-                <div className="text-sm font-bold text-red-600 dark:text-red-400">
-                  {stats ? stats.badSectors.toLocaleString() : 0}
-                </div>
-              </div>
-            </div>
-
-            {/* Live Pass 2/3 Retry & Escalation Log */}
-            {multiPassMetrics.retryEvents.length > 0 && (
-              <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-950 text-slate-200 overflow-hidden">
-                <div className="px-3 py-1.5 border-b border-slate-800 flex items-center justify-between text-[10px] font-mono text-slate-400">
-                  <span className="inline-flex items-center gap-1.5 font-sans font-bold text-slate-200">
-                    <Activity className="w-3 h-3 text-orange-400" />
-                    최근 멀티패스 재시도 및 결함 격리 로그
-                  </span>
-                  <span>최근 {multiPassMetrics.retryEvents.length}건</span>
-                </div>
-                <div className="max-h-32 overflow-y-auto divide-y divide-slate-800/80 font-mono text-[10px] tabular-nums">
-                  {multiPassMetrics.retryEvents.map((ev, i) => (
-                    <div key={`${ev.timestampMs}-${ev.lba}-${i}`} className="px-3 py-1.5 flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <span className="px-1.5 py-0.2 rounded bg-slate-800 text-slate-300 uppercase">
-                          {ev.phase}
-                        </span>
-                        <span className="text-slate-200 font-semibold">
-                          LBA #{ev.lba.toLocaleString()} ({ev.sectorCount} sec)
-                        </span>
-                        <span className="text-slate-400 inline-flex items-center gap-1">
-                          <RefreshCw className="w-2.5 h-2.5" />
-                          시도 {ev.attempt}/{ev.maxRetries}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2 shrink-0">
-                        {ev.win32ErrorCode > 0 && (
-                          <span className="text-slate-400">Err #{ev.win32ErrorCode}</span>
-                        )}
-                        <span className={`px-1.5 py-0.2 rounded font-bold ${
-                          ev.outcome === 'recovered'
-                            ? 'bg-emerald-950 text-emerald-400 border border-emerald-700/40'
-                            : ev.outcome === 'permanent_bad'
-                            ? 'bg-red-950 text-red-400 border border-red-700/40'
-                            : 'bg-amber-950 text-amber-300 border border-amber-700/40'
-                        }`}>
-                          {ev.outcome === 'recovered'
-                            ? '재시도 복구'
-                            : ev.outcome === 'permanent_bad'
-                            ? '영구 BAD'
-                            : '하위 패스 이관'}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-          </div>
+          <ClonerPipelineDashboard
+            currentPhase={currentPhase}
+            phaseBadgeText={renderPhaseBadge(currentPhase)}
+            backendStatus={backendStatus}
+            writtenMb={writtenMb}
+            elapsedSec={elapsedSec}
+            stats={stats}
+            chunkSectors={chunkSectors}
+            rangeSectorCount={rangeSectorCount}
+            session={session}
+            multiPassMetrics={multiPassMetrics}
+            recoveryPlan={recoveryPlan}
+          />
 
           {errorMessage && (
             <div className="p-2.5 rounded-lg border border-red-500/40 bg-red-50 dark:bg-red-950/30 text-red-700 dark:text-red-300 flex items-center gap-2">
@@ -1904,92 +1608,24 @@ export const LbaImageClonerModal: React.FC<LbaImageClonerModalProps> = ({
           )}
         </div>
 
-        {/* Footer */}
-        <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-between flex-wrap gap-2">
-          <div className="flex items-center gap-2 flex-wrap">
-            {session && (
-              <button
-                type="button"
-                disabled={isRunning || !mediaActive}
-                onClick={() => void handleSaveMap()}
-                className="px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
-              >
-                <Save className="w-3.5 h-3.5" />
-                {tauriActive ? '맵 저장' : '도메인 맵(.map.json) 다운로드'}
-              </button>
-            )}
-            {browserImageActive && hasDownloadableImage && (
-              <button
-                type="button"
-                disabled={isRunning}
-                onClick={handleDownloadClonedImage}
-                className="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
-              >
-                <Download className="w-3.5 h-3.5" />
-                복제 이미지(.img) 다운로드
-              </button>
-            )}
-            {session && stats && stats.badSectors > 0 && (
-              <button
-                type="button"
-                disabled={isRunning || isZeroFilling || !mediaActive || readOnlyLocked}
-                onClick={() => void handleZeroFillBadSectors()}
-                title={readOnlyLocked ? '읽기 전용 포렌식 잠금이 활성화되어 0x00 패딩 쓰기가 차단됩니다.' : undefined}
-                className="px-3 py-1.5 rounded-lg border border-amber-500/40 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-300 text-xs font-semibold flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-              >
-                <Eraser className="w-3.5 h-3.5" />
-                {isZeroFilling ? '0x00 패딩 중...' : readOnlyLocked ? '불량 구간 0x00 패딩 (잠금됨)' : '불량 구간 0x00 패딩'}
-              </button>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2">
-            {isRunning ? (
-              <button
-                type="button"
-                onClick={() => void handlePauseBackendDdrescue()}
-                className="px-4 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer"
-              >
-                <Pause className="w-3.5 h-3.5" />
-                일시 정지 &amp; 맵 저장
-              </button>
-            ) : (
-              <>
-                {session && session.phase === 'paused' && (
-                  <button
-                    type="button"
-                    disabled={!mediaActive}
-                    onClick={() => void handleStartBackendDdrescue(true)}
-                    className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                  >
-                    <RotateCcw className="w-3.5 h-3.5" />
-                    맵 이어받기 재개
-                  </button>
-                )}
-                <button
-                  type="button"
-                  disabled={!mediaActive}
-                  onClick={() => void handleStartBackendDdrescue(false)}
-                  className="px-4 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                >
-                  <Play className="w-3.5 h-3.5 fill-current" />
-                  다중 패스 이미지 복제 시작
-                </button>
-              </>
-            )}
-
-            {!isInline && (
-              <button
-                type="button"
-                disabled={isRunning}
-                onClick={onClose}
-                className="px-3.5 py-1.5 rounded-lg bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 text-xs font-bold cursor-pointer disabled:opacity-40"
-              >
-                닫기
-              </button>
-            )}
-          </div>
-        </div>
+        <ClonerFooterControls
+          session={session}
+          stats={stats}
+          isRunning={isRunning}
+          isZeroFilling={isZeroFilling}
+          mediaActive={mediaActive}
+          tauriActive={tauriActive}
+          browserImageActive={browserImageActive}
+          hasDownloadableImage={hasDownloadableImage}
+          readOnlyLocked={readOnlyLocked}
+          isInline={isInline}
+          onSaveMap={() => void handleSaveMap()}
+          onDownloadClonedImage={handleDownloadClonedImage}
+          onZeroFillBadSectors={() => void handleZeroFillBadSectors()}
+          onPause={() => void handlePauseBackendDdrescue()}
+          onStart={resumeFromPaused => void handleStartBackendDdrescue(resumeFromPaused)}
+          onClose={onClose}
+        />
       </div>
     </div>
   );

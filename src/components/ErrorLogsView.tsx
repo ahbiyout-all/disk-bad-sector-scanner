@@ -1,5 +1,5 @@
 import { ShieldAlert } from 'lucide-react';
-import { ErrorLogItem, HardwareToolTab, RecoveryToolTab, SectorBlock } from '../types';
+import { ErrorLogItem, RecoveryToolTab, SectorBlock } from '../types';
 import { HighRiskSectorClusterWidget } from './HighRiskSectorClusterWidget';
 import { ErrorLogStream } from './ErrorLogStream';
 
@@ -14,7 +14,6 @@ export interface ErrorLogsViewProps {
     tool: RecoveryToolTab,
     opts?: { targetLba?: number; range?: { startLba: number; endLba: number } | null }
   ) => void;
-  onOpenHardwareTool: (tool: HardwareToolTab) => void;
 }
 
 export function ErrorLogsView({
@@ -24,8 +23,7 @@ export function ErrorLogsView({
   latestBadLba,
   onClearLogs,
   onSelectLbaOnMap,
-  onOpenRecoveryTool,
-  onOpenHardwareTool
+  onOpenRecoveryTool
 }: ErrorLogsViewProps) {
   return (
     <div className="space-y-3">
@@ -58,10 +56,36 @@ export function ErrorLogsView({
               <span>배드섹터 {badCount}개 검출</span>
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              제로필 수복 또는 비트 카빙 복구를 실행할 수 있습니다.
+              원본 손상을 막기 위해 쓰기/초기화 작업 전 먼저 LBA 구간을 이미지로 복제하거나 영향받는 파일을 추적하세요.
             </p>
           </div>
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              onClick={() => {
+                const badLba =
+                  latestBadLba ??
+                  blocks.find(b => b.status === 'bad')?.lba ??
+                  blocks[0]?.lba ??
+                  0;
+                onOpenRecoveryTool('cloner', { range: { startLba: badLba, endLba: badLba + 2048 } });
+              }}
+              className="px-3 py-1.5 rounded-md bg-emerald-600 hover:bg-emerald-500 text-white font-bold transition-colors cursor-pointer"
+            >
+              LBA 구간 이미지 복제 (Clone First)
+            </button>
+            <button
+              onClick={() => {
+                const badLba =
+                  latestBadLba ??
+                  blocks.find(b => b.status === 'bad')?.lba ??
+                  blocks[0]?.lba ??
+                  0;
+                onOpenRecoveryTool('tracer', { targetLba: badLba });
+              }}
+              className="px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-500 text-white font-bold transition-colors cursor-pointer"
+            >
+              영향 파일 추적
+            </button>
             <button
               onClick={() => {
                 const badLba =
@@ -71,15 +95,9 @@ export function ErrorLogsView({
                   0;
                 onOpenRecoveryTool('carving', { targetLba: badLba });
               }}
-              className="px-3 py-1.5 rounded-md bg-blue-600 hover:bg-blue-500 text-white font-bold transition-colors cursor-pointer"
+              className="px-3 py-1.5 rounded-md border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-700 dark:text-slate-200 font-semibold transition-colors cursor-pointer"
             >
-              비트 카빙 수복
-            </button>
-            <button
-              onClick={() => onOpenHardwareTool('remap')}
-              className="px-3 py-1.5 rounded-md bg-red-600 hover:bg-red-500 text-white font-bold transition-colors cursor-pointer"
-            >
-              S.M.A.R.T. 제로필 재할당
+              시그니처 카빙 복구
             </button>
           </div>
         </div>

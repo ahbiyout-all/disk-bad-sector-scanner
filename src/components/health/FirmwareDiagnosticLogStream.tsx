@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useRef } from 'react';
+import React, { useEffect, useMemo, useState, useRef } from 'react';
 import {
   Terminal,
   RefreshCw,
@@ -155,8 +155,20 @@ export const FirmwareDiagnosticLogStream: React.FC<FirmwareDiagnosticLogStreamPr
   const [importNotice, setImportNotice] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
-
   const frozenSnapshotRef = useRef<FirmwareLogEntry[] | null>(null);
+  const isMountedRef = useRef<boolean>(true);
+  const copyTimeoutRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      if (copyTimeoutRef.current !== null) {
+        window.clearTimeout(copyTimeoutRef.current);
+        copyTimeoutRef.current = null;
+      }
+    };
+  }, []);
 
   const liveEntries = useMemo(
     () =>
@@ -238,10 +250,19 @@ export const FirmwareDiagnosticLogStream: React.FC<FirmwareDiagnosticLogStreamPr
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
+      if (!isMountedRef.current) return;
       if (typeof reader.result === 'string') {
         setRawImportText(reader.result);
         setShowImportDrawer(true);
       }
+    };
+    reader.onerror = () => {
+      if (!isMountedRef.current) return;
+      setImportNotice(
+        en
+          ? `Failed to read log file "${file.name}".`
+          : `로그 파일 "${file.name}" 읽기에 실패했습니다.`
+      );
     };
     reader.readAsText(file);
     e.target.value = '';
@@ -258,8 +279,17 @@ export const FirmwareDiagnosticLogStream: React.FC<FirmwareDiagnosticLogStreamPr
     if (typeof navigator === 'undefined' || !navigator.clipboard) return;
     try {
       await navigator.clipboard.writeText(text);
+      if (!isMountedRef.current) return;
       setCopiedId(token);
-      window.setTimeout(() => setCopiedId((prev) => (prev === token ? null : prev)), 1500);
+      if (copyTimeoutRef.current !== null) {
+        window.clearTimeout(copyTimeoutRef.current);
+      }
+      copyTimeoutRef.current = window.setTimeout(() => {
+        copyTimeoutRef.current = null;
+        if (isMountedRef.current) {
+          setCopiedId((prev) => (prev === token ? null : prev));
+        }
+      }, 1500);
     } catch {
       // Clipboard write may be denied inside restricted iframes
     }

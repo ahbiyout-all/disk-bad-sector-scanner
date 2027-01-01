@@ -51,30 +51,54 @@ export const WizardStep1Scenario: React.FC<WizardStep1ScenarioProps> = ({
   }> = [
     {
       id: 'deleted_files',
-      title: en ? 'Deleted File Recovery (MFT / FAT32)' : '삭제된 파일 되살리기 (휴지통 · MFT · FAT32)',
-      meta: en ? 'Recycle Bin · NTFS · FAT32 · ext4' : '휴지통 · $MFT · FAT32 · ext4',
+      title:
+        wizardUiMode === 'easy'
+          ? en ? 'I accidentally deleted files' : '실수로 파일을 지웠어요'
+          : en ? 'Deleted File Recovery (MFT / FAT32)' : '삭제된 파일 되살리기 (휴지통 · MFT · FAT32)',
+      meta:
+        wizardUiMode === 'easy'
+          ? en ? 'Recycle Bin · Original folders & filenames' : '휴지통 · 원래 파일 이름 및 폴더 유지'
+          : en ? 'Recycle Bin · NTFS · FAT32 · ext4' : '휴지통 · $MFT · FAT32 · ext4',
       desc: en
-        ? 'Scan unlinked $MFT records & FAT32 0xE5 entries to extract recoverable files with original filenames.'
+        ? wizardUiMode === 'easy'
+          ? 'Find deleted photos, documents, or emptied Recycle Bin files with their original names and folders.'
+          : 'Scan unlinked $MFT records & FAT32 0xE5 entries to extract recoverable files with original filenames.'
         : '실수로 지웠거나 휴지통을 비운 파일의 이름과 폴더 기록을 찾아 원본대로 복구합니다.',
       icon: Trash2,
       color: 'text-blue-500'
     },
     {
       id: 'formatted_drive',
-      title: en ? 'Formatted Media Signature Carver' : '포맷 · 초기화된 드라이브 파일 찾기 (시그니처 복구)',
-      meta: en ? 'JPEG · PNG · PDF · ZIP · MP4 · WAV' : '사진 · 문서 · 영상 · 압축 시그니처',
+      title:
+        wizardUiMode === 'easy'
+          ? en ? 'Drive was formatted or erased' : '드라이브가 포맷 · 초기화됐어요'
+          : en ? 'Formatted Media Signature Carver' : '포맷 · 초기화된 드라이브 파일 찾기 (시그니처 복구)',
+      meta:
+        wizardUiMode === 'easy'
+          ? en ? 'Photos · Documents · Videos · Archives' : '사진 · 문서 · 동영상 · 압축파일 정밀 스캔'
+          : en ? 'JPEG · PNG · PDF · ZIP · MP4 · WAV' : '사진 · 문서 · 영상 · 압축 시그니처',
       desc: en
-        ? 'Scan raw sectors/images for JPEG, PNG, PDF, ZIP, MP4, WAV, GIF headers & footers.'
+        ? wizardUiMode === 'easy'
+          ? 'Deep-scan a quick-formatted USB, SD card, or drive by file content to rescue photos, PDFs, and videos.'
+          : 'Scan raw sectors/images for JPEG, PNG, PDF, ZIP, MP4, WAV, GIF headers & footers.'
         : '빠른 포맷 등으로 목록이 지워진 디스크·USB에서 사진·문서·영상 파일을 직접 찾아 꺼냅니다.',
       icon: HardDrive,
       color: 'text-sky-500'
     },
     {
       id: 'lost_partition',
-      title: en ? 'Lost Partition & MBR/GPT Recovery' : '사라진 드라이브 · RAW 오류 복구 (파티션 · GPT)',
-      meta: en ? 'MBR · GPT · Backup Header · RAW Fix' : '파티션 · MBR/GPT · RAW 복원',
+      title:
+        wizardUiMode === 'easy'
+          ? en ? 'Drive disappeared or asks to format' : '드라이브가 안 보이거나 포맷하라고 떠요'
+          : en ? 'Lost Partition & MBR/GPT Recovery' : '사라진 드라이브 · RAW 오류 복구 (파티션 · GPT)',
+      meta:
+        wizardUiMode === 'easy'
+          ? en ? 'RAW errors · Missing drive letter · Read-only safe' : 'RAW 오류 · 사라진 파티션 읽기 전용 복원'
+          : en ? 'MBR · GPT · Backup Header · RAW Fix' : '파티션 · MBR/GPT · RAW 복원',
       desc: en
-        ? 'Full-disk VBR & Backup GPT CRC recovery, multi-FS superblocks, LBA overlap solver & Diff patch.'
+        ? wizardUiMode === 'easy'
+          ? 'Locate missing drive sections on RAW or unallocated disks so you can browse and save your files safely.'
+          : 'Full-disk VBR & Backup GPT CRC recovery, multi-FS superblocks, LBA overlap solver & Diff patch.'
         : '갑자기 드라이브가 안 보이거나 포맷하라고 뜰 때 숨겨진 구역(파티션·MBR/GPT)을 찾아 복원합니다.',
       icon: RotateCcw,
       color: 'text-blue-600'
@@ -111,11 +135,11 @@ export const WizardStep1Scenario: React.FC<WizardStep1ScenarioProps> = ({
     },
     {
       tool: 'carving',
-      title: en ? 'Bit Carving & ECC' : '비트 카빙',
-      meta: en ? 'Hamming ECC · Shannon Entropy · CRC32' : '16+ 시그니처 · 해밍 ECC · 엔트로피 분석',
+      title: en ? 'Bit Carving (Header Match)' : '비트 카빙',
+      meta: en ? 'Header Bit-Flip Tolerance · Entropy · CRC32' : '시그니처 · 헤더 비트 반전 허용 · 엔트로피',
       desc: en
-        ? 'Analyze raw LBA sectors or hex streams with Hamming bit-flip recovery, entropy check, and CRC32 verification.'
-        : '손상 구역 LBA 또는 헥스 바이트에서 파일 시그니처를 탐색하고 해밍 ECC 보정·CRC32 검증을 수행합니다.',
+        ? 'Scan raw sectors (default capped window) with up to 2-bit magic-header tolerance, entropy check, and CRC32. Not true ECC error correction.'
+        : '원시 섹터에서 파일 시그니처와 엔트로피·CRC32를 분석합니다. (최대 2비트 헤더 반전 허용 매칭이며 실제 ECC 복원이 아님)',
       icon: Sparkles,
       color: 'text-blue-500'
     },
@@ -131,11 +155,11 @@ export const WizardStep1Scenario: React.FC<WizardStep1ScenarioProps> = ({
     },
     {
       tool: 'repair',
-      title: en ? 'Bad Sector Repair & Zero-Fill' : '배드섹터 수복 · 제로필',
-      meta: en ? 'Verify · 0x00 / 0xFF · 2-Pass Realloc' : '읽기 검증 · 0x00/0xFF 제로필 · 2패스 재할당',
+      title: en ? 'HDD Write Remap (Experimental)' : '쓰기 리맵 시도 (HDD 전용·실험적)',
+      meta: en ? 'Verify · 0x00 / 0xFF · Clone First' : '읽기 검증 · 복제 선행 · SSD/NVMe 수복 불가',
       desc: en
-        ? 'Queue unreadable LBA ranges, verify read errors safely, and run confirmed zero-fill passes with audit export.'
-        : '읽기 불가 LBA 구간을 대기열로 묶어 안전 검증하거나 확인 절차를 거쳐 제로필·재할당 수복을 수행합니다.',
+        ? 'Non-destructive read verify or confirmed overwrite to request HDD reallocation. SSD/NVMe FTL cannot physically repair cells via LBA writes.'
+        : '비파괴 읽기 검증 또는 복제 후 쓰기 리맵을 시도합니다. SSD/NVMe는 FTL 특성상 덮어쓰기로 물리 셀 수복이 되지 않습니다.',
       icon: Wrench,
       color: 'text-rose-500'
     }

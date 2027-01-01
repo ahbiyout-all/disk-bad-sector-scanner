@@ -229,7 +229,9 @@ export function useWatchdogAndHistory({
       );
     }
 
+    const enqueuedInTick = new Set<string>();
     for (const targetDriveId of evalRes.quickScanTargetDriveIds) {
+      if (enqueuedInTick.has(targetDriveId)) continue;
       const alreadyQueuedOrRunning = tasksRef.current.some(
         t =>
           t.driveId === targetDriveId &&
@@ -237,6 +239,7 @@ export function useWatchdogAndHistory({
           (t.status === 'running' || t.status === 'paused' || t.status === 'queued')
       );
       if (!alreadyQueuedOrRunning) {
+        enqueuedInTick.add(targetDriveId);
         createAndEnqueueTask(true, 'verify', {
           overrideDriveId: targetDriveId,
           overrideScanMode: 'quick'
@@ -245,13 +248,18 @@ export function useWatchdogAndHistory({
     }
   }, [createAndEnqueueTask, dispatchNotification, drivesRef, setErrorLogs, tasksRef]);
 
+  const runWatchdogEvaluationRef = useRef(runWatchdogEvaluation);
+  runWatchdogEvaluationRef.current = runWatchdogEvaluation;
+
   const hasDrivesForWatchdog = drives.length > 0;
   useEffect(() => {
     if (!hasDrivesForWatchdog) return;
-    runWatchdogEvaluation();
-    const interval = setInterval(runWatchdogEvaluation, 60_000);
+    runWatchdogEvaluationRef.current();
+    const interval = setInterval(() => {
+      runWatchdogEvaluationRef.current();
+    }, 60_000);
     return () => clearInterval(interval);
-  }, [hasDrivesForWatchdog, runWatchdogEvaluation]);
+  }, [hasDrivesForWatchdog]);
 
   const enabledWatchdogRuleCount = useMemo(
     () => watchdogRules.filter(r => r.enabled).length,
@@ -264,10 +272,19 @@ export function useWatchdogAndHistory({
   const [updateSource, setUpdateSource] = useState<'github-live' | 'error'>('error');
   const [updateErrorMessage, setUpdateErrorMessage] = useState<string | undefined>(undefined);
   const [isUpdateModalOpen, setIsUpdateModalOpen] = useState<boolean>(false);
+  const isMountedRef = useRef<boolean>(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const checkUpdates = useCallback(async (manual = false) => {
     try {
       const result = await checkForGithubReleaseUpdate();
+      if (!isMountedRef.current) return;
       setUpdateRelease(result.release);
       setHasUpdate(result.hasUpdate);
       setUpdateSource(result.source);
@@ -276,6 +293,7 @@ export function useWatchdogAndHistory({
         setIsUpdateModalOpen(true);
       }
     } catch {
+      if (!isMountedRef.current) return;
       setUpdateSource('error');
       setUpdateErrorMessage('업데이트 서버 연결 중 오류가 발생했습니다.');
       if (manual) {

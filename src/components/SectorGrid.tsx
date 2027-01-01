@@ -453,6 +453,13 @@ export const SectorGrid: React.FC<SectorGridProps> = React.memo(({
 
   const [badSectorNavIdx, setBadSectorNavIdx] = useState<number>(0);
 
+  useEffect(() => {
+    setBadSectorNavIdx((prev) => {
+      if (badEntries.length === 0) return 0;
+      return prev >= badEntries.length ? badEntries.length - 1 : prev;
+    });
+  }, [badEntries.length]);
+
   // Jump to specific bad block and automatically zoom into its LBA neighborhood
   const focusOnBlockWithZoom = (targetBlock: SectorBlock, targetZoom: ZoomLevel = inspectZoom) => {
     const idx = blockIndexById.get(targetBlock.id);

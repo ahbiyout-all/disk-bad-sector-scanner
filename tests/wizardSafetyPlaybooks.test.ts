@@ -137,7 +137,7 @@ describe('Recovery Wizard Safety Playbooks', () => {
       })
     );
     assert.match(step1HtmlKo, /안전한 파티션 테이블 복구 단계별 가이드/);
-    assert.match(step1HtmlKo, /배드섹터 수복 · 제로필/);
+    assert.match(step1HtmlKo, /쓰기 리맵 시도 \(HDD 전용·실험적\)/);
 
     const step4Html = renderToStaticMarkup(
       React.createElement(WizardStep4ScenarioBanners, {

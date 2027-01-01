@@ -669,8 +669,8 @@ describe('Original Filename Recovery Enhancements', () => {
     writeU16Le(img, usnOff + 6, 0); // MinorVersion = 0
     writeU32Le(img, usnOff + 8, 25); // FileReferenceNumber (16 bytes) -> MFT #25
     writeU32Le(img, usnOff + 24, 24); // ParentFileReferenceNumber (16 bytes) -> \Projects (#24)
-    writeU64Le(img, usnOff + 40, 133800000000000000); // Timestamp
-    writeU32Le(img, usnOff + 48, 0x00008000); // USN_REASON_FILE_DELETE
+    writeU64Le(img, usnOff + 48, 133800000000000000); // Timestamp (offset 0x30)
+    writeU32Le(img, usnOff + 56, 0x00000200); // USN_REASON_FILE_DELETE (offset 0x38)
     writeU16Le(img, usnOff + 72, usnName.length * 2); // FileNameLength
     writeU16Le(img, usnOff + 74, 76); // FileNameOffset
     writeUtf16Le(img, usnOff + 76, usnName);
@@ -684,5 +684,6 @@ describe('Original Filename Recovery Enhancements', () => {
     assert.ok(taxFile, 'Expected USN_RECORD_V3 to upgrade TAXAUD~1.PDF to Tax_Audit_Final_2026.pdf');
     assert.equal(taxFile.path, '\\Projects\\Tax_Audit_Final_2026.pdf');
     assert.ok((taxFile.journalSource || '').includes('$UsnJrnl'));
+    assert.ok(taxFile.deletedTimestampIso?.startsWith('2024-12-'), `Expected decoded USN_RECORD_V3 timestamp, got ${taxFile.deletedTimestampIso}`);
   });
 });

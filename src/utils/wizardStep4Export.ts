@@ -8,14 +8,21 @@
 import type {
   ArtifactCollisionState,
   ArtifactValidationState,
+  DetectedPartitionSummary,
   RecoverabilityGrade,
   RecoveredFileArtifact
 } from './realRecoveryEngine';
 import {
+  decodeTextWithAutoEncoding,
+  detectZeroPaddedOffsetRanges,
+  extractImageMetadataSummary,
+  extractPdfMetadataSummary,
   identifyDuplicateArtifactIds,
   isExistingFolderFile,
-  isLowValueSystemNoise
+  isLowValueSystemNoise,
+  parseZipCentralDirectoryPreview
 } from './recoveryEnhancements';
+import type { WizardResultSummary } from './scanResultDocument';
 import { extractArtifactParentFolder } from './wizardExportHelpers';
 
 export type RecoveryTriagePreset = 'all' | 'safe' | 'partial';
@@ -261,13 +268,15 @@ export function buildRecoveryManifestItem(
   item: RecoveredFileArtifact,
   exportRelPath: string,
   sizeBytes: number,
-  crc32Unsigned: number
+  crc32Unsigned: number,
+  sha256Hex?: string
 ): Record<string, unknown> {
   return {
     exportPath: exportRelPath,
     originalPath: item.recycleBinOriginalPath || item.path,
     sizeBytes,
     crc32Hex: `0x${(crc32Unsigned >>> 0).toString(16).toUpperCase().padStart(8, '0')}`,
+    ...(sha256Hex ? { sha256Hex } : {}),
     startLba: item.startLba,
     recoverabilityGrade: item.recoverabilityGrade || 'C',
     recoverabilityScore: item.recoverabilityScore ?? item.confidencePct,
@@ -389,3 +398,90 @@ export function buildScanDocumentFilename(scenario: string, timestampMs: number 
 export function buildRecoveryReportFilename(scenario: string, timestampMs: number = Date.now()): string {
   return `DiskSentinel-Recovery-${scenario}-${timestampMs}.json`;
 }
+
+export function computePartitionTabsForArtifacts(
+  gradedArtifacts: RecoveredFileArtifact[],
+  resultSummary: WizardResultSummary | null
+): Array<DetectedPartitionSummary & { count: number; safeCount: number }> {
+  const countByLba = new Map<number, number>();
+  const safeByLba = new Map<number, number>();
+  for (const a of gradedArtifacts) {
+    if (a.partitionStartLba !== undefined) {
+      countByLba.set(a.partitionStartLba, (countByLba.get(a.partitionStartLba) || 0) + 1);
+      if (a.recoverabilityGrade === 'A' || a.recoverabilityGrade === 'B') {
+        safeByLba.set(a.partitionStartLba, (safeByLba.get(a.partitionStartLba) || 0) + 1);
+      }
+    }
+  }
+  const summaryParts =
+    resultSummary?.type === 'deleted_files' || resultSummary?.type === 'formatted_drive'
+      ? resultSummary.detectedPartitions
+      : undefined;
+  if (summaryParts && summaryParts.length > 0) {
+    return summaryParts.map(p => ({
+      ...p,
+      count: countByLba.get(p.startLba) ?? 0,
+      safeCount: safeByLba.get(p.startLba) ?? 0
+    }));
+  }
+  const derived = new Map<number, DetectedPartitionSummary & { count: number; safeCount: number }>();
+  for (const a of gradedArtifacts) {
+    if (a.partitionStartLba === undefined) continue;
+    const isSafe = a.recoverabilityGrade === 'A' || a.recoverabilityGrade === 'B';
+    const existing = derived.get(a.partitionStartLba);
+    if (existing) {
+      existing.count++;
+      if (isSafe) existing.safeCount++;
+      if (a.startLba > existing.endLba) existing.endLba = a.startLba;
+    } else {
+      const idx = a.partitionIndex ?? derived.size + 1;
+      derived.set(a.partitionStartLba, {
+        index: idx,
+        startLba: a.partitionStartLba,
+        endLba: a.startLba,
+        filesystem: (a.partitionLabel || '').replace(/^P\d+\s*/i, '') || 'Volume',
+        label: a.partitionLabel || `P${idx}`,
+        scheme: a.partitionScheme || 'DIRECT',
+        count: 1,
+        safeCount: isSafe ? 1 : 0
+      });
+    }
+  }
+  return Array.from(derived.values()).sort((a, b) => a.index - b.index || a.startLba - b.startLba);
+}
+
+const PREVIEW_TEXT_EXTENSIONS = new Set([
+  'txt', 'json', 'jsn', 'xml', 'csv', 'log', 'md', 'ini', 'html', 'htm',
+  'sql', 'ts', 'tsx', 'js', 'yaml', 'yml', 'cfg', 'conf', 'rtf', 'pdf'
+]);
+
+export function buildPreviewDerivedSummary(
+  previewArtifact: RecoveredFileArtifact | null,
+  previewBytes: Uint8Array | null
+) {
+  if (!previewArtifact || !previewBytes) return null;
+  const ext = (previewArtifact.extension || '').toLowerCase();
+  const zipInfo =
+    ['zip', 'docx', 'xlsx', 'pptx', 'jar', 'apk', 'odt'].includes(ext) ||
+    (previewBytes.length >= 4 &&
+      previewBytes[0] === 0x50 &&
+      previewBytes[1] === 0x4b &&
+      previewBytes[2] === 0x03 &&
+      previewBytes[3] === 0x04)
+      ? parseZipCentralDirectoryPreview(previewBytes)
+      : null;
+  const imageMeta = ['jpg', 'jpeg', 'png'].includes(ext)
+    ? extractImageMetadataSummary(previewBytes, ext)
+    : null;
+  const pdfMeta = ext === 'pdf' ? extractPdfMetadataSummary(previewBytes) : null;
+  const isTextLike = PREVIEW_TEXT_EXTENSIONS.has(ext);
+  return {
+    zipInfo,
+    imageMeta,
+    pdfMeta,
+    isTextLike,
+    decodedText: isTextLike ? decodeTextWithAutoEncoding(previewBytes) : null,
+    zeroRuns: detectZeroPaddedOffsetRanges(previewBytes, 512)
+  };
+}
+

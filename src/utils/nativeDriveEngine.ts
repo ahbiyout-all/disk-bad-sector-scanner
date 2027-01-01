@@ -185,6 +185,28 @@ import type {
   HddScanBlockProbeResult,
   PrecisionBlockProbeResult
 } from './nativeEngine/precisionScanEngine';
+import {
+  getV5AccelerationStatus,
+  invokeV5InspectVirtualContainer,
+  invokeV5InspectMultiOsFs,
+  invokeV5AutoDetectRaid,
+  invokeV5ValidateForensicContainer,
+  invokeV5RepairMediaContainer,
+  invokeV5Argon2DeriveHex
+} from './nativeEngine/v5ParityBridges';
+import type {
+  V5VirtualContainerInfo,
+  V5MultiOsSuperblockInfo,
+  V5MultiOsVolumeHit,
+  V5MultiOsFsInspectResult,
+  V5RaidMemberPayload,
+  V5RaidCandidate,
+  V5ForensicValidationResult,
+  V5MediaRepairResult,
+  V5Argon2Variant,
+  V5Argon2DeriveParams,
+  V5EngineAccelerationStatus
+} from './nativeEngine/v5ParityBridges';
 
 export {
   getTauriInvokeFn,
@@ -225,9 +247,27 @@ export {
   executeHddScanBlockProbe,
   executeHddScanBlockBatch,
   executePrecisionBlockBatch,
-  reprobeSingleBlockPrecision
+  reprobeSingleBlockPrecision,
+  getV5AccelerationStatus,
+  invokeV5InspectVirtualContainer,
+  invokeV5InspectMultiOsFs,
+  invokeV5AutoDetectRaid,
+  invokeV5ValidateForensicContainer,
+  invokeV5RepairMediaContainer,
+  invokeV5Argon2DeriveHex
 };
 export type {
+  V5VirtualContainerInfo,
+  V5MultiOsSuperblockInfo,
+  V5MultiOsVolumeHit,
+  V5MultiOsFsInspectResult,
+  V5RaidMemberPayload,
+  V5RaidCandidate,
+  V5ForensicValidationResult,
+  V5MediaRepairResult,
+  V5Argon2Variant,
+  V5Argon2DeriveParams,
+  V5EngineAccelerationStatus,
   TauriLbaBenchmarkSample,
   RawSectorBytesResponse,
   NativeForensicsEntropyResponse,
@@ -759,12 +799,25 @@ export async function measureNativeDriveIoBenchmark(drive: DiskDrive): Promise<N
       };
     }
     const secBytes = entry.sectorSize;
+    const mediaBytes = entry.virtualSizeBytes || entry.file.size;
+    if (mediaBytes <= 0) {
+      return {
+        supported: false,
+        benchmarkReadMbSec: null,
+        benchmarkWriteMbSec: null,
+        measuredLatencyMs: null,
+        measuredLatencyUs: null,
+        measuredRandom4kIops: null,
+        osPlatform,
+        probeNote: '마운트된 브라우저 디스크 이미지의 가상 크기가 0바이트입니다.'
+      };
+    }
     const targetChunkSectors = resolveMediaScanChunkSectors(drive);
-    const burstBytes = Math.min(targetChunkSectors * secBytes, entry.file.size);
+    const burstBytes = Math.min(targetChunkSectors * secBytes, mediaBytes);
     const latenciesMs: number[] = [];
     const probedBytes: number[] = [];
     for (let i = 0; i < 6; i++) {
-      const off = Math.min(Math.max(0, entry.file.size - burstBytes), i * Math.max(secBytes, Math.floor(entry.file.size / 6)));
+      const off = Math.min(Math.max(0, mediaBytes - burstBytes), i * Math.max(secBytes, Math.floor(mediaBytes / 6)));
       const t0 = performance.now();
       const slice = await readMountedBrowserImageRange(drive.id, off, burstBytes);
       const t1 = performance.now();
