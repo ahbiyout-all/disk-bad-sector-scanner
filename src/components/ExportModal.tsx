@@ -379,7 +379,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         {/* Footer */}
         <div className="px-5 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 flex items-center justify-between">
           <div className="text-[11px] text-slate-400 font-mono">
-            {PROJECT_INFO.appName} {PROJECT_INFO.version} · Apache 2.0
+            {PROJECT_INFO.appName} {PROJECT_INFO.version} · {PROJECT_INFO.license.spdx}
           </div>
           <button
             onClick={onClose}

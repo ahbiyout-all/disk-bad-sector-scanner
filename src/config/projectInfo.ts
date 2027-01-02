@@ -47,6 +47,14 @@ export const PROJECT_INFO = {
     }
   },
 
+  // License & Legal Notice
+  license: {
+    spdx: 'Apache-2.0',
+    name: 'Apache License, Version 2.0',
+    copyright: 'Copyright © 2026-2027 AhBiYout (AhBiYout-all)',
+    url: 'https://github.com/AhBiYout-all/disk-bad-sector-scanner/blob/main/LICENSE',
+  },
+
   // Repository & Releases
   repository: {
     name: 'disk-bad-sector-scanner',

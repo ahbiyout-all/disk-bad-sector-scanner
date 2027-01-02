@@ -190,7 +190,11 @@ npm run package:winpe-full
 
 ---
 
-## 📄 라이선스 (License)
+## 📄 라이선스 및 고지 (License & Legal Notice)
 
-Copyright (c) 2026 AhBiYout (`AhBiYout-all`).  
-Licensed under the [Apache License, Version 2.0](docs/LICENSE_EN.md).
+- **라이선스**: [Apache License, Version 2.0](LICENSE) (`SPDX-License-Identifier: Apache-2.0`)
+  - 영문 원문: [`LICENSE`](LICENSE) · [`docs/LICENSE_EN.md`](docs/LICENSE_EN.md)
+  - 한국어 참고 번역: [`docs/LICENSE_KR.md`](docs/LICENSE_KR.md)
+- **저작권**: Copyright © 2026-2027 AhBiYout (`AhBiYout-all`)
+- **서드파티 오픈소스**: 본 애플리케이션은 React, Vite, Tailwind CSS, jsPDF(MIT), D3, Lucide(ISC), Tauri, egui, serde, rayon, windows-sys(MIT OR Apache-2.0) 등 공개 오픈소스 라이브러리를 포함하며 각 원저작자의 라이선스를 준수합니다.
+- **무보증 고지 (AS IS)**: 본 소프트웨어는 Apache-2.0 제7조·제8조에 따라 어떠한 보증 없이 "있는 그대로" 제공됩니다. 중요한 데이터가 저장된 드라이브에 쓰기·수복·소거 작업을 수행하기 전 반드시 정상 드라이브로 복제·백업하시기 바랍니다.

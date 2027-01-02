@@ -192,29 +192,44 @@ export const AboutModal: React.FC<AboutModalProps> = ({
             </div>
           </div>
 
-          {/* Copyright & Legal Compliance Strategy */}
+          {/* License, Third-Party Notices & Legal Policy */}
           <div className="bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200 dark:border-emerald-800/40 rounded-lg p-3.5 space-y-2">
-            <h3 className="text-xs font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
-              <Scale className="w-3.5 h-3.5 text-emerald-500" />
-              저작권 침해 방지 및 오픈 표준 준수 정책 (IP & Legal Policy)
-            </h3>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-xs font-bold text-emerald-800 dark:text-emerald-300 flex items-center gap-1.5">
+                <Scale className="w-3.5 h-3.5 text-emerald-500" />
+                라이선스 및 법적 고지 ({PROJECT_INFO.license.spdx})
+              </h3>
+              <a
+                href={PROJECT_INFO.license.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[10px] font-mono text-emerald-700 dark:text-emerald-300 hover:underline flex items-center gap-0.5"
+              >
+                <span>LICENSE 원문 보기</span>
+                <ArrowUpRight className="w-3 h-3" />
+              </a>
+            </div>
+
+            <div className="text-[10px] font-mono text-slate-500 dark:text-slate-400">
+              {PROJECT_INFO.license.copyright} · {PROJECT_INFO.license.name}
+            </div>
 
             <ul className="space-y-1.5 text-[11px] text-slate-700 dark:text-slate-300">
               <li className="flex items-start gap-1.5">
                 <span className="text-emerald-500 font-bold">1.</span>
-                <span><strong>퍼블릭 도메인 오픈 표준 규격 준수</strong>: ATA SFF-8035i 및 NVM Express Inc.의 공식 공개 스펙(NVMe 2.0 Spec) 기반으로 알고리즘을 독자 구현하여 상용 툴(CrystalDiskInfo, HD Tune, Victoria 등)의 역공학이나 독점 코드 침해를 원천 방지합니다.</span>
+                <span><strong>오픈소스 라이선스 ({PROJECT_INFO.license.spdx})</strong>: 본 프로젝트의 소스 코드와 네이티브 모듈·스크립트는 Apache License 2.0 조건에 따라 배포되며, 수정·재배포 시 원문 라이선스(<code className="font-mono text-[10px]">LICENSE</code>) 및 저작권 고지를 유지해야 합니다.</span>
               </li>
               <li className="flex items-start gap-1.5">
                 <span className="text-emerald-500 font-bold">2.</span>
-                <span><strong>정품 오픈소스 라이선스 (Apache 2.0)</strong>: 모든 소스코드, 에셋, 워크플로 스크립트는 Apache 2.0 라이선스로 배포되며, 서드파티 라이브러리 라이선스(Lucide ISC 등)를 철저히 준수합니다.</span>
+                <span><strong>서드파티 오픈소스 고지</strong>: React·Vite·Tailwind CSS·jsPDF(MIT), D3·Lucide(ISC), Tauri·egui·serde·rayon·windows-sys(MIT OR Apache-2.0) 등 포함된 오픈소스 라이브러리의 각 라이선스를 준수합니다.</span>
               </li>
               <li className="flex items-start gap-1.5">
                 <span className="text-emerald-500 font-bold">3.</span>
-                <span><strong>상표권 중립성(Trademark Neutrality)</strong>: 타사 상용 소프트웨어의 고유 등록상표를 침해하지 않는 독자적인 브랜드명(Disk Bad Sector Scanner)을 사용합니다.</span>
+                <span><strong>공개 하드웨어 표준 기반 독자 구현 & 상표권</strong>: ATA(SFF-8035i)·NVMe 2.0 공개 산업 표준과 OS 커널 API 기반으로 엔진을 독자 구현했습니다. Apache-2.0 제6조에 따라 원작자의 상표·제품명(Disk Bad Sector Scanner) 사용권은 별도로 허여되지 않습니다.</span>
               </li>
               <li className="flex items-start gap-1.5">
                 <span className="text-emerald-500 font-bold">4.</span>
-                <span><strong>완전한 데이터 프라이버시(Zero Data Telemetry)</strong>: 사용자 드라이브의 실제 파일 내용이나 개인정보는 일절 수집·전송하지 않으며, 오직 LBA 메타데이터 및 물리 하드웨어 텔레메트리만 안전하게 처리합니다.</span>
+                <span><strong>데이터 프라이버시 & 무보증 고지 (AS IS)</strong>: 사용자 파일 내용이나 개인정보는 외부로 수집·전송하지 않습니다. 본 소프트웨어는 Apache-2.0 제7조·제8조에 따라 어떠한 보증 없이 &ldquo;있는 그대로&rdquo; 제공되므로, 쓰기·수복·소거 작업 전 반드시 중요한 데이터를 별도 드라이브에 백업하세요.</span>
               </li>
             </ul>
           </div>

@@ -814,7 +814,7 @@ export function buildHtmlReportDocument(
     <table><thead><tr><th>No.</th><th>LBA</th><th>상태</th><th>지연</th><th>코드</th></tr></thead><tbody>${badRows}</tbody></table>
   </section>
   ${smartRows}
-  <footer>Disk Bad Sector Scanner ${escapeHtml(PROJECT_INFO.version)} · ATA SFF-8035i / NVMe Spec 2.0 · Apache 2.0</footer>
+  <footer>Disk Bad Sector Scanner ${escapeHtml(PROJECT_INFO.version)} · ATA SFF-8035i / NVMe Spec 2.0 · ${escapeHtml(PROJECT_INFO.license.spdx)}</footer>
 </body>
 </html>`;
 }

@@ -4,6 +4,7 @@
   "description": "Real-time Disk Bad Sector Surface Scanner & Telemetry Dashboard",
   "author": "AhBiYout (https://github.com/AhBiYout-all)",
   "homepage": "https://github.com/AhBiYout-all/disk-bad-sector-scanner",
+  "license": "Apache-2.0",
   "type": "module",
   "scripts": {
     "dev": "vite --port=3000 --host=0.0.0.0",
